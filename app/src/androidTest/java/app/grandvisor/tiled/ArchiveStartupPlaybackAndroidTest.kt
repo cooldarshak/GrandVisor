@@ -11,12 +11,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
@@ -96,6 +101,144 @@ internal fun clearArchivePlaybackFixture(dir: File, repetitions: Int = 1,
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class ArchiveStartupPlaybackAndroidTest {
+    @Test fun progressiveNativeCmafPresentsBeforeTailAndMatchesWholeParent() {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val dir = java.nio.file.Files.createTempDirectory(instrument.targetContext.cacheDir.toPath(), "prefix-output").toFile()
+        try {
+            val fixture = clearArchivePlaybackFixture(dir)
+            val parent = fixture.media.first()
+            val track = CmafBoxInspector.inspect(fixture.init).tracks.single()
+            val moof = ByteBuffer.wrap(parent).int
+            val descriptor = requireNotNull(NativeProgressiveDownload.splitParentHeaders(
+                fixture.init, parent.copyOfRange(0, moof + 8), parent.size, 1))
+            val layout = ByteBuffer.wrap(descriptor)
+            val count = layout.int
+            layout.int // position of the first sample in the original parent
+            assertTrue(count >= 3)
+            val view = ProgressiveCmafView(parent.size, descriptor,
+                { target, offset, start, length -> parent.copyInto(target, offset, start, start + length) }, {})
+            val expectedFrames = 4
+
+            fun render(uri: Uri, data: DataSource.Factory, afterFirst: () -> Unit = {}): List<Long> {
+                val first = CountDownLatch(1)
+                val complete = CountDownLatch(expectedFrames)
+                val pictures = mutableListOf<Long>()
+                val error = AtomicReference<PlaybackException?>()
+                val activeDecoders = AtomicInteger()
+                val peakDecoders = AtomicInteger()
+                val thread = HandlerThread("GrandVisorPrefixFixture").apply { start() }
+                var player: ExoPlayer? = null
+                val surface = ImageReader.newInstance(requireNotNull(track.width), requireNotNull(track.height),
+                    ImageFormat.YUV_420_888, 4)
+                try {
+                    surface.setOnImageAvailableListener({ images ->
+                        while (true) {
+                            val image = images.acquireNextImage() ?: break
+                            image.use {
+                                if (pictures.size < expectedFrames) {
+                                    val luma = image.planes.first()
+                                    val region = image.cropRect
+                                    val crc = java.util.zip.CRC32()
+                                    for (y in region.top until region.bottom step 8)
+                                        for (x in region.left until region.right step 8)
+                                            crc.update(luma.buffer.get(y * luma.rowStride + x * luma.pixelStride).toInt())
+                                    pictures.add(crc.value)
+                                    complete.countDown()
+                                    first.countDown()
+                                }
+                            }
+                        }
+                    }, Handler(thread.looper))
+                    instrument.runOnMainSync {
+                        player = ExoPlayer.Builder(instrument.targetContext)
+                            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(500, 4_000, 0, 0).build())
+                            .build().apply {
+                                addListener(object : Player.Listener {
+                                    override fun onPlayerError(failure: PlaybackException) {
+                                        error.set(failure)
+                                        first.countDown()
+                                    }
+                                })
+                                addAnalyticsListener(object : AnalyticsListener {
+                                    override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime,
+                                        decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                                        val active = activeDecoders.incrementAndGet()
+                                        peakDecoders.updateAndGet { maxOf(it, active) }
+                                    }
+                                    override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+                                        activeDecoders.decrementAndGet()
+                                    }
+                                })
+                                setVideoSurface(surface.surface)
+                                setMediaSource(ProgressiveMediaSource.Factory(data).createMediaSource(MediaItem.fromUri(uri)))
+                                prepare()
+                                playWhenReady = true
+                            }
+                    }
+                    assertTrue("The decoder must output a picture while the tail is withheld", first.await(20, TimeUnit.SECONDS))
+                    error.get()?.let { throw AssertionError("Fixture playback failed", it) }
+                    afterFirst()
+                    assertTrue("Expected initial decoded frames", complete.await(20, TimeUnit.SECONDS))
+                    assertEquals(1, peakDecoders.get())
+                    return pictures.toList()
+                } finally {
+                    instrument.runOnMainSync { player?.release() }
+                    surface.setOnImageAvailableListener(null, null)
+                    thread.quitSafely()
+                    thread.join(3_000L)
+                    surface.close()
+                }
+            }
+
+            val whole = File(dir, "whole.mp4").also { file ->
+                file.outputStream().use { out -> out.write(fixture.init); out.write(parent) }
+            }
+            val reference = render(Uri.fromFile(whole), FileDataSource.Factory())
+            view.use { completeParent ->
+                ProgressiveCmafLocalRead(0, 1L, 0L, -1L, { true }, { fail("Unexpected invalidation") }).use { read ->
+                    var offset = 0
+                    repeat(minOf(4, count - 1)) { ordinal ->
+                        val header = layout.int
+                        val payload = layout.int
+                        layout.position(layout.position() + header)
+                        val bytes = ByteArray(header + payload)
+                        completeParent.readInto(bytes, 0, offset, bytes.size)
+                        assertTrue(read.offer(ordinal, HeapFragmentLease.take(bytes)))
+                        offset += bytes.size
+                    }
+                    assertEquals(-1L, read.openLength(minimumUnits = 2))
+                    val source = DataSource.Factory {
+                        object : DataSource {
+                            private var position = 0
+                            private var uri: Uri? = null
+                            override fun addTransferListener(transferListener: TransferListener) = Unit
+                            override fun getUri(): Uri? = uri
+                            override fun open(dataSpec: DataSpec): Long {
+                                check(dataSpec.position == 0L)
+                                uri = dataSpec.uri
+                                return -1L
+                            }
+                            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                                val init = minOf(length, fixture.init.size - position)
+                                if (init == 0) return read.read(buffer, offset, length)
+                                fixture.init.copyInto(buffer, offset, position, position + init)
+                                position += init
+                                return init
+                            }
+                            override fun close() { uri = null }
+                        }
+                    }
+                    val early = render(Uri.parse("grandvisor-fixture:///early.mp4"), source) {
+                        assertEquals(ProgressiveCmafLocalRead.PreparedTransfer.QUEUED_NATIVE_UNIT, read.preparedTransfer())
+                        assertTrue(read.finish(completeParent))
+                    }
+                    assertEquals(reference, early)
+                    Log.i("PitwallArchiveProof", "ARCHIVE_PROGRESSIVE_DECODE_PARITY frames=$expectedFrames tailReleasedAfterFrame=true decoders=1")
+                }
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun preparedLeaseDemandSchedulesBoundedFollowingFragment() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val dir = java.nio.file.Files.createTempDirectory(instrument.targetContext.cacheDir.toPath(), "prepared-warm").toFile()

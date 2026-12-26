@@ -6,6 +6,23 @@ internal fun deferColdArchiveFallback(nativeRequested: Boolean,
                                       replacing: Boolean, casting: Boolean, rendered: Boolean, visibleSurvivor: Boolean = false): Boolean =
     nativeRequested && !replacing && !casting && !rendered && !visibleSurvivor
 
+/** Select the original audible feed before opening any optional offer. */
+internal fun <T> archiveStartupProgramme(feeds: List<T>, savedProgramme: T?, isDefault: (T) -> Boolean): T? =
+    savedProgramme?.takeIf { it in feeds } ?: feeds.firstOrNull(isDefault) ?: feeds.firstOrNull()
+
+/** A progressive reader can replace a whole parent. Internal IDRs require
+ * the complete parent's independently indexed byte ranges. */
+internal fun progressiveMovingParentEligible(clock: ArchiveStartupClock, startUs: Long, endUs: Long): Boolean {
+    if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
+        clock.positionMs < 0L || clock.rendererReadUs < 0L || endUs <= startUs ||
+        startUs !in clock.queuedParentsUs) return false
+    val remainingUs = startUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
+    val floor = app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+    return remainingUs > ArchiveCameraChange.queueLeadUs(clock.speed) &&
+        ArchiveCameraChange.unread(startUs, clock.rendererReadUs) &&
+        (clock.programmeBufferMs ?: 0L) >= (endUs - startUs) / 1_000L + 2 * floor
+}
+
 /** Superseding network/preflight is safe while the exact old video
  * owner still holds the sole decoder. Once handoff or release starts, the
  * existing retirement/rollback transaction must finish instead. */

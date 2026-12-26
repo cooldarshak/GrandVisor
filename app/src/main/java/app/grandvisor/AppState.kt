@@ -10627,6 +10627,7 @@ class AppState(
         discardUnpublishedSelection: (() -> Boolean)? = null,
         requirePreparedArchive: Boolean = false,
         directorAdmission: DirectorCameraAdmission? = null,
+        onSelectionInstalled: (() -> Unit)? = null,
     ) {
         cancelQualityRestart()
         if (castPlaybackHandedOff) {
@@ -11249,9 +11250,10 @@ class AppState(
                                 wideAutoLabels = if (local && selected.size > 8)
                                     desired.filter { (label, height) -> height == 0 && label !in pinned }.keys else emptySet(),
                                 wideDecoderName = host.feed.activeVideoDecoderName.takeIf { local && selected.size > 8 },
-                                progressiveStartupOnAdaptiveQueue = local && diagnosticAnchorMs == null &&
-                                    !preserveProgramme && previousVideoGraph == null &&
-                                    PlanRProduction.current?.profile == PlanRProductionProfile.PROGRESSIVE_NATIVE,
+                                progressiveAdaptiveDelivery = local && diagnosticAnchorMs == null &&
+                                    (previousVideoGraph == null || preserveProgramme && previousVideoGraph.adaptiveVideoEligible) &&
+                                    (PlanRProduction.current?.profile == PlanRProductionProfile.PROGRESSIVE_NATIVE ||
+                                        PlanRProduction.current == null && !controlledPlaybackExperiment),
                                 reservedAtlasSlots = reservedSlots,
                                 expandReservedAtlas = false,
                                 exactHeights = exactLocalHeights,
@@ -11442,6 +11444,16 @@ class AppState(
                                                 !boundary.source.holdsIndexedCut(boundary.group,boundary.startUs,boundary.endUs))) {
                                             missReason = "IDR_PROOF_LOST"
                                             cameraBlock = CameraBlock.QUEUE
+                                            return@arm
+                                        }
+                                        if (boundary.progressiveEpoch != null && (!session.hasPreparedProgressiveCut(boundary, position * 1000L) ||
+                                                !app.grandvisor.tiled.progressiveMovingParentEligible(
+                                                    app.grandvisor.tiled.ArchiveStartupClock(position, speed, host.feed.player.isPlaying,
+                                                        upcomingCameraChange = true, programmeBufferMs = host.feed.player.totalBufferedDuration,
+                                                        rendererReadUs = readThrough, queuedParentsUs = previousVideoGraph.queuedParentsUs),
+                                                    boundary.startUs, boundary.endUs))) {
+                                            missReason = "PROGRESSIVE_PARENT_PROOF_LOST"
+                                            cameraBlock = CameraBlock.LEASE
                                             return@arm
                                         }
                                         if (boundary.pinnedParent &&
@@ -11786,6 +11798,7 @@ class AppState(
                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_SUBMITTED")
                             phase="ACTIVE"
                             if (directorAdmission != null) noteDirectorCameraPublication()
+                            onSelectionInstalled?.invoke()
                             return@traceActionStage
                         }
                         if (retainCompatibleHostDecoder) {
@@ -14360,6 +14373,7 @@ class AppState(
     private fun addFeeds(contentId: Long, requested: List<Channel>, fromStart: Boolean = false,
                          actionTrace:SelectionPresentationTrace? = null,
                          pickerArchive: PickerPreparedArchive? = null, directorPit: DirectorPitAddition? = null,
+                         startupProgramme: Tile? = null, startupLayout: SavedWatch? = null,
                          added: (Tile) -> Unit = {}) {
         if (requested.isEmpty() || directorPit != null && (!directorPit.isCurrent() || requested.size > roomForFeeds)) {
             pickerArchive?.close()
@@ -14434,7 +14448,9 @@ class AppState(
         val addJob=task("Starting feeds", playbackOffer = true, reportUi = directorPit == null) {
             fun currentAddition()=selectionTransitions.isPending(transition)&&
                 selection==tiles.map{Triple(it.id,it.feed,it.channel)}&&requestedMode==playbackDecoderPreference &&
-                (directorPit == null || directorPit.isCurrent())
+                (directorPit == null || directorPit.isCurrent()) &&
+                (startupProgramme == null || startupProgramme in tiles && startupProgramme.audible &&
+                    clearProgrammeOutputAllowed(false) && !inPip && !benchmarkSeekPending)
             if(!currentAddition())return@task
             val failures = mutableListOf<String>()
             // The catalog already tells us whether this is live or a replay. Start timing
@@ -14446,8 +14462,7 @@ class AppState(
             }
             val offerStartedMs = android.os.SystemClock.elapsedRealtime()
             val standalone = isTclG09() && tiles.isEmpty() && picks.size == 1
-            val streams = if (directorPit != null) picks.map { it to directorPit.offers.getValue(it) }
-            else picks.mapNotNull { channel ->
+            suspend fun resolve(channel: Channel): Pair<Channel, PlayInfo>? =
                 try {
                     channel to streamFor(contentId, channel, failures, standalone, actionTrace)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -14455,6 +14470,28 @@ class AppState(
                 } catch (e: Exception) {
                     failures += feedOfferFailure(channel, e)
                     null
+                }
+            val saved = pendingResume?.takeIf { it.contentId == contentId && !it.live }
+            val canStartProgrammeFirst = tiles.isEmpty() && picks.size > 1 && directorPit == null &&
+                requestedMode == DecoderMode.SINGLE && settings.nativeRustStitching &&
+                !settings.compactClearAtlasTrial && contentId in knownArchiveContentIds &&
+                contentId !in knownLiveContentIds && !controlledPlaybackExperiment && !PlanRBenchmarkRequest.running &&
+                clearProgrammeOutputAllowed(false) && !inPip && !isTclG09()
+            val programmeChannel = if (canStartProgrammeFirst)
+                app.grandvisor.tiled.archiveStartupProgramme(picks,
+                    picks.firstOrNull { it.key() == saved?.audioChannel }, Channel::isDefault)
+            else null
+            val programmeOffer = programmeChannel?.let { resolve(it) }
+            val firstProgramme = programmeOffer?.takeIf { (_, offer) ->
+                offer.licenseUrl == null &&
+                    ArchiveCompositionSourcePolicy.select(listOf(offer)).mayContainClearArchive
+            }
+            val deferredCameras = if (firstProgramme == null) emptyList() else picks.filterNot { it == firstProgramme.first }
+            val streams = when {
+                directorPit != null -> picks.map { it to directorPit.offers.getValue(it) }
+                firstProgramme != null -> listOf(firstProgramme)
+                else -> picks.mapNotNull { channel ->
+                    if (channel == programmeChannel) programmeOffer else resolve(channel)
                 }
             }
             if (DiagnosticLogs.recording) android.util.Log.i(
@@ -14478,6 +14515,45 @@ class AppState(
             }
             if (!fromStart && requestedMode == DecoderMode.SINGLE &&
                 !awaitCameraPublication(::currentAddition)) return@task
+            if (startupProgramme != null) {
+                // Offer resolution is independent of startup. No optional
+                // source can attach a renderer while the programme starts.
+                val ready = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                    while (selectionTransitions.isPending(transition) &&
+                        tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
+                        clearProgrammeOutputAllowed(false) && !inPip && !benchmarkSeekPending) {
+                        if (settings.decoderMode == DecoderMode.SINGLE &&
+                            playbackDecoderPreference == DecoderMode.MULTIPLE && matchesOrdinaryAvcArchive()) {
+                            return@withTimeoutOrNull false
+                        }
+                        if (!currentAddition()) return@withTimeoutOrNull false
+                        val programme = runningClearProgramme(contentId)
+                        if (programme != null && programme === startupProgramme.feed && observedActiveVideoDecoders == 1 &&
+                            submittedClearScene?.atlasGeneration == programme.installedArchiveAtlas?.generation) return@withTimeoutOrNull true
+                        if (!archiveCompositionStarting && startupProgramme.feed.archiveVideoGraph == null) break
+                        kotlinx.coroutines.delay(25L)
+                    }
+                    false
+                }
+                if (ready != true && selectionTransitions.isPending(transition) &&
+                    tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
+                    settings.decoderMode == DecoderMode.SINGLE && playbackDecoderPreference == DecoderMode.MULTIPLE &&
+                    matchesOrdinaryAvcArchive() && clearProgrammeOutputAllowed(false)) {
+                    val epoch = selectionTransitions.currentEpoch()
+                    val ticket = playOfferEpoch.ticket()
+                    scope.launch {
+                        kotlinx.coroutines.yield()
+                        if (playOfferEpoch.owns(ticket) && selectionTransitions.currentEpoch() == epoch &&
+                            tiles.singleOrNull() === startupProgramme && matchesOrdinaryAvcArchive())
+                            addFeeds(contentId, picks, actionTrace = actionTrace, startupLayout = startupLayout, added = added)
+                    }
+                    return@task
+                }
+                if (ready != true || !currentAddition()) {
+                    if (currentAddition()) message = "The programme is available. The saved cameras could not be restored on this playback route."
+                    return@task
+                }
+            }
             if (directorPit?.protectedComposed == true) {
                 val programme = tiles.singleOrNull { it.audible } ?: return@task
                 val output = protectedPlaybackOutput() ?: return@task
@@ -14544,6 +14620,11 @@ class AppState(
                 canRetainLiveAddition(contentId, proposedStreams)
             val keepFiniteHost=canRetainFiniteHost(contentId,proposedStreams, allowDirectorOutput = directorPit != null)&&
                 !(isTclG09()&&sessions[contentId]!=null&&tiles.any{it.feed.sourceStream.playerType=="player_bm"})
+            if (startupProgramme != null && !keepFiniteHost) {
+                message = "The programme is playing. The saved cameras need a different playback setup."
+                finishSelectionTrace("STARTUP_CAMERAS_INCOMPATIBLE", actionTrace)
+                return@task
+            }
             if (directorPit != null) {
                 if (directorPit.independentPlayers) {
                     if (requestedMode != DecoderMode.MULTIPLE || protectedCompositionHost != null || directorIndependentEditBlocked())
@@ -14722,7 +14803,7 @@ class AppState(
                 // presets. Apply only the matching feed-count + orientation,
                 // otherwise keep the existing built-in/default layout.
                 val desired = namedLayouts.firstOrNull {
-                    it.id == defaultNamedLayoutId && it.feedCount == tiles.size &&
+                    deferredCameras.isEmpty() && it.id == defaultNamedLayoutId && it.feedCount == tiles.size &&
                         it.landscape == layoutIsLandscape()
                 }
                 if (desired != null) activateNamedLayout(desired)
@@ -14734,6 +14815,12 @@ class AppState(
                 pendingResume = null
                 tiles.firstOrNull { it.channel.key() == saved.audioChannel }?.let(::setAudio)
                 tiles.firstOrNull { it.channel.key() == saved.bigChannel }?.let { bigTileId = it.id }
+            }
+            if (startupLayout != null && startupProgramme == null) {
+                tiles.firstOrNull { it.channel.key() == startupLayout.bigChannel }?.let { bigTileId = it.id }
+                resumeLayout = startupLayout.layout?.let { layout ->
+                    startupLayout.channels.zip(layout.boxes).toMap() to layout
+                }
             }
             // A feed more means a fresh fit of the layout in use; the map stays where it is.
             handPlaced = false
@@ -14756,17 +14843,57 @@ class AppState(
             // not limited to the two-feed diagnostic tile-test workflow.
             if (decoderMode == DecoderMode.SINGLE && (tiles.size >= 2 || reserveInitialAtlas)) {
                 captureOwnsPicker = true
+                val originalLayoutMode = layoutMode
                 startArchiveSingleDecoderComposition(contentId, actionTrace = actionTrace,
                     reservedStartupPositionMs = if (reserveInitialAtlas) startAt ?: 0L else null,
                     preserveProgrammeOnSelection = !fromStart, pickerArchive = pickerArchive,
                     directorAdmission = directorPit?.admission,
-                    discardUnpublishedSelection = directorPit?.let {
+                    discardUnpublishedSelection = if (directorPit == null && startupProgramme == null) null else {
                         val previousBinding = currentInstalledSceneBinding()
                         val previousOwner = singleDecoderScenePlayer
-                        val rollback: () -> Boolean = { rollbackDirectorPitDraft(previousBinding, previousOwner, staged) }
+                        val rollback: () -> Boolean = {
+                            rollbackDirectorPitDraft(previousBinding, previousOwner, staged,
+                                restoringStartup = startupProgramme != null).also { retired ->
+                                if (retired && startupProgramme != null)
+                                    message = "The programme is playing. The saved cameras could not be restored at a safe cut."
+                            }
+                        }
                         rollback
+                    },
+                    onSelectionInstalled = if (startupProgramme == null) null else {
+                        {
+                            if (originalLayoutMode == layoutMode) {
+                                if (startupLayout != null) {
+                                    tiles.firstOrNull { it.channel.key() == startupLayout.bigChannel }?.let { bigTileId = it.id }
+                                    resumeLayout = startupLayout.layout?.let { layout ->
+                                        startupLayout.channels.zip(layout.boxes).toMap() to layout
+                                    }
+                                } else {
+                                    namedLayouts.firstOrNull {
+                                        it.id == defaultNamedLayoutId && it.feedCount == tiles.size &&
+                                            it.landscape == layoutIsLandscape()
+                                    }?.let(::activateNamedLayout)
+                                }
+                                layoutRequest++
+                            }
+                        }
                     })
             } else startTvLiveCompositionIfEligible(contentId)
+            if (deferredCameras.isNotEmpty()) {
+                val programmeTile = tiles.single()
+                val offerEpoch = playOfferEpoch.ticket()
+                val accepted = selectionTransitions.currentEpoch()
+                scope.launch {
+                    kotlinx.coroutines.yield()
+                    if (playOfferEpoch.owns(offerEpoch) && selectionTransitions.currentEpoch() == accepted &&
+                        tiles.singleOrNull() === programmeTile && programmeTile.audible) {
+                        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                            "ARCHIVE_PROGRAMME_FIRST content=$contentId deferredCameras=${deferredCameras.size}")
+                        addFeeds(contentId, deferredCameras, actionTrace = actionTrace,
+                            startupProgramme = programmeTile, startupLayout = saved, added = added)
+                    }
+                }
+            }
             }finally{
                 val installed=tiles.map{it.feed}.toSet()
                 retirePlaybackOwners((staged.values+stagedSurvivors.values).filter{it !in installed},
@@ -17073,12 +17200,13 @@ class AppState(
     }
 
     private fun rollbackDirectorPitDraft(binding: InstalledSceneBinding?, owner: FeedPlayer?,
-                                         staged: Map<Channel, FeedPlayer>): Boolean {
+                                         staged: Map<Channel, FeedPlayer>, restoringStartup: Boolean = false): Boolean {
         if (binding == null || owner == null || singleDecoderScenePlayer !== owner ||
             currentInstalledSceneBinding() !== binding || owner.installedArchiveAtlas !== binding.atlas) return false
         val unpublished = tiles.filter { tile ->
-            (tile in directorPitFeeds || tile in directorCoverageFeeds) &&
-                isTemporaryDirectorOnboard(tile) && staged[tile.channel] === tile.feed &&
+            (if (restoringStartup) !tile.audible && !tile.pinned && bigTileId != tile.id
+            else (tile in directorPitFeeds || tile in directorCoverageFeeds) && isTemporaryDirectorOnboard(tile)) &&
+                staged[tile.channel] === tile.feed &&
                 binding.tiles.source(tile.id, tile.feed.sourceStream.profileLabel) == null
         }
         if (unpublished.isEmpty()) return false

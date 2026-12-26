@@ -423,7 +423,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         earlyWindow: (suspend () -> PickerMediaWindow?)? = null,
         wideAutoLabels: Set<String> = emptySet(),
         wideDecoderName: String? = null,
-        progressiveStartupOnAdaptiveQueue: Boolean = false,
+        progressiveAdaptiveDelivery: Boolean = false,
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -713,7 +713,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     finiteReuse=finiteReuse, requireNativeOutput = productionContext != null,
                     preparedProgrammePlaylists = programmePlaylists, actionTrace = actionTrace,
                     reservedAtlasSlots = atlasSlots, fragmentNetworkScope = metadataScope,
-                    progressiveStartupOnAdaptiveQueue = progressiveStartupOnAdaptiveQueue)
+                    progressiveAdaptiveDelivery = progressiveAdaptiveDelivery)
                 // A seek cancels blocking capture, rather than waiting for
                 // the obsolete probe to fetch and compose an entire group.
                 val preparedSession = requireNotNull(session)

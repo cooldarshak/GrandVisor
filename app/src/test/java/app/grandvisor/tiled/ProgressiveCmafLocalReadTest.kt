@@ -53,6 +53,25 @@ class ProgressiveCmafLocalReadTest {
         assertNull(reader.preparedTransfer())
     }
 
+    @Test fun movingCutKeepsIncumbentUntilTwoUnitsAndWithdrawsOnTailFailure() {
+        val parent = parent()
+        ProgressiveCmafLocalRead(1, 1, 0, -1, { true }, {}, saveRetry = { true }).use { read ->
+            assertTrue(read.offer(0, unit(parent, 0)))
+            assertNull(read.preparedTransfer(minimumUnits = 2))
+            assertTrue(read.offer(1, unit(parent, 1)))
+            assertEquals(-1L, read.openLength(minimumUnits = 2))
+            assertEquals(ProgressiveCmafLocalRead.PreparedTransfer.QUEUED_NATIVE_UNIT,
+                read.preparedTransfer(minimumUnits = 2))
+            assertFalse(read.tailFits(400L, 50.0, 5_000L))
+            read.observeTail(170L, 5_000L)
+            assertTrue(read.tailFits(400L, 50.0, 5_000L))
+            assertFalse(read.tailFits(400L, 50.0, 5_500L))
+            read.fail(IOException("fixture tail disconnected"))
+            assertNull(read.preparedTransfer(minimumUnits = 2))
+            assertFalse(read.tailFits(400L, 50.0, 5_000L))
+        }
+    }
+
     @Test fun retryRangeUsesSameByteRepresentation(){
         val parent=parent()
         val read=ProgressiveCmafLocalRead(1,1,119,-1,{true},{fail("Unexpected poison")})

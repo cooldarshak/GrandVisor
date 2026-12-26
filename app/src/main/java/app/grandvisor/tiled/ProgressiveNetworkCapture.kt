@@ -37,7 +37,7 @@ internal class ProgressiveNetworkCapture(
     private val expectedInit:ByteArray,
     private val inputLimit:Int,
     private val outputLimit:Int,
-    private val trial:PlanRProduction.Trial,
+    private val trial:PlanRProduction.Trial?,
     private val fullParentPreviouslyQualified: Boolean = false,
     private val isCurrent:()->Boolean
 ):AutoCloseable {
@@ -55,6 +55,7 @@ internal class ProgressiveNetworkCapture(
     private var deliverySink:((Int,NativeFragmentLease,Long,ByteArray)->Boolean)?=null
     private var deliveryCapacity:(()->Boolean)?=null
     private var deliveryReceived:((Long)->Unit)?=null
+    private var deliveryForecast: ((Long?, Long) -> Unit)? = null
     private var receivedRecorded=false
     private val deliveryDeclines = mutableSetOf<String>()
 
@@ -62,18 +63,21 @@ internal class ProgressiveNetworkCapture(
     // so a small-read network profile cannot flood diagnostic counters.
     private fun recordDeliveryDecline(reason: String) {
         if (deliveryDeclines.add(reason)) {
-            trial.progressiveDeclined(reason)
+            trial?.progressiveDeclined(reason)
             if (app.grandvisor.DiagnosticLogs.recording)
-                Log.i("PitwallPlanS","S37_PREFIX_DECLINE trial=${trial.id} sequence=$sequence epoch=$epoch " +
+                Log.i("PitwallPlanS","S37_PREFIX_DECLINE trial=${trial?.id ?: "production"} sequence=$sequence epoch=$epoch " +
                     "stage=$reason ordinal=$deliveryOrdinal pictures=$latestPictures exactExtents=${exactExtents.count{it}} feeds=${buffers.size}")
         }
     }
     private val arrivalElapsed=java.util.concurrent.atomic.AtomicLongArray(inits.size)
+    private val firstArrivalElapsed = java.util.concurrent.atomic.AtomicLongArray(inits.size)
+    private val firstArrivalBytes = java.util.concurrent.atomic.AtomicIntegerArray(inits.size)
     /** No heap media crosses JNI. The cold caller must independently admit
      * the exact generated initialization before the first unit is visible. */
     @Synchronized fun enableEarlyDelivery(start:Long,duration:Long,step:Long,
         capacity:()->Boolean,received:(Long)->Unit={},
         faultScope:app.grandvisor.PlanSProgressiveFault.Scope?=null,
+        forecast: ((Long?, Long) -> Unit)? = null,
         sink:(Int,NativeFragmentLease,Long,ByteArray)->Boolean){
         if (retired) return
         if (start < -1L || duration <= 0L || step <= 0L || (start < 0L) != expectedInit.isEmpty()) {
@@ -82,12 +86,33 @@ internal class ProgressiveNetworkCapture(
         }
         deliveryStart=start;deliveryDuration=duration;deliveryStep=step
         deliveryCapacity=capacity;deliverySink=sink;deliveryReceived=received
+        deliveryForecast=forecast
         diagnosticFaultScope=faultScope
     }
     private fun publishAvailable(){
         val sink=deliverySink
         if(sink==null){recordDeliveryDecline("LOCAL_UNIT_NO_ELIGIBLE_READER");return}
         if(!exactExtents.all{it}){recordDeliveryDecline("LOCAL_UNIT_UNKNOWN_RESPONSE_EXTENT");return}
+        deliveryForecast?.let { report ->
+            val now = android.os.SystemClock.elapsedRealtime()
+            var longest: Long? = 0L
+            for (i in buffers.indices) {
+                val total = requireNotNull(buffers[i]).size
+                val bytes = arrived.get(i)
+                if (bytes >= total) continue
+                val observed = arrivalElapsed.get(i)
+                val elapsed = observed - firstArrivalElapsed.get(i)
+                val advanced = bytes - firstArrivalBytes.get(i)
+                if (elapsed <= 0L || advanced <= 0 || now - observed !in 0L..ArchiveCameraChange.QUEUE_LEAD_MS) {
+                    longest = null
+                    break
+                }
+                // Use the slowest remaining lane with a margin for variable
+                // throughput. Missing samples never earn queue admission.
+                longest = maxOf(requireNotNull(longest), (total - bytes).toLong() * elapsed * 2L / advanced + now - observed)
+            }
+            report(longest, now)
+        }
         if(buffers.indices.all{arrived.get(it)>=checkNotNull(buffers[it]).size}){
             if(!receivedRecorded){
                 receivedRecorded=true
@@ -200,7 +225,7 @@ internal class ProgressiveNetworkCapture(
 
     internal class Result(
         val epoch:Long,val sequence:Long,val track:Long,val rate:Pair<Int,Int>,
-        val geometry:NativeClearArchiveJob.Geometry,val trial:PlanRProduction.Trial,
+        val geometry:NativeClearArchiveJob.Geometry,val trial:PlanRProduction.Trial?,
         val earlyPictures:Int,val overlapMs:Long,private var initialization:ByteArray?,private var media:NativeFragmentLease?,
         private var reservation:AutoCloseable?,
         private var sourceInits:List<ByteArray>,
@@ -247,7 +272,7 @@ internal class ProgressiveNetworkCapture(
     internal inner class Feed(private val index:Int):ProgressiveReadObserver {
         override fun beforeRead(){
             val scope=diagnosticFaultScope?:return
-            val run=app.grandvisor.PlanSProgressiveDiagnostics.forTrial(trial.id)?:return
+            val run=app.grandvisor.PlanSProgressiveDiagnostics.forTrial(trial?.id ?: return)?:return
             if(app.grandvisor.PlanRProduction.current!==trial || !isCurrent() ||
                 !run.fault.claim(scope,deliveryOrdinal>0))return
             // Explicit one-shot app-only transient fault, outside the native
@@ -262,7 +287,12 @@ internal class ProgressiveNetworkCapture(
         override fun buffer(bytes:ByteArray)=register(index,bytes,false)
         override fun declaredBuffer(bytes:ByteArray,exactExtent:Boolean)=register(index,bytes,exactExtent)
         override fun read(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long){
-            arrivalElapsed.set(index,android.os.SystemClock.elapsedRealtime())
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (offset == 0) {
+                firstArrivalBytes.set(index, count)
+                firstArrivalElapsed.set(index, now)
+            }
+            arrivalElapsed.set(index, now)
             arrived.set(index,offset+count)
             append(index,bytes,offset,count,arrivedAt)
         }
@@ -289,7 +319,7 @@ internal class ProgressiveNetworkCapture(
             val total=sizes.sumOf{it.toLong()}
             val initBytes=inits.sumOf{it.size.toLong()}+expectedInit.size
             if (app.grandvisor.DiagnosticLogs.recording)
-                Log.i("PitwallPlanS", "S37_PREFIX_GROUP_EXTENTS trial=${trial.id} sequence=$sequence epoch=$epoch " +
+                Log.i("PitwallPlanS", "S37_PREFIX_GROUP_EXTENTS trial=${trial?.id ?: "production"} sequence=$sequence epoch=$epoch " +
                     "feeds=${sizes.size} exactExtents=${exactExtents.count{it}} inputBytes=$total initBytes=$initBytes")
             if(total>inputLimit||initBytes>NativeClearArchiveJob.MAX_PACKET){reject("INPUT_EXTENT_LIMIT");return}
             val h=NativeStitchingDeviceBudget.sample(context)
@@ -343,7 +373,7 @@ internal class ProgressiveNetworkCapture(
                 if(buffers.indices.any{arrived.get(it)<checkNotNull(buffers[it]).size}){
                     earlyPictures=pictures
                     if(firstPictureNs==0L)firstPictureNs=System.nanoTime()
-                    if (!firstUnitProbeAttempted && exactExtents.all{it} && trial.claimPrefixUnitProbe()) {
+                    if (!firstUnitProbeAttempted && exactExtents.all{it} && trial?.claimPrefixUnitProbe() == true) {
                         firstUnitProbeAttempted=true
                         // This optional proof never changes the published
                         // parent, timeline, entitlement or error recovery.
@@ -398,7 +428,7 @@ internal class ProgressiveNetworkCapture(
                 // of duplicating them just before retirement.
                 inits=emptyList()
                 lease=null;reservation=null;reservationTransferred=true
-                trial.progressiveInitTransferred(transferredInitBytes)
+                trial?.progressiveInitTransferred(transferredInitBytes)
                 return result
             }finally{try{lease?.close()}finally{descriptor.fill(0)}}
         }catch(error:RuntimeException){recordDeliveryDecline("NATIVE_OWNED_FINISH_RUNTIME_FAILURE");return null}
@@ -420,12 +450,13 @@ internal class ProgressiveNetworkCapture(
             deliverySink=null
             deliveryCapacity=null
             deliveryReceived=null
+            deliveryForecast=null
             diagnosticFaultScope=null
             inits.forEach{it.fill(0)};expectedInit.fill(0)
             if(confirmed){reservation?.close();reservation=null}
             else Log.e("PitwallPlanR","PLAN_R_STREAM_RETIRE_UNCONFIRMED reservationBytesRetained=$reservationAdmittedBytes")
         }
-        if(profilePrefix)Log.i("PitwallPlanS","V23_PREFIX_GROUP trial=${trial.id} sequence=$sequence epoch=$epoch " +
+        if(profilePrefix)Log.i("PitwallPlanS","V23_PREFIX_GROUP trial=${trial?.id ?: "production"} sequence=$sequence epoch=$epoch " +
             "declaredBytes=$declaredBytes committedBytes=$committedBytes submittedBytes=$submittedBytes " +
             "reservationRequestedBytes=$reservationRequestedBytes reservationAdmittedBytes=$reservationAdmittedBytes reservationLimitBytes=$reservationLimitBytes " +
             "reservationDisposition=${progressiveReservationDisposition(reservationTransferred,reservationAdmittedBytes,confirmed)} " +

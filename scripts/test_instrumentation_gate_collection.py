@@ -111,7 +111,7 @@ case "$*" in
       PlanA2SelectionShadowObserverAndroidTest) echo 'OK (4 tests)' ;;
       PlanA2NativeSessionShadowAndroidTest) echo 'OK (7 tests)' ;;
       ArchitectureGAAndroidTest|OverlayRetainedRenderNodeAndroidTest|ArchiveSegmentDeliveryAndroidTest|PitwallTlsAndroidTest|SurfaceDecoderSceneInstrumentationTest|HevcSingleDecoderInstrumentationTest) echo 'OK (2 tests)' ;;
-      ArchiveStartupPlaybackAndroidTest) echo 'OK (4 tests)' ;;
+      ArchiveStartupPlaybackAndroidTest) echo 'OK (5 tests)' ;;
       HudPanelParityAndroidTest) echo 'OK (3 tests)' ;;
       BakedCastCaptureAndroidTest) echo 'OK (4 tests)' ;;
       *) echo 'OK (1 test)' ;;
@@ -139,7 +139,7 @@ case "$*" in
     done ;;
   'logcat -d -s PitwallMinifiedProof:I '*) echo MINIFIED_NATIVE_RUNTIME_OK ;;
   'logcat -d -s PitwallLatchProof:I '*) echo LATCH_PROOF_ACTIVE ;;
-  'logcat -d -s PitwallArchiveProof:I '*) echo ARCHIVE_MATCHED_SUMMARY; echo ARCHIVE_VISIBLE_HANDOFF; echo ARCHIVE_VISIBLE_ROLLBACK ;;
+  'logcat -d -s PitwallArchiveProof:I '*) echo ARCHIVE_MATCHED_SUMMARY; echo ARCHIVE_VISIBLE_HANDOFF; echo ARCHIVE_VISIBLE_ROLLBACK; echo ARCHIVE_PROGRESSIVE_DECODE_PARITY ;;
   'logcat -d -s PitwallCastProof:I '*) echo BAKED_REAL_AV_PROOF ;;
   'logcat -d -s PitwallR4Soak:I '*) echo R4_ROUTE_SOAK_COMPLETE ;;
   'logcat -d -s PitwallOverlayTrial:I '*)

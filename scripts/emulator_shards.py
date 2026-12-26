@@ -64,7 +64,7 @@ def expected_gates(mode, proof):
         gate("HudPanelParityAndroidTest",3),
         gate("ArchiveSegmentDeliveryAndroidTest",2),
         gate("HevcSingleDecoderInstrumentationTest",2),gate("HevcComposedPlaybackInstrumentationTest",1),
-        gate("ArchiveStartupPlaybackAndroidTest",4),gate("BakedCastEncodedAvAndroidTest",1),
+        gate("ArchiveStartupPlaybackAndroidTest",5),gate("BakedCastEncodedAvAndroidTest",1),
         gate("CastLifecycleAndroidTest",1),gate("SingleFeedRelayoutAndroidTest",3),tls]
     minified = [gate("R4UpgradeSeedAndroidTest",1),gate("MinifiedNativeRuntimeAndroidTest",1)] if proof else []
     route_soak=[gate("R4RouteOwnershipSoakAndroidTest",1)] if proof else []

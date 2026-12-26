@@ -5,6 +5,23 @@ import org.junit.Test
 import kotlinx.coroutines.async
 
 class ArchiveVideoSpliceTest {
+    @Test fun lostProgressiveProofCannotClaimTheIncumbentQueue() {
+        val incumbent = Any()
+        val candidate = Any()
+        val route = ArchiveVideoSplice<Any>()
+        val cut = ArchiveVideoSplice.Spec(candidate, 8, 8_000_000L, 9_000_000L, setOf(0),
+            adaptive = true, progressiveEpoch = 42L)
+        assertTrue(route.arm(cut))
+        assertNull(route.discardFrom { spec -> spec.progressiveEpoch == 43L })
+        assertNull(route.claimBoundary(8) { spec -> spec.progressiveEpoch == 43L })
+        assertTrue(route.acceptsReader(incumbent, incumbent, 8))
+        assertFalse(route.acceptsReader(incumbent, candidate, 8))
+        assertTrue(route.cancelBeforeRead(candidate))
+        assertTrue(route.arm(cut))
+        assertSame(candidate, route.claimBoundary(8) { spec -> spec.progressiveEpoch == 42L })
+        assertFalse(route.acceptsReader(incumbent, incumbent, 8))
+    }
+
 
     @Test fun shortParentOnlyAdvancesAnUnreadQueuedNormalSpeedBoundary() {
         fun eligible(pos:Long=7_750_000,read:Long=7_900_000,speed:Float=1f,queued:List<Long> = listOf(8_000_000L)) =

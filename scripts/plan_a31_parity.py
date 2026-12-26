@@ -152,6 +152,7 @@ A4_ACTIVE_FIXTURES = {
         "playsComposedCmafThroughOneMedia3HardwareDecoderAndOneSurface",
     },
     "app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest": {
+        "progressiveNativeCmafPresentsBeforeTailAndMatchesWholeParent",
         "preparedLeaseDemandSchedulesBoundedFollowingFragment",
         "matchedActualArchiveHandoffRetainsOnlyOneDecoderAndMeasuresFirstFrame",
         "visibleFallbackHandoffAndCancellationRestoreRealMedia3Decoder",

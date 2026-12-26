@@ -138,18 +138,38 @@ internal class ProgressiveCmafLocalRead(
     private var task:Future<*>?=null
     private var cursor=position
     private var remaining=length
+    private data class TailEstimate(val remainingMs: Long, val observedMs: Long)
+    @Volatile private var tailEstimate: TailEstimate? = null
     @Volatile var ready=false
         private set
     init{require(position>=0L && (length>=0L || length==-1L))}
     internal enum class PreparedTransfer { QUEUED_NATIVE_UNIT, VALIDATED_PARENT }
 
+    fun observeTail(remainingMs: Long?, observedMs: Long) {
+        tailEstimate = remainingMs?.let { TailEstimate(it, observedMs) }
+    }
+
+    fun tailFits(timeToCutMs: Long, frameRate: Double, nowMs: Long): Boolean = synchronized(lock) {
+        if (closed || failure != null || !current()) return@synchronized false
+        if (complete != null) return@synchronized true
+        if (pending.size < 2 || !frameRate.isFinite() || frameRate <= 0.0) return@synchronized false
+        val estimate = tailEstimate ?: return@synchronized false
+        if (estimate.remainingMs == 0L) return@synchronized true
+        val age = nowMs - estimate.observedMs
+        if (age !in 0L..ArchiveCameraChange.QUEUE_LEAD_MS) return@synchronized false
+        val pictures = 1 + (pending.size - 1) * 8
+        val bufferedMs = (pictures * 1000.0 / frameRate).toLong()
+        estimate.remainingMs + age <= timeToCutMs + bufferedMs - ArchiveCameraChange.QUEUE_LEAD_MS
+    }
+
     /** Snapshot the resource available at handoff. A queued unit does not
      * establish that Media3 read it before the network finished. */
-    fun preparedTransfer(): PreparedTransfer? = synchronized(lock) {
+    fun preparedTransfer(minimumUnits: Int = 1): PreparedTransfer? = synchronized(lock) {
+        require(minimumUnits > 0)
         if (closed || failure != null || !current()) return@synchronized null
         when {
             complete != null -> PreparedTransfer.VALIDATED_PARENT
-            pending.isNotEmpty() -> PreparedTransfer.QUEUED_NATIVE_UNIT
+            pending.size >= minimumUnits -> PreparedTransfer.QUEUED_NATIVE_UNIT
             else -> null
         }
     }
@@ -217,7 +237,8 @@ internal class ProgressiveCmafLocalRead(
             throw InterruptedIOException("Progressive read interrupted").apply{initCause(e)}
         }
     }
-    fun openLength():Long=synchronized(lock){
+    fun openLength(minimumUnits: Int = 1): Long = synchronized(lock) {
+        require(minimumUnits > 0)
         while(true){
             checkCurrent()
             val view=complete
@@ -225,7 +246,7 @@ internal class ProgressiveCmafLocalRead(
                 if(position>view.size)throw IOException("Progressive range outside resource")
                 return@synchronized minOf(view.size.toLong()-position,if(length<0)Long.MAX_VALUE else length)
             }
-            if(publishedBytes>0)return@synchronized -1L
+            if (publishedBytes > 0 && proofs.size >= minimumUnits) return@synchronized -1L
             await()
         }
         @Suppress("UNREACHABLE_CODE") -1L

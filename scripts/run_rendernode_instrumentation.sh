@@ -398,7 +398,7 @@ run_extra_integration_gate() {
       grep -Eq "$pattern" "$output" || failed_gates+=("ComposedDecoderEvidence") ;;
     *ArchiveStartupPlaybackAndroidTest)
       adb logcat -d -s PitwallArchiveProof:I '*:S' >> "$output"
-      for marker in ARCHIVE_MATCHED_SUMMARY ARCHIVE_VISIBLE_HANDOFF ARCHIVE_VISIBLE_ROLLBACK; do
+      for marker in ARCHIVE_MATCHED_SUMMARY ARCHIVE_VISIBLE_HANDOFF ARCHIVE_VISIBLE_ROLLBACK ARCHIVE_PROGRESSIVE_DECODE_PARITY; do
         grep -q "$marker" "$output" || failed_gates+=("$marker")
       done ;;
     *TvMultiviewNavigationAndroidTest)
@@ -439,7 +439,7 @@ if [[ "$mode" == a4 ]]; then
   run_extra_integration_gate app.grandvisor.tiled.AvcPhasedTransportAndroidTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
   run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
-  run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (5 tests)'
   run_extra_integration_gate app.grandvisor.SingleFeedRelayoutAndroidTest 'OK (3 tests)'
   run_extra_integration_gate app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest 'OK (1 test)'
   if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then
@@ -769,7 +769,7 @@ cat "$delivery_report" >> "$report"
 # Keep the same order in serial and the integration shard.
 run_extra_integration_gate app.grandvisor.tiled.HevcSingleDecoderInstrumentationTest 'OK (2 tests)'
 run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
-run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'
+run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (5 tests)'
 run_extra_integration_gate app.grandvisor.scene.BakedCastEncodedAvAndroidTest 'OK (1 test)'
 run_extra_integration_gate app.grandvisor.cast.CastLifecycleAndroidTest 'OK (1 test)'
 run_extra_integration_gate app.grandvisor.SingleFeedRelayoutAndroidTest 'OK (3 tests)'

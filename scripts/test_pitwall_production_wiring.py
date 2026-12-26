@@ -1012,12 +1012,13 @@ class ProductionWiringTests(unittest.TestCase):
         # A delayed callback must recheck the same graph after IO and before delivery credit.
         io = reader.split("override fun read(",1)[1].split("private fun readResource",1)[0]
         read = io.index("val count = readResource(")
-        self.assertLess(io.index("route.checkReader(graph, session)"),read)
-        self.assertGreater(io.rindex("route.checkReader(graph, session)"),read)
+        self.assertLess(io.index("route.checkReader(graph, session, deliveryNumber)"),read)
+        self.assertGreater(io.rindex("route.checkReader(graph, session, deliveryNumber)"),read)
         self.assertLess(reader.index("route.acceptsReader(graph, session, number)"),reader.index("source.completeLocalDelivery("))
         chunks = contents("app/src/main/java/app/grandvisor/tiled/AdaptiveArchiveChunks.kt")
         self.assertIn("session.videoChunkDataSource(graph)", chunks)
         self.assertIn("graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)", chunks)
+        self.assertIn("cut.source.hasPreparedProgressiveCut(cut, info.playbackPositionUs)", chunks)
         self.assertIn("graph.localVideoSplice.discardTimeUs()", chunks)
         self.assertIn("it.startTimeUs == cut", chunks)
         self.assertIn("session.pieces(requireNotNull(deliveryNumber),body)", reader)
@@ -1036,7 +1037,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("delivered == body.size.toLong() && cursor == end && end == body.size", close)
         self.assertIn("pieceDelivery.complete(body.storageIdentity, epoch,", close)
         self.assertIn("delivered == part.size.toLong() && end == part.size", close)
-        self.assertIn("val source = deliverySession ?: session", close)
+        self.assertIn("val source = streamingOwner ?: deliverySession ?: session", close)
         self.assertIn("source.completeLocalDelivery(number, body, epoch)", close)
         self.assertLess(close.index("source.completeLocalDelivery("), close.index("} finally {"))
         cleanup = close.split("} finally {", 1)[1]

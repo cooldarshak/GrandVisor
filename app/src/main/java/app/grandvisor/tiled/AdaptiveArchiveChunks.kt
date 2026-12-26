@@ -86,6 +86,10 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             override fun getAdjustedSeekPositionUs(positionUs: Long, seekParameters: SeekParameters) =
                 current.getAdjustedSeekPositionUs(positionUs, seekParameters)
 
+            private fun discardFrom(positionUs: Long): Int? = graph.localVideoSplice.discardFrom { cut ->
+                cut.progressiveEpoch == null || cut.source.hasPreparedProgressiveCut(cut, positionUs)
+            }
+
             override fun shouldCancelLoad(playbackPositionUs: Long, loadingChunk: Chunk,
                 queue: List<MediaChunk>): Boolean {
                 if (loadingChunk is ArchiveGopChunk && queue.lastOrNull()===loadingChunk &&
@@ -95,7 +99,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // chunk before asking us. Stop only the exact obsolete tail.
                 // The preceding chunk stays queued, so getNextChunk can claim
                 // the prepared IDR without waiting for an unused download.
-                val boundary = graph.localVideoSplice.discardFrom()
+                val boundary = discardFrom(playbackPositionUs)
                 // Index loads own no samples, but occupy the same serial loader as
                 // a video chunk. In #1234 the read of 180 blocked a cut in 176.
                 // Yield once, only for a still-future cut with its prefix present.
@@ -124,7 +128,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // The player can trim an old layout while the network buffer
                 // is full. No subsequent download is needed to prove eviction.
                 queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
-                val number = graph.localVideoSplice.discardFrom() ?: return queue.size
+                val number = discardFrom(positionUs) ?: return queue.size
                 // The queue can change after the last getNextChunk callback.
                 // Keep the same renderer-side proof while reevaluating a cut.
                 refreshCuts(queue)
@@ -148,7 +152,12 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 if (index in 0L until graph.segmentCount.toLong()) {
                     val indexedHead = (queue.firstOrNull() as? ArchiveGopChunk)
                         ?.takeIf { it.isLoadCompleted }?.startTimeUs
-                    val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)
+                    val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead) { cut ->
+                        if (cut.progressiveEpoch == null) !cut.source.usesProgressiveParentResource(cut.group)
+                        else queue.lastOrNull()?.let { it.isLoadCompleted && it.endTimeUs == cut.startUs } == true &&
+                            graph.rendererReadUs >= 0L && ArchiveCameraChange.unread(cut.startUs, graph.rendererReadUs) &&
+                            cut.source.hasPreparedProgressiveCut(cut, info.playbackPositionUs)
+                    }
                     if (candidate != null) {
                         val replacement = chunks(candidate)
                         current.release()
@@ -176,10 +185,10 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 val media = out.chunk as? BaseMediaChunk ?: return
                 if (media.nextChunkIndex != media.chunkIndex + 1) return
                 if (media.clippedEndTimeUs != C.TIME_UNSET) return
-                // The cold startup parent has its own verified fragment
+                // A progressive parent has its own verified fragment
                 // header layout. Do not open an index probe or split that
                 // resource into ordinary GOP byte ranges.
-                if (active.usesProgressiveStartupResource(media.chunkIndex.toInt())) return
+                if (active.usesProgressiveParentResource(media.chunkIndex.toInt())) return
                 val parts = active.pieces(media.chunkIndex.toInt())
                 val clipped = media.clippedStartTimeUs > media.startTimeUs
                 // A seek can issue the first load before its producer has

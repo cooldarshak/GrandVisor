@@ -14,7 +14,8 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     private var swapNs = 0L
     data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
                        val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false,
-                       val pinnedIdr: Boolean = false, val pinnedParent: Boolean = false)
+                       val pinnedIdr: Boolean = false, val pinnedParent: Boolean = false,
+                       val progressiveEpoch: Long? = null)
     data class Publication<T>(val retiredSource: T?)
 
     private var highestOpened = -1
@@ -67,7 +68,8 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         // Require a full millisecond of separation to cover the exact-seek
         // microsecond conversion. A target in the old prefix still rebuilds.
         if (current !== cleanQueue && targetUs > (claimHeadUs ?: return false) - 1_000L) return false
-        val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false, pinnedParent = false, pinnedIdr = false)
+        val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false, pinnedParent = false,
+            pinnedIdr = false, progressiveEpoch = null)
         adaptiveReader = wholeTimeline
         published = wholeTimeline
         publishedSeekFloorUs = -1L
@@ -107,8 +109,8 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
 
     // Only Media3 knows which queued, compressed groups the renderer has
     // already consumed. Ask it to trim the unread tail at a prepared keyframe.
-    @Synchronized fun discardFrom(): Int? =
-        pending?.takeIf { it.adaptive && !claimed }?.group
+    @Synchronized fun discardFrom(current: (Spec<T>) -> Boolean = { true }): Int? =
+        pending?.takeIf { it.adaptive && !claimed && current(it) }?.group
 
     // Media3 can immediately request another load after cancellation, before
     // reevaluating its buffered queue. Never loop cancelling that new load.
@@ -125,10 +127,11 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         pending?.takeIf { it.adaptive && !claimed && it.internalCut }?.startUs
 
     @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null,
-                                    indexedHeadUs: Long? = null): T? {
+                                    indexedHeadUs: Long? = null, current: (Spec<T>) -> Boolean = { true }): T? {
         val change = pending ?: return null
         if (retired || !change.adaptive || claimed || change.group != group) return null
         if (continuationUs != change.startUs.takeIf { change.internalCut }) return null
+        if (!current(change)) return null
         claimNs = nowNs()
         claimed = true
         claimHeadUs = indexedHeadUs?.takeIf { it in 1L until change.startUs }

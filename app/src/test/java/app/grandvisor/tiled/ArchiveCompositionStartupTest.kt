@@ -8,6 +8,25 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun programmeStartsWithSavedAudioAndLeavesOptionalCamerasForLater() {
+        val cameras = listOf("Driver A", "World feed", "Driver B")
+        assertEquals("Driver B", archiveStartupProgramme(cameras, "Driver B") { it == "World feed" })
+        assertEquals("World feed", archiveStartupProgramme(cameras, "Unavailable") { it == "World feed" })
+        assertEquals("Driver A", archiveStartupProgramme(cameras, null) { false })
+        assertNull(archiveStartupProgramme(emptyList<String>(), null) { true })
+    }
+
+    @Test fun progressiveCutRequiresUnreadWholeParentAndProgrammeReserve() {
+        val clock = ArchiveStartupClock(4_000L, 1f, advancing = true, upcomingCameraChange = true,
+            programmeBufferMs = 18_000L, rendererReadUs = 5_700_000L,
+            queuedParentsUs = listOf(6_000_000L), queuedCutsUs = listOf(7_000_000L))
+        assertTrue(progressiveMovingParentEligible(clock, 6_000_000L, 12_000_000L))
+        assertFalse(progressiveMovingParentEligible(clock, 7_000_000L, 12_000_000L))
+        assertFalse(progressiveMovingParentEligible(clock.copy(rendererReadUs = 6_000_000L), 6_000_000L, 12_000_000L))
+        assertFalse(progressiveMovingParentEligible(clock.copy(programmeBufferMs = 5_999L), 6_000_000L, 12_000_000L))
+        assertFalse(progressiveMovingParentEligible(clock.copy(positionMs = 5_900L), 6_000_000L, 12_000_000L))
+    }
+
     @Test fun coldStartWarmsOnlyTheSuccessorNeededToReachTheExistingBufferFloor() {
         assertEquals(348, archiveColdStartupSuccessor(347, 1301, 26_000L, 1f))
         assertNull(archiveColdStartupSuccessor(347, 1301, 2_000_000L, 1f))

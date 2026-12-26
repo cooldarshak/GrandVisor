@@ -175,10 +175,11 @@ internal class NativeClearArchiveBridge(
 
     /** Reuse only the exact already verified geometry of the current epoch.
      * No guessed first-fragment cadence or protected media enters this path. */
-    fun beginNetworkProgressive(priorInitialization:ByteArray,sequence:Long):ProgressiveNetworkCapture?{
-        val trial=app.grandvisor.PlanRProduction.current?.takeIf{
-            it.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE
-        }?:return null
+    fun beginNetworkProgressive(priorInitialization:ByteArray,sequence:Long,
+                                productionLocal: Boolean = false):ProgressiveNetworkCapture?{
+        val selectedProfile = app.grandvisor.PlanRProduction.current
+        val trial = selectedProfile?.takeIf { it.profile == app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE }
+        if (trial == null && (!productionLocal || selectedProfile != null)) return null
         if(!work.tryLock())return null
         try{
             val selected=state
@@ -193,8 +194,8 @@ internal class NativeClearArchiveBridge(
             if(inputLimit<=0||outputLimit<=0)return null
             return ProgressiveNetworkCapture(context,selected.epoch,sequence,verifiedTrack,rate,geometry,
                 verifiedInits.map{it.copyOf()},priorInitialization.copyOf(),inputLimit,outputLimit,trial,
-                fullParentPreviouslyQualified = progressiveReuse.previouslyQualified(trial, selected.epoch)){
-                    state.let{!it.closed&&it.context!=null&&it.epoch==selected.epoch}&&app.grandvisor.PlanRProduction.current===trial
+                fullParentPreviouslyQualified = trial != null && progressiveReuse.previouslyQualified(trial, selected.epoch)){
+                    state.let{!it.closed&&it.context!=null&&it.epoch==selected.epoch}&&app.grandvisor.PlanRProduction.current===selectedProfile
                 }
         } finally {
             work.unlock()
@@ -206,14 +207,16 @@ internal class NativeClearArchiveBridge(
     /** First-group candidate from the offered source geometry and rate. It is
      * never accepted on those hints alone; actual timing and JVM parity decide. */
     fun beginColdNetworkProgressive(inits:List<ByteArray>,sequence:Long,rate:Pair<Int,Int>,
-            geometry:NativeClearArchiveJob.Geometry,outputLimit:Int):ProgressiveNetworkCapture?{
-        val trial=app.grandvisor.PlanRProduction.current?.takeIf{it.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE}?:return null
+            geometry:NativeClearArchiveJob.Geometry,outputLimit:Int, productionLocal: Boolean = false):ProgressiveNetworkCapture?{
+        val selectedProfile = app.grandvisor.PlanRProduction.current
+        val trial = selectedProfile?.takeIf { it.profile == app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE }
+        if (trial == null && (!productionLocal || selectedProfile != null)) return null
         val selected=state
         val context=selected.context?:return null
         if(selected.closed||outputLimit<=0||inits.size<2||inits.sumOf{it.size.toLong()}>NativeClearArchiveJob.MAX_PACKET)return null
         return ProgressiveNetworkCapture(context,selected.epoch,sequence,1L,rate,geometry,
             inits.map{it.copyOf()},ByteArray(0),NativeClearArchiveJob.MAX_PACKET,outputLimit,trial){
-                state.let{!it.closed&&it.context!=null&&it.epoch==selected.epoch}&&app.grandvisor.PlanRProduction.current===trial
+                state.let{!it.closed&&it.context!=null&&it.epoch==selected.epoch}&&app.grandvisor.PlanRProduction.current===selectedProfile
             }
     }
 
