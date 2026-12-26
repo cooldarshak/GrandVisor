@@ -132,15 +132,24 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
         val firstAction = remember { FocusRequester() }
         val focus = remember(picker) { PickerFocus() }
         val tv = app.isTv
-        // A platform dialog owns its focus independently of the viewer window.
-        val canFocus = !inlinePicker || !tv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-        if (tv || !inlinePicker &&
-                androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard) {
-            val unavailable = picker.channels.isNullOrEmpty() || picker.error != null
-            LaunchedEffect(picker, unavailable, canFocus) {
-                if (canFocus && (!tv || unavailable)) {
-                    focus.entered = false
-                    firstAction.requestFocus()
+        val firstCamera = remember(picker) { FocusRequester() }
+        var cameraPlaced by remember(picker) { mutableStateOf(false) }
+        val keyboard = androidx.compose.ui.platform.LocalInputModeManager.current.inputMode ==
+            androidx.compose.ui.input.InputMode.Keyboard
+        val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        val cameraReady = cameraPlaced && !picker.channels.isNullOrEmpty() && picker.error == null
+        if (tv || !inlinePicker && keyboard) {
+            LaunchedEffect(picker, cameraReady, windowFocused) {
+                if (!windowFocused || tv && focus.entered) return@LaunchedEffect
+                val target = if (tv && cameraReady) firstCamera else firstAction
+                // Window focus and lazy row placement can arrive on different frames.
+                // Park the remote on Close while the first row is still mounting.
+                repeat(2) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                        if (target === firstCamera) focus.entered = true
+                        return@LaunchedEffect
+                    }
                 }
             }
         }
@@ -195,12 +204,9 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
                                 for ((column, channel) in row.withIndex()) {
                                     var cell = Modifier.size(tileSize).tvFocusReceipt(app, "Picker camera")
                                     if (tv && index == 0 && column == 0) {
-                                        val entry = remember { FocusRequester() }
-                                        var placed by remember(entry) { mutableStateOf(false) }
-                                        cell = cell.focusRequester(entry).onPlaced { placed = true }
-                                        LaunchedEffect(picker, canFocus, placed) {
-                                            if (canFocus && placed && !focus.entered)
-                                                focus.entered = entry.requestFocus()
+                                        cell = cell.focusRequester(firstCamera).onPlaced { cameraPlaced = true }
+                                        DisposableEffect(firstCamera) {
+                                            onDispose { cameraPlaced = false }
                                         }
                                     }
                                     if (tv && column == row.lastIndex) {

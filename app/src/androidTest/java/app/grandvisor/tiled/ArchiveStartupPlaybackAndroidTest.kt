@@ -137,11 +137,12 @@ class ArchiveStartupPlaybackAndroidTest {
                             image.use {
                                 if (pictures.size < expectedFrames) {
                                     val luma = image.planes.first()
+                                    val pixels = luma.buffer
                                     val region = image.cropRect
                                     val crc = java.util.zip.CRC32()
                                     for (y in region.top until region.bottom step 8)
                                         for (x in region.left until region.right step 8)
-                                            crc.update(luma.buffer.get(y * luma.rowStride + x * luma.pixelStride).toInt())
+                                            crc.update(pixels.get(y * luma.rowStride + x * luma.pixelStride).toInt())
                                     pictures.add(crc.value)
                                     complete.countDown()
                                     first.countDown()
@@ -171,6 +172,9 @@ class ArchiveStartupPlaybackAndroidTest {
                                 })
                                 setVideoSurface(surface.surface)
                                 setMediaSource(ProgressiveMediaSource.Factory(data).createMediaSource(MediaItem.fromUri(uri)))
+                                // This test checks exact picture content and delivery order. Leave
+                                // time to acquire every picture even on a contended CI emulator.
+                                setPlaybackSpeed(0.125f)
                                 prepare()
                                 playWhenReady = true
                             }

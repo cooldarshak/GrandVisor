@@ -118,9 +118,13 @@ class TvMultiviewNavigationAndroidTest {
                     if (ready) return
                     SystemClock.sleep(40)
                 } while (SystemClock.elapsedRealtime() < deadline)
-                var lastFocus: String? = null
-                instrumentation.runOnMainSync { lastFocus = trace.lastFocusOwner }
-                throw AssertionError("$label. Last observed focus: $lastFocus")
+                var state = ""
+                instrumentation.runOnMainSync {
+                    state = "focus=${trace.lastFocusOwner} windowFocused=${activity.hasWindowFocus()} " +
+                        "pickerOpen=${app.picker != null} cameras=${app.picker?.channels?.size} " +
+                        "controlsFocused=${app.controlsFocused} chromeVisible=${app.chromeVisible}"
+                }
+                throw AssertionError("$label. Last observed state: $state")
             }
             fun key(code: Int) {
                 val down = SystemClock.uptimeMillis()
