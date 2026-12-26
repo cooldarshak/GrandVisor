@@ -137,6 +137,7 @@ internal class PlaybackWorkCoordinator(
     fun ownsCapture(ticket:CaptureTicket)=currentCapture?.ticket===ticket
 
     fun launchCapture(scope: CoroutineScope,ticket:CaptureTicket,onRetirementFailure: () -> Unit = {},
+                      onCompletion: () -> Unit = {},
                       work: suspend CoroutineScope.() -> Unit):Boolean {
         val owner=currentCapture?.takeIf{it.ticket===ticket}?:return false
         check(owner.job == null)
@@ -155,8 +156,12 @@ internal class PlaybackWorkCoordinator(
         job.invokeOnCompletion {
             // Cancellation before first dispatch skips the coroutine finally.
             // Do not wait on a predecessor that nobody has stopped.
-            stopRefresh(owner)
-            drain(owner)
+            try {
+                onCompletion()
+            } finally {
+                stopRefresh(owner)
+                drain(owner)
+            }
         }
         if(!job.start()){
             stopRefresh(owner)

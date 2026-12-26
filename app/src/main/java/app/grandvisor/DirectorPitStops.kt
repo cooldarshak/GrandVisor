@@ -28,11 +28,12 @@ internal fun directorPitFrame(laps: Map<String, DriverLaps>, utc: Long): Directo
     return DirectorPitFrame(visits, outside)
 }
 
-/** Serialize camera changes and remember visits already covered or attempted. */
+/** Serialize camera changes and distinguish pending visits from shown or taken over visits. */
 internal class DirectorPitAdmission {
     private var epoch: Long? = null
     private val covered = mutableMapOf<String, DirectorPitVisit>()
     private val attempted = mutableMapOf<String, DirectorPitVisit>()
+    private val retryAfter = mutableMapOf<DirectorPitVisit, Long>()
     private var lastBatch = emptyList<DirectorPitVisit>()
 
     fun observe(clockEpoch: Long, frame: DirectorPitFrame, installedDrivers: Set<String>) {
@@ -40,12 +41,14 @@ internal class DirectorPitAdmission {
             epoch = clockEpoch
             covered.clear()
             attempted.clear()
+            retryAfter.clear()
             lastBatch = emptyList()
         }
         covered.values.removeAll(frame::hasExited)
         attempted.values.removeAll(frame::hasExited)
+        retryAfter.keys.removeAll(frame::hasExited)
         for (visit in frame.visits) {
-            if (visit.driver in installedDrivers) covered[visit.driver] = visit
+            if (visit.driver in installedDrivers) presented(clockEpoch, visit)
         }
         // An exit can invalidate a batch while its other onboards are still preparing.
         // Give those visits another chance with the new selection and keep manual closures covered.
@@ -55,9 +58,11 @@ internal class DirectorPitAdmission {
         }
     }
 
-    fun available(frame: DirectorPitFrame, eligibleDrivers: Set<String>, freeSlots: Int): List<DirectorPitVisit> {
+    fun available(frame: DirectorPitFrame, eligibleDrivers: Set<String>, freeSlots: Int,
+                  nowMs: Long = Long.MAX_VALUE): List<DirectorPitVisit> {
         return frame.visits.asSequence()
             .filter { it.driver in eligibleDrivers && covered[it.driver] != it && attempted[it.driver] != it }
+            .filter { nowMs >= (retryAfter[it] ?: Long.MIN_VALUE) }
             .take(freeSlots.coerceAtLeast(0))
             .toList()
     }
@@ -67,7 +72,31 @@ internal class DirectorPitAdmission {
         lastBatch = visits
     }
 
+    /** Called only while the selection and publication pipeline is idle. A
+     * draft awaiting its first picture continues to own its request. */
+    fun settleUnpresented(clockEpoch: Long, pendingFrames: Set<DirectorPitVisit>,
+                          nowMs: Long, retryDelayMs: Long): List<DirectorPitVisit> {
+        if (clockEpoch != epoch) return emptyList()
+        val abandoned = attempted.values.filterNot(pendingFrames::contains)
+        for (visit in abandoned) {
+            attempted.remove(visit.driver, visit)
+            retryAfter[visit] = nowMs + retryDelayMs
+        }
+        if (attempted.isEmpty()) lastBatch = emptyList()
+        return abandoned
+    }
+
+    fun presented(clockEpoch: Long, visit: DirectorPitVisit): Boolean {
+        if (clockEpoch != epoch) return false
+        attempted.remove(visit.driver, visit)
+        retryAfter.remove(visit)
+        return covered.put(visit.driver, visit) != visit
+    }
+
+    fun isCovered(clockEpoch: Long, visit: DirectorPitVisit): Boolean =
+        clockEpoch == epoch && covered[visit.driver] == visit
+
     fun viewerTookOver(clockEpoch: Long, visit: DirectorPitVisit) {
-        if (clockEpoch == epoch) covered[visit.driver] = visit
+        presented(clockEpoch, visit)
     }
 }

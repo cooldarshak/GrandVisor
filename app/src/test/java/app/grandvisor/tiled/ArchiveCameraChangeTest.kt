@@ -8,6 +8,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun slightlyLateIncumbentEstimateDoesNotSkipAOneMissingLaneProbe() {
+        fun probe(reserveMs: Long, reads: Int, missing: Int = 1, queued: Boolean = true) =
+            ArchiveCameraChange.canProbeSingleMissingInput(2_342, 2_499, reserveMs, 1f, missing, reads, queued)
+
+        // Build 132 trace 15 had two exact lanes and only one missing camera.
+        assertTrue(probe(10_379, 0))
+        assertFalse(probe(8_500, 0))
+        assertFalse(probe(10_379, 1))
+        assertFalse(probe(10_379, 0, missing = 2))
+        assertFalse(probe(10_379, 0, queued = false))
+    }
     @Test fun reachedFirstGopStillProvesTheNextCutWhileTheOldTailIsLoading() {
         val group = 331L
         val firstGopEnd = 1_908_480_000L

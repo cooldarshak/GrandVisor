@@ -179,11 +179,22 @@ internal class DirectorCameraAdmission(
     private val authorized: () -> Boolean,
     private val wanted: () -> Boolean,
     val onArmChanged: (Boolean) -> Unit = {},
+    private val preArmReason: (() -> String)? = null,
+    private val preparingWanted: (() -> Boolean)? = null,
 ) {
     fun canStart(): Boolean = authorized() && wanted()
+    fun canPrepare(): Boolean = authorized() && (preparingWanted ?: wanted)()
+
+    fun requirePreparationCurrent(armed: Boolean) =
+        requirePhase(armed, preparingWanted ?: wanted)
 
     fun requireCurrent(armed: Boolean) {
+        requirePhase(armed, wanted)
+    }
+
+    private fun requirePhase(armed: Boolean, current: () -> Boolean) {
         if (!authorized()) throw kotlinx.coroutines.CancellationException("Director playback authority changed")
-        if (!armed && !wanted()) throw kotlinx.coroutines.CancellationException("Director selection expired before queue arm")
+        if (!armed && !current()) throw kotlinx.coroutines.CancellationException(
+            preArmReason?.invoke() ?: "Director selection expired before queue arm")
     }
 }

@@ -70,7 +70,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("session.channelStream(channel, programme.contentId)", pit)
         self.assertIn("directorPitEnabled() && directorPitVisits.containsAll(batch)", pit)
         self.assertIn("hudClockEpoch == epoch && auth == AuthState.SIGNED_IN", pit)
-        self.assertIn("directorAdmission?.requireCurrent(directorSpliceArmed)", app)
+        self.assertIn("directorAdmission?.requirePreparationCurrent(directorSpliceArmed)", app)
+        release = app.split("releaseSources = release@{", 1)[1].split("override fun", 1)[0]
+        self.assertLess(release.index("directorAdmission?.requireCurrent(armed = false)"),
+                        release.index("host.feed.beginArchiveVideoSplice("))
         self.assertIn("owner.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1", pit)
         self.assertNotIn("streamFor(", pit)
 
@@ -93,7 +96,9 @@ class ProductionWiringTests(unittest.TestCase):
                       "STATE_BUFFERING", "recoveryLeftMs", "CameraBlock.BUFFERING"):
             self.assertIn(check, recovery)
         self.assertIn("protectActivePlayer(mediaAdmission = true)", state)
-        self.assertIn("protectActivePlayer()\n                        val spec=videoSplice", state)
+        release = state.split("releaseSources = release@{", 1)[1].split("val spec=videoSplice", 1)[0]
+        self.assertIn("protectActivePlayer()", release)
+        self.assertLess(release.index("protectActivePlayer()"), release.index("directorAdmission.canStart()"))
         self.assertIn("host.feed.canRetainArchiveDecoder", state)
 
     def test_committed_archive_seeks_prime_only_the_exact_target(self):
@@ -279,7 +284,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(invalidate.index("catalogueFlights.invalidate()"),invalidate.index("retiredHome?.cancel()"))
         self.assertEqual(1,state.count("val captureTicket=playbackWork.prepareCapture(capture)"))
         self.assertEqual(2,len(re.findall(r"val captureTicket=playbackWork.prepareCapture\(capture,\s*refreshInstalled\s*=\s*overlap\)",state)))
-        self.assertEqual(3,state.count("if(!playbackWork.ownsCapture(captureTicket))return"))
+        self.assertEqual(3, len(re.findall(r"if\s*\(!playbackWork\.ownsCapture\(captureTicket\)\)", state)))
+        clear = state.split("if (!playbackWork.ownsCapture(captureTicket))", 1)[1].split("if (retirement", 1)[0]
+        self.assertLess(clear.index("pickerArchive?.close()"), clear.index("return"))
         self.assertEqual(3,state.count("playbackWork.launchCapture(scope,captureTicket"))
         publisher=contents("app/src/main/java/app/grandvisor/cast/CastTimingPublisher.kt")
         self.assertGreaterEqual(publisher.count("currentTimingOverlayKey(app.timingOverlayOwner,app.timing)"),3)
@@ -1238,7 +1245,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("selectionTransitions.isPending(transition)",switch)
         self.assertLess(switch.index("if (tile !in tiles || channel == tile.channel)"),switch.index("streamFor(tile.contentId"))
         self.assertIn("switchJob.invokeOnCompletion { selectionTransitions.cancel(transition) }",switch)
-        self.assertIn("addJob.invokeOnCompletion { selectionTransitions.cancel(transition) }",add)
+        completion = add.split("addJob.invokeOnCompletion {", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("selectionTransitions.cancel(transition)", completion)
+        self.assertIn("if (!captureOwnsPicker) pickerArchive?.close()", completion)
         self.assertIn("tile.channel==requestedChannel", switch)
         self.assertIn("startWithVideo = false", switch)
         self.assertLess(switch.index("val feed = preloaded ?: newFeed("), switch.index("restoreCompositionForSelection("))

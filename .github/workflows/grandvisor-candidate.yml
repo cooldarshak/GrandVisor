@@ -199,7 +199,7 @@ jobs:
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
-            --tests '*ArchiveCompositionStartupTest' --tests '*ArchiveSidecarDiscoveryTest' \
+            --tests '*ArchiveCompositionStartupTest' --tests '*ArchiveSidecarDiscoveryTest' --tests '*ProgressiveCmafLocalReadTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' --tests '*ArchiveResponseFreshnessTest' \
             --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
@@ -241,6 +241,12 @@ jobs:
               "qualifyingCloserRequiresAnObservedClockAndRetiresAnAbandonedLap",
               "anExitDuringPreparationAllowsTheRemainingPitOnboardToOpen",
               "anInterruptedBatchDoesNotReopenAPreviouslyCoveredOnboard",
+              "interruptedSecondCameraRetriesWhileTheFirstOneRemainsCovered",
+              "controlsCanDeferTheCutWithoutCancelingAnActivePitPreparation",
+              "slightlyLateIncumbentEstimateDoesNotSkipAOneMissingLaneProbe",
+              "wideAtlasKeepsTheExactRewindTargetWhenThePairExceedsItsAllowance",
+              "successiveUnitsReadBeforeFullParentWithoutRepeatingSamples",
+              "transientFailureResumesAtExactConsumedByteAfterParentProof",
               "choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras",
               "directPairRequiresAnExactConsumedTimelineAndMatchedVideo",
               "automaticCutNeedsStableLeadAndManualControlsRestartTheDwell",

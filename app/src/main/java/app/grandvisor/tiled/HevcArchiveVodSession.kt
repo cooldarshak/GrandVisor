@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import java.io.IOException
+import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -60,6 +61,7 @@ internal class HevcArchiveVodSession(
     private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
     val reservedAtlasSlots: Int? = null,
     private val fragmentNetworkScope: () -> Any? = app.grandvisor.PlanRMediaTransport::metadataCacheScope,
+    private val progressiveStartupOnAdaptiveQueue: Boolean = false,
 ) : AutoCloseable {
     @Volatile private var actionProbe: Pair<Int, Long>? = null
     private inline fun <T> traceSourceStage(stage: app.grandvisor.PlanAActionTrace.Stage, number: Int,
@@ -138,7 +140,7 @@ internal class HevcArchiveVodSession(
     // The actual-media progressive profile may consume explicitly advertised
     // independently decodable units. Ordinary playback remains on the proven
     // whole-segment route until the part route is physically qualified.
-    private val groups = align(inputs, clockLabel, requireNativeOutput && inputs.size > 1 &&
+    private val groups = align(inputs, clockLabel, requireNativeOutput && inputs.size > 1 && !progressiveStartupOnAdaptiveQueue &&
         app.grandvisor.PlanRProduction.current?.profile == app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE)
 
     // A stable local-only representation for the complete session. The
@@ -149,6 +151,15 @@ internal class HevcArchiveVodSession(
     internal val observesProgressiveEgl get() = localProgressiveEnabled
     private val localProgressive=java.util.concurrent.atomic.AtomicReference<ProgressiveCmafLocalRead?>()
     private val coldPrepared=java.util.concurrent.atomic.AtomicReference<ProgressiveCmafLocalRead?>()
+    private val startupProgressiveResource = java.util.concurrent.atomic.AtomicReference<Pair<Int, Long>?>()
+
+    /** Only the cold parent owns the progressive byte layout. A retry in
+     * that generation must see the same layout, including fragment headers. */
+    internal fun usesProgressiveStartupResource(number: Int): Boolean {
+        if (!progressiveStartupOnAdaptiveQueue || !localProgressiveEnabled) return false
+        val resource = startupProgressiveResource.get() ?: return false
+        return resource.first == number && resource.second == productionEpoch
+    }
     private data class LocalFrameProof(val epoch:Long,val number:Int,val openedNs:Long,val evidence:ProgressiveGroupFrameEvidence)
     // At most eight recent local groups; no media payload or credentials.
     // A later EGL timestamp can arrive after the reader has closed.
@@ -260,13 +271,15 @@ internal class HevcArchiveVodSession(
             if (advancing && positionMs >= 0L) finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs))
             preparedHandoff.expire()
             if (advancing && positionMs >= 0L && owners.get() == 1 && !baseReleased.get()) {
-                val before=segmentAt(ArchiveTimelineSearch.msToUs(
-                    if (sourceInputs.size==1) (positionMs-10_000L).coerceAtLeast(0L) else positionMs))
-                if (sourceInputs.size==1) cache.reserveRewindPair(before)
+                val before = rewindGroup(positionMs)
+                cache.reserveRewindPair(before)
                 cache.retirePlayed(before, localDeliveryEpoch)
             }
         }
     }
+
+    private fun rewindGroup(positionMs: Long): Int =
+        segmentAt(ArchiveTimelineSearch.msToUs((positionMs - ArchiveBufferPolicy.REWIND_WINDOW_MS).coerceAtLeast(0L)))
 
     /** Enable only for an explicit Rust request. No arena allocation in G-A. */
     fun configureNativeBudget(context: android.content.Context) {
@@ -368,18 +381,22 @@ internal class HevcArchiveVodSession(
      * next-group download while initial Rust/JVM proof runs. Full composition
      * still starts only when that exact group is actually requested. */
     private fun startAheadDuringProof(number:Int,epoch:Long,fetched:List<FetchedFeed>){
-        if(!app.grandvisor.PlanRProduction.prefetch)return
         val (clock,observedNs)=startupSourceClock?:return
         val cold = clock.coldLocalStart && !clock.advancing && !clock.upcomingCameraChange
+        fun declined(reason: String) {
+            if (cold && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_COLD_AHEAD_DECLINED group=$number epoch=$epoch reason=$reason")
+        }
+        if (!app.grandvisor.PlanRProduction.prefetch) return declined("PREFETCH_DISABLED")
         if((!clock.advancing && !cold)||!clock.speed.isFinite()||clock.speed<=0||closed||warmLimit<=0||
-            Thread.currentThread().name=="GrandVisorVodWarm"||ahead.hasWork())return
-        if(segmentAt(ArchiveTimelineSearch.msToUs(clock.positionMs))!=number)return
+            Thread.currentThread().name=="GrandVisorVodWarm"||ahead.hasWork())return declined("NOT_IDLE_OR_ADMITTED")
+        if(segmentAt(ArchiveTimelineSearch.msToUs(clock.positionMs))!=number)return declined("CLOCK_GROUP_CHANGED")
         val elapsed=(System.nanoTime()-observedNs)/1_000_000L
-        if(elapsed<=0)return
-        if (committedSeek.get() != null) return
+        if(elapsed<=0)return declined("CLOCK_UNAVAILABLE")
+        if (committedSeek.get() != null) return declined("SEEK_PENDING")
         val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads.get()
         val mode = if (cold && programmeReads == 0) ArchiveCameraChange.ProofOverlap.FETCH
-            else if (cold) ArchiveCameraChange.ProofOverlap.NONE
+            else if (cold) ArchiveCameraChange.ProofOverlap.REUSE_ONLY
             else ArchiveCameraChange.proofOverlap(clock,elapsed,programmeReads,sourceInputs.singleOrNull()?.label,clockLabel)
         if (mode == ArchiveCameraChange.ProofOverlap.NONE) return
         val reuseOnly = mode == ArchiveCameraChange.ProofOverlap.REUSE_ONLY
@@ -392,38 +409,43 @@ internal class HevcArchiveVodSession(
         val candidate = if (cold) archiveColdStartupSuccessor(current, groups.lastIndex,
             groups[current].startUs + groups[current].durationUs - positionUs, clock.speed)
         else archiveStartupWarmCandidate(current,groups.lastIndex,remaining,nextDuration,elapsed,clock.speed,current==number)
-        if (candidate == null) return
-        if(candidate<=number||candidate-number>ArchiveBufferPolicy.RETAINED_SEGMENTS-1)return
-        val context=nativeBudgetContext?:return
+        if (candidate == null) return declined("NO_NEAR_BOUNDARY")
+        if(candidate<=number||candidate-number>ArchiveBufferPolicy.RETAINED_SEGMENTS-1)return declined("LOOKAHEAD_WINDOW")
+        val context=nativeBudgetContext?:return declined("NO_MEMORY_OBSERVATION")
         val input=fetched.sumOf{it.bytes.size.toLong()}
         val output=maxOf(nativeBudgetObservation.sizes().output,input*2L)
-        val charge=SpeculativeMemoryAdmission.charge(input,output)?:return
-        val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return
+        val charge=SpeculativeMemoryAdmission.charge(input,output)?:return declined("UNKNOWN_MEMORY_CHARGE")
+        val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return declined("NO_MEMORY_OBSERVATION")
         if(headroom.lowRam||NativeStitchingDeviceBudget.observePressure(headroom)||
-            !cache.canSpeculate(candidate,output))return
+            !cache.canSpeculate(candidate,output))return declined("MEMORY_PRESSURE")
         synchronized(warmLock){
-            if(closed||epoch!=productionEpoch||warmTask?.isDone==false||ahead.hasWork())return
+            if(closed||epoch!=productionEpoch||warmTask?.isDone==false||ahead.hasWork())return declined("WORKER_OR_EPOCH_CHANGED")
             if(ahead.start(candidate,epoch,warmer){ receipt ->
                 val fresh=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()
                     ?:return@start null
                 if(closed||productionEpoch!=epoch||committedSeek.get()!=null||warmLimit<=0||fresh.lowRam||
                     NativeStitchingDeviceBudget.observePressure(fresh)||!cache.canSpeculate(candidate,output)||
-                    !app.grandvisor.PlanRProduction.prefetch ||
-                    cold && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0)return@start null
-                val networkScope = if (reuseOnly) fragmentNetworkScope() ?: return@start null else null
-                val transferOwner = if (reuseOnly) finiteReuse?.activeTransfers() ?: return@start null else null
+                    !app.grandvisor.PlanRProduction.prefetch) {
+                    declined("WORKER_ADMISSION_CHANGED")
+                    return@start null
+                }
+                // Mandatory programme audio may open after choosing the
+                // candidate. Keep overlap useful without opening new I/O.
+                val workerReuseOnly = reuseOnly || cold && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0
+                val networkScope = if (workerReuseOnly) fragmentNetworkScope() ?: return@start null else null
+                val transferOwner = if (workerReuseOnly) finiteReuse?.activeTransfers() ?: return@start null else null
                 val reservation=SpeculativeMemoryAdmission.process.tryReserve(charge,
                     SpeculativeMemoryAdmission.limit(fresh))?:return@start null
                 val owner=Any()
                 var deferred:Array<FiniteArchiveMetadataReuse.FragmentUsage?>? = null
                 try{
                     val feeds = fetch(candidate,System.nanoTime(),owner,receipt=receipt,
-                        reuseOnly=reuseOnly, deferUsage={ deferred=it })
+                        reuseOnly=workerReuseOnly, deferUsage={ deferred=it })
                     StartupSources(feeds,owner,reservation,networkScope,transferOwner,deferred)
                 }catch(error:Throwable){
                     reservation.close()
                     // A local-only miss leaves regular demand untouched.
-                    if (reuseOnly && error is java.util.concurrent.ExecutionException &&
+                    if (workerReuseOnly && error is java.util.concurrent.ExecutionException &&
                         error.cause is ArchiveWarmupCancelledException) return@start null
                     throw error
                 }
@@ -917,9 +939,9 @@ internal class HevcArchiveVodSession(
                 if (actionTrace != null) publication = cache.pickerPublication(number,lease)
                     ?.takeIf { it.production == productionEpoch && it.session == atlasDiagnosticSession }
                 val demand = nativeDemand
-                val rewind = demand?.takeIf { sourceInputs.size == 1 && it.advancing &&
+                val rewind = demand?.takeIf { it.advancing &&
                     android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..2_000L }
-                    ?.let { segmentAt(ArchiveTimelineSearch.msToUs((it.positionMs-10_000L).coerceAtLeast(0L))) }
+                    ?.let { rewindGroup(it.positionMs) }
                 cache.completeLocalDelivery(number, lease, epoch, rewind = rewind != null, rewindGroup = rewind)
             }
         }
@@ -1151,6 +1173,9 @@ internal class HevcArchiveVodSession(
                 val probe = predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
                     available, currentClock.recentReadMs, reserve, clock.speed,
                     observedEarlierCut, frameTimeMs) ||
+                    (hits != null && ArchiveCameraChange.canProbeSingleMissingInput(
+                        available, estimate, reserve, clock.speed, sourceInputs.size - hits,
+                        programmeReads, observedEarlierCut)) ||
                     ArchiveCameraChange.canProbePartlyCachedCut(available, estimate, reserve, clock.speed,
                         sourceInputs.size, hits ?: 0, workers, programmeReads))
                 val skip = predictedMiss && !probe
@@ -1220,12 +1245,29 @@ internal class HevcArchiveVodSession(
             // Only a stationary local source clock may exchange its old
             // decoder for a qualified cold prefix. Moving handoffs and Cast
             // retain the complete-resource readiness contract.
-            if(localProgressiveEnabled && startupSourceClock?.first?.advancing==false){
+            val cold = startupSourceClock?.first
+            if (localProgressiveEnabled && cold?.advancing == false &&
+                (!progressiveStartupOnAdaptiveQueue || cold.coldLocalStart && cameraGroup == null && reservedAtlasSlots == null)) {
                 val epoch=synchronized(cacheLock){checkOpen();productionEpoch}
                 val load=openLocalProgressive(probe,epoch,0L,C.LENGTH_UNSET.toLong(),preflight=true)
-                try{
-                    prefixPrepared=load.openLength()==C.LENGTH_UNSET.toLong()
-                }catch(failure:Throwable){closeLocalProgressive(load);throw failure}
+                try {
+                    prefixPrepared = load.openLength() == C.LENGTH_UNSET.toLong()
+                } catch (failure: IOException) {
+                    closeLocalProgressive(load)
+                    if (!progressiveStartupOnAdaptiveQueue || Thread.currentThread().isInterrupted ||
+                        closed || epoch != productionEpoch || failure is InterruptedIOException) throw failure
+                    // No decoder has seen these bytes. Try the ordinary
+                    // resource contract, including the full native proof.
+                    startupStage("STARTUP_PREFIX_PRECOMMIT_FALLBACK")
+                    delivery.prove(probe)
+                } catch (failure: Throwable) {
+                    closeLocalProgressive(load)
+                    throw failure
+                }
+                if (progressiveStartupOnAdaptiveQueue) {
+                    if (prefixPrepared) startupProgressiveResource.set(probe to epoch)
+                    else closeLocalProgressive(load)
+                }
                 if(!prefixPrepared)startupStage("PARENT_WAIT_NO_EARLY_UNIT")
             }else {
                 // Exact reason the old decoder cannot exchange ownership for
@@ -1431,7 +1473,8 @@ internal class HevcArchiveVodSession(
         }
     }
 
-    internal val adaptiveVideoEligible get() = reservedAtlasSlots == null && !localProgressiveEnabled &&
+    internal val adaptiveVideoEligible get() = reservedAtlasSlots == null &&
+        (!localProgressiveEnabled || progressiveStartupOnAdaptiveQueue) &&
         !compactTrialActive && archiveStartTimeMs != null && wholeArchiveGroups
     internal val pickerPreparationEligible get() = adaptiveVideoEligible ||
         (reservedAtlasSlots != null && !localProgressiveEnabled && !compactTrialActive &&
@@ -1864,10 +1907,10 @@ internal class HevcArchiveVodSession(
                 preparedHandoff.clear()
                 cache.invalidateLocalDelivery()
                 localDeliveryEpoch++
-                val localProgramme=sourceInputs.size==1 && owners.get()==1 && !baseReleased.get()
-                if (localProgramme) cache.reserveRewindPair(target)
+                val localOwner = owners.get() == 1 && !baseReleased.get()
+                if (localOwner) cache.reserveRewindPair(target)
                 committedSeek.set(SeekTarget(productionEpoch+1,target,rewindFromUs,cache.identityAt(target),
-                    successor?.takeIf { localProgramme && !cache.contains(it) }))
+                    successor?.takeIf { localOwner && !cache.contains(it) }))
                 productionEpoch++
                 nativeClear.invalidateForSeek()
             }
@@ -3675,8 +3718,9 @@ $segments
                         if (fault.failOpen(key)) throw java.net.SocketTimeoutException("Diagnostic local segment open")
                         diagnosticRead = { fault.readAfterOpen(key) }
                     }
-                    if(session.localProgressiveEnabled){
-                        val load=session.openLocalProgressive(number,production,spec.position,spec.length)
+                    if (source.usesProgressiveStartupResource(number) ||
+                        source.localProgressiveEnabled && !source.progressiveStartupOnAdaptiveQueue) {
+                        val load=source.openLocalProgressive(number,production,spec.position,spec.length)
                         progressive=load
                         try{
                             val extent=load.openLength()

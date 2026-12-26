@@ -384,6 +384,20 @@ internal object ArchiveCameraChange {
             (measuredNearCut || availableMs in 550L..6_000L && excess in 1L..(availableMs / 3))
     }
 
+    /** One missing source may fit even when the incumbent's full response
+     * slightly exceeds the candidate runway. The existing watcher cancels at
+     * the last usable cut. Budget both this probe and one later read against
+     * the programme reserve before taking the idle connection. */
+    fun canProbeSingleMissingInput(availableMs: Long, forecastMs: Long, reserveMs: Long,
+                                   speed: Float, missing: Int, programmeReads: Int,
+                                   hasQueuedCut: Boolean): Boolean {
+        if (!hasQueuedCut || speed != 1f || missing != 1 || programmeReads != 0 || availableMs < QUEUE_LEAD_MS)
+            return false
+        val excess = forecastMs - availableMs
+        return excess in 1..QUEUE_LEAD_MS &&
+            reserveMs - availableMs - forecastMs >= 2 * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+    }
+
     // Startup lookahead is optional. An edit should not open another
     // group of speculative requests over an incumbent programme transfer.
     fun canWarmDuringProof(clock: ArchiveStartupClock, elapsedMs: Long, competing: Int): Boolean =

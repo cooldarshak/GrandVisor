@@ -289,6 +289,22 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         }
     }
 
+    /** Cumulative milestones measured from intent. Use a separate transfer
+     * count so a zero-I/O projection cannot become a zero-ms network sample. */
+    private fun videoRequestEvidence(): JSONObject {
+        val transfers = reads.filter { it.optString("role") == "VIDEO" && it.has("requestId") && it.has("beforeUpstreamMs") }
+        val completed = transfers.filter { it.optBoolean("completed") }
+        val firstRequest = transfers.minByOrNull { it.getDouble("beginMs") }
+        return JSONObject().put("issued", transfers.size).put("completed", completed.size)
+            .put("incomplete", transfers.size - completed.size)
+            .put("firstReadFromIntentMs", firstRequest?.optDouble("beginMs") ?: JSONObject.NULL)
+            .put("firstReadAdmissionToDispatchMs", firstRequest?.optLong("beforeUpstreamMs") ?: JSONObject.NULL)
+            .put("firstRequestToBodyMs", firstRequest?.takeIf { it.has("upstreamToFirstByteMs") }
+                ?.optLong("upstreamToFirstByteMs") ?: JSONObject.NULL)
+            .put("firstCompleteFromIntentMs", completed.minOfOrNull { it.getDouble("endMs") } ?: JSONObject.NULL)
+            .put("firstVerifiedGroupFromIntentMs", groups.minOfOrNull { it.getDouble("readyMs") } ?: JSONObject.NULL)
+    }
+
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
         .put("forecastObservations",matchedForecasts())
@@ -305,6 +321,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("avcPickerGopBeforeApply",avcPickerGop)
         .put("avcPickerBodiesBeforeApply",avcPickerBodies)
         .put("avcParents", JSONArray(avcParents))
+        .put("videoRequestEvidence", videoRequestEvidence())
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)
 }

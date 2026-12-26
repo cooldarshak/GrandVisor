@@ -176,6 +176,10 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 val media = out.chunk as? BaseMediaChunk ?: return
                 if (media.nextChunkIndex != media.chunkIndex + 1) return
                 if (media.clippedEndTimeUs != C.TIME_UNSET) return
+                // The cold startup parent has its own verified fragment
+                // header layout. Do not open an index probe or split that
+                // resource into ordinary GOP byte ranges.
+                if (active.usesProgressiveStartupResource(media.chunkIndex.toInt())) return
                 val parts = active.pieces(media.chunkIndex.toInt())
                 val clipped = media.clippedStartTimeUs > media.startTimeUs
                 // A seek can issue the first load before its producer has

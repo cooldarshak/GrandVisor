@@ -79,6 +79,46 @@ class DirectorPitStopsTest {
         assertEquals(emptyList<DirectorPitVisit>(), admission.available(afterExit, DRIVERS, 2))
     }
 
+    @Test fun interruptedSecondCameraRetriesWhileTheFirstOneRemainsCovered() {
+        val admission = DirectorPitAdmission()
+        val active = DirectorPitFrame(listOf(first, second), emptyMap())
+        admission.observe(1, active, emptySet())
+        admission.requested(listOf(first, second))
+        assertTrue(admission.presented(1, first))
+        assertEquals(emptyList<DirectorPitVisit>(), admission.settleUnpresented(1, setOf(second), 4_100, 1_500))
+        assertEquals(listOf(second), admission.settleUnpresented(1, emptySet(), 4_200, 1_500))
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(active, DRIVERS, 2, 5_699))
+        assertEquals(listOf(second), admission.available(active, DRIVERS, 2, 5_700))
+        admission.viewerTookOver(1, second)
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(active, DRIVERS, 2, 6_000))
+        admission.observe(2, active, emptySet())
+        assertFalse(admission.presented(1, first))
+        assertEquals(listOf(first, second), admission.available(active, DRIVERS, 2, 6_001))
+    }
+
+    @Test fun controlsCanDeferTheCutWithoutCancelingAnActivePitPreparation() {
+        var controlsVisible = false
+        var inPit = true
+        val admission = DirectorCameraAdmission(
+            authorized = { true },
+            wanted = { inPit && !controlsVisible },
+            preArmReason = { if (inPit) "VIEWER_CONTROLS_ACTIVE" else "PIT_VISIT_ENDED" },
+            preparingWanted = { inPit }
+        )
+        assertTrue(admission.canStart())
+        controlsVisible = true
+        admission.requirePreparationCurrent(armed = false)
+        assertFalse(admission.canStart())
+        assertEquals("VIEWER_CONTROLS_ACTIVE",
+            runCatching { admission.requireCurrent(armed = false) }.exceptionOrNull()?.message)
+        controlsVisible = false
+        admission.requireCurrent(armed = false)
+        inPit = false
+        assertEquals("PIT_VISIT_ENDED",
+            runCatching { admission.requirePreparationCurrent(armed = false) }.exceptionOrNull()?.message)
+        admission.requireCurrent(armed = true)
+    }
+
     private fun history(enter: Long, exit: Long): DriverLaps {
         fun atPit(inPit: Boolean) = DriverLaps.Snapshot(1, emptyList(), emptyList(), null, null, inPit, null, null)
         return DriverLaps(longArrayOf(1_000, enter, exit), listOf(atPit(false), atPit(true), atPit(false)), LongArray(0))

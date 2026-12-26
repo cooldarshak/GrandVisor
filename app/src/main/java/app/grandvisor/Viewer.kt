@@ -2824,6 +2824,7 @@ private fun TileHeader(app: AppState, tile: Tile, slot: Slot?, presentedZ: Float
     val painterProof=if(BuildConfig.DEBUG) LocalHudProofTilePainter.current else null
     val density = LocalDensity.current
     val fade = tween<Float>(if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS, easing = EaseOut)
+    val headerFade = remember { Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.6f), 1f to Color.Transparent) }
     Box(
         Modifier
             .offset { IntOffset((slot?.x ?: tile.x).roundToInt(), (slot?.y ?: tile.y).roundToInt()) }
@@ -2850,10 +2851,11 @@ private fun TileHeader(app: AppState, tile: Tile, slot: Slot?, presentedZ: Float
                                 if(side>0f)drawRect(Color(color),size=androidx.compose.ui.geometry.Size(side,side))
                             }
                         })
-                    .bakedVisual("tile:${tile.id}:header",listOf(tile.channel.title,tile.channel.teamColor,
-                        tile.pinned,app.tiles.size,app.isMainTile(tile),tile.audible,app.mutedAll,
-                        presentedZ,slot))
-                    .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.6f), 1f to Color.Transparent))
+                    .then(if (LocalBakedViewerRevisions.current == null) Modifier else
+                        Modifier.bakedVisual("tile:${tile.id}:header", listOf(tile.channel.title, tile.channel.teamColor,
+                            tile.pinned, app.tiles.size, app.isMainTile(tile), tile.audible, app.mutedAll,
+                            presentedZ, slot)))
+                    .background(headerFade)
                     .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
