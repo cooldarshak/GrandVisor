@@ -51,6 +51,7 @@ data class CombinedOverlayPlan(
  */
 object Layouts {
     internal const val DEFAULT_TV_TOWER_SHARE = 0.34f
+    private const val REFERENCE_ONBOARD_COUNT = 4
 
     /** Transient empty or non-finite measurements must not become a saved layout. */
     internal fun validCanvas(width: Float, height: Float): Boolean =
@@ -249,10 +250,11 @@ object Layouts {
     }
 
     /** Rows of equal tiles, each row centered, the block centered in the area when [center]. */
-    private fun grid(n: Int, ax: Float, ay: Float, aw: Float, ah: Float, center: Boolean): List<Slot> {
-        val fit = bestFit(n, aw, ah)
+    private fun grid(n: Int, ax: Float, ay: Float, aw: Float, ah: Float, center: Boolean,
+                     fit: Fit = bestFit(n, aw, ah)): List<Slot> {
         val tileH = fit.w * 9f / 16f
-        val blockH = fit.rows * tileH
+        val rows = (n + fit.cols - 1) / fit.cols
+        val blockH = rows * tileH
         val top = ay + if (center) (ah - blockH) / 2 else 0f
         return (0 until n).map { i ->
             val row = i / fit.cols
@@ -262,46 +264,55 @@ object Layouts {
         }
     }
 
-    /** Large main picture and narrow right strip, entirely left of the timing column. */
+    /** Main picture and onboard strip, entirely left of the timing column. */
     private fun towerMainStrip(n: Int, width: Float, height: Float): List<Slot> {
         val others = n - 1
-        val stripW = min(width * 0.205f, height * 16f / (9f * others))
+        val sizingCount = maxOf(others, REFERENCE_ONBOARD_COUNT)
+        val stripW = min(width * 0.205f, height * 16f / (9f * sizingCount))
         val mainW = min(width - stripW, height * 16f / 9f)
-        if (n > 4) adaptiveSideStrip(n, width, height, mainW, stripW)?.let { return it }
+        adaptiveSideStrip(others, sizingCount, width, height, mainW, stripW)?.let { return it }
         val stripH = stripW * 9f / 16f
         val top = (height - others * stripH) / 2f
         return listOf(Slot(0f, (height - mainW * 9f / 16f) / 2f, mainW)) +
             List(others) { i -> Slot(width - stripW, top + i * stripH, stripW) }
     }
 
-    /** Many secondary feeds may wrap into columns while remaining to the right of main. */
-    private fun adaptiveSideStrip(n: Int, width: Float, height: Float, oldMain: Float, oldSecondary: Float): List<Slot>? {
-        val others = n - 1
+    /** Size the strip for at least four onboards, then center the actual feeds in it. */
+    private fun adaptiveSideStrip(others: Int, sizingCount: Int, width: Float, height: Float,
+                                  oldMain: Float, oldSecondary: Float): List<Slot>? {
         var bestMain = 0f
+        var chosenFit: Fit? = null
         var bestScore = -1.0
+        val previousArea = oldMain.toDouble() * oldMain + sizingCount * oldSecondary.toDouble() * oldSecondary
         for (percent in 40..86 step 2) {
             val main = minOf(width * percent / 100f, height * 16f / 9f)
-            val secondary = bestFit(others, width - main, height).w
+            val fit = bestFit(sizingCount, width - main, height)
+            val secondary = fit.w
             if (secondary < main * 0.18f || secondary >= main || secondary < oldSecondary - 0.01f) continue
-            val area = main.toDouble() * main + others * secondary.toDouble() * secondary
-            val previousArea = oldMain.toDouble() * oldMain + others * oldSecondary.toDouble() * oldSecondary
+            val secondaryArea = sizingCount * secondary.toDouble() * secondary
+            val area = main.toDouble() * main + secondaryArea
             if (area < previousArea - 0.01) continue
-            val score = area + others * secondary.toDouble() * secondary * 0.70
-            if (score > bestScore) { bestScore = score; bestMain = main }
+            val score = area + secondaryArea * 0.70
+            if (score > bestScore) {
+                bestScore = score
+                bestMain = main
+                chosenFit = fit
+            }
         }
-        if (bestMain <= 0f) return null
+        val fit = chosenFit ?: return null
         return listOf(Slot(0f, (height - bestMain * 9f / 16f) / 2f, bestMain)) +
-            grid(others, bestMain, 0f, width - bestMain, height, center = true)
+            grid(others, bestMain, 0f, width - bestMain, height, center = true, fit = fit)
     }
 
     /** Keep the screen orientation when overlay reservations change the feed area. */
     private fun mainStrip(n: Int, width: Float, height: Float, landscape: Boolean): List<Slot> {
         val others = n - 1
+        val sizingCount = maxOf(others, REFERENCE_ONBOARD_COUNT)
         if (landscape) {
             val mainAreaW = width * 2f / 3f
             val mainW = min(mainAreaW, height * 16f / 9f)
-            val stripW = min(width - mainAreaW, height / others * 16f / 9f)
-            if (n > 4) adaptiveSideStrip(n, width, height, mainW, stripW)?.let { return it }
+            val stripW = min(width - mainAreaW, height / sizingCount * 16f / 9f)
+            adaptiveSideStrip(others, sizingCount, width, height, mainW, stripW)?.let { return it }
             val stripH = stripW * 9f / 16f
             val top = (height - others * stripH) / 2f
             return listOf(Slot((mainAreaW - mainW) / 2f, (height - mainW * 9f / 16f) / 2f, mainW)) +

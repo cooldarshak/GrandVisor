@@ -98,10 +98,11 @@ class LayoutsTest {
 
     @Test
     fun landscapeMainAndStripRemainInTheirColumns() {
+        val reference = Layouts.place(LayoutMode.FEATURED, 5, 1920f, 1080f)
         for (count in 2..4) {
             val slots = Layouts.place(LayoutMode.FEATURED, count, 1920f, 1080f)
-            assertTrue(slots.first().x + slots.first().w <= 1280.01f)
-            assertTrue(slots.drop(1).all { it.x >= 1279.99f })
+            assertEquals(reference.first(), slots.first())
+            assertTrue(slots.drop(1).all { it.x >= slots.first().x + slots.first().w - 0.01f })
             assertTrue(slots.drop(1).zipWithNext().all { (a, b) -> a.y + a.h <= b.y + 0.01f })
         }
     }
@@ -460,9 +461,34 @@ class LayoutsTest {
     fun screenshotLayoutReservesTowerAndKeepsLargeLeftFeed() {
         val plan = Layouts.withSnapTower(LayoutMode.FEATURED, 4, 1536f, 768f, 455f, 100f)
         assertEquals(1081f, plan.tower.x, 0.01f)
-        assertEquals(859.395f, plan.slots.first().w, 0.1f)
-        assertTrue(plan.slots.drop(1).all { it.x >= 859f && it.x + it.w <= 1081.01f })
+        assertEquals(735.08f, plan.slots.first().w, 0.1f)
+        assertTrue(plan.slots.drop(1).all { it.x >= 735f && it.x + it.w <= 1081.01f })
     }
+    @Test fun oneToThreeOnboardsUseTheFourOnboardSizeOnPhoneAndTv() {
+        fun assertSameOnboardSize(layout: (Int) -> List<Slot>) {
+            val reference = layout(5)
+            val onboardWidth = reference[1].w
+            for (count in 2..4) {
+                val slots = layout(count)
+                assertEquals(count, slots.size)
+                assertTrue(slots.drop(1).all { it.w == onboardWidth && it.h == reference[1].h })
+                slots.forEachIndexed { index, slot ->
+                    assertTrue(slots.drop(index + 1).none { Area(slot.x, slot.y, slot.w, slot.h).overlaps(it) })
+                }
+            }
+        }
+        fun exactPhone(count: Int) =
+            Layouts.withSnapTower(LayoutMode.FEATURED, count, 1280f, 596f, 352f, 200f)
+        assertSameOnboardSize { exactPhone(it).slots }
+        assertEquals(259.84f, exactPhone(2).slots[1].w, 0.1f)
+        for (count in 2..5) {
+            val plan = exactPhone(count)
+            assertTrue(plan.slots.all { it.x + it.w <= plan.tower.x + 0.01f && it.y + it.h <= 596.01f })
+        }
+        assertSameOnboardSize { Layouts.withCombinedOverlays(LayoutMode.TV, it, 1920f, 1080f, OverlayLayoutMode.DOCKED).slots }
+        assertSameOnboardSize { Layouts.place(LayoutMode.FEATURED, it, 1920f, 1080f) }
+    }
+
     @Test fun largeMainStripCanWrapWithoutShrinkingSecondaryPictures() {
         for (count in 5..8) {
             val slots = Layouts.place(LayoutMode.FEATURED, count, 1920f, 1080f)
