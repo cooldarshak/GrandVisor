@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -33,17 +34,28 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun OvertakeSettingsPanel(app:AppState){
-    val o=app.settings.overtakeOptions
-    fun update(v:OvertakeOptions)=app.settings.updateOvertakeOptions(v)
+    PlayerSwitchRow("Overtake predictor", app.settings.overtakeAlertsEnabled,
+        Modifier.tvFocusReceipt(app, "Overtake predictor"), app.settings::updateOvertakeAlertsEnabled)
+    if (app.settings.overtakeAlertsEnabled) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp)) { OvertakeAlertOptions(app) }
+    }
+    HorizontalDivider(Modifier.padding(vertical = 8.dp))
     PlayerSwitchRow("Smart Director", app.settings.directorMode != DirectorMode.OFF,
         Modifier.tvFocusReceipt(app, "Smart Director")) { enabled ->
         app.setDirectorMode(if (enabled) DirectorMode.AUTO else DirectorMode.OFF)
     }
-    if (app.settings.directorMode == DirectorMode.OFF) return
-    PlayerSwitchRow("Overtake predictor", o.predictor, Modifier.tvFocusReceipt(app, "Overtake predictor")) {
+    if (app.settings.directorMode != DirectorMode.OFF) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp)) { SmartDirectorOptions(app) }
+    }
+}
+
+@Composable
+private fun OvertakeAlertOptions(app: AppState) {
+    val o=app.settings.overtakeOptions
+    fun update(v:OvertakeOptions)=app.settings.updateOvertakeOptions(v)
+    PlayerSwitchRow("Predicted pass alerts", o.predictor) {
         update(o.copy(predictor = it))
     }
-    SmartDirectorOptions(app)
     if(o.predictor){
         var input by remember{mutableStateOf(OvertakeGap.format(o.thresholdMs))}
         val value=OvertakeGap.setting(input)
@@ -139,15 +151,21 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         var observedYellow by remember(owner, observeOnly) { mutableStateOf(false) }
         val directorPredictor = director && (DirectorView.CLOSE_BATTLES in views || DirectorView.BATTLE_PAIR in views)
         val directorConfirmed = director && DirectorView.OVERTAKES in views
-        val detectorOptions = o.copy(
-            predictor = o.predictor || directorPredictor,
-            confirmed = o.confirmed || directorConfirmed,
-            durationMs = OvertakeDuration.DEFAULT,
-        )
-        val currentOptions by rememberUpdatedState(detectorOptions)
+        val alertOptions = o.detectionOptions()
+        val directorOptions = OvertakeOptions(predictor = directorPredictor, confirmed = directorConfirmed)
+        val signalOptions = alertOptions to directorOptions
+        val currentOptions by rememberUpdatedState(signalOptions)
+        val currentSound by rememberUpdatedState(o.sound)
         val currentDuration by rememberUpdatedState(o.durationMs)
-        LaunchedEffect(owner,detectorOptions,capacity,baked,director,pitDirector,o.predictor,o.confirmed,views,observeOnly){
-            val engine=OvertakeEngine(detectorOptions);val queue=OvertakeQueue(capacity,o.thresholdMs);val sampler=OvertakeFrameSampler()
+        LaunchedEffect(owner, alertOptions, directorOptions, capacity, baked, director, pitDirector, views, observeOnly){
+            val engine = OvertakeEngine(alertOptions)
+            // The two features share race position samples. Alert-only
+            // preferences must never filter the Director's camera decisions.
+            val directorEngine = directorOptions.takeIf { it.enabled }?.let {
+                if (it == alertOptions) engine else OvertakeEngine(it)
+            }
+            val queue = OvertakeQueue(capacity, o.thresholdMs)
+            val sampler = OvertakeFrameSampler()
             val coverage = DirectorCoverage()
             var epoch:Long?=null
             var lastSound:Long?=null
@@ -160,7 +178,8 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             try{
                 snapshotFlow{OvertakeTick(app.timing,clock.value,app.hudClockEpoch,app.overtakePlaybackReady())}.collect{tick->
                     if(!tick.ready||tick.timing==null||tick.utc<=0||epoch!=tick.epoch){
-                        engine.reset();sampler.reset();queue.reset();visible=emptyList();last=emptyList();epoch=tick.epoch
+                        engine.reset();directorEngine?.takeUnless { it === engine }?.reset()
+                        sampler.reset();queue.reset();visible=emptyList();last=emptyList();epoch=tick.epoch
                         coverage.reset()
                         observedShot = null
                         observedYellow = false
@@ -182,10 +201,10 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     }
                     val priorDirectorUtc = directorUtc
                     val (batch, moments, shots, pits, yellow) = withContext(Dispatchers.Default) {
-                        val result = if (o.enabled || forDirector && (directorPredictor || directorConfirmed))
-                            sampler.through(t, tick.utc, native, engine) else null
+                        val result = if (alertOptions.enabled || directorEngine != null)
+                            sampler.through(t, tick.utc, native, engine, directorEngine) else null
                         val events = if (!director) emptyList() else buildList {
-                            result?.let { addAll(directorOvertakeMoments(it)) }
+                            result?.let { addAll(directorOvertakeMoments(it.directorEvents)) }
                             val through = tick.utc
                             if (priorDirectorUtc != null && through - priorDirectorUtc in 1..2_500L) {
                                 t.laps.forEach { (driver, laps) ->
@@ -201,7 +220,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         DirectorOvertakeSample(result, events, shots, pits, yellow)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
-                        currentOptions!=detectorOptions||currentViews!=views)return@collect
+                        currentOptions != signalOptions || currentViews!=views)return@collect
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow)
                     if (observeOnly && director) {
                         val coverageShot = shots.firstOrNull()
@@ -220,15 +239,12 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)
                             app.directorTick(tick.epoch,tick.utc,moments.filter { DirectorView.from(it.reason) in views })
                     }
-                    if(!o.enabled)return@collect
+                    if(!alertOptions.enabled)return@collect
                     if(batch==null||!engine.allowed(batch.frame.condition)){
-                        engine.reset();sampler.reset();queue.reset();visible=emptyList();last=emptyList();return@collect
+                        engine.reset();queue.reset();visible=emptyList();last=emptyList();return@collect
                     }
                     val frame=batch.frame
-                    val notices = if (director && !(o.predictor && o.confirmed)) {
-                        batch.events.filter { if (it.kind == OvertakeKind.PREDICTION) o.predictor else o.confirmed }
-                    } else batch.events
-                    queue.offer(notices)
+                    queue.offer(batch.events)
                     val now=SystemClock.elapsedRealtime()
                     val next=queue.advance(tick.utc,now,frame,currentDuration)
                     if(DiagnosticLogs.recording&&now-lastDiagnostic>=5000L){
@@ -242,7 +258,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                             " confirmed="+engine.confirmations+" provider="+engine.providerMatches+
                             " suppressed="+engine.suppressed+" expired="+queue.expired+" overflow="+queue.overflow+
                             " mediaUtc="+tick.utc+" eventAgeMs="+newly.maxOf{tick.utc-it.event.utc}+" physicalToPopupMs="+newly.mapNotNull{it.event.physicalUtc?.let{p->tick.utc-p}}.maxOrNull()+" renderer=HWUI")
-                        if(o.sound&&!baked&&!app.externalDisplayActive&&(lastSound?.let{now-it>=250}!=false)){
+                        if(currentSound&&!baked&&!app.externalDisplayActive&&(lastSound?.let{now-it>=250}!=false)){
                             lastSound=now
                             runCatching{val generator=tone?:ToneGenerator(AudioManager.STREAM_MUSIC,20).also{tone=it}
                                 generator.startTone(ToneGenerator.TONE_PROP_BEEP,70)}

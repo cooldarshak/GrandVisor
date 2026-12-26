@@ -1813,7 +1813,8 @@ class FeedPlayer(
                 if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)
                     archiveForwardBuffers.reset()
                 bufferEpisodes.onState(now, playbackState == Player.STATE_BUFFERING,
-                    playbackState == Player.STATE_READY, player.playWhenReady)?.let { episode ->
+                    playbackState == Player.STATE_READY, player.playWhenReady,
+                    startingArchive = player.playWhenReady && archiveStartupAtMs != null && !firstFrameRendered)?.let { episode ->
                     playbackEvent("buffer-episode", "phase=${episode.phase} durationMs=${episode.durationMs} " +
                         "startUptimeMs=$bufferStartMs exitState=$playbackState " +
                         "bufferedDurationMs=${player.totalBufferedDuration} cause=UNATTRIBUTED " +

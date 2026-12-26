@@ -41,6 +41,15 @@ class Batch2PlaybackOwnershipTest {
             episodes.onState(4_100, false, true, true)?.phase)
     }
 
+    @Test fun firstArchiveInstallAfterOrdinaryReadyIsStartupAndLaterStallsAreRebuffering() {
+        val episodes = PlaybackBufferEpisodes()
+        episodes.onState(0, false, true, true)
+        episodes.onState(20, true, false, true, startingArchive = true)
+        assertEquals(PlaybackBufferEpisodes.Phase.STARTUP, episodes.onState(900, false, true, true)?.phase)
+        episodes.onState(1000, true, false, true)
+        assertEquals(PlaybackBufferEpisodes.Phase.REBUFFER, episodes.onState(1050, false, true, true)?.phase)
+    }
+
     @Test fun qualityAssociationNeedsActualNewInputAndStillCountsBuffering() {
         val episodes = PlaybackBufferEpisodes()
         episodes.onState(0, false, true, true)

@@ -33,6 +33,8 @@ For the Android TV follow-up, pin the signed control and measure the unchanged n
 
 ### Implementation checkpoint
 
+Build 131 recorded moving layouts for 20 of 23 automatic openings. Two expired before arm and one stopped with playback. Seven pit openings and four pit closures completed. The exact prepared-cut reuse and the larger optional audio queue also apply to eligible Director edits. Confirm overlap, event lifetime and main-programme continuity on physical phone and TV routes before promoting the wider limit.
+
 Build 130 recorded 32 of 37 automatic opens. Five expired before arm and all six observed pit closes completed. The follow-up starts exact authorized work for the leading shot during its decision dwell, including when other events are queued, and allows a qualifying cold pit batch to start preparation alongside the foreground edit. The publication and viewing rules remain in force. A slow pit open took 7.39 seconds and its measured prerequisite and queue delay still need matched phone and TV confirmation. Test overlapping coverage with the main feed audible, then check actual first pictures and viewing time per camera. Ten-feed automatic coverage depends on clear atlas fit, decoder headroom and sufficient programme reserve on the device.
 
 | Work | Available for verification |
@@ -155,7 +157,7 @@ The normal master switch now authorizes the guarded candidate on eligible local 
 
 ### Director controls and SignalR views
 
-Keep **Smart Director** as the master switch under **Race data → Overtakes** on phone and TV. Show the individual controls underneath it, with the current settings retained while the master is off. Migrate existing preferences so the current suggestions and pit-stop behavior carry forward. Start Battle Pair, Restart View, Pit Exit Matchup and Qualifying Closer off. Incident View inherits the existing stopped-car behavior with corroboration required for automatic coverage. Keep **Overtake Predictor**, confirmed pass alerts and their settings under the master. Turning off the master suppresses the alerts and preserves the individual preferences. A Director toggle applies to Director suggestions, preparation and automatic camera actions for that behavior.
+In **Race data → Overtakes**, group the two independent master switches with indented controls. **Overtake predictor** controls predicted and confirmed pass alerts, the gap threshold, alert filters and appearance. **Smart Director** controls automatic camera coverage, with its individual views and diagnostics underneath. Each master preserves its own child preferences while off. Upgrade the previously coupled alert preference from its effective state. Director uses the same race-position samples with its own detection policy, so alert filters apply only to alerts. A Director toggle applies to suggestions, preparation and automatic camera actions for that behavior.
 
 Turning on the master switch authorizes the enabled behaviors once. For eligible events on the supported clear replay path, Smart Director detects, selects and switches the onboard automatically. The panel shows the current event and offers Undo for Director-owned temporary feeds. Route qualification is an engineering and release check. When a route, timing signal or slot is ineligible, the incumbent playback continues and the Director can show an informational notice. An event without an available camera yields to the next eligible event. Preview mode is useful for validating event detection and timing before rollout.
 

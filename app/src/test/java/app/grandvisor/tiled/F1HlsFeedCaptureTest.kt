@@ -222,6 +222,43 @@ class F1HlsFeedCaptureTest {
 
     @Test fun longReplayKeepsEightVideoPlaylistsAt1800Segments() = wideReplay(1800)
 
+    @Test fun tenClearCamerasKeepAllNineOptionalAudioOffersOffTheStartupPath() = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
+        assumeTrue("Aligned HEVC fixtures are not configured", dir != null)
+        val cameras = feeds(10)
+        val files = network(cameras.size, annexBFile = File(dir!!, "feed_aligned.hevc")).files.toMutableMap()
+        for (index in cameras.indices) {
+            val base = "https://media.test/f$index/"
+            val video = files.getValue(base + "video.m3u8").decodeToString()
+            val audio = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n"
+            files[base + "master.m3u8"] = files.getValue(base + "master.m3u8").decodeToString()
+                .replace("#EXTM3U\n", "#EXTM3U\n$audio")
+                .replace("BANDWIDTH=1000000,", "BANDWIDTH=1000000,AUDIO=\"audio\",").encodeToByteArray()
+            val stamp = "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n"
+            files[base + "video.m3u8"] = video.replace("#EXT-X-MAP:", stamp + "#EXT-X-MAP:").encodeToByteArray()
+            files[base + "en.m3u8"] = video.lineSequence().filterNot { it.startsWith("#EXT-X-MAP:") }
+                .joinToString("\n").replace("#EXTINF:", stamp + "#EXTINF:").replace(".m4s", ".aac").encodeToByteArray()
+        }
+        val network = Network(files)
+        val capture = F1HlsFeedCapture(network.factory)
+        try {
+            val programme = cameras.first().label
+            capture.prepareVod(cameras, 0, programme, commentary = "en",
+                startupClock = { ArchiveStartupClock(0, 1f, advancing = false) }).use { session ->
+                assertEquals(cameras.map { it.label }, session.sourceLabels)
+                assertEquals(10, session.encodedSlotCount)
+                assertEquals(10, session.audioUris.size)
+                assertEquals(setOf(requireNotNull(session.audioUri)), session.stableAudioUris)
+                assertEquals(listOf("https://media.test/f0/en.m3u8"), network.requested.filter { it.endsWith("/en.m3u8") })
+                val last = cameras.last().label
+                assertTrue(session.programmePending(last))
+                session.awaitProgramme(last)
+                assertTrue(session.audioUris.getValue(last) in session.stableAudioUris)
+                assertTrue(requireNotNull(session.audioUri) in session.stableAudioUris)
+            }
+        } finally { capture.reset() }
+    }
+
     private fun wideReplay(segments:Int) = runBlocking<Unit> {
         val dir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Full-CTB tiled source fixtures are not configured", dir != null)
@@ -2020,6 +2057,12 @@ unsupported-video.m3u8
                     assertTrue(root.publishQueue(root.currentQueue(), listOf(2_000_000L), emptyList()))
                     assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
                     assertTrue(next.retainPreparedPickerGroup(1, 2_000))
+                    root.rendererReadUs = 1_100_000L
+                    val early = requireNotNull(root.preparedPickerSplice(next, 1, 850, 1f))
+                    assertEquals(2_000_000L, early.startUs)
+                    assertFalse(early.internalCut)
+                    assertFalse(early.pinnedParent)
+                    root.rendererReadUs = 1_800_000L
                     val cut = requireNotNull(root.preparedPickerSplice(next, 1, 1750, 1f))
                     assertTrue(cut.pinnedParent)
                     assertEquals(2_000_000L, cut.startUs)

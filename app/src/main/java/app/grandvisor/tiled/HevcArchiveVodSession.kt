@@ -370,23 +370,29 @@ internal class HevcArchiveVodSession(
     private fun startAheadDuringProof(number:Int,epoch:Long,fetched:List<FetchedFeed>){
         if(!app.grandvisor.PlanRProduction.prefetch)return
         val (clock,observedNs)=startupSourceClock?:return
-        if(!clock.advancing||!clock.speed.isFinite()||clock.speed<=0||closed||warmLimit<=0||
+        val cold = clock.coldLocalStart && !clock.advancing && !clock.upcomingCameraChange
+        if((!clock.advancing && !cold)||!clock.speed.isFinite()||clock.speed<=0||closed||warmLimit<=0||
             Thread.currentThread().name=="GrandVisorVodWarm"||ahead.hasWork())return
         if(segmentAt(ArchiveTimelineSearch.msToUs(clock.positionMs))!=number)return
         val elapsed=(System.nanoTime()-observedNs)/1_000_000L
         if(elapsed<=0)return
         if (committedSeek.get() != null) return
-        val mode = ArchiveCameraChange.proofOverlap(clock,elapsed,
-            app.grandvisor.MediaOriginRecovery.programmeReads.get(), sourceInputs.singleOrNull()?.label,clockLabel)
+        val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads.get()
+        val mode = if (cold && programmeReads == 0) ArchiveCameraChange.ProofOverlap.FETCH
+            else if (cold) ArchiveCameraChange.ProofOverlap.NONE
+            else ArchiveCameraChange.proofOverlap(clock,elapsed,programmeReads,sourceInputs.singleOrNull()?.label,clockLabel)
         if (mode == ArchiveCameraChange.ProofOverlap.NONE) return
         val reuseOnly = mode == ArchiveCameraChange.ProofOverlap.REUSE_ONLY
-        val estimatedPosition=(clock.positionMs+elapsed*clock.speed.toDouble()).toLong().coerceAtLeast(0L)
+        val estimatedPosition = if (cold) clock.positionMs
+            else (clock.positionMs+elapsed*clock.speed.toDouble()).toLong().coerceAtLeast(0L)
         val positionUs=ArchiveTimelineSearch.msToUs(estimatedPosition)
         val current=segmentAt(positionUs)
         val remaining=((groups[current].startUs+groups[current].durationUs-positionUs)/1000L).coerceAtLeast(0L)
         val nextDuration=groups.getOrNull(current+1)?.durationUs?.div(1000L)?:0L
-        val candidate=archiveStartupWarmCandidate(current,groups.lastIndex,remaining,nextDuration,
-            elapsed,clock.speed,current==number)?:return
+        val candidate = if (cold) archiveColdStartupSuccessor(current, groups.lastIndex,
+            groups[current].startUs + groups[current].durationUs - positionUs, clock.speed)
+        else archiveStartupWarmCandidate(current,groups.lastIndex,remaining,nextDuration,elapsed,clock.speed,current==number)
+        if (candidate == null) return
         if(candidate<=number||candidate-number>ArchiveBufferPolicy.RETAINED_SEGMENTS-1)return
         val context=nativeBudgetContext?:return
         val input=fetched.sumOf{it.bytes.size.toLong()}
@@ -402,7 +408,8 @@ internal class HevcArchiveVodSession(
                     ?:return@start null
                 if(closed||productionEpoch!=epoch||committedSeek.get()!=null||warmLimit<=0||fresh.lowRam||
                     NativeStitchingDeviceBudget.observePressure(fresh)||!cache.canSpeculate(candidate,output)||
-                    !app.grandvisor.PlanRProduction.prefetch)return@start null
+                    !app.grandvisor.PlanRProduction.prefetch ||
+                    cold && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0)return@start null
                 val networkScope = if (reuseOnly) fragmentNetworkScope() ?: return@start null else null
                 val transferOwner = if (reuseOnly) finiteReuse?.activeTransfers() ?: return@start null else null
                 val reservation=SpeculativeMemoryAdmission.process.tryReserve(charge,
@@ -421,7 +428,7 @@ internal class HevcArchiveVodSession(
                     throw error
                 }
             }) android.util.Log.i("GrandVisorSingleDecoder",
-                "ARCHIVE_STARTUP_AHEAD_FETCH first=$number target=$candidate epoch=$epoch forecastBytes=$charge mode=$mode")
+                "ARCHIVE_STARTUP_AHEAD_FETCH first=$number target=$candidate epoch=$epoch forecastBytes=$charge mode=$mode cold=$cold")
         }
     }
 
@@ -1606,23 +1613,29 @@ internal class HevcArchiveVodSession(
         for (cutUs in queue.parents) if (cutUs > floorUs) candidates.add(segmentAt(cutUs))
         for (cutUs in queue.cuts) if (cutUs > floorUs) candidates.add(segmentAt(cutUs))
         for (number in candidates) {
-            val group = groups.getOrNull(number) ?: continue
-            val endUs = group.startUs + group.durationUs
-            if (!next.holdsIndexedParent(number, group.startUs, endUs)) continue
-            val cut = ArchiveCameraChange.retainedCut(positionUs, speed, read, group.startUs, endUs,
-                queue.parents, queue.cuts, next.pieces(number)) ?: continue
-            val current = currentQueue()
-            val readNow = rendererReadUs
-            val queuedNow = if (cut.internal) current.cuts else current.parents
-            if (readNow < 0 || cut.positionUs !in queuedNow ||
-                !ArchiveCameraChange.unread(cut.positionUs, readNow)) continue
-            if (cut.internal && !next.holdsIndexedCut(number, cut.positionUs, endUs)) continue
-            if (!cut.internal && !next.holdsIndexedParent(number, group.startUs, endUs)) continue
-            return ArchiveVideoSplice.Spec(next, number, cut.positionUs, endUs, retainedSlots,
-                adaptive = true, internalCut = cut.internal, pinnedIdr = cut.internal && cut.shortLead,
-                pinnedParent = !cut.internal && cut.shortLead)
+            retainedSpliceInGroup(next, number, positionMs, speed, retainedSlots)?.let { return it }
         }
         return null
+    }
+
+    private fun retainedSpliceInGroup(next: HevcArchiveVodSession, number: Int, positionMs: Long,
+                                      speed: Float, retained: Set<Int>): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+        val group = groups.getOrNull(number) ?: return null
+        val endUs = group.startUs + group.durationUs
+        if (!next.holdsIndexedParent(number, group.startUs, endUs)) return null
+        val queue = currentQueue()
+        val cut = ArchiveCameraChange.retainedCut(ArchiveTimelineSearch.msToUs(positionMs), speed,
+            rendererReadUs, group.startUs, endUs, queue.parents, queue.cuts, next.pieces(number)) ?: return null
+        val current = currentQueue()
+        val read = rendererReadUs
+        val queued = if (cut.internal) current.cuts else current.parents
+        if (read < 0 || cut.positionUs !in queued || !ArchiveCameraChange.unread(cut.positionUs, read)) return null
+        val pinned = if (cut.internal) next.holdsIndexedCut(number, cut.positionUs, endUs)
+            else next.holdsIndexedParent(number, group.startUs, endUs)
+        if (!pinned) return null
+        return ArchiveVideoSplice.Spec(next, number, cut.positionUs, endUs, retained,
+            adaptive = true, internalCut = cut.internal, pinnedIdr = cut.internal && cut.shortLead,
+            pinnedParent = !cut.internal && cut.shortLead)
     }
 
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
@@ -1642,14 +1655,7 @@ internal class HevcArchiveVodSession(
                 !next.hasRetainedHandoffAt((group.startUs + 999L) / 1_000L)) return null
             return ArchiveVideoSplice.Spec(next, number, group.startUs, group.startUs + group.durationUs, retained)
         }
-        if (rendererReadUs < 0) return null
-        val spec = nextSplice(next, positionMs, retained, speed, minimumGroup = number) ?: return null
-        if (spec.group != number || !ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||
-            !ArchiveCameraChange.unread(spec.startUs, rendererReadUs)) return null
-        val proved = if (spec.internalCut)
-            spec.startUs in queuedCutsUs && next.holdsIndexedCut(number, spec.startUs, spec.endUs)
-        else spec.pinnedParent && spec.startUs in queuedParentsUs && next.holdsIndexedParent(number, group.startUs, spec.endUs)
-        return spec.takeIf { proved }
+        return retainedSpliceInGroup(next, number, positionMs, speed, retained)
     }
 
     internal fun retainPreparedPickerGroup(number: Int, positionMs: Long): Boolean {
@@ -2955,7 +2961,7 @@ internal class HevcArchiveVodSession(
         fun promoted() = receipt?.isPromoted()==true ||
             warmPromoted?.let { it.first==number && it.second==fetchEpoch }==true
         fun speculativeOpen() = lane === prefetchFetchers && !promoted()
-        fun recoveryPriority() = if (promoted() ||
+        fun recoveryPriority() = if (promoted() || (seek != null && productionEpoch == fetchEpoch) ||
             nativeDemand?.let { demand ->
                 val age = android.os.SystemClock.elapsedRealtime() - demand.observedMs
                 age in 0..2_000L && demand.advancing &&

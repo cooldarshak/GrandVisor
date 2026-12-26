@@ -48,7 +48,8 @@ internal class OvertakeFrameSampler {
     private var sampledUtc:Long?=null
     private data class Row(val car:Car,val rank:Int,val lap:Int,val gap:Int?,val utc:Long,
         val active:Boolean,val gapUtc:Long?)
-    data class Batch(val frame:OvertakeFrame,val events:List<OvertakeEvent>)
+    data class Batch(val frame: OvertakeFrame, val events: List<OvertakeEvent>,
+                     val directorEvents: List<OvertakeEvent> = emptyList())
     fun reset(){last=null;sampledUtc=null;distance.clear()}
     /** Historical snapshots only retain changed values. A subsequent sector,
      * lap or rank change is not a new gap measurement. Fail closed if the
@@ -72,29 +73,45 @@ internal class OvertakeFrameSampler {
         }
         return false
     }
-    fun through(t:SessionTiming,mediaUtc:Long,nativeRequested:Boolean,engine:OvertakeEngine):Batch?{
+    fun through(t:SessionTiming,mediaUtc:Long,nativeRequested:Boolean,engine:OvertakeEngine,
+                director: OvertakeEngine? = null):Batch?{
+        val separateDirector = director?.takeUnless { it === engine }
+        fun resetSignals() {
+            reset()
+            engine.reset()
+            separateDirector?.reset()
+        }
         val target=if(t.live)minOf(mediaUtc,t.lastTrackUtc?:return null)else mediaUtc
-        if(target<=0||mediaUtc-target>2500L){reset();engine.reset();return null}
-        if(geometry!=null&&(geometry!==t.geometry||native!=nativeRequested)){reset();engine.reset()}
+        if(target<=0||mediaUtc-target>2500L){resetSignals();return null}
+        if(geometry!=null&&(geometry!==t.geometry||native!=nativeRequested))resetSignals()
         val prior=sampledUtc
         if(prior==null||target<prior||target-prior>2500L){
-            reset();engine.reset()
+            resetSignals()
             val frame=sample(t,target,nativeRequested)?:return null
             sampledUtc=target;last=frame;engine.advance(frame)
+            separateDirector?.advance(frame)
             return Batch(frame,emptyList())
         }
         if(target-prior<100L)return last?.let{Batch(it,emptyList())}
         var cursor:Long=prior
         val events=ArrayList<OvertakeEvent>()
+        val directorEvents = separateDirector?.let { ArrayList<OvertakeEvent>() }
         while(target-cursor>=100L){
             cursor+=100L
             val frame=sample(t,cursor,nativeRequested)
-            if(frame==null){reset();engine.reset();return null}
+            if(frame==null){resetSignals();return null}
             if(!engine.allowed(frame.condition))events.clear()
             events+=engine.advance(frame)
+            if (separateDirector != null && directorEvents != null) {
+                if (!separateDirector.allowed(frame.condition)) directorEvents.clear()
+                directorEvents += separateDirector.advance(frame)
+            }
             last=frame;sampledUtc=cursor
         }
-        return last?.let{Batch(it,events.filter{e->mediaUtc-e.utc in 0..2000L})}
+        val alerts = events.filter { mediaUtc - it.utc in 0..2000L }
+        val coverage = if (director === engine) alerts
+            else directorEvents?.filter { mediaUtc - it.utc in 0..2000L }.orEmpty()
+        return last?.let { Batch(it, alerts, coverage) }
     }
     fun sample(t:SessionTiming,utc:Long,nativeRequested:Boolean):OvertakeFrame?{
         if ((!t.isRace && !t.type.equals("Sprint",true)) || t.name.contains("Qualifying",true) ||

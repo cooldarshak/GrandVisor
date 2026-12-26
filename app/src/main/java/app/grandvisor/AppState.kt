@@ -6522,7 +6522,9 @@ class AppState(
         fun admissibleAtApply(): Boolean {
             val cut = cut(applied = false) ?: return false
             val wait = cutWaitMs(cut.startUs)
-            if (wait !in 0.0..500.0) return false
+            // An exact, unread cut can be reused even when the remaining
+            // media time exceeds the fast switch target.
+            if (wait <= 0.0) return false
             cutAtApplyUs = cut.startUs
             waitAtApplyMs = wait
             return true
@@ -11254,9 +11256,12 @@ class AppState(
                                         else (player.totalBufferedDuration / maxOf(1f,player.playbackParameters.speed)).toLong()
                                     }
                                 },
-                                startupClock = if (!reserveAtStartup && !castingActive && !castPlaybackHandedOff) ({
+                                startupClock = if (!castingActive && !castPlaybackHandedOff) ({
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
+                                        if (reserveAtStartup) return@withContext app.grandvisor.tiled.ArchiveStartupClock(
+                                            requireNotNull(reservedStartupPositionMs), playbackSpeed, advancing = false,
+                                            coldLocalStart = playing && !inPip && !externalDisplayActive && !externalDisplayRequested)
                                         // Subsequent samples are the splice deadline watcher and must never wait.
                                         if (firstMediaCheck && previousVideoGraph?.adaptiveVideoEligible == true) {
                                             firstMediaCheck = false
@@ -11277,6 +11282,10 @@ class AppState(
                                             recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
                                             programmeFrameRate = previousScene?.frameRate,
                                             incumbentLabels = incumbentLabels,
+                                            coldLocalStart = playing && diagnosticAnchorMs == null &&
+                                                previousVideoGraph == null && renderedPreview == null &&
+                                                !host.feed.hasRenderedFirstFrame && !inPip &&
+                                                !externalDisplayActive && !externalDisplayRequested,
                                             programmeBufferMs = if (host.feed.recoveringProgramme) 0L
                                                 else programmeClockFeed.player.totalBufferedDuration)
                                     }

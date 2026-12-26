@@ -12,6 +12,9 @@ internal data class OvertakeOptions(
 ) {
     val enabled get() = predictor || confirmed
     fun permits(a: String, b: String) = !favouriteOnly || a in favourites || b in favourites
+
+    fun detectionOptions() = OvertakeOptions(predictor, confirmed, thresholdMs, sc, vsc,
+        favouriteOnly, if (favouriteOnly) favourites else emptySet())
 }
 internal object OvertakeDuration {
     const val DEFAULT=1000

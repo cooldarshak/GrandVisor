@@ -449,6 +449,22 @@ class Settings(context: Context) {
         prefs.edit().putStringSet("smartDirectorViews", directorViews.map { it.name }.toSet()).apply()
     }
 
+    internal var overtakeAlertsEnabled by mutableStateOf(
+        if (prefs.contains(OVERTAKE_ALERTS_ENABLED)) prefs.getBoolean(OVERTAKE_ALERTS_ENABLED, false)
+        else (directorMode == DirectorMode.AUTO || directorMode == DirectorMode.SUGGEST).also { enabled ->
+            // Preserve what an upgraded viewer was seeing, then persist the
+            // independent switch before either feature can change.
+            prefs.edit().putBoolean(OVERTAKE_ALERTS_ENABLED, enabled).apply()
+        }
+    )
+        private set
+
+    internal fun updateOvertakeAlertsEnabled(enabled: Boolean) {
+        if (overtakeAlertsEnabled == enabled) return
+        overtakeAlertsEnabled = enabled
+        prefs.edit().putBoolean(OVERTAKE_ALERTS_ENABLED, enabled).apply()
+    }
+
     internal var overtakeOptions by mutableStateOf(OvertakeOptions(
         predictor=prefs.getBoolean("overtakePredictor",true),
         confirmed=prefs.getBoolean("overtakeConfirmed",true),
@@ -464,10 +480,8 @@ class Settings(context: Context) {
         private set
 
     internal val activeOvertakeOptions: OvertakeOptions
-        get() = when (directorMode) {
-            DirectorMode.OFF, DirectorMode.SHADOW -> overtakeOptions.copy(predictor = false, confirmed = false)
-            DirectorMode.AUTO, DirectorMode.SUGGEST -> overtakeOptions
-        }
+        get() = if (overtakeAlertsEnabled) overtakeOptions
+            else overtakeOptions.copy(predictor = false, confirmed = false)
 
     internal fun updateOvertakeOptions(v:OvertakeOptions){
         if(v.thresholdMs !in 1..5000||v.size !in 60..150||v.opacity !in 30..100||!OvertakeDuration.valid(v.durationMs)||v==overtakeOptions)return
@@ -482,6 +496,7 @@ class Settings(context: Context) {
 
     companion object {
         private const val APP_PREFERENCES = "f1mv"
+        private const val OVERTAKE_ALERTS_ENABLED = "overtakeAlertsEnabled"
         private const val FEED_QUALITY_PREFIX = "feedVideoQuality/"
         const val MPH = "mph"
         const val KMH = "kmh"

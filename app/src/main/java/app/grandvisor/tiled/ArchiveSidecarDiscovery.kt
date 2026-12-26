@@ -31,7 +31,11 @@ internal class ArchiveSidecarDiscovery<T>(
     fun start(labels: List<String>, load: suspend (String) -> T, deferUntilPlayback: Boolean = false, publish: (String, T) -> Unit) {
         val jobs = synchronized(lock) {
             check(!closed && !started)
-            require(labels.size <= 8 && labels.distinct().size == labels.size)
+            // The primary programme is prepared separately. Bound pending
+            // alternates by the archive selection limit, and active loads
+            // by the semaphore even when every camera offers its own audio.
+            require(labels.size < app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS &&
+                labels.distinct().size == labels.size) { "Invalid optional archive programme selection" }
             started = true
             labels.map { label ->
                 val done = CompletableDeferred<Unit>()

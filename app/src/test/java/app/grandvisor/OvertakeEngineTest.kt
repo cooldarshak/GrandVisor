@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OvertakeEngineTest {
+    @Test fun alertFiltersDoNotChangeDirectorCoverageOnTheSameRaceFrames() {
+        val alerts = OvertakeOptions(confirmed = false, thresholdMs = 100,
+            favouriteOnly = true, favourites = setOf("LEC"), sc = false, size = 145).detectionOptions()
+        val alertEngine = OvertakeEngine(alerts)
+        val director = OvertakeEngine(OvertakeOptions(confirmed = false))
+        val before = frame(1000, 300)
+        val crossing = frame(1100, 199)
+        alertEngine.advance(before)
+        director.advance(before)
+        assertTrue(alertEngine.advance(crossing).isEmpty())
+        assertEquals(DirectorReason.BATTLE, directorOvertakeMoments(director.advance(crossing)).single().reason)
+        assertEquals(OvertakeOptions().size, alerts.size)
+    }
     @Test fun indexedWindowPreservesDuplicateBoundariesAndSourceReplacement() {
         val index = OvertakeEventWindow<Long> { it }
         val source = listOf(0L, 10L, 10L, 20L, 40L, Long.MAX_VALUE)

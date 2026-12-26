@@ -1,5 +1,13 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 131 phone follow-up
+
+The standard scripted submission screen improved from 19/20 to 20/20. The four-to-eight expansion moved from 5.69 to 3.80 seconds. All 20 measured edits used one video decoder and recorded zero audio underruns. The separate ten-feed attempt retained the eight-feed programme after its nine alternate audio offers exceeded the optional-track queue limit. Overall physical acceptance remains open.
+
+- **A4-01 and A4-03.** Optional audio admission now follows the archive camera limit and retains two concurrent discovery lanes. The picker can reuse an exact retained parent even outside the 500 ms target, and uses the earliest proved unread start within that parent. The benchmark still measures the time to submission. Three fully cached edits in build 131 spent 1.10–1.78 seconds after arm. Those waits require physical remeasurement at the same replay position.
+- **A4-02 and A4-05.** The 1.66-second startup episode began at initial composed installation. In the trace, the starting parent left only 26 ms until the next parent and the first demand for that next parent waited 971 ms. Cold local preparation can now begin that exact successor while the starting parent is being composed, through the existing memory and worker limits. Startup is recorded separately from later rebuffers. A committed rewind target gets programme network priority. The seek threshold, selected-audio buffer floor and installed-decoder safeguards still apply.
+- **A4-08.** The fixtures exercise all ten session audio offers, already verified picker boundaries, old-watermark rejection, a short startup tail and the startup/rebuffer distinction. Live-provider ten-feed output, near-instant cold switching, rapid intermediate frames and hardware startup are still physical checks.
+
 ### Build 130 phone capture and follow-up
 
 Two manual picker additions took 1.81 and 1.14 seconds to moving video, and a map add took 2.53 seconds. A still-installed feed returned in 48 ms. One cached manual addition did no network I/O and still waited 0.90 seconds after the queue arm. The standard paired run recorded zero of eight fully prepared apply inputs. The four-to-eight expansion took 5.69 seconds. These are app observations on the captured phone route.

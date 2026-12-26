@@ -123,8 +123,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("delay(", app.split('protectProgramme("metadata")', 1)[0])
         self.assertNotIn("refillRemaining", app)
         self.assertLess(app.index('protectProgramme("metadata")'), app.index("capture.prepareVod("))
-        clock = app.split("startupClock =", 1)[1].split("app.grandvisor.tiled.ArchiveStartupClock(", 1)[0]
-        self.assertLess(clock.index("firstMediaCheck = false"), clock.index('protectProgramme("media")'))
+        clock = app.split("startupClock =", 1)[1].split("}) else null)", 1)[0]
+        refill = clock.index('protectProgramme("media")')
+        self.assertLess(clock.index("firstMediaCheck = false"), refill)
+        self.assertLess(refill, clock.index("val queue=previousVideoGraph?.currentQueue()"))
 
     def test_real_and_scripted_camera_edits_share_retirement_preemption(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")

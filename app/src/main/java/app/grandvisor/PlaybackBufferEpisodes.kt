@@ -55,15 +55,16 @@ internal class PlaybackBufferEpisodes {
         qualityAssociated = false
         if (startedAt != null && readyOnce) phase = Phase.SEEK
     }
-    fun onState(nowMs: Long, buffering: Boolean, ready: Boolean, playRequested: Boolean): Episode? {
+    fun onState(nowMs: Long, buffering: Boolean, ready: Boolean, playRequested: Boolean,
+                startingArchive: Boolean = false): Episode? {
         if (buffering) {
             if (startedAt == null) {
                 // A completed quality frame can never reclassify a later buffer episode.
                 if (qualityIntent == null) qualityAssociated = false
                 startedAt = nowMs
                 phase = when {
-                    !readyOnce -> Phase.STARTUP
                     seekAtMs?.let { nowMs >= it } == true -> Phase.SEEK
+                    !readyOnce || startingArchive -> Phase.STARTUP
                     playRequested -> Phase.REBUFFER
                     else -> Phase.PAUSED_BUFFERING
                 }

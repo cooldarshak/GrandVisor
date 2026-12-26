@@ -148,7 +148,7 @@ internal fun directorTimingMoments(history: DriverLaps, driver: String, afterUtc
     }
 }
 
-internal fun directorOvertakeMoments(batch: OvertakeFrameSampler.Batch): List<DirectorMoment> = batch.events.map {
+internal fun directorOvertakeMoments(events: List<OvertakeEvent>): List<DirectorMoment> = events.map {
     DirectorMoment(it.driver, it.utc, if (it.kind == OvertakeKind.CONFIRMED) DirectorReason.OVERTAKE else DirectorReason.BATTLE)
 }
 

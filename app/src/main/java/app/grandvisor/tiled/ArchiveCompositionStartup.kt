@@ -55,7 +55,15 @@ internal data class ArchiveStartupClock(
     val rendererReadUs: Long = -1L,
     val queuedParentsUs: List<Long> = emptyList(),
     val programmeFrameRate: Double? = null,
+    val coldLocalStart: Boolean = false,
 )
+
+/** The starting fragment's tail may not cover Media3's buffer floor. */
+internal fun archiveColdStartupSuccessor(current: Int, last: Int, remainingUs: Long, speed: Float): Int? {
+    if (current !in 0 until last || remainingUs <= 0 || !speed.isFinite() || speed <= 0f) return null
+    val floorUs = app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS * 1_000.0 * speed
+    return (current + 1).takeIf { remainingUs < floorUs }
+}
 
 /** Predict at most one following group. This is a prefetch hint, never a seek
  * or a permission to publish a group at a different media position. */

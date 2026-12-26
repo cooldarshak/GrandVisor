@@ -8,6 +8,14 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun coldStartWarmsOnlyTheSuccessorNeededToReachTheExistingBufferFloor() {
+        assertEquals(348, archiveColdStartupSuccessor(347, 1301, 26_000L, 1f))
+        assertNull(archiveColdStartupSuccessor(347, 1301, 2_000_000L, 1f))
+        assertNull(archiveColdStartupSuccessor(1301, 1301, 26_000L, 1f))
+        assertEquals(348, archiveColdStartupSuccessor(347, 1301, 2_000_000L, 1.5f))
+        assertNull(archiveColdStartupSuccessor(347, 1301, 0, 1f))
+        assertNull(archiveColdStartupSuccessor(347, 1301, 26_000L, Float.NaN))
+    }
     @Test fun supersessionRetainsOnlyExactVisibleSoleIncumbentBeforeHandoff() {
         assertTrue(retainIncumbentDuringSupersession(true,true,1,1,false,false))
         assertFalse(retainIncumbentDuringSupersession(false,true,1,1,false,false))

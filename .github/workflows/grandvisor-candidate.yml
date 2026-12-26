@@ -199,6 +199,7 @@ jobs:
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
+            --tests '*ArchiveCompositionStartupTest' --tests '*ArchiveSidecarDiscoveryTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' --tests '*ArchiveResponseFreshnessTest' \
             --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
@@ -213,11 +214,12 @@ jobs:
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*PitWindowTest' --tests '*CastTimingSeekGenerationTest' \
-            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
+            --tests '*OvertakeEngineTest' --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "tenClearCamerasKeepAllNineOptionalAudioOffersOffTheStartupPath",
               "sharedCastProjectionPreservesPitCircleAndStopAroundTheStartLine",
               "seekDiscardsChunkAlreadyParsingWithoutBlockingTheReceiverOwner",
               "googleConnectionOnlyFinishesTheExactPendingSdkSession",
@@ -225,7 +227,7 @@ jobs:
               "googleCastRejectsKnownUnsupportedSourcesBeforeReplacingTheDestination",
               "tvFocusScrollSettlesSoonerWithoutChangingTheFocusDestination",
               "remoteRepeatsExtendOneDeadlineAndPanelDismissalRestartsTheIdleWindow",
-              "smartDirectorMasterGatesAllOptionsAndRestoresThemWithDpad",
+              "overtakePredictorAndSmartDirectorHaveIndependentDpadBranches",
               "pitExitHoldStartsAtMatchingVideoAndCannotBeRenewedByRepeatedFrames",
               "sinkSeparatesAnExplicitClockResetFromARegressionWithinTheEpoch",
               "aSmallerTierKeepsTheImminentProgrammeAheadOfAReservedCamera",

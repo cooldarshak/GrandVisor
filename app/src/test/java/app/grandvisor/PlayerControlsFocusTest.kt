@@ -50,53 +50,68 @@ import org.robolectric.annotation.Config
 class PlayerControlsFocusTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun smartDirectorMasterGatesAllOptionsAndRestoresThemWithDpad() {
+    @Test fun overtakePredictorAndSmartDirectorHaveIndependentDpadBranches() {
         val context = RuntimeEnvironment.getApplication()
         val job = kotlinx.coroutines.SupervisorJob()
         val owner = AppState(context, kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.Main.immediate),
             "OfflineOvertakes", "0") {}
         val initialMode = owner.settings.directorMode
         val initialOptions = owner.settings.overtakeOptions
+        val initialOvertakeMaster = owner.settings.overtakeAlertsEnabled
         val initialDirectorViews = owner.settings.directorViews
         try {
             owner.setDirectorMode(DirectorMode.OFF)
+            owner.settings.updateOvertakeAlertsEnabled(false)
             rule.setContent { AppTheme { Column(Modifier.verticalScroll(rememberScrollState())) { OvertakeSettingsPanel(owner) } } }
             val predictor = rule.onNodeWithText("Overtake predictor")
-            predictor.assertDoesNotExist()
-            rule.onNodeWithText("Battle Pair").assertDoesNotExist()
+            val predictedPass = rule.onNodeWithText("Predicted pass alerts")
+            val battlePair = rule.onNodeWithText("Battle Pair")
+            predictor.requestFocus().assertIsOff().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+            predictor.assertIsOn().assertIsFocused()
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+            predictedPass.assertIsFocused()
+            assertTrue(predictedPass.fetchSemanticsNode().boundsInRoot.left > predictor.fetchSemanticsNode().boundsInRoot.left)
+            battlePair.assertDoesNotExist()
+            rule.runOnIdle {
+                assertEquals(initialOptions, owner.settings.activeOvertakeOptions)
+                assertEquals(DirectorMode.OFF, Settings(context).directorMode)
+            }
+            predictor.requestFocus().performKeyInput { pressKey(Key.DirectionCenter) }
+            predictedPass.assertDoesNotExist()
             val director = rule.onNodeWithText("Smart Director")
             director.requestFocus().assertIsOff().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             director.assertIsOn().assertIsFocused()
             rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
-            predictor.assertIsFocused()
+            rule.onNodeWithText(DirectorView.entries.first().title).assertIsFocused()
             rule.runOnIdle {
                 assertEquals(DirectorMode.AUTO, Settings(context).directorMode)
                 assertEquals(initialOptions, owner.settings.overtakeOptions)
+                assertFalse(owner.settings.activeOvertakeOptions.enabled)
             }
             DirectorView.entries.forEach { rule.onNodeWithText(it.title).assertExists() }
-            val battlePair = rule.onNodeWithText("Battle Pair")
             battlePair.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             rule.runOnIdle {
                 assertEquals(initialDirectorViews - DirectorView.BATTLE_PAIR +
                     if (DirectorView.BATTLE_PAIR in initialDirectorViews) emptySet() else setOf(DirectorView.BATTLE_PAIR),
                     Settings(context).directorViews)
             }
+            predictor.requestFocus().performKeyInput { pressKey(Key.DirectionCenter) }
+            predictor.assertIsOn()
             director.requestFocus()
             director.performKeyInput { pressKey(Key.DirectionCenter) }
             director.assertIsOff().assertIsFocused()
-            predictor.assertDoesNotExist()
+            predictor.assertIsOn()
             battlePair.assertDoesNotExist()
             rule.runOnIdle {
                 assertEquals(DirectorMode.OFF, Settings(context).directorMode)
                 assertEquals(initialOptions, owner.settings.overtakeOptions)
-                assertTrue(!owner.settings.activeOvertakeOptions.enabled)
+                assertTrue(Settings(context).overtakeAlertsEnabled)
+                assertEquals(initialOptions, owner.settings.activeOvertakeOptions)
             }
-            director.performKeyInput { pressKey(Key.DirectionCenter) }
-            predictor.assertExists()
-            rule.runOnIdle { assertEquals(initialOptions, owner.settings.activeOvertakeOptions) }
         } finally {
             DirectorView.entries.forEach { owner.setDirectorView(it, it in initialDirectorViews) }
             owner.setDirectorMode(initialMode)
+            owner.settings.updateOvertakeAlertsEnabled(initialOvertakeMaster)
             owner.close()
             job.cancel()
         }
