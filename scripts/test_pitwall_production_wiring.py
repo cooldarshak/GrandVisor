@@ -50,7 +50,9 @@ class ProductionWiringTests(unittest.TestCase):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         stage = app.split("private class PickerPreparedArchive(", 1)[1].split("private class DirectPickerPreload(", 1)[0]
         self.assertIn("cut(applied = false)", stage)
-        self.assertIn("cut(applied = true)?.startUs != armedCut", stage)
+        self.assertIn("val currentCut = cut(applied = true) ?: return null", stage)
+        self.assertIn("if (!allowSameParentAdvance && currentCut.startUs != armedCut) return null", stage)
+        self.assertIn("allowSameParentAdvance = directorAdmission == null && !requirePreparedArchive", app)
         auto = app.split("private fun advanceDirectorPreparedCut(", 1)[1].split("internal fun directorTick(", 1)[0]
         self.assertLess(auto.index("promotePickerMetadata("), auto.index("switchFeed("))
         self.assertNotIn("streamFor(", auto)
@@ -745,7 +747,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("outputCadence, archive?.readAhead",renderer)
         self.assertIn("graph != null && untilMs > elapsedRealtimeUs / 1000L",renderer)
         self.assertIn("active && !probe && !CameraPacing.comparing",renderer)
-        self.assertIn("CameraPacing.earliestUnreadCut(graph.rendererReadUs, queue.cuts, queue.parents)",renderer)
+        self.assertIn("CameraPacing.unreadCut(graph.rendererReadUs, queue.cuts, queue.parents, preparedCut?.positionUs)", renderer)
+        self.assertIn("it.expiresMs > elapsedRealtimeUs / 1000L", renderer)
+        read_ahead = contents(base + "ArchiveCameraReadAhead.kt")
+        self.assertIn("nearUnreadCut(it, readUs) && (it in cuts || it in parents)", read_ahead)
+        self.assertIn("?: earliestUnreadCut(readUs, cuts, parents)", read_ahead)
         self.assertIn("CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)",contents(base+"ArchiveCameraReadAhead.kt"))
         self.assertIn("CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L",player)
         self.assertIn("graph.editReadAheadUntilMs = 0L",player)

@@ -6531,12 +6531,16 @@ class AppState(
         }
 
         fun take(contentId: Long, streams: List<PlayInfo>, owner: FeedPlayer,
-                 heights: Map<String, Int>, slots: Int?, preferredHeight: Int): HevcArchiveVodSession? {
-            if (cutAtApplyUs == null) return null
+                 heights: Map<String, Int>, slots: Int?, preferredHeight: Int,
+                 allowSameParentAdvance: Boolean): HevcArchiveVodSession? {
+            val armedCut = cutAtApplyUs ?: return null
             if (this.contentId != contentId || this.streams != streams || this.owner !== owner ||
                 requestedHeights != heights || this.slots != slots ||
-                autoIncoming.any { this.heights[it] != preferredHeight } ||
-                cut(applied = true) == null) return null
+                autoIncoming.any { this.heights[it] != preferredHeight }) return null
+            val currentCut = cut(applied = true) ?: return null
+            // Manual choices remain wanted across a moving GOP. An automatic
+            // Director transfer keeps the cut its event actually requested.
+            if (!allowSameParentAdvance && currentCut.startUs != armedCut) return null
             return preparedSession.getAndSet(null)?.also {
                 access.activate()
                 reservation.close()
@@ -11278,7 +11282,8 @@ class AppState(
                                 "LOCAL_CAMERA_HEIGHTS feeds=${selected.size} fixed=${pinned.size} inheritedCap=540")
                         validateSelection()
                         val adopted = pickerArchive
-                            ?.take(contentId, selected.map { it.feed.sourceStream }, host.feed, captureHeights, reservedSlots, preferredHeight)
+                            ?.take(contentId, selected.map { it.feed.sourceStream }, host.feed, captureHeights, reservedSlots,
+                                preferredHeight, allowSameParentAdvance = directorAdmission == null && !requirePreparedArchive)
                         if (adopted == null) pickerArchive?.close()
                         if (adopted == null && requirePreparedArchive) throw IOException("Prepared Director cut has expired")
                         if (adopted != null) adoptedPicker = pickerArchive
