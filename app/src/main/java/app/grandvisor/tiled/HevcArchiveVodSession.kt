@@ -1133,10 +1133,17 @@ internal class HevcArchiveVodSession(
                 val reserve = currentClock.programmeBufferMs ?: -1L
                 val predictedMiss = estimate > 0 && estimate > available && currentClock.advancing &&
                     ArchiveCameraChange.indexedCutsAllowed(clock.speed)
+                val observedEarlierCut = (last > spec.startUs && ArchiveCameraChange.hasFutureCut(
+                    spec, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs,
+                    currentClock.rendererReadUs)) || ArchiveCameraChange.unread(spec.startUs, currentClock.rendererReadUs) &&
+                    spec.startUs in currentClock.queuedParentsUs
+                val rate = currentClock.programmeFrameRate?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: sourceInputs.firstOrNull { it.label == clockLabel }?.format?.frameRate?.toDouble()
+                val frameTimeMs = rate?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { kotlin.math.ceil(1_000.0 / it).toLong() } ?: 0L
                 val probe = predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
                     available, currentClock.recentReadMs, reserve, clock.speed,
-                    last > spec.startUs && ArchiveCameraChange.hasFutureCut(spec, currentClock.positionMs,
-                        clock.speed, currentClock.queuedCutsUs, currentClock.rendererReadUs)) ||
+                    observedEarlierCut, frameTimeMs) ||
                     ArchiveCameraChange.canProbePartlyCachedCut(available, estimate, reserve, clock.speed,
                         sourceInputs.size, hits ?: 0, workers, programmeReads))
                 val skip = predictedMiss && !probe
@@ -1498,17 +1505,20 @@ internal class HevcArchiveVodSession(
         // the media identity separate from the deadline for joining the read.
         val lead = if (adaptiveVideoEligible && ArchiveCameraChange.indexedCutsAllowed(speed))
             ArchiveCameraChange.switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs), speed, rendererReadUs) else null
-        val parent = lead?.let { groups.getOrNull(segmentAt(it)) }
-        val cut = if (parent != null && lead != null) unreadCuts().firstOrNull {
-            it > maxOf(parent.startUs, lead) && it < parent.startUs + parent.durationUs
-        } else null
-        val group = if (cut != null && parent != null) parent
-            else groups[unopenedVideoGroup(positionMs, speed) ?: return null]
+        val queue = currentQueue()
+        val fallback = unopenedVideoGroup(positionMs, speed)?.let { groups[it].startUs }
+        val cut = if (lead == null) fallback else {
+            val parent = queue.parents.firstOrNull { it > lead }
+            val internal = queue.cuts.firstOrNull { it > lead }
+            minOf(parent ?: Long.MAX_VALUE, internal ?: Long.MAX_VALUE,
+                fallback?.takeIf { it > lead } ?: Long.MAX_VALUE).takeUnless { it == Long.MAX_VALUE }
+        } ?: return null
+        val group = groups.getOrNull(segmentAt(cut)) ?: return null
         if (group.partIndex != null) return null
         val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
         if (!clock.hasProgramDateTime) return null
         return F1HlsFeedCapture.PickerMediaWindow((group.startUs + 999L) / 1_000L,
-            clock.startTimeUs + group.startUs, group.durationUs, ((cut ?: group.startUs) + 999L) / 1_000L)
+            clock.startTimeUs + group.startUs, group.durationUs, (cut + 999L) / 1_000L)
     }
 
     // No media retained here. Advertise only observed chunk starts and the

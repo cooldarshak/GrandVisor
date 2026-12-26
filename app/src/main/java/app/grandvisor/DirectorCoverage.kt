@@ -123,7 +123,8 @@ internal class DirectorCoverageBatch(val epoch: Long, val requestedUtc: Long, va
 }
 
 internal fun directorClearSceneCeiling(reserved: Int?, selectionLimit: Int, hasWideEditReserve: Boolean): Int =
-    minOf(reserved ?: selectionLimit, selectionLimit, if (hasWideEditReserve) 10 else 8)
+    minOf(reserved ?: selectionLimit, selectionLimit,
+        if (hasWideEditReserve) app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS else 8)
 
 private val directorCarNumber = Regex("""\bCAR\s+(\d{1,3})\b""", RegexOption.IGNORE_CASE)
 private val directorIncidentWords = listOf("STOPPED", "INCIDENT", "COLLISION", "OFF TRACK")

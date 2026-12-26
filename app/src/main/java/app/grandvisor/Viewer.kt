@@ -372,6 +372,7 @@ private fun ViewerFeedbackObserver(app: AppState, view: android.view.View) {
             if (fence.consume(at, liveOwner(), attached)) {
                 val drawn = checkNotNull(fence.drawNs)
                 trace.inputFrameCommitted(at)
+                view.post { app.refreshSelectionFeedback(trace) }
                 android.util.Log.i("PitwallFrames", "CAMERA_FEEDBACK trace=${trace.id} " +
                     "applyToDrawUs=${(drawn-applied)/1000} drawToCommitUs=${(at-drawn)/1000} " +
                     "lateReceipt=${app.selectionFeedbackTrace !== trace}")

@@ -1,5 +1,14 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 130 phone capture and follow-up
+
+Two manual picker additions took 1.81 and 1.14 seconds to moving video, and a map add took 2.53 seconds. A still-installed feed returned in 48 ms. One cached manual addition did no network I/O and still waited 0.90 seconds after the queue arm. The standard paired run recorded zero of eight fully prepared apply inputs. The four-to-eight expansion took 5.69 seconds. These are app observations on the captured phone route.
+
+- **A4-01 and A4-03.** A still-moving clear feed now has an exact-session restore before starting an offer job. Auto can prepare the picker’s actual renderer window when every input is resident. Adoption checks that the foreground chooses the same rendition, owner and unread cut. A one-frame forecast miss can try one earlier observed cut when programme reserve allows it. The same dual-stream IDR and live queue proof still decides whether it arms.
+- **A4-01 and A4-02.** Mixed HEVC preflight previously rejected the eight-to-ten case before inspecting source tiles. It now checks up to ten on the clear path, retains its tile and decoder limits, and can retry one lower advertised rung for newly added Auto feeds. It keeps existing feeds and manual quality pins. Unfit selections retain the existing programme and report the quality or feed-count action.
+- **A4-01 and A4-05.** Rapid input reports retain each action ID and can attach the hardware-rendered acknowledgement to its own completed report. This is frame submission evidence. The observed 1.33-second rebuffer preceded the first Director opening. Buffer entry and exit now report the same episode identifier, with playback age, renderer read position, buffer reserve and active programme reads at entry. Its root cause is still unestablished.
+- **Physical comparison.** Match manual and scripted retained, prepared and cold adds on the same F1 Live and onboard replay. Measure first moving video, queue wait, audio and release owners. Repeat the eight-to-ten case with pinned broadcast quality, then with Auto. Keep phone, TV, Cast, protected playback and sustained resource evidence separate.
+
 ### Build 129 phone capture
 
 Two manual picker additions reached moving video in 2.77 and 2.99 seconds. Both acknowledged input within 37 ms. Preparation to queue arm took 0.83 and 0.99 seconds, followed by 1.94 and 2.00 seconds to moving submission. The benchmark reached eight moving feeds with one active decoder. The 64 MiB cache showed 83 hit lookups, with video served from cache or a joined read in 13 of 42 preparation reads. The combined map and tower screen used 154.6% of a CPU core and peaked at 557 MiB PSS with one feed. One Smart Director edit recorded a 138.5 ms EGL gap. These measurements establish the phone evidence points and leave overall acceptance open.

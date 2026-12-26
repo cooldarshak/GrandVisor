@@ -33,6 +33,8 @@ For the Android TV follow-up, pin the signed control and measure the unchanged n
 
 ### Implementation checkpoint
 
+Build 130 recorded 32 of 37 automatic opens. Five expired before arm and all six observed pit closes completed. The follow-up starts exact authorized work for the leading shot during its decision dwell, including when other events are queued, and allows a qualifying cold pit batch to start preparation alongside the foreground edit. The publication and viewing rules remain in force. A slow pit open took 7.39 seconds and its measured prerequisite and queue delay still need matched phone and TV confirmation. Test overlapping coverage with the main feed audible, then check actual first pictures and viewing time per camera. Ten-feed automatic coverage depends on clear atlas fit, decoder headroom and sufficient programme reserve on the device.
+
 | Work | Available for verification |
 |---|---|
 | Smart Director | **Race data → Overtakes** has the master, nine camera behavior switches, and the overtake alert controls. The master runs automatic coverage on an attached local clear HEVC atlas or on an authorized protected replay with independently owned players in Multiple decoders mode. The app uses the current session’s authorized offers for each action. Diagnostics capture the event choice and automatic selection request. |

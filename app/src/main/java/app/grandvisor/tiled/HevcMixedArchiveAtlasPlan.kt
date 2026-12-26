@@ -3,6 +3,7 @@ package app.grandvisor.tiled
 /** A source picture occupies a contiguous block of *coded* HEVC tiles. Missing atlas
  * cells repeat an independent source tile; no decoded pixels or extra video player are used. */
 internal object HevcMixedArchiveAtlasPlan {
+    const val MAX_CLEAR_FEEDS = 10
     data class Source(
         val vps: HevcParameterSets.VpsMetadata,
         val sps: HevcParameterSets.SpsMetadata,
@@ -57,7 +58,7 @@ internal object HevcMixedArchiveAtlasPlan {
                checkCancelled: (() -> Unit)? = null,
                outputEligible: (Int, Int) -> Boolean = { _, _ -> true }): Plan? {
         checkCancelled?.invoke()
-        if (sources.isEmpty() || sources.size > 8 || maximumWidth <= 0 || maximumHeight <= 0) return null
+        if (sources.size !in 1..MAX_CLEAR_FEEDS || maximumWidth <= 0 || maximumHeight <= 0) return null
         // <=6 retains the proven 24-cell search space; only extended feeds
         // are permitted to enumerate a maximum of 32 independent source cells.
         val maximumCells = if (sources.size > 6) 32 else 24

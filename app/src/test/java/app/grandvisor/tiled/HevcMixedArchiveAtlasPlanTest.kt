@@ -71,6 +71,21 @@ class HevcMixedArchiveAtlasPlanTest {
         assertNull(rejected)
     }
 
+    @Test fun tenCompatibleClearSourcesReachGeometryAndDecoderAdmission() {
+        val sample = source("feed_aligned.hevc")
+        val width = sample.sps.width * 5
+        val height = sample.sps.height * 2
+        val sources = List(10) { sample }
+        var checked = false
+        val atlas = requireNotNull(HevcMixedArchiveAtlasPlan.choose(sources, width, height,
+            outputEligible = { w, h -> checked = true; w <= width && h <= height }))
+        assertTrue(checked)
+        assertEquals(sources.indices.toSet(), atlas.cells.map { it.feedIndex }.toSet())
+        assertEquals(10, atlas.sourceRects.size)
+        assertNull(HevcMixedArchiveAtlasPlan.choose(sources, width, height, outputEligible = { _, _ -> false }))
+        assertNull(HevcMixedArchiveAtlasPlan.choose(sources + sample, width, height))
+    }
+
     @Test fun knownRatesOnlyChangeFillerSourcesInAnAlreadyLegalAtlas() {
         val sample = source("feed_aligned.hevc")
         val width = sample.sps.width * 3

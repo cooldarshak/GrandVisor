@@ -5,6 +5,15 @@ import org.junit.Test
 
 class RetainedArchiveProjectionTest {
 
+    @Test fun wideLayoutCanHideTilesImmediatelyAndKeepsUndoBounded() {
+        fun hide(visible: Int, reserve: Long) = RetainedArchiveProjection.adaptiveRetention(
+            100, null, reserve, 1f, 0, 10, visible, emptyList(), emptyList())?.retireAtMs
+        assertEquals(100L, hide(7, 20_000))
+        assertEquals(100L, hide(9, 11_999))
+        assertTrue(requireNotNull(hide(8, 20_000)) > 100)
+        assertNull(hide(9, -1))
+    }
+
     @Test fun doNotSleepAcrossNearRetirementCut() {
         assertEquals(0L,RetainedArchiveProjection.dispatchGraceMs(20,1,10000,false,1f,false,450))
         assertEquals(130L,RetainedArchiveProjection.dispatchGraceMs(20,1,10000,false,1f,false,1800))
@@ -195,7 +204,11 @@ class RetainedArchiveProjectionTest {
         assertNull(deadline(0,buffered=Long.MIN_VALUE))
         assertNull(deadline(0,speed=2f))
         assertNull(deadline(0,thermal=3))
-        assertNull(deadline(0,sources=9))
+        for (count in 9..10) {
+            assertEquals(3_000L,deadline(0,sources=count))
+            assertNull(deadline(0,buffered=11_999,sources=count))
+        }
+        assertNull(deadline(0,sources=11))
         val large = deadline(0,sources=8)
         assertEquals(3_000L,large)
         assertEquals(large,deadline(2100,large,sources=8))

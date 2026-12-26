@@ -29,6 +29,14 @@ class A401Build40RegressionTest {
         assertFalse(ArchiveCameraChange.canMeasureEarlierGroup(4704,5100,22333,1f,true))
     }
 
+    @Test fun nearMissCanMeasureOnlyWithinOneFrameAndWithPlaybackReserve() {
+        assertFalse(ArchiveCameraChange.canMeasureEarlierGroup(1331,1333,22_333,1f,true))
+        assertTrue(ArchiveCameraChange.canMeasureEarlierGroup(1331,1333,22_333,1f,true,20))
+        assertFalse(ArchiveCameraChange.canMeasureEarlierGroup(1331,1351,22_333,1f,true,20))
+        assertFalse(ArchiveCameraChange.canMeasureEarlierGroup(1331,1333,5_330,1f,true,20))
+        assertFalse(ArchiveCameraChange.canMeasureEarlierGroup(1331,1333,22_333,1f,false,20))
+    }
+
     @Test fun doNotAttributeAnotherGroupsFetchToASkippedCandidate() {
         var ns = 0L
         val trace = A4SwitchTiming(0L) { ns }

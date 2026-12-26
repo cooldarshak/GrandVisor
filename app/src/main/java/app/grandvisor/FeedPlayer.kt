@@ -956,6 +956,7 @@ class FeedPlayer(
     private var pendingSeekReadyAtMs: Long? = null
     private var archiveStartupAtMs: Long? = null
     private var archiveStartupSequence = 0L
+    private var bufferStartMs: Long? = null
     private var archiveReuseCandidateRevision: Long? = null
     private var lastSampleUptimeMs = 0L
     private var lastSamplePositionMs = 0L
@@ -1798,13 +1799,26 @@ class FeedPlayer(
                     pendingSeekReadyAtMs = now
                     playbackEvent("seek-ready", "seek=$seekSequence elapsedMs=${now - requireNotNull(pendingSeekAtMs)} targetMs=$pendingSeekTargetMs")
                 }
+                if (playbackState == Player.STATE_BUFFERING && bufferStartMs == null) {
+                    bufferStartMs = now
+                    if (DiagnosticLogs.recording) playbackEvent("buffer-enter",
+                        "startUptimeMs=$now positionMs=${player.currentPosition} " +
+                            "bufferedDurationMs=${player.totalBufferedDuration} firstVideoFrame=$firstFrameRendered " +
+                            "playRequested=${player.playWhenReady} seeking=${pendingSeekAtMs != null} " +
+                            "ownerAgeMs=${now-createdAt} archiveInstallation=$archiveStartupSequence " +
+                            "rendererReadUs=${archiveVodSession?.rendererReadUs ?: -1L} " +
+                            "programmeReadsInFlight=${MediaOriginRecovery.programmeReads.get()} " +
+                            "videoDecoders=$activeVideoDecoderCount audioUnderruns=$observedAudioUnderruns")
+                }
                 if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED)
                     archiveForwardBuffers.reset()
                 bufferEpisodes.onState(now, playbackState == Player.STATE_BUFFERING,
                     playbackState == Player.STATE_READY, player.playWhenReady)?.let { episode ->
                     playbackEvent("buffer-episode", "phase=${episode.phase} durationMs=${episode.durationMs} " +
+                        "startUptimeMs=$bufferStartMs exitState=$playbackState " +
                         "bufferedDurationMs=${player.totalBufferedDuration} cause=UNATTRIBUTED " +
                         "qualityAssociated=${bufferEpisodes.qualityAssociated()}")
+                    bufferStartMs = null
                 }
                 state = when (playbackState) {
                     Player.STATE_BUFFERING -> "Buffering"

@@ -346,8 +346,9 @@ internal object ArchiveCameraChange {
     // afford the entire remaining window. The live queue watcher still
     // cancels when the last candidate passes. No extra parallel request.
     fun canMeasureEarlierGroup(availableMs:Long, recentMs:Long, reserveMs:Long,
-                               speed:Float, hasInternalCut:Boolean):Boolean =
-        hasInternalCut && indexedCutsAllowed(speed) && recentMs in 1L until availableMs &&
+                               speed:Float, hasInternalCut:Boolean, frameTimeMs:Long=0L):Boolean =
+        hasInternalCut && indexedCutsAllowed(speed) && availableMs > 0L && recentMs > 0L &&
+            recentMs - availableMs < frameTimeMs.coerceIn(0L,50L) &&
             reserveMs / maxOf(1.0, speed.toDouble()) - availableMs >= 4_000.0
 
     // Admit an exact incoming camera only as its metadata worker

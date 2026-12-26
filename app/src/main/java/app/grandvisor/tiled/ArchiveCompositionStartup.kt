@@ -54,6 +54,7 @@ internal data class ArchiveStartupClock(
     val incumbentLabels: Set<String> = emptySet(),
     val rendererReadUs: Long = -1L,
     val queuedParentsUs: List<Long> = emptyList(),
+    val programmeFrameRate: Double? = null,
 )
 
 /** Predict at most one following group. This is a prefetch hint, never a seek

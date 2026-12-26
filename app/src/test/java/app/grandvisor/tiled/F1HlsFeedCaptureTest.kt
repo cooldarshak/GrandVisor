@@ -1961,6 +1961,12 @@ unsupported-video.m3u8
                 assertEquals(1_900L,current.queueBoundaryMs)
                 assertEquals(2_000L,session.nextPickerMediaWindow(1_600L,1f)?.positionMs)
                 assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
+                assertTrue(session.publishQueue(session.currentQueue(), listOf(2_000_000L, 4_000_000L),
+                    listOf(2_080_000L, 2_800_000L)))
+                assertEquals(2_000L,session.nextPickerMediaWindow(1_500L,1f)?.queueBoundaryMs)
+                val nextParentInternal = checkNotNull(session.nextPickerMediaWindow(1_800L,1f))
+                assertEquals(2_000L, nextParentInternal.positionMs)
+                assertEquals(2_800L, nextParentInternal.queueBoundaryMs)
             }
             assertFalse(net.requested.any { it.endsWith("s0.m4s") })
         } finally { capture.reset() }

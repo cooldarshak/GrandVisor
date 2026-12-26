@@ -147,9 +147,14 @@ class ProductionWiringTests(unittest.TestCase):
     def test_picker_readd_checks_the_owned_picture_before_starting_another_graph(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         add = app.split("private fun addFeeds(", 1)[1].split("private suspend fun streamFor(", 1)[0]
-        restore = add.index("projectFiniteArchiveSelection(")
-        self.assertLess(add.index("awaitCameraPublication("), restore)
-        self.assertLess(restore, add.index("startArchiveSingleDecoderComposition("))
+        immediate, foreground = add.split('task("Starting feeds"', 1)
+        reveal = immediate.index("projectFiniteArchiveSelection(")
+        for guard in ("cameraPublication == null", "playOfferMutex.tryLock()", "currentCameraRetirement(",
+                      "api.hasMultiview", "offer != hidden.offer", "network == DefaultNetworkEpoch.snapshot()"):
+            self.assertLess(immediate.index(guard), reveal)
+        restore = foreground.index("projectFiniteArchiveSelection(")
+        self.assertLess(foreground.index("awaitCameraPublication("), restore)
+        self.assertLess(restore, foreground.index("startArchiveSingleDecoderComposition("))
         project, retirement = app.split("private fun projectFiniteArchiveSelection(", 1)[1].split(
             "private fun scheduleCameraRetirement", 1)
         decision = project.index("RetainedArchiveProjection.adaptiveRetention(")

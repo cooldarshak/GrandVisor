@@ -421,6 +421,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         incumbentLabels: Set<String> = emptySet(),
         currentReserve: (suspend () -> Long)? = null,
         earlyWindow: (suspend () -> PickerMediaWindow?)? = null,
+        wideAutoLabels: Set<String> = emptySet(),
+        wideDecoderName: String? = null,
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -585,7 +587,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val offersReadyMs = offersReady.get()
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
-                allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming)
+                allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
+                wideAutoLabels - incumbentLabels, wideDecoderName)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -976,15 +979,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         overlapped: Map<String,LoadedVod>,
         dynamic: Boolean,
         onSelectedLaneReady: (LoadedVod, Int, Int) -> Unit,
+        wideAutoLabels: Set<String>,
+        wideDecoderName: String?,
     ): FittedVod {
         var offers = perFeed
         var firstFit = true
         val independent = preparedIndividual.isNotEmpty()
+        var individual = preparedIndividual
+        var triedWideRung = false
         val manualHeight = preferredHeights.values.distinct().singleOrNull()?.takeIf { it > 0 }
         while (true) {
-            val selected = if (independent) preparedIndividual.map { it.offer }
+            val selected = if (independent) individual.map { it.offer }
                 else chooseCommon(offers, preferredHeight, perFeed.size, minimumHeight, manualHeight, allowLocalCompatibleRung)
-            val loaded = if (independent) preparedIndividual else {
+            val loaded = if (independent) individual else {
                 val workers = mediaWorkers()
                 val remaining = java.util.concurrent.atomic.AtomicInteger(selected.size)
                 mapArchiveFeedsBounded(selected, concurrency = workers, priority = incoming, refreshLimit = if (dynamic) mediaWorkers else null) { offer ->
@@ -1045,11 +1052,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             val fits = if (independent) {
                 val selectionContext = coroutineContext
+                val rates = selected.map { it.format?.frameRate?.takeIf { rate -> rate.isFinite() && rate > 0f } }
+                val declaredRate = rates.filterNotNull().maxOrNull()?.takeIf { rates.none { it == null } }
                 HevcMixedArchiveAtlasPlan.choose(tracks.map { track ->
                     val hvc = requireNotNull(track.hevcConfiguration)
                     HevcMixedArchiveAtlasPlan.Source(hvc.vps.single(), hvc.sps.single(), hvc.pps.single())
                 }, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
-                    checkCancelled = { selectionContext.ensureActive() }) != null
+                    checkCancelled = { selectionContext.ensureActive() },
+                    outputEligible = { w, h ->
+                        perFeed.size <= 8 || wideDecoderName == null || declaredRate == null ||
+                            HevcArchiveDecoderCapability.supportsExactClearAtlas(wideDecoderName, w, h,
+                                declaredRate.toDouble(), sizes.first())
+                    }) != null
             } else sizes.all { shape ->
                 HevcArchiveAtlasPlan.chooseUniform(perFeed.size, shape.width, shape.height, shape.ctbSize, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) != null
             }
@@ -1074,6 +1088,35 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             } else maximumOutputWidth
             if (fits && withinLocalCap && fittedWidth != null)
                 return FittedVod(selected, playlists, inits, probes, fittedWidth)
+            if (independent && perFeed.size in 9..HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS && !triedWideRung) {
+                triedWideRung = true
+                // Retry only the incoming Auto lanes, once, using advertised
+                // lower rungs. Reuse every unchanged playlist and init.
+                val alternatives = selected.mapIndexedNotNull { index, offer ->
+                    if (offer.feed.label !in wideAutoLabels || offer.feed.label in exactHeights) return@mapIndexedNotNull null
+                    val height = offer.format?.height ?: return@mapIndexedNotNull null
+                    perFeed[index].filter { candidate ->
+                        candidate.format?.height?.let { it in maxOf(minimumHeight, 1) until height } == true
+                    }.maxByOrNull { it.format?.height ?: 0 }?.let { index to it }
+                }
+                if (alternatives.isNotEmpty()) {
+                    val replacements = mapArchiveFeedsBounded(alternatives, concurrency = mediaWorkers(),
+                        refreshLimit = if (dynamic) mediaWorkers else null) { (index, alternate) ->
+                        index to runInterruptible { loadVodPlaylistAndSharedInit(alternate) }
+                    }.toMap()
+                    individual = loaded.mapIndexed { index, lane -> replacements[index] ?: lane }
+                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "WIDE_ATLAS_AUTO_RETRY feeds=${selected.size} changed=${alternatives.size}")
+                    continue
+                }
+            }
+            if (independent && perFeed.size > 8) {
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                    "WIDE_ATLAS_REJECTED feeds=${perFeed.size} fitted=$fits withinQualityCap=$withinLocalCap " +
+                        "coded=${sizes.joinToString { "${it.width}x${it.height}" }}")
+                throw PermanentCaptureException("These ${perFeed.size} feeds do not fit a compatible single-decoder " +
+                    "layout at the selected qualities. Try lowering an onboard's quality or selecting fewer feeds.")
+            }
             if (independent || manualHeight != null && !allowLocalCompatibleRung) throw PermanentCaptureException(
                 "Selected per-feed HEVC renditions cannot form one decoder-safe atlas. " +
                     "Source SPS/PPS tile boundaries or codec parameters are incompatible: " +

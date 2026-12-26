@@ -47,8 +47,10 @@ internal object RetainedArchiveProjection {
 
     fun undoDeadline(nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float,
                      thermal: Int, sources: Int): Long? {
-        if (speed != 1f || thermal !in 0..2 || sources !in 2..8 || nowMs < 0) return null
+        if (speed != 1f || thermal !in 0..2 ||
+            sources !in 2..app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS || nowMs < 0) return null
         // Larger atlases are costlier. Keep just a short burst, with the same reserve.
+        if (sources > 8 && bufferedMs < 12_000L) return null
         val window = if (sources > 5) 3_000L else UNDO_MS
         // Split chunks can report less than a full window immediately after a
         // switch. Spend only the surplus, rounded down to whole seconds.
@@ -71,7 +73,8 @@ internal object RetainedArchiveProjection {
         sources: Int, visibleAfter: Int, hiddenIds: List<Int>, restoredIds: List<Int>,
         verifiedPartialReveal: Boolean = false, outgoingCount: Int = 0,
     ): Retention? {
-        if (sources !in 2..8 || visibleAfter !in 1..sources || hiddenIds.size >= sources ||
+        if (sources !in 2..app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS ||
+            visibleAfter !in 1..sources || hiddenIds.size >= sources ||
             hiddenIds.isNotEmpty() && priorDeadline == null || hiddenIds.distinct().size != hiddenIds.size ||
             restoredIds.any { it !in hiddenIds } || restoredIds.distinct().size != restoredIds.size) return null
         if (outgoingCount !in 0..(sources - hiddenIds.size) ||
@@ -80,6 +83,10 @@ internal object RetainedArchiveProjection {
             if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
             return Retention(null)
         }
+        // A ten-camera layout may hide any tile immediately. Only park a
+        // small number of hidden lanes, and retire promptly during refill.
+        if (sources > 8 && (sources - visibleAfter > 2 || bufferedMs < 12_000L) &&
+            nowMs >= 0 && bufferedMs >= 0 && speed in 0.25f..2f && thermal in 0..3) return Retention(nowMs)
         // Revealing a verified, still-moving slot removes hidden work. A
         // shrinking reserve must shorten the other slots' lifetime, never
         // force a refetch of this one or restart the original undo clock.
