@@ -195,7 +195,10 @@ class ArchiveStartupPlaybackAndroidTest {
             }
             val reference = render(Uri.fromFile(whole), FileDataSource.Factory())
             view.use { completeParent ->
-                ProgressiveCmafLocalRead(0, 1L, 0L, -1L, { true }, { fail("Unexpected invalidation") }).use { read ->
+                val prefixConsumed = java.util.concurrent.atomic.AtomicBoolean(false)
+                val invalidated = java.util.concurrent.atomic.AtomicBoolean(false)
+                ProgressiveCmafLocalRead(0, 1L, 0L, -1L, { true }, { invalidated.set(true) },
+                    firstEarlyRead = { prefixConsumed.set(true) }).use { read ->
                     var offset = 0
                     repeat(minOf(4, count - 1)) { ordinal ->
                         val header = layout.int
@@ -206,6 +209,7 @@ class ArchiveStartupPlaybackAndroidTest {
                         assertTrue(read.offer(ordinal, HeapFragmentLease.take(bytes)))
                         offset += bytes.size
                     }
+                    assertEquals(ProgressiveCmafLocalRead.PreparedTransfer.QUEUED_NATIVE_UNIT, read.preparedTransfer(2))
                     assertEquals(-1L, read.openLength(minimumUnits = 2))
                     val source = DataSource.Factory {
                         object : DataSource {
@@ -229,12 +233,15 @@ class ArchiveStartupPlaybackAndroidTest {
                         }
                     }
                     val early = render(Uri.parse("grandvisor-fixture:///early.mp4"), source) {
-                        assertEquals(ProgressiveCmafLocalRead.PreparedTransfer.QUEUED_NATIVE_UNIT, read.preparedTransfer())
+                        assertTrue("Media3 consumed native units before the tail was released", prefixConsumed.get())
+                        assertFalse("The full parent is still withheld",
+                            read.preparedTransfer() == ProgressiveCmafLocalRead.PreparedTransfer.VALIDATED_PARENT)
                         assertTrue(read.finish(completeParent))
                     }
                     assertEquals(reference, early)
-                    Log.i("PitwallArchiveProof", "ARCHIVE_PROGRESSIVE_DECODE_PARITY frames=$expectedFrames tailReleasedAfterFrame=true decoders=1")
                 }
+                assertFalse("Expected no early-parent invalidation", invalidated.get())
+                Log.i("PitwallArchiveProof", "ARCHIVE_PROGRESSIVE_DECODE_PARITY frames=$expectedFrames tailReleasedAfterFrame=true decoders=1")
             }
         } finally { dir.deleteRecursively() }
     }

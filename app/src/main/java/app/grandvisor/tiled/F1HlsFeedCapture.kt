@@ -127,7 +127,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 private val metadataScope: () -> Any? = app.grandvisor.PlanRMediaTransport::metadataCacheScope,
                                 private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
                                 private val tvReplaySpeed: Float? = null,
-                                private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null) {
+                                private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null,
+                                private val prepareProtectedPrefixes: () -> Boolean = { false }) {
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
     private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
                        val reuseExpiresMs:Long=0L,val reuseNetworkScope:Any?=null){
@@ -1302,8 +1303,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             var earlyGroup: ProtectedHevcLiveComposition.AlignedPreparation? = null
             try {
                 val captureOwner = coroutineContext
+                val overlapProtectedPlanning = prepareProtectedPrefixes()
                 val coldProtectedInit = early && clearOutput==null &&
-                    trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE &&
+                    (trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE ||
+                        trial == null && overlapProtectedPlanning) &&
                     inits.all{init->
                         val track=init.report.tracks.singleOrNull{it.handler=="vide"}
                         val config=track?.hevcConfiguration
@@ -1318,7 +1321,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         ProtectedHevcLiveComposition.recordCmafResponse(group,labels[index],inits[index].bytes,inits[index].report)
                     }
                     ProtectedHevcLiveComposition.beginAlignedPreparation(group, labels,
-                        transactionInits) {
+                        transactionInits, prepareProtectedPrefixes = overlapProtectedPlanning) {
                         captureOwner[kotlinx.coroutines.Job]?.isActive != false
                     }.also { earlyGroup = it }
                 } else null

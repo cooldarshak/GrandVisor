@@ -1,6 +1,12 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.PlanRProductionProfile
 import java.util.LinkedHashMap
+
+internal fun allowProtectedPrefixPlanning(profile: PlanRProductionProfile?, requested: Boolean,
+                                          requireNativeOutput: Boolean, provisionalInitialization: Boolean): Boolean =
+    profile == PlanRProductionProfile.PROGRESSIVE_NATIVE ||
+        profile == null && requested && requireNativeOutput && !provisionalInitialization
 
 /**
  * Runtime path from selected, authorized F1 CMAF responses to a protected composed CMAF fragment.
@@ -522,6 +528,7 @@ internal object ProtectedHevcLiveComposition {
     @Synchronized
     fun beginAlignedPreparation(group: String, labels: List<String>,
                                 initializations: List<CmafBoxInspector.Report>,
+                                prepareProtectedPrefixes: Boolean = false,
                                 isCurrent: () -> Boolean): AlignedPreparation? {
         val session = sessions[group]?.takeUnless { it.retired } ?: return null
         if (!isCurrent() || session.coldOwner!=null || labels != session.labels ||
@@ -536,7 +543,8 @@ internal object ProtectedHevcLiveComposition {
         // Published output owns its own bytes. Only obsolete input windows
         // are discarded, avoiding two retained ciphertext sets.
         states.forEach(FeedState::clearWindow)
-        return EarlyAlignedPreparation(session, states.map { it.sourceRevision }, isCurrent)
+        return EarlyAlignedPreparation(session, states.map { it.sourceRevision }, isCurrent,
+            prepareProtectedPrefixes = prepareProtectedPrefixes)
     }
 
     /** Start only on an empty exact selection. Provisional in-band parameters
@@ -815,7 +823,8 @@ internal object ProtectedHevcLiveComposition {
         private val session: Session,
         private val revisions: List<Long>,
         private val isCurrent: () -> Boolean,
-        private val coldOwner:Any?=null
+        private val coldOwner:Any?=null,
+        prepareProtectedPrefixes: Boolean = false,
     ) : AlignedPreparation {
         private var coldConfirmed=false
         private var coldCommitted=false
@@ -833,8 +842,9 @@ internal object ProtectedHevcLiveComposition {
         // monitor. A waiting last-feed callback must not look like pending I/O.
         private val arrivedByLabel=java.util.concurrent.ConcurrentHashMap<String,Pair<Int,Int>>()
         private val trial=app.grandvisor.PlanRProduction.current
-        private val prefixRequested=trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE&&
-            session.nativeHeaderRequested&&!session.nativeHeaderRejected
+        private val prefixRequested = session.nativeHeaderRequested && !session.nativeHeaderRejected &&
+            allowProtectedPrefixPlanning(trial?.profile, prepareProtectedPrefixes,
+                session.requireNativeOutput, provisionalInitialization = coldOwner != null)
         private val reservation=if(prefixRequested)
             session.nativeContext?.let{context->NativeStitchingDeviceBudget.sample(context)}
                 ?.takeUnless{it.lowRam||it.lowMemory||NativeStitchingDeviceBudget.observePressure(it)}

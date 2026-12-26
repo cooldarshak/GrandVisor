@@ -18,6 +18,7 @@ internal class F1ArchiveFeedCapture(
     finiteMetadataReuse: FiniteArchiveMetadataReuse? = null,
     private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
     recoveryPriority: app.grandvisor.OriginRecoveryPriority = app.grandvisor.OriginRecoveryPriority.PROGRAMME,
+    prepareProtectedPrefixes: () -> Boolean = { recoveryPriority == app.grandvisor.OriginRecoveryPriority.PREPARATION },
 ) : CmafCaptureLifecycle {
     // Establish the generation when capture is created, not after a delayed
     // coroutine starts. A stop/sign-out invalidates all late publications.
@@ -27,10 +28,15 @@ internal class F1ArchiveFeedCapture(
     private val factory = dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
         app.grandvisor.PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to ascendon, "entitlementtoken" to entitlement)),
         recoveryPriority)
-    private val dash = F1DashFeedCapture(userAgent, ascendon, entitlement, dataSourceFactory = factory, maximumVideoHeight = maximumHeight, minimumVideoHeight = minimumHeight, autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps)
+    @Volatile private var programmePriority = false
+    private val preparePrefixes = { !programmePriority && prepareProtectedPrefixes() }
+    private val dash = F1DashFeedCapture(userAgent, ascendon, entitlement, dataSourceFactory = factory,
+        maximumVideoHeight = maximumHeight, minimumVideoHeight = minimumHeight, autoPreferredHeight = autoPreferredHeight,
+        autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = preparePrefixes)
     private val hls = F1HlsFeedCapture(factory, maximumHeight, minimumCaptureHeight = minimumHeight,
         fullPictures = fullPictures, nativeContext = nativeContext, nativeRequested = nativeRequested,
-        autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps)
+        autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps,
+        prepareProtectedPrefixes = preparePrefixes)
     private var usingHls = false
     private var finiteOffers: Map<String, List<Pair<Int, Int>>> = emptyMap()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>>
@@ -38,7 +44,10 @@ internal class F1ArchiveFeedCapture(
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
 
-    fun prioritizeProgramme() = (factory as? app.grandvisor.MediaOriginRecovery.Factory)?.prioritizeProgramme()
+    fun prioritizeProgramme() {
+        programmePriority = true
+        (factory as? app.grandvisor.MediaOriginRecovery.Factory)?.prioritizeProgramme()
+    }
 
     suspend fun prepareVod(feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, clockLabel: String,
                            preferredHeight: Int, commentary: String, minimumHeight: Int = 0,

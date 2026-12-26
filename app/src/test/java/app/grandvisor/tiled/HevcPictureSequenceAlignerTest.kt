@@ -1,5 +1,6 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.PlanRProductionProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -66,6 +67,21 @@ class HevcPictureSequenceAlignerTest {
         } finally {cache.close()}
         assertEquals(2,retired)
         assertFalse(cache.hasCapacity)
+    }
+
+    @Test fun productionProtectedPrefixPlanningRequiresAnExactNativePreparation() {
+        assertTrue(allowProtectedPrefixPlanning(null, requested = true,
+            requireNativeOutput = true, provisionalInitialization = false))
+        assertFalse(allowProtectedPrefixPlanning(null, requested = false,
+            requireNativeOutput = true, provisionalInitialization = false))
+        assertFalse(allowProtectedPrefixPlanning(null, requested = true,
+            requireNativeOutput = false, provisionalInitialization = false))
+        assertFalse(allowProtectedPrefixPlanning(null, requested = true,
+            requireNativeOutput = true, provisionalInitialization = true))
+        assertFalse(allowProtectedPrefixPlanning(PlanRProductionProfile.NO_EARLY_INSPECTION, requested = true,
+            requireNativeOutput = true, provisionalInitialization = false))
+        assertTrue(allowProtectedPrefixPlanning(PlanRProductionProfile.PROGRESSIVE_NATIVE, requested = false,
+            requireNativeOutput = false, provisionalInitialization = true))
     }
 
     @Test fun rejectsVariableTimestampOffsetAcrossMatchedPictures() {

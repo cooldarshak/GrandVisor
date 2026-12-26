@@ -67,10 +67,11 @@ internal class NativeComposedCastSession(
     val compositionGroup: String get() = group
     init { require(feeds.size in 2..NativeCastFeedLimit.CURRENT && sourceLabels.distinct().size == feeds.size) }
     @Volatile private var nativeRequested = initialNativeRequested
+    @Volatile private var preparingProtectedWindow = false
     fun setNativePreference(enabled: Boolean) { nativeRequested = enabled }
     private val capture = F1ArchiveFeedCapture(userAgent, ascendon, entitlement, factory, 0, preferredHeight,
         fullPictures = true, nativeContext = nativeContext, nativeRequested = { nativeRequested },
-        autoBandwidthBps = autoBandwidthBps)
+        autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = { preparingProtectedWindow })
     private val initialAudioIndex = feeds.indexOfFirst { it.label == audioLabel }.also { require(it >= 0) }
     private val audioReader = CmafHttpReader(factory)
     private val sidecarMetadata = CastSidecarMetadata(audioReader,{ !live && capture.clearOutput })
@@ -150,10 +151,15 @@ internal class NativeComposedCastSession(
         // Preference changes are applied at a complete validated publication boundary.
         ProtectedHevcLiveComposition.updateCastNativeHeaderPreference(group, nativeRequested)
         val ahead = if (captured&&!preparation) 12_000 else 0L
-        val snapshot = if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds)
+        preparingProtectedWindow = preparation && nativeRequested
+        val snapshot = try {
+            if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds)
             else if (live) capture.captureLiveAtPosition(group, feeds,
                 (phoneClockMs - dashClockOffsetMs + ahead).coerceAtLeast(0), (phoneClockMs - hlsClockOffsetMs + ahead).coerceAtLeast(0))
             else capture.captureAtPosition(group, feeds, (phoneClockMs + ahead).coerceAtLeast(0))
+        } finally {
+            preparingProtectedWindow = false
+        }
         coroutineContext.ensureActive(); check(!closed)
         snapshot.failure?.takeUnless { it.retryable }?.let { throw PermanentCaptureException(it.reason) }
         ProtectedHevcLiveComposition.rejectionReason(group)?.let { throw PermanentCaptureException(it) }

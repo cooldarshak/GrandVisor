@@ -56,6 +56,7 @@ internal class F1DashFeedCapture(
     private val minimumVideoHeight: Int = 0,
     private val autoPreferredHeight: Int? = null,
     private val autoBandwidthBps: Long? = null,
+    private val prepareProtectedPrefixes: () -> Boolean = { false },
 ) : CmafCaptureLifecycle {
     data class Feed(
         val label: String,
@@ -460,7 +461,8 @@ internal class F1DashFeedCapture(
             val captureOwner = kotlinx.coroutines.currentCoroutineContext()
             val transaction = if (early) withContext(compositionDispatcher) {
                 ProtectedHevcLiveComposition.beginAlignedPreparation(group, feeds.map { it.feed.label },
-                    feeds.map { requireNotNull(initializationByLabel[it.feed.label]).report }) {
+                    feeds.map { requireNotNull(initializationByLabel[it.feed.label]).report },
+                    prepareProtectedPrefixes = prepareProtectedPrefixes()) {
                     captureOwner[kotlinx.coroutines.Job]?.isActive != false
                 }.also { earlyGroup = it }
             } else null
