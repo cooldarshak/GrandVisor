@@ -82,6 +82,7 @@ class TvMultiviewNavigationAndroidTest {
             instrumentation.runOnMainSync {
                 val app = AppState(context, scope, "OfflineTVNavigation", "0") {}
                 owner = app
+                activity.viewerRemoteKey = app::routeViewerRemoteKey
                 app.settings.updateDiagnosticLogging(true)
                 app.settings.updateDecoderMode(DecoderMode.SINGLE)
                 assertTrue(app.settings.applyPlanJSelection(PlanJSelection()))
@@ -152,7 +153,9 @@ class TvMultiviewNavigationAndroidTest {
             }
 
             key(KeyEvent.KEYCODE_DPAD_UP)
-            await("Up from transport did not focus Feeds") { trace.lastFocusOwner == "Feeds" }
+            await("Up from transport did not focus Feeds") {
+                app.chromeVisible && app.controlsFocused && trace.lastFocusOwner == "Feeds"
+            }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("OK did not open Feeds and focus the first available camera") {
                 app.picker?.channels?.size == labels.size && trace.lastFocusOwner == "Picker camera" &&
@@ -284,6 +287,7 @@ class TvMultiviewNavigationAndroidTest {
             }
         } finally {
             instrumentation.runOnMainSync {
+                activity.viewerRemoteKey = null
                 wirelessPresentation?.dismiss()
                 owner?.clearExternalDisplayRequest()
                 virtualDisplay?.release()

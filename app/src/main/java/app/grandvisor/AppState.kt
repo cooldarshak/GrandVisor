@@ -21059,12 +21059,15 @@ class AppState(
     var wantPlayFocus by mutableStateOf(false)
     var wantFeedFocus by mutableStateOf(false)
 
-    /**
-     * A remote's or keyboard's key while watching. With nothing focused, left and right skip and
-     * the other arrows and select bring up the controls on play/pause. With a control focused the
-     * keys do their usual moving and pressing, and only keep the controls up. Sheets are windows
-     * of their own, so they never get here.
-     */
+    internal fun routeViewerRemoteKey(event: android.view.KeyEvent): Boolean {
+        // An inline player panel owns the key. Keep it out of transport
+        // handling while still delivering it through the view hierarchy.
+        if (picker != null || (layoutSheetOpen || mapSheetOpen) && inlineTvLayout) return false
+        return onRemoteKey(event)
+    }
+
+    /** With no remote focus, left and right skip and the other arrows reveal the controls.
+     * A focused control keeps the chrome visible and receives the normal key dispatch. */
     fun onRemoteKey(event: android.view.KeyEvent): Boolean {
         if (tiles.isEmpty() || browsing || inPip) return false
         val down = event.action == android.view.KeyEvent.ACTION_DOWN

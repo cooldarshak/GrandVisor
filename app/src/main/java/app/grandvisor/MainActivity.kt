@@ -232,11 +232,7 @@ class MainActivity : FragmentActivity() {
         if (mediaControls?.handleKey(event) == true) return true
         if (!displayInteractive() && ForegroundMediaPolicy.command(event.keyCode) != null &&
             app.tiles.isNotEmpty() && !app.retainForCast()) return true
-        // A keyboard attached during a touch edit must reach Compose input-mode
-        // handling without seeking or toggling the underlying player.
-        if (app.picker != null || (app.layoutSheetOpen || app.mapSheetOpen) && app.inlineTvLayout)
-            return super.dispatchKeyEvent(event)
-        return app.onRemoteKey(event) || super.dispatchKeyEvent(event)
+        return app.routeViewerRemoteKey(event) || super.dispatchKeyEvent(event)
     }
 
     /** The pop-out window's buttons, which arrive as broadcasts from the system's window. */

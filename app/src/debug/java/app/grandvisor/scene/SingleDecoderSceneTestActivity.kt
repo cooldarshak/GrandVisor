@@ -1,6 +1,7 @@
 package app.grandvisor.scene
 
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -16,6 +17,12 @@ class SingleDecoderSceneTestActivity : ComponentActivity() {
     }
     lateinit var root: FrameLayout
         private set
+    internal var viewerRemoteKey: ((KeyEvent) -> Boolean)? = null
+
+    @Suppress("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        viewerRemoteKey?.invoke(event) == true || super.dispatchKeyEvent(event)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
