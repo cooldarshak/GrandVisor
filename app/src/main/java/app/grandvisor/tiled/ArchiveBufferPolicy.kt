@@ -274,7 +274,7 @@ internal class BoundedArchiveFragmentCache(
 
     private fun protectedRewindGroups(): IntRange? {
         val anchor=rewindAnchor ?: return null
-        val budget = minOf(maxBytes / 2, 16L * 1024 * 1024)
+        val budget = minOf(maxBytes, 16L * 1024 * 1024)
         var total = 0L
         var targetBytes = 0
         for ((group, entry) in entries) {
@@ -334,12 +334,10 @@ internal class BoundedArchiveFragmentCache(
     /** Current local playback clock proves an older fully delivered fragment is no longer needed for retry. */
     @Synchronized fun retirePlayed(before: Int, epoch: Long): Long {
         var freed = 0L
-        val protected = protectedRewindGroups()
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.key >= before || entry.value.localDeliveryEpoch != epoch) continue
-            if (protected != null && entry.key in protected) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue

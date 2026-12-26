@@ -113,17 +113,21 @@ class ArchiveSeekPairTest {
     }
 
     @Test fun wideAtlasKeepsTheExactRewindTargetWhenThePairExceedsItsAllowance() {
-        val cache = BoundedArchiveFragmentCache(maxEntries = 3, maxBytes = 32)
+        val mebibyte = 1024 * 1024
+        val limit = 32L * mebibyte
+        val cache = BoundedArchiveFragmentCache(maxEntries = 3, maxBytes = limit)
         cache.reserveRewindPair(8)
         for (group in 8..11) {
-            cache.put(group, ByteArray(10))
+            cache.put(group, ByteArray(9 * mebibyte))
             cache.readLease(group)!!.use { cache.completeLocalDelivery(group, it, 1) }
         }
-        cache.retirePlayed(9, 1)
+        cache.retirePlayed(8, 1)
         assertNotNull(cache.identityAt(8))
         assertFalse(cache.contains(9))
         assertTrue(cache.contains(11))
-        assertTrue(cache.bytesRetained <= 32)
+        assertTrue(cache.bytesRetained <= limit)
+        cache.retirePlayed(9, 1)
+        assertFalse(cache.contains(8))
         cache.invalidateLocalDelivery()
         cache.clear()
     }
