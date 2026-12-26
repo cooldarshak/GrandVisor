@@ -1044,6 +1044,7 @@ internal class HevcArchiveVodSession(
     private val retiringCameraBatch = java.util.concurrent.atomic.AtomicReference<ArchiveFetchBatch<*>?>()
     @Volatile private var cameraGroupBeingPrepared: Int? = null
     @Volatile private var cameraCacheOnlyGroup: Int? = null
+    @Volatile private var programmeMediaOpened = false
     private var failedCameraProbe: Int? = null
     // Separate from startupSourceClock: a rearm needs network admission
     // but must not launch another speculative startup group.
@@ -3082,7 +3083,10 @@ internal class HevcArchiveVodSession(
         fun promoted() = receipt?.isPromoted()==true ||
             warmPromoted?.let { it.first==number && it.second==fetchEpoch }==true
         fun speculativeOpen() = lane === prefetchFetchers && !promoted()
-        fun recoveryPriority() = if (promoted() || (seek != null && productionEpoch == fetchEpoch) ||
+        val preparingCamera = cameraGroupBeingPrepared == number
+        fun recoveryPriority() = if (preparingCamera && !programmeMediaOpened)
+            app.grandvisor.OriginRecoveryPriority.PREPARATION
+        else if (promoted() || (seek != null && productionEpoch == fetchEpoch) ||
             nativeDemand?.let { demand ->
                 val age = android.os.SystemClock.elapsedRealtime() - demand.observedMs
                 age in 0..2_000L && demand.advancing &&
@@ -3120,10 +3124,14 @@ internal class HevcArchiveVodSession(
             finiteReuse?.trimFragments()
         // Most useful source bytes arrive on the incumbent lookahead lane.
         // Allow it to fill spare slots only, never evict foreground media.
+        // Prefix production consumes the same independently inspected source
+        // bytes as whole-parent production. Do not discard an exact picker
+        // transfer or replay cache receipt just because a prefix was attempted.
+        val sharedSourceEligible = networkCapture == null || planRTrial == null
         val snapshots = pickerPreparationEligible && finiteReuse?.snapshotsEnabled() == true &&
-            networkCapture == null && transportAttempt == null
+            sharedSourceEligible && transportAttempt == null
         val cacheTicket=if(fragmentBudget>0L && (lane===fetchers || snapshots)) finiteReuse?.fragmentTicket() else null
-        val transfers = if (fragmentBudget > 0L && adaptiveVideoEligible && networkCapture == null &&
+        val transfers = if (fragmentBudget > 0L && adaptiveVideoEligible && sharedSourceEligible &&
             transportAttempt == null) finiteReuse?.activeTransfers() else null
         val sharedReads = BooleanArray(sourceInputs.size)
         val cacheHits=BooleanArray(sourceInputs.size)
@@ -3785,6 +3793,7 @@ $segments
                     if (graph != null) route.checkReader(graph, session, number)
                     val source = if (graph != null) session else route.sourceFor(number) ?: session
                     val epoch = source.captureLocalDeliveryEpoch()
+                    source.programmeMediaOpened = true
                     source.reader.prioritizeProgramme()
                     val production = source.productionEpoch
                     val fault = source.activeDiagnosticTrial()?.let {

@@ -11254,8 +11254,7 @@ class AppState(
                         // The previous selection is immutable for this capture. The
                         // deadline watcher reads it every 50ms on the main thread.
                         val incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty()
-                        val session = try {
-                            adopted ?: capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel,
+                        suspend fun prepareCapture() = capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel,
                                 preferredHeight, settings.commentary, minimumHeight, captureHeights,
                                 autoBandwidthBps = compositionBandwidthBudget(selected.map(::qualityFor)),
                                 coldNativeProbe = context,
@@ -11335,6 +11334,18 @@ class AppState(
                                                 else programmeClockFeed.player.totalBufferedDuration)
                                     }
                                 }) else null)
+                        val session = try {
+                            adopted ?: if (preserveProgramme && previousScene != null && local && !controlledPlaybackExperiment) {
+                                app.grandvisor.tiled.ArchiveCameraChange.preflightWithProgrammePriority(
+                                    rebuffering = {
+                                        val player = host.feed.playerOrNull
+                                        playing && host.feed.archiveSceneSession === previousScene &&
+                                            player?.playWhenReady == true && player.playbackState == Player.STATE_BUFFERING
+                                    },
+                                    nowMs = android.os.SystemClock::elapsedRealtime,
+                                    prepare = ::prepareCapture,
+                                )
+                            } else prepareCapture()
                         } finally {
                             if (warmConsumption != null && promotedPickerWarm?.receipt === warmConsumption.receipt)
                                 retirePromotedPickerWarm()
@@ -12150,6 +12161,8 @@ class AppState(
                 failure = DiagnosticRedaction.redact(error.message ?: error.javaClass.simpleName).take(400)
                 val failedAt = phase
                 phase = "FAILED"
+                if (error is app.grandvisor.tiled.ArchiveCameraChange.ProgrammePreflightStalled)
+                    android.util.Log.w("GrandVisorSingleDecoder", "CAMERA_PREFLIGHT_ABORT reason=PROGRAMME_REBUFFERING")
                 if (retainingPreviousScene && !clearHandoff.decoderReleaseStarted &&
                     !startup.sourceDecodersTouched && !transferred && discardUnpublishedSelection?.invoke() == true) {
                     finishSelectionTrace("ARCHIVE_FAILED_$failedAt", actionTrace)
@@ -14543,11 +14556,14 @@ class AppState(
                     !inPip && !benchmarkSeekPending)
             if(!currentAddition())return@task
             val failures = mutableListOf<String>()
-            // The catalog already tells us whether this is live or a replay. Start timing
-            // immediately instead of waiting for every CONTENT/PLAY request and video prepare.
-            // For entries without a catalog classification, the timing job waits for the real
-            // Media3 timeline while feed creation proceeds in parallel.
-            if (timingContentId != contentId || (timing == null && timingWork.timingJob?.isActive != true)) {
+            // For cold local clear replays, give the audible programme the
+            // first network and CPU window before fetching the replay HUD.
+            val videoFirst = tiles.isEmpty() && contentId in knownArchiveContentIds &&
+                contentId !in knownLiveContentIds && requestedMode == DecoderMode.SINGLE &&
+                clearProgrammeOutputAllowed(false) && !inPip && !controlledPlaybackExperiment &&
+                !PlanRBenchmarkRequest.running && PlanRProduction.current == null
+            fun needsTiming(id: Long) = timingContentId != id || timing == null && timingWork.timingJob?.isActive != true
+            if (!videoFirst && needsTiming(contentId)) {
                 loadTiming(contentId)
             }
             val offerStartedMs = android.os.SystemClock.elapsedRealtime()
@@ -14943,8 +14959,19 @@ class AppState(
             leaderTile()?.let { leader ->
                 // A prior timing job can finish while retaining the same content ID. Restart it
                 // instead of leaving the TV's map sheet permanently at its initial Loading text.
-                if (timingContentId != leader.contentId || (timing == null && timingWork.timingJob?.isActive != true)) {
-                    loadTiming(leader.contentId)
+                if (needsTiming(leader.contentId)) {
+                    if (videoFirst && leader.contentId == contentId && streams.all { it.second.licenseUrl == null }) {
+                        val feed = leader.feed
+                        scope.launch {
+                            kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                                androidx.compose.runtime.snapshotFlow {
+                                    feed.hasRenderedFirstFrame || leader !in tiles || leader.feed !== feed
+                                }.first { it }
+                            }
+                            if (leader in tiles && leader.feed === feed && leaderTile()?.contentId == contentId && needsTiming(contentId))
+                                loadTiming(contentId)
+                        }
+                    } else loadTiming(leader.contentId)
                 }
                 if (!reserveInitialAtlas) applyVideoBudget()
             }

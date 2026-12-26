@@ -8,6 +8,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun stopsUnclaimedPreparationDuringSustainedProgrammeRebuffer() = runBlocking {
+        var now = 0L
+        var workerRetired = false
+        val result = runCatching {
+            ArchiveCameraChange.preflightWithProgrammePriority<AutoCloseable>(
+                rebuffering = { true },
+                nowMs = { now.also { now += app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS } },
+            ) { try { awaitCancellation() } finally { workerRetired = true } }
+        }
+        assertTrue(result.exceptionOrNull() is ArchiveCameraChange.ProgrammePreflightStalled)
+        assertTrue(workerRetired)
+    }
+
+    @Test fun aBriefRebufferDoesNotDiscardPreparedCamera() = runBlocking {
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var samples = 0
+        val candidate = AutoCloseable { error("The successful caller owns the candidate") }
+        val result = ArchiveCameraChange.preflightWithProgrammePriority(
+            rebuffering = { (++samples).also { if (it == 3) ready.complete(Unit) } != 2 },
+            nowMs = { samples * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong() },
+        ) { ready.await(); candidate }
+        assertSame(candidate, result)
+    }
+
     @Test fun slightlyLateIncumbentEstimateDoesNotSkipAOneMissingLaneProbe() {
         fun probe(reserveMs: Long, reads: Int, missing: Int = 1, queued: Boolean = true) =
             ArchiveCameraChange.canProbeSingleMissingInput(2_342, 2_499, reserveMs, 1f, missing, reads, queued)

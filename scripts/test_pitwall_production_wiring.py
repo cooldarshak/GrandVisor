@@ -57,7 +57,10 @@ class ProductionWiringTests(unittest.TestCase):
         switch = app.split("val switchJob = taskWithJob(", 1)[1].split("switchJob.invokeOnCompletion", 1)[0]
         self.assertIn("val stream = directorCut?.offer ?: try", switch)
         self.assertIn("requirePreparedArchive = directorCut != null", switch)
-        self.assertLess(app.index("if (adopted == null && requirePreparedArchive)"), app.index("adopted ?: capture.prepareVod("))
+        required = app.index("if (adopted == null && requirePreparedArchive)")
+        cold = app.index("adopted ?: if (preserveProgramme", required)
+        self.assertLess(required, cold)
+        self.assertIn("else prepareCapture()", app[cold:app.index("} finally", cold)])
 
     def test_director_pit_trial_is_debug_only_and_uses_the_authorized_selection(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")

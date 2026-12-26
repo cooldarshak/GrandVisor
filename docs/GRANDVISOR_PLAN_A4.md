@@ -1,5 +1,13 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 139 phone regression follow-up
+
+The manual additions submitted moving pictures in 5.33, 1.93 and 5.32 seconds, compared with 2.17 and 2.66 seconds for the two observed manual additions in build 136. The scripted additions took 4.87, 5.13 and 32.78 seconds. The 32.78-second edit spent 31.00 seconds before arming and overlapped 18.14 seconds of programme rebuffering. The fourth edit failed in preflight. These are app-side observations from small, unmatched samples. The capture contains no TCL run. The cold phone start took about 4.83 seconds from the first observed offer acquisition to the decoder's first frame, including an initial 2.64-second preflight after the offer.
+
+- **Programme priority.** The moving probe copies the incumbent clock to size its work. That clock previously promoted candidate reads to programme recovery priority just as the incumbent ran low. Keep candidate reads at preparation priority until the candidate serves real Media3 video demand. Stop an unclaimed clear local edit if the incumbent rebuffers for a full Media3 rebuffer floor. The incumbent retains its decoder and recovery; this guard does not resolve an upstream outage.
+- **Exact source reuse.** Keep scoped cache and transfer reuse enabled for production prefix attempts. A cache hit or a joined response goes through the same source inspection before the prefix worker uses it. Measure consumed picker bytes, avoided duplicate origin requests and complete-parent fallback independently from actual early display. Build 139 did not demonstrate early pictures from the prefix path.
+- **Cold startup.** Start race-data acquisition after the first cold local clear replay frame so timing, map and tower work cannot compete with the first authorised video pipeline. Bound the wait if the first frame is delayed. Verify watch-to-first-moving-frame, audio continuity, and map/tower readiness independently. The live and Cast startup policies remain as before.
+
 ### Build 136 physical follow-up
 
 The signed phone capture reached two programme-first starts and no early decoded pictures from the progressive path. The TCL capture recorded an 8.39-second scripted add, two failed adds and a stopped attempt. Single-feed playback showed roughly 50 codec releases per second while the UI missed deadlines. With two feeds the compositor submitted roughly 30–39 pictures per second in full sampling windows. These are app observations. Retest against the same replay and retain separate visual and audio evidence.

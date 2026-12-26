@@ -4,7 +4,9 @@ import java.io.IOException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Preparation never owns the running decoder. Each successive unclaimed
@@ -280,6 +282,40 @@ internal object ArchiveCameraChange {
     fun yieldToProgramme(buffering: Boolean, bufferedMs: Long, recentReadMs: Long): Boolean =
         buffering || bufferedMs in 0L until 500L ||
             (recentReadMs >= 1_000L && bufferedMs in 0L until 2_000L)
+
+    /** An unclaimed edit cannot spend repeated network attempts during a
+     * sustained programme rebuffer. The capture owns cancellation and the
+     * still-installed programme keeps its decoder, samples and recovery. */
+    class ProgrammePreflightStalled : IOException(Block.BUFFERING.detail)
+
+    suspend fun <T : AutoCloseable> preflightWithProgrammePriority(
+        rebuffering: () -> Boolean,
+        nowMs: () -> Long,
+        prepare: suspend () -> T,
+    ): T {
+        var pending: T? = null
+        try {
+            return coroutineScope {
+                val monitor = launch {
+                    var stalledAt: Long? = null
+                    while (true) {
+                        val now = nowMs()
+                        stalledAt = if (rebuffering()) stalledAt ?: now else null
+                        if (stalledAt != null && now - stalledAt >= app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
+                            throw ProgrammePreflightStalled()
+                        delay(50L)
+                    }
+                }
+                try { prepare().also { pending = it } } finally { monitor.cancel() }
+            }
+        } catch (failure: Throwable) {
+            ArchiveRetirementSteps(failure).also { retirement ->
+                retirement.run { pending?.close() }
+                retirement.finish()
+            }
+            throw failure
+        }
+    }
 
     // Never reduce the incumbent's lane. Limit new requests on the
     // replacement graph only while the current programme risks starving.
