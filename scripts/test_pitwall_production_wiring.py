@@ -64,6 +64,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(required, cold)
         self.assertIn("else prepareCapture()", app[cold:app.index("} finally", cold)])
 
+    def test_cold_replay_timing_waits_for_its_live_tile_even_after_a_slow_start(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        gate = app.split("if (videoFirst && leader.contentId == contentId", 1)[1].split("} else loadTiming(leader.contentId)", 1)[0]
+        self.assertIn("feed.hasRenderedFirstFrame || leader !in tiles || leader.feed !== feed", gate)
+        self.assertNotIn("withTimeoutOrNull", gate)
+        self.assertIn("feed.hasRenderedFirstFrame && leader in tiles && leader.feed === feed", gate)
+        self.assertIn("leaderTile()?.contentId == contentId && needsTiming(contentId)", gate)
+
     def test_director_pit_trial_is_debug_only_and_uses_the_authorized_selection(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         trial = app.split("private fun currentDirectorPitTrial()", 1)[1].split("internal fun directorPlaybackReady()", 1)[0]

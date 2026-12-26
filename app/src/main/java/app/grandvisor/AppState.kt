@@ -15033,11 +15033,11 @@ class AppState(
                     if (videoFirst && leader.contentId == contentId && streams.all { it.second.licenseUrl == null }) {
                         val feed = leader.feed
                         scope.launch {
-                            kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                                androidx.compose.runtime.snapshotFlow {
-                                    feed.hasRenderedFirstFrame || leader !in tiles || leader.feed !== feed
-                                }.first { it }
-                            }
+                            // A slow first frame must still release timing when it
+                            // eventually arrives. The old tile owns this watcher.
+                            androidx.compose.runtime.snapshotFlow {
+                                feed.hasRenderedFirstFrame || leader !in tiles || leader.feed !== feed
+                            }.first { it }
                             if (feed.hasRenderedFirstFrame && leader in tiles && leader.feed === feed &&
                                 leaderTile()?.contentId == contentId && needsTiming(contentId)) loadTiming(contentId)
                         }
