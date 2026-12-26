@@ -10,6 +10,13 @@ internal fun deferColdArchiveFallback(nativeRequested: Boolean,
 internal fun <T> archiveStartupProgramme(feeds: List<T>, savedProgramme: T?, isDefault: (T) -> Boolean): T? =
     savedProgramme?.takeIf { it in feeds } ?: feeds.firstOrNull(isDefault) ?: feeds.firstOrNull()
 
+/** Optional camera work starts only after the programme has a frame on the
+ * chosen output, its audio owner is ready, and it has a refill margin. */
+internal fun archiveStartupCanRestoreCameras(outputReady: Boolean, programmeReady: Boolean,
+                                              decoders: Int, bufferedMs: Long, speed: Float): Boolean =
+    outputReady && programmeReady && decoders == 1 && speed.isFinite() && speed > 0f &&
+        bufferedMs >= app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS * maxOf(1.0, speed.toDouble())
+
 /** A progressive reader can replace a whole parent. Internal IDRs require
  * the complete parent's independently indexed byte ranges. */
 internal fun progressiveMovingParentEligible(clock: ArchiveStartupClock, startUs: Long, endUs: Long): Boolean {

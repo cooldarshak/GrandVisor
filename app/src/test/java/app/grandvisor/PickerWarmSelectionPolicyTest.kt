@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun preparedReplacementKeepsTheProgrammeAndOtherFeedOwners() {
+        val programme = Any()
+        val outgoing = Any()
+        val otherOwner = Any()
+        val incoming = Any()
+        val old = listOf(programme, outgoing, otherOwner)
+        val edited = listOf(programme, incoming, otherOwner)
+        assertTrue(PickerWarmSelectionPolicy.retainsPreparedTiles(old, edited, 3, replacedIndex = 1))
+        assertFalse(PickerWarmSelectionPolicy.retainsPreparedTiles(old, edited, 3))
+        assertFalse(PickerWarmSelectionPolicy.retainsPreparedTiles(old, listOf(Any(), incoming, otherOwner), 3, 1))
+        assertFalse(PickerWarmSelectionPolicy.retainsPreparedTiles(old, listOf(programme, incoming, Any()), 3, 1))
+    }
+
     @Test fun preparedLayoutAppendsOrReplacesExactlyOneSecondaryLane() {
         val policy = PickerWarmSelectionPolicy
         val incumbent = listOf("F1 Live", "VER", "NOR")

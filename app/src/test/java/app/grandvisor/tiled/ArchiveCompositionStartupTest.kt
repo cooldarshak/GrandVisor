@@ -8,6 +8,15 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun savedCamerasWaitForMainPictureAudioAndRefillReserve() {
+        assertFalse(archiveStartupCanRestoreCameras(false, true, 1, 12_000, 1f))
+        assertFalse(archiveStartupCanRestoreCameras(true, false, 1, 12_000, 1f))
+        assertFalse(archiveStartupCanRestoreCameras(true, true, 2, 12_000, 1f))
+        assertFalse(archiveStartupCanRestoreCameras(true, true, 1, 1_999, 1f))
+        assertFalse(archiveStartupCanRestoreCameras(true, true, 1, 2_999, 1.5f))
+        assertTrue(archiveStartupCanRestoreCameras(true, true, 1, 3_000, 1.5f))
+    }
+
     @Test fun programmeStartsWithSavedAudioAndLeavesOptionalCamerasForLater() {
         val cameras = listOf("Driver A", "World feed", "Driver B")
         assertEquals("Driver B", archiveStartupProgramme(cameras, "Driver B") { it == "World feed" })

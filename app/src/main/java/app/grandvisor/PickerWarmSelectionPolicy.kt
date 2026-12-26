@@ -20,8 +20,11 @@ internal object PickerWarmSelectionPolicy {
         return incumbent.toMutableList().apply { this[replacementIndex] = incoming.single() }
     }
 
-    fun <T : Any> retainsPreparedTiles(incumbent: List<T>, selected: List<T>, expectedCount: Int): Boolean =
-        selected.size == expectedCount && incumbent.indices.all { selected.getOrNull(it) === incumbent[it] }
+    fun <T : Any> retainsPreparedTiles(incumbent: List<T>, selected: List<T>, expectedCount: Int,
+                                       replacedIndex: Int? = null): Boolean =
+        selected.size == expectedCount && incumbent.indices.all {
+            it == replacedIndex || selected.getOrNull(it) === incumbent[it]
+        }
 
     /** Clear local staging passes an exact height for every lane. The lead
      * height sizes preparation and never replaces a camera's explicit pin. */

@@ -1195,7 +1195,8 @@ internal class HevcArchiveVodSession(
                 val group = groups[spec.group]
                 val progressiveMoving = progressiveAdaptiveDelivery && localProgressiveEnabled &&
                     fragmentNetworkScope() != null &&
-                    progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs)
+                    progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) &&
+                    !localCameraInputs(spec.group)
                 runInterruptible(Dispatchers.IO) { prepareProbe(sample.positionMs, sample, spec.group, progressiveMoving) }
                 tryRetainCachedHandoffAt((spec.startUs + 999L) / 1000L)
             },
@@ -1641,12 +1642,15 @@ internal class HevcArchiveVodSession(
         queueEvidence.compareAndSet(expected,QueueEvidence(parents,cuts))
     internal fun invalidateCameraQueue() {
         rendererReadUs = -1L
+        protectedPickerCut = null
         queueEvidence.set(QueueEvidence())
     }
     internal val queuedParentsUs get() = currentQueue().parents
     internal val queuedCutsUs get() = currentQueue().cuts
     @Volatile internal var rendererReadUs = -1L
     @Volatile internal var editReadAheadUntilMs = 0L
+    internal data class ProtectedPickerCut(val positionUs: Long, val expiresMs: Long)
+    @Volatile internal var protectedPickerCut: ProtectedPickerCut? = null
     internal fun unreadCuts(): List<Long> {
         val read = rendererReadUs
         val cuts = queuedCutsUs
@@ -1743,17 +1747,36 @@ internal class HevcArchiveVodSession(
             pinnedParent = !cut.internal && cut.shortLead)
     }
 
-    internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
-                                      positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+    // Forecasts only control preparation. The retained splice independently
+    // verifies the same cut against the built media and current renderer.
+    internal fun hasUpcomingPickerCut(number: Int, positionMs: Long, speed: Float): Boolean {
+        if (!adaptiveVideoEligible) return unopenedVideoGroup(positionMs, speed) == number
+        val group = groups.getOrNull(number) ?: return false
+        val queue = currentQueue()
+        val fence = ArchiveCameraChange.switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs),
+            speed, rendererReadUs)
+        return queue.parents.any { it == group.startUs && it > fence } ||
+            queue.cuts.any { it > fence && it > group.startUs && it - group.startUs < group.durationUs } ||
+            unopenedVideoGroup(positionMs, speed) == number
+    }
+
+    internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int, positionMs: Long,
+                                      speed: Float, replacementIndex: Int? = null): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         val incumbent = localVideoSplice.active() ?: this
         val labels = incumbent.sourceLabels
         if (positionMs < 0 || speed != 1f || !pickerPreparationEligible || !next.pickerPreparationEligible ||
             incumbent !== this && (!adaptiveVideoEligible || !incumbent.adaptiveVideoEligible) ||
-            labels.isEmpty() || next.sourceLabels.size <= labels.size ||
-            labels.indices.any { next.sourceLabels[it] != labels[it] } ||
+            labels.isEmpty()) return null
+        if (replacementIndex == null) {
+            if (next.sourceLabels.size <= labels.size) return null
+        } else if (replacementIndex !in 1..labels.lastIndex || next.sourceLabels.size != labels.size) return null
+        if (labels.indices.any { index ->
+                if (index == replacementIndex) next.sourceLabels[index] in labels
+                else next.sourceLabels[index] != labels[index]
+            } ||
             next.reservedAtlasSlots != reservedAtlasSlots ||
             next.preparedMovingCameraGroup != number) return null
-        val retained = labels.indices.toSet()
+        val retained = labels.indices.filterTo(mutableSetOf()) { it != replacementIndex }
         val group = groups.getOrNull(number) ?: return null
         if (!adaptiveVideoEligible) {
             if (unopenedVideoGroup(positionMs, speed) != number || !spliceCompatible(next, sourceLabels.first()) ||
@@ -1817,10 +1840,18 @@ internal class HevcArchiveVodSession(
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
         val queue = currentQueue()
         if (queue.cuts.isEmpty() && queue.parents.isEmpty()) return null
-        fun hint(cuts:List<Long>, at:Long = positionMs()) =
-            nextSplice(next,at,retainedSlots,speed,minimumGroup,startupCuts=cuts)
+        fun hint(evidence: QueueEvidence, at: Long = positionMs()) =
+            nextSplice(next, at, retainedSlots, speed, minimumGroup,
+                startupCuts = evidence.cuts, startupParents = evidence.parents)
         val position = positionMs()
-        val first = hint(queue.cuts, position) ?: return null
+        val earlierParent = groups.getOrNull(minimumGroup)?.takeIf { group ->
+            group.partIndex == null && group.startUs in queue.parents &&
+                next.preparedMovingCameraGroup == minimumGroup + 1 &&
+                ArchiveCameraChange.earlierLocalProofAllowed(group.startUs, position, rendererReadUs, speed,
+                    bufferedMs(), next.sourceInputs.size)
+        }?.let { group -> ArchiveVideoSplice.Spec(next, minimumGroup, group.startUs,
+            group.startUs + group.durationUs, retainedSlots, adaptive = true) }
+        val first = earlierParent ?: hint(queue, position) ?: return null
         val group = first.group
         if (next.failedCameraProbe == group) return null
         val epoch = next.productionEpoch
@@ -1846,8 +1877,11 @@ internal class HevcArchiveVodSession(
                 next.sourceInputs.size))
         // A near IDR may lack proof time while another in this same parent
         // remains usable. Re-read the queue after the asynchronous local check.
-        fun eligible() = hint(if (earlier) queuedCutsUs.filter(::safe) else queuedCutsUs)
-            ?.takeIf { it.internalCut && it.group == group && safe(it.startUs) }
+        fun eligible(): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+            val observed = currentQueue()
+            val evidence = if (earlier) QueueEvidence(observed.parents, observed.cuts.filter(::safe)) else observed
+            return hint(evidence)?.takeIf { it.internalCut && it.group == group && safe(it.startUs) }
+        }
         if (!safe(first.startUs) && eligible()==null) return null
         // A preceding parent gets only a resident proof. Never wait for a shared
         // flight, interrupt the prepared successor, or reopen a failed read.
@@ -1886,10 +1920,17 @@ internal class HevcArchiveVodSession(
                 // The post-load startup check can cross the 350 ms
                 // fence while pinning a valid parent. Only the incumbent
                 // supplies the observed parents, even for a startup probe.
-                if (ArchiveCameraChange.shortParentWindow(group.startUs,positionUs,speed,readUs,parents) &&
-                    next.holdsIndexedParent(number,group.startUs,end)) {
-                    return ArchiveVideoSplice.Spec(next,number,group.startUs,end,retainedSlots,
-                        adaptive=true,pinnedParent=true)
+                val pinnedParent = next.holdsIndexedParent(number, group.startUs, end)
+                if (pinnedParent) {
+                    val proved = ArchiveCameraChange.retainedCut(positionUs, speed, readUs,
+                        group.startUs, end, parents, options, next.pieces(number))
+                    if (proved != null && (!proved.internal ||
+                            next.holdsIndexedCut(number, proved.positionUs, end))) {
+                        return ArchiveVideoSplice.Spec(next, number, proved.positionUs, end, retainedSlots,
+                            adaptive = true, internalCut = proved.internal,
+                            pinnedIdr = proved.internal && proved.shortLead,
+                            pinnedParent = !proved.internal && proved.shortLead)
+                    }
                 }
                 // During startup the incumbent is only a hint. At handoff the
                 // replacement must independently prove the exact same IDR.
@@ -2459,9 +2500,9 @@ internal class HevcArchiveVodSession(
                     proofHeadroom.jvmHeadroom>=128L*1024*1024&&
                     proofHeadroom.available-proofHeadroom.threshold>=128L*1024*1024
                 val earlyReader=localProgressive.get()?.takeIf{it.number==number&&it.epoch==epoch}
+                val progressiveTrial = planRTrial?.profile == app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE
                 if(!cacheOnly&&sourceInputs.size>1&&reservedAtlasSlots==null&&
-                    (planRTrial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE ||
-                        productionProgressive && earlyReader != null)&&
+                    (progressiveTrial || productionProgressive && earlyReader != null && !localCameraInputs(number))&&
                     Thread.currentThread().name!="GrandVisorVodWarm"){
                     val prior=synchronized(cacheLock){checkOpen();initialization?.retain()}
                     try{

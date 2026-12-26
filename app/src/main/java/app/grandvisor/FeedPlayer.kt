@@ -595,7 +595,7 @@ class FeedPlayer(
     private val programmeRecovery = ProgrammeRecovery()
     internal val recoveringProgramme get() = programmeRecovery.active(android.os.SystemClock.elapsedRealtime())
 
-    internal fun anticipateArchiveEdit() {
+    internal fun anticipateArchiveEdit(provedCutUs: Long? = null) {
         if (recoveringProgramme) return
         val graph = archiveVodSession ?: return
         val active = playerOrNull ?: return
@@ -608,6 +608,8 @@ class FeedPlayer(
             CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L
             else -> now + 1200L
         }
+        if (provedCutUs != null && !CameraPacing.comparing && graph.editReadAheadUntilMs > now)
+            graph.protectedPickerCut = HevcArchiveVodSession.ProtectedPickerCut(provedCutUs, graph.editReadAheadUntilMs)
     }
 
     internal val cameraGuardedBursts get() = archiveRenderer.readAhead.guardedBursts

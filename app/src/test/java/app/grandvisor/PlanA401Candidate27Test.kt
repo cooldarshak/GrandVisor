@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Candidate27Test {
+    @Test fun pickerGuardFollowsOnlyThePreparedUnreadCutInTheLiveQueue() {
+        val queued = listOf(180_000L, 270_000L)
+        assertEquals(270_000L, CameraPacing.unreadCut(100_000L, queued, emptyList(), 270_000L))
+        assertEquals(180_000L, CameraPacing.unreadCut(100_000L, queued, emptyList(), 280_000L))
+        assertNull(CameraPacing.unreadCut(211_000L, queued, emptyList(), 270_000L))
+    }
+
     @Test fun repeatedRendererBurstsKeepTheSameUnreadBoundaryForAtMostOneFrame() {
         val gate = ArchiveCameraReadAhead()
         fun step(time: Long, wall: Long = time, cut: Long = 1_420_000L, read: Long = 1_300_000L): Boolean {

@@ -108,6 +108,11 @@ internal object CameraPacing {
         for (cut in parents) if (cut < earliest && ArchiveCameraChange.unread(cut, readUs)) earliest = cut
         return earliest.takeUnless { it == Long.MAX_VALUE }
     }
+    fun unreadCut(readUs: Long, cuts: List<Long>, parents: List<Long>, preparedUs: Long?): Long? =
+        preparedUs?.takeIf {
+            nearUnreadCut(it, readUs) && (it in cuts || it in parents)
+        } ?: earliestUnreadCut(readUs, cuts, parents)
+
     private val paced = java.util.concurrent.atomic.AtomicLong()
     val pacedRenders: Long get() = paced.get()
     fun recordDeferral() { paced.incrementAndGet() }

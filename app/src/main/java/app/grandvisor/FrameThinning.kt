@@ -177,7 +177,8 @@ private class ThinningVideoRenderer(
             val cutUs = if (active && !probe && !CameraPacing.comparing &&
                 offset != androidx.media3.common.C.TIME_UNSET && offset >= 0 && graph != null) {
                 val queue = graph.currentQueue()
-                CameraPacing.earliestUnreadCut(graph.rendererReadUs, queue.cuts, queue.parents)
+                val preparedCut = graph.protectedPickerCut?.takeIf { it.expiresMs > elapsedRealtimeUs / 1000L }
+                CameraPacing.unreadCut(graph.rendererReadUs, queue.cuts, queue.parents, preparedCut?.positionUs)
                     ?.takeIf { it < Long.MAX_VALUE - offset }?.plus(offset)
             } else null
             archive.readAhead.begin(positionUs, elapsedRealtimeUs, untilMs, probe || cutUs != null,

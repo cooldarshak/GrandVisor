@@ -6483,6 +6483,7 @@ class AppState(
         val contentId: Long,
         val channels: List<Channel>,
         private val replacing: Channel?,
+        val replacementIndex: Int?,
         val streams: List<PlayInfo>,
         private val heights: Map<String, Int>,
         private val requestedHeights: Map<String, Int>,
@@ -6497,6 +6498,7 @@ class AppState(
         session: HevcArchiveVodSession?,
     ) : AutoCloseable {
         private val preparedSession = java.util.concurrent.atomic.AtomicReference(session)
+        private var adoptedSession: HevcArchiveVodSession? = null
         var cutAtApplyUs: Long? = null
             private set
         var waitAtApplyMs: Double? = null
@@ -6508,6 +6510,12 @@ class AppState(
         fun matches(sheet: FeedPicker): Boolean = contentId == sheet.contentId &&
             channels == sheet.selected.toList() && sheet.removing.toList() == listOfNotNull(replacing)
 
+        fun hasUpcomingCut(): Boolean = cut(applied = false) != null
+
+        fun protectUpcomingCut() {
+            cut(applied = false)?.let { owner.anticipateArchiveEdit(it.startUs) }
+        }
+
         fun verifiesUpcomingCut(): Boolean = cut(applied = false)?.let { cutWaitMs(it.startUs) in 0.0..500.0 } == true
 
         fun admissibleAtApply(): Boolean {
@@ -6518,25 +6526,31 @@ class AppState(
             if (wait <= 0.0) return false
             cutAtApplyUs = cut.startUs
             waitAtApplyMs = wait
+            owner.anticipateArchiveEdit(cut.startUs)
             return true
         }
 
         fun take(contentId: Long, streams: List<PlayInfo>, owner: FeedPlayer,
                  heights: Map<String, Int>, slots: Int?, preferredHeight: Int): HevcArchiveVodSession? {
-            val armedCut = cutAtApplyUs ?: return null
+            if (cutAtApplyUs == null) return null
             if (this.contentId != contentId || this.streams != streams || this.owner !== owner ||
                 requestedHeights != heights || this.slots != slots ||
                 autoIncoming.any { this.heights[it] != preferredHeight } ||
-                cut(applied = true)?.startUs != armedCut) return null
+                cut(applied = true) == null) return null
             return preparedSession.getAndSet(null)?.also {
                 access.activate()
                 reservation.close()
+                adoptedSession = it
             }
         }
 
+        fun provesTimeline(candidate: HevcArchiveVodSession, incumbent: HevcArchiveVodSession, programme: String): Boolean =
+            adoptedSession === candidate && graph === incumbent && streams.first().profileLabel == programme
+
         private fun cut(applied: Boolean) = preparedSession.get()?.takeIf { authorized(applied) &&
             owner.canRetainArchiveDecoder(it, streams.first().profileLabel, adaptiveSplice = graph.adaptiveVideoEligible) }?.let {
-            graph.preparedPickerSplice(it, group, owner.player.currentPosition, owner.player.playbackParameters.speed)
+            graph.preparedPickerSplice(it, group, owner.player.currentPosition, owner.player.playbackParameters.speed,
+                replacementIndex)
         }
 
         override fun close() {
@@ -8370,7 +8384,7 @@ class AppState(
             existing.positionMs,castFramePositionMs) &&
             existing.outcome.get() in setOf(PickerWarmOutcome.PENDING, PickerWarmOutcome.STORED)) {
             existing.progress.selectionChanged()
-            if (existing.receipt.hasPreparedFragment) stagePickerArchive(sheet, existing)
+            stagePickerArchive(sheet, existing)
             if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlanT",
                 "PICKER_WARM epoch=${existing.epoch} result=EXACT_EXISTING_ATTEMPT scheduledFeeds=${existing.feedCount} currentFeeds=${pickedCount(sheet)}")
             return
@@ -8744,6 +8758,7 @@ class AppState(
         pickerMetadataWarm=PickerMetadataWarm(sheet.contentId,candidate,stream.profileLabel,url,height,position,epoch,trial,job,
             count,outcomeReceipt,warmReceipt,networkEpoch,upcoming,progress)
         job.start()
+        if (upcoming != null && !direct) pickerMetadataWarm?.let { stagePickerArchive(sheet, it) }
     }
 
     /** An exact addition to the installed programme may compose one read-only
@@ -8843,6 +8858,7 @@ class AppState(
         val token = principal.ascendon ?: return
         val entitlement = principal.entitlement ?: return
         val deadline = android.os.SystemClock.elapsedRealtime() + PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+        var preparedUntil = deadline
         val playbackEpoch = ordinaryArchiveEpoch
         val clockEpoch = hudClockEpoch
         val programmeBufferMs = 12_000L
@@ -8854,16 +8870,11 @@ class AppState(
             val inputs = incumbent + checked
             return inputs.takeIf { it.size == streams.size && it.values.sumOf(Int::toLong) <= graph.pickerSourceBudget }
         }
-        val inputs = residentInputs() ?: return decline("INPUTS_NOT_RESIDENT")
-        val sourceBytes = inputs.values.sumOf(Int::toLong)
-        val outputReserve = maxOf(sourceBytes,
-            heights.values.sumOf { PickerWarmSelectionPolicy.videoLimit(it).toLong() },
-            PickerWarmSelectionPolicy.videoLimit(preferred).toLong() * (slots ?: streams.size))
-        val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(sourceBytes, outputReserve) ?: return
         fun requested() = ownsWarmRequest(sheet) && sheet.selected.toList() == channels && sheet.removing.toList() == listOfNotNull(replacing)
         fun matchesSelection(applied: Boolean): Boolean {
             val expectedCount = if (applied) streams.size else existing.size
-            if (!PickerWarmSelectionPolicy.retainsPreparedTiles(existing, tiles, expectedCount)) return false
+            if (!PickerWarmSelectionPolicy.retainsPreparedTiles(existing, tiles, expectedCount,
+                    replacedIndex = replacementIndex.takeIf { applied })) return false
             if (!applied) return existing.indices.all { i ->
                 tiles[i].channel == incumbentChannels[i] && tiles[i].feed === incumbentPlayers[i]
             }
@@ -8876,7 +8887,7 @@ class AppState(
         }
         fun authorized(applied: Boolean): Boolean {
             val player = owner.playerOrNull ?: return false
-            return android.os.SystemClock.elapsedRealtime() < deadline &&
+            return android.os.SystemClock.elapsedRealtime() < preparedUntil &&
                 ordinaryArchiveEpoch === playbackEpoch && hudClockEpoch == clockEpoch && auth == AuthState.SIGNED_IN &&
                 api === principal && principal.ascendon == token && principal.entitlement == entitlement &&
                 PlanRProduction.allowsPreparedPicker(warm.trial) && PlanRProduction.reuse && settings.nativeRustStitching &&
@@ -8894,14 +8905,12 @@ class AppState(
                 layoutMode in listOf(LayoutMode.FEATURED, LayoutMode.GRID, LayoutMode.TV) &&
                 playbackThermalStatus in 0..2 && thermal < 4 && settings.commentary == commentary &&
                 labels.map(settings::videoQualityForFeed) == qualities &&
-                labels.filter(settings::hasQualityOverride) == overrides &&
-                residentInputs() == inputs
+                labels.filter(settings::hasQualityOverride) == overrides
         }
         if (!authorized(applied = false)) return decline("OWNER_OR_PLAYBACK_RESERVE")
-        val access = PickerArchiveAccess(MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent,
-            mapOf("ascendontoken" to token, "entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION), inputs)
-        val capture = F1ArchiveFeedCapture(userAgent, token, entitlement, dataSourceFactory = access,
-            finiteMetadataReuse = finiteArchiveMetadataReuse)
+        // A newer forecast must not evict a still-usable staged cut while
+        // waiting for its own inputs. Keep a single staged composition.
+        if (pickerPreparedArchive?.let { it.matches(sheet) && it.hasUpcomingCut() } == true) return
         cancelPickerArchivePreparation()
         pickerArchiveTarget = target
         pickerArchiveJob = scope.launch {
@@ -8909,6 +8918,26 @@ class AppState(
             var reservation: AutoCloseable? = null
             var offerToApply: PickerPreparedArchive? = null
             try {
+                val inputs = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                    var resident = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { residentInputs() }
+                    while (resident == null && requested() && authorized(applied = false) &&
+                        graph.hasUpcomingPickerCut(group, owner.player.currentPosition, owner.player.playbackParameters.speed)) {
+                        kotlinx.coroutines.delay(50L)
+                        resident = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { residentInputs() }
+                    }
+                    resident
+                } ?: return@launch decline("INPUTS_NOT_RESIDENT")
+                if (!authorized(applied = false) || !requested()) return@launch decline("OWNER_CHANGED")
+                val sourceBytes = inputs.values.sumOf(Int::toLong)
+                val outputReserve = maxOf(sourceBytes,
+                    heights.values.sumOf { PickerWarmSelectionPolicy.videoLimit(it).toLong() },
+                    PickerWarmSelectionPolicy.videoLimit(preferred).toLong() * (slots ?: streams.size))
+                val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(sourceBytes, outputReserve)
+                    ?: return@launch decline("MEMORY_CHARGE")
+                val access = PickerArchiveAccess(MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent,
+                    mapOf("ascendontoken" to token, "entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION), inputs)
+                val capture = F1ArchiveFeedCapture(userAgent, token, entitlement, dataSourceFactory = access,
+                    finiteMetadataReuse = finiteArchiveMetadataReuse)
                 val memory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val headroom = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@withContext null
                     if (app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(headroom) || headroom.lowRam) null
@@ -8941,23 +8970,30 @@ class AppState(
                             next.actualSourceDimensions.mapValues { it.value.second } != heights ||
                             !compatible ||
                             !next.retainPreparedPickerGroup(group, window.positionMs)) null
-                        else next
+                        else {
+                            owner.requireArchiveHardwareSupport(next.codedWidth, next.codedHeight, next.frameRate)
+                            next
+                        }
                     }
                 } ?: return@launch decline("PREPARATION_TIMEOUT_OR_INCOMPATIBLE")
                 if (!authorized(applied = false) || !requested() || !owner.canRetainArchiveDecoder(prepared, programme,
                         adaptiveSplice = graph.adaptiveVideoEligible))
                     return@launch decline("HANDOFF_NO_LONGER_VALID")
-                val candidate = PickerPreparedArchive(warm.contentId, channels, replacing, streams, heights,
+                val candidate = PickerPreparedArchive(warm.contentId, channels, replacing, replacementIndex, streams, heights,
                     requestedHeights, autoIncoming, slots, group, owner, graph,
                     access, requireNotNull(reservation), ::authorized, prepared)
+                preparedUntil = android.os.SystemClock.elapsedRealtime() + PickerWarmSelectionPolicy.PICKER_BUDGET_MS
                 offerToApply = candidate
                 session = null
                 reservation = null
                 pickerPreparedArchive = candidate
+                // The proven parent is now available. Start the existing
+                // bounded video-input guard while the programme has reserve.
+                candidate.protectUpcomingCut()
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                     "PICKER_ARCHIVE_PREPARATION epoch=${warm.epoch} state=STAGED group=$group " +
                         "feeds=${labels.size} sourceBytes=$sourceBytes reserveBytes=$charge")
-                kotlinx.coroutines.delay((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+                kotlinx.coroutines.delay((preparedUntil - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L))
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -9514,7 +9550,9 @@ class AppState(
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         if (directCandidate != null) actionTrace?.directPreloadAtApply(directCandidate.prepared)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
-            parentsBeforeApply?.takeIf { promoted }, promoted && activationReadiness?.warmReady == true)
+            parentsBeforeApply?.takeIf { promoted },
+            preparedArchive?.waitAtApplyMs?.let { it in 0.0..500.0 } == true ||
+                promoted && activationReadiness?.warmReady == true)
         if (activationReadiness != null) actionTrace?.switchTiming?.pickerSupplyAtActivation(
             activationReadiness.supply?.takeIf { warmBeforeApply == null || promoted },
             promoted && activationReadiness.warmReady,
@@ -10493,7 +10531,8 @@ class AppState(
             block(CameraBlock.SELECTION)
             return null
         }
-        val refusal = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val refusal = if (preparedPicker?.provesTimeline(candidate, graph, programme) == true) null
+        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (adaptive) graph.adaptiveTimelineBlock(candidate, programme)
             else if (!graph.spliceCompatible(candidate, programme)) CameraBlock.FORMAT else null
         }
@@ -10511,8 +10550,8 @@ class AppState(
             current()
             val position = host.player.currentPosition
             val staged = preparedPicker?.takeIf { host.archiveSceneSession === incumbent }?.let { picker ->
-                graph.preparedPickerSplice(candidate, picker.group, position, speed)
-                    ?.takeIf { it.startUs == picker.cutAtApplyUs && it.retainedSlots == retained }
+                graph.preparedPickerSplice(candidate, picker.group, position, speed, picker.replacementIndex)
+                    ?.takeIf { it.retainedSlots == retained }
             }
             val earliest = graph.earliestRetainedSplice(candidate, position, speed, retained)
             if (staged != null && (earliest == null || staged.startUs <= earliest.startUs)) {
@@ -11362,17 +11401,23 @@ class AppState(
                                 recordQualityOffers(selected, capture.offeredSourceDimensions)
                         }
                         try {
-                            session.configureNativeBudget(context)
-                            if (settings.nativeRustStitching && (!castingActive || retainedClearSplice) && !castPlaybackHandedOff) {
-                                session.configureNativeClear(context)
-                            } else if (session.nativeStitchingDecision.requested) {
-                                session.disableNativeClear("PREFLIGHT_ROUTE_CHANGED", settings.nativeRustStitching)
+                            if (adopted == null) {
+                                val nativeRequested = settings.nativeRustStitching
+                                val enableNative = nativeRequested && (!castingActive || retainedClearSplice) && !castPlaybackHandedOff
+                                val fps = session.frameRate * playbackSpeed
+                                val capabilityOwner = host.feed
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    session.configureNativeBudget(context)
+                                    if (enableNative) session.configureNativeClear(context)
+                                    else if (session.nativeStitchingDecision.requested)
+                                        session.disableNativeClear("PREFLIGHT_ROUTE_CHANGED", nativeRequested)
+                                    capabilityOwner.requireArchiveHardwareSupport(session.codedWidth, session.codedHeight, fps)
+                                }
                             }
                             android.util.Log.i("GrandVisorSingleDecoder", "F1_COMPOSITION_QUALITY content=$contentId " +
                                 "feeds=${selected.size} requested=${PerFeedQualityPolicy.description(desired.keys.toList(), selected.map(::qualityFor))} " +
                                 "source=${session.sourceDisplayWidth}x${session.sourceDisplayHeight} mixed=${session.mixedSourceRects.isNotEmpty()} " +
                                 "coded=${session.codedWidth}x${session.codedHeight} fps=${session.frameRate}")
-                            host.feed.requireArchiveHardwareSupport(session.codedWidth, session.codedHeight, session.frameRate * playbackSpeed)
                             validateSelection()
                             if (bakedQualityReplacement) {
                                 val programme = selected.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
@@ -11443,6 +11488,22 @@ class AppState(
                                     compatibleHostHandoff(session, true) && host.feed.player.isPlaying) {
                                     validateSelection()
                                     directorAdmission?.requireCurrent(armed = false)
+                                    if (!rearmed && boundary.adaptive) {
+                                        // Handoff can suspend after selecting a cut. Prefer the earliest
+                                        // still verified cut using the queue that will actually arm it.
+                                        val position = host.feed.player.currentPosition
+                                        val speed = host.feed.player.playbackParameters.speed
+                                        val earliest = previousVideoGraph.earliestRetainedSplice(session, position, speed,
+                                            boundary.retainedSlots)
+                                        if (earliest != null && (earliest.startUs < boundary.startUs ||
+                                                !app.grandvisor.tiled.ArchiveCameraChange.canArmAt(boundary, position, speed) ||
+                                                !app.grandvisor.tiled.ArchiveCameraChange.unread(
+                                                    boundary.startUs, previousVideoGraph.rendererReadUs))) {
+                                            boundary = earliest
+                                            previousVideoGraph.recordCameraBoundary("ARM_RECHECK", position, speed,
+                                                actionTrace?.switchTiming, earliest)
+                                        }
+                                    }
                                     var missReason: String? = null
                                     if (!app.grandvisor.tiled.ArchiveCameraChange.canArmAt(
                                             boundary, host.feed.player.currentPosition, host.feed.player.playbackParameters.speed)) {
@@ -14563,6 +14624,53 @@ class AppState(
                 clearProgrammeOutputAllowed(false) && !inPip && !controlledPlaybackExperiment &&
                 !PlanRBenchmarkRequest.running && PlanRProduction.current == null
             fun needsTiming(id: Long) = timingContentId != id || timing == null && timingWork.timingJob?.isActive != true
+            if (startupProgramme != null) {
+                // Keep optional offer and timing work off the cold startup path.
+                val ready = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                    while (selectionTransitions.isPending(transition) &&
+                        tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
+                        clearProgrammeStartupOutputAllowed() && !inPip && !benchmarkSeekPending) {
+                        if (settings.decoderMode == DecoderMode.SINGLE &&
+                            playbackDecoderPreference == DecoderMode.MULTIPLE && matchesOrdinaryAvcArchive()) {
+                            return@withTimeoutOrNull false
+                        }
+                        if (!currentAddition()) return@withTimeoutOrNull false
+                        val presentation = hasClearStartupPresentation()
+                        val programme = runningClearProgramme(contentId, allowDirectorOutput = presentation)
+                        if (programme != null && programme === startupProgramme.feed) {
+                            val generation = programme.installedArchiveAtlas?.generation
+                            val outputReady = if (presentation) externalProgrammeFrameReady(startupProgramme)
+                                else generation != null && submittedClearScene?.atlasGeneration == generation
+                            if (app.grandvisor.tiled.archiveStartupCanRestoreCameras(outputReady, !programme.recoveringProgramme,
+                                    observedActiveVideoDecoders, programme.player.totalBufferedDuration,
+                                    programme.player.playbackParameters.speed)) return@withTimeoutOrNull true
+                        }
+                        if (!archiveCompositionStarting && startupProgramme.feed.archiveVideoGraph == null) break
+                        kotlinx.coroutines.delay(25L)
+                    }
+                    false
+                }
+                if (ready != true && selectionTransitions.isPending(transition) &&
+                    tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
+                    settings.decoderMode == DecoderMode.SINGLE && playbackDecoderPreference == DecoderMode.MULTIPLE &&
+                    matchesOrdinaryAvcArchive() && clearProgrammeStartupOutputAllowed() &&
+                    externalDisplayGeneration == startupOutputGeneration) {
+                    val epoch = selectionTransitions.currentEpoch()
+                    val ticket = playOfferEpoch.ticket()
+                    scope.launch {
+                        kotlinx.coroutines.yield()
+                        if (playOfferEpoch.owns(ticket) && selectionTransitions.currentEpoch() == epoch &&
+                            externalDisplayGeneration == startupOutputGeneration &&
+                            tiles.singleOrNull() === startupProgramme && matchesOrdinaryAvcArchive())
+                            addFeeds(contentId, picks, actionTrace = actionTrace, startupLayout = startupLayout, added = added)
+                    }
+                    return@task
+                }
+                if (ready != true || !currentAddition()) {
+                    if (currentAddition()) message = "The programme is available. The saved cameras could not be restored on this playback route."
+                    return@task
+                }
+            }
             if (!videoFirst && needsTiming(contentId)) {
                 loadTiming(contentId)
             }
@@ -14621,49 +14729,6 @@ class AppState(
             }
             if (!fromStart && requestedMode == DecoderMode.SINGLE &&
                 !awaitCameraPublication(::currentAddition)) return@task
-            if (startupProgramme != null) {
-                // Offer resolution is independent of startup. No optional
-                // source can attach a renderer while the programme starts.
-                val ready = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                    while (selectionTransitions.isPending(transition) &&
-                        tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
-                        clearProgrammeStartupOutputAllowed() && !inPip && !benchmarkSeekPending) {
-                        if (settings.decoderMode == DecoderMode.SINGLE &&
-                            playbackDecoderPreference == DecoderMode.MULTIPLE && matchesOrdinaryAvcArchive()) {
-                            return@withTimeoutOrNull false
-                        }
-                        if (!currentAddition()) return@withTimeoutOrNull false
-                        val programme = runningClearProgramme(contentId, allowDirectorOutput = hasClearStartupPresentation())
-                        if (programme != null && programme === startupProgramme.feed && observedActiveVideoDecoders == 1 &&
-                            if (hasClearStartupPresentation()) externalProgrammeFrameReady(startupProgramme)
-                            else submittedClearScene?.atlasGeneration == programme.installedArchiveAtlas?.generation)
-                            return@withTimeoutOrNull true
-                        if (!archiveCompositionStarting && startupProgramme.feed.archiveVideoGraph == null) break
-                        kotlinx.coroutines.delay(25L)
-                    }
-                    false
-                }
-                if (ready != true && selectionTransitions.isPending(transition) &&
-                    tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
-                    settings.decoderMode == DecoderMode.SINGLE && playbackDecoderPreference == DecoderMode.MULTIPLE &&
-                    matchesOrdinaryAvcArchive() && clearProgrammeStartupOutputAllowed() &&
-                    externalDisplayGeneration == startupOutputGeneration) {
-                    val epoch = selectionTransitions.currentEpoch()
-                    val ticket = playOfferEpoch.ticket()
-                    scope.launch {
-                        kotlinx.coroutines.yield()
-                        if (playOfferEpoch.owns(ticket) && selectionTransitions.currentEpoch() == epoch &&
-                            externalDisplayGeneration == startupOutputGeneration &&
-                            tiles.singleOrNull() === startupProgramme && matchesOrdinaryAvcArchive())
-                            addFeeds(contentId, picks, actionTrace = actionTrace, startupLayout = startupLayout, added = added)
-                    }
-                    return@task
-                }
-                if (ready != true || !currentAddition()) {
-                    if (currentAddition()) message = "The programme is available. The saved cameras could not be restored on this playback route."
-                    return@task
-                }
-            }
             val proposedStreams = tiles.map { it.feed.sourceStream } + streams.map { it.second }
             val programme = tiles.singleOrNull { it.audible }
             val secureOutput = protectedPlaybackOutput()
@@ -14968,8 +15033,8 @@ class AppState(
                                     feed.hasRenderedFirstFrame || leader !in tiles || leader.feed !== feed
                                 }.first { it }
                             }
-                            if (leader in tiles && leader.feed === feed && leaderTile()?.contentId == contentId && needsTiming(contentId))
-                                loadTiming(contentId)
+                            if (feed.hasRenderedFirstFrame && leader in tiles && leader.feed === feed &&
+                                leaderTile()?.contentId == contentId && needsTiming(contentId)) loadTiming(contentId)
                         }
                     } else loadTiming(leader.contentId)
                 }

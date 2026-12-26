@@ -1,5 +1,14 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 141 phone follow-up
+
+All 20 scripted edits submitted moving pictures on one video decoder. The installed-camera re-add took 38 ms and removals took 22–39 ms. The eight fresh additions took 1.28–3.80 s, with a 2.37 s median versus 1.88 s in build 131. Two edits used no network video reads and still took 1.91 and 2.54 s. A staged cut was 441 ms ahead at Apply, then the renderer consumed it during foreground setup. The phone run also demonstrated short ten-feed playback, recorded a 102 ms hide acknowledgement and showed two short buffer indicators outside the primary ladder. Its cold main frame arrived at about 4.04 s. Saved-camera work started early and the four-feed layout appeared at about 10.25 s.
+
+- Start saved-camera offers and their timing work after the programme has submitted on the chosen output, its audio owner is ready and Media3 has refill reserve. Keep the AVC fallback available. Verify cold startup, saved layout restoration, and first audio separately.
+- Stage the selected authorized camera parent while the picker is open. Wait within the existing budget for its exact resident inputs, use the existing memory admission, and validate the timeline and decoder capability before Apply. Keep a verified parent usable across later unread cuts within that parent. A short-lived guard can protect the proved cut using the existing video queue floor. Revalidate ownership, network, quality, programme readiness, and the actual renderer watermark on adoption and at arm.
+- Use the earliest safe proved cut at arm. Keep the complete indexed composition path for fully local inputs so they avoid a second progressive build. A partial read still needs independent proof and budget admission. Record a prepared result only when the activated cut is the same one that was proved at Apply.
+- Re-run the same physical picker and recent-feed pairs, including a silent replacement and a multi-add with separate programme audio. Compare first bytes, adoption, arm, moving frame, UI feedback, and audio continuity. Run the longer resource and TV checks separately. Build 141 established neither instant fresh additions nor sustained ten-feed capacity.
+
 ### Build 139 phone regression follow-up
 
 The manual additions submitted moving pictures in 5.33, 1.93 and 5.32 seconds, compared with 2.17 and 2.66 seconds for the two observed manual additions in build 136. The scripted additions took 4.87, 5.13 and 32.78 seconds. The 32.78-second edit spent 31.00 seconds before arming and overlapped 18.14 seconds of programme rebuffering. The fourth edit failed in preflight. These are app-side observations from small, unmatched samples. The capture contains no TCL run. The cold phone start took about 4.83 seconds from the first observed offer acquisition to the decoder's first frame, including an initial 2.64-second preflight after the offer.
