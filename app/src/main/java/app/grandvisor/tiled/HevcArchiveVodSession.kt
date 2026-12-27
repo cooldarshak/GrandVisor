@@ -794,6 +794,10 @@ internal class HevcArchiveVodSession(
     private val prefetchFetchers = boundedFetchPool("GrandVisorVodPrefetchNet")
     private val fetchOrder=ArchiveFetchOrder(sourceInputs.size)
 
+    private val useFullCodedCanvas: Boolean
+        get() = stitchVideo && compactTrialBaseline == null && adaptiveVideoEligible &&
+            transportOwner?.profile != app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE
+
     // Offered cadence and geometry only propose a cold native candidate.
     // The exact source moof timing, aligned IDR, native initialization and
     // independent output inspection must agree before any early handoff.
@@ -838,7 +842,8 @@ internal class HevcArchiveVodSession(
             columns[cell.outputColumn]=w;rows[cell.outputRow]=hh
         }
         if(columns.any{it<=0}||rows.any{it<=0})return null
-        val geometry=NativeClearArchiveJob.Geometry(width,height,columns.toList(),rows.toList(),cells,false)
+        val geometry = NativeClearArchiveJob.Geometry(width, height, columns.toList(), rows.toList(), cells,
+            fullCodedCanvas = useFullCodedCanvas)
         // The additional progressive arena is separately admitted when the
         // response lengths become known, not by trusting this size forecast.
         val limit=minOf(NativeClearArchiveJob.MAX_PACKET.toLong(),(h.available-h.threshold)/64,h.jvmHeadroom/16).toInt()
@@ -872,7 +877,9 @@ internal class HevcArchiveVodSession(
             !HevcArchiveDecoderCapability.supportsClearAtlas(sps.width,sps.height,rate))return false
         val displayWidth=output.width?:return false
         val displayHeight=output.height?:return false
-        if(displayWidth!=sps.displayWidth || displayHeight!=sps.displayHeight)return false
+        if (displayWidth != sps.displayWidth || displayHeight != sps.displayHeight ||
+            geometry.fullCodedCanvas != useFullCodedCanvas ||
+            geometry.fullCodedCanvas && (displayWidth != geometry.width || displayHeight != geometry.height)) return false
         val inspected=unit.inspect(report)
         val fragment=inspected.fragments.singleOrNull()?:return false
         val sample=fragment.sampleTimings.singleOrNull()?:return false
@@ -902,7 +909,7 @@ internal class HevcArchiveVodSession(
             geometry.height!=(plan?.codedHeight?:Math.multiplyExact(source.height,requireNotNull(uniform).rows)))return false
         val cols=uniform?.columns?:minOf(requireNotNull(plan).grid.columns,sourceInputs.size)
         val rows=uniform?.rows?:requireNotNull(plan).grid.rows
-        val rects=plan?.sourceRects?:if(sources.any{it.sps.displayWidth!=source.displayWidth ||
+        val rects=plan?.sourceRects?:if(geometry.fullCodedCanvas || sources.any{it.sps.displayWidth!=source.displayWidth ||
             it.sps.displayHeight!=source.displayHeight || it.sps.conformanceWindowLeft!=0 ||
             it.sps.conformanceWindowTop!=0}){
             sources.mapIndexed{i,s->HevcMixedArchiveAtlasPlan.visibleRect(
@@ -2702,8 +2709,7 @@ internal class HevcArchiveVodSession(
             // A uniform crop can become a mixed crop during a camera switch with
             // unchanged coded dimensions. Keep the adaptive video canvas stable
             // and let the scene sample each source's visible rectangle.
-            val fullCodedCanvas = stitchVideo && compactTrialBaseline == null && adaptiveVideoEligible &&
-                transportOwner?.profile != app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE
+            val fullCodedCanvas = useFullCodedCanvas
             checkOpen()
             val sourceInputBytes=batches.sumOf { batch -> batch.sumOf { it.size.toLong() } }
             val compositionStarted = System.nanoTime()
