@@ -951,7 +951,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
                 thermalForOutput(), pipelineHealthy())
             val windowRevision = codecCorrelation?.pipelineWindowRevision(input) ?: -1L
             if (windowRevision >= 0L && windowRevision == lastPipelineWindowRevision)
-                codecCorrelation?.recordPipelineWindow(input, now, now - lastLogNs, expectedFps, metrics, windowRevision)
+                codecCorrelation?.recordPipelineWindow(input, now, now - lastLogNs, expectedFps, metrics, windowRevision, model.windows.size)
             lastPipelineWindowRevision = windowRevision
             val correlation = codecCorrelation?.snapshotAndReset(input)
             // Five-second trace samples of GL stages, not video scanout.

@@ -34,4 +34,25 @@ class ScenePipelineHealthTest {
         gate.observe(30_000_000_000L, 5_000_000_000L, 50f, 250, 250, 0, 0, 0, 0, 0, 0)
         assertFalse(gate.allows(30_000_000_000L))
     }
+    @Test fun singleFeedHealthDoesNotAuthorizeTwoFeedsAndStallsThrottleOverlays() {
+        val gate = ScenePipelineHealth()
+        val s = 1_000_000_000L
+        fun sample(at: Long, visible: Int, submitted: Long = 250) =
+            gate.observe(at*s, 5*s, 50f, 250, submitted, 0, 0, 0, 0, 0, 0, visible)
+        sample(5, 1)
+        sample(10, 1)
+        assertTrue(gate.sustained(10*s, 1))
+        assertFalse(gate.sustained(10*s, 2))
+        sample(15, 2)
+        assertFalse(gate.sustained(15*s, 2))
+        sample(20, 2, 154)
+        assertTrue(gate.underPressure(21*s))
+        sample(25, 2)
+        assertFalse(gate.sustained(25*s, 2))
+        sample(30, 2)
+        assertTrue(gate.sustained(30*s, 2))
+        assertFalse(gate.underPressure(30*s))
+        gate.reset()
+        assertFalse(gate.sustained(31*s, 2))
+    }
 }

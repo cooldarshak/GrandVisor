@@ -40,6 +40,9 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     private var pipelineRevision = 0L
     private var epochStartedNs = Long.MIN_VALUE
 
+    fun underPressure(nowNs: Long) = active && pipelineHealth.underPressure(nowNs)
+    fun sustained(nowNs: Long, visible: Int) = active && pipelineHealth.sustained(nowNs, visible)
+
     fun allowsAcceleratedOutput(nowNs: Long): Boolean = active && pipelineHealth.allows(nowNs)
 
     @Synchronized fun resetPipelineHealth(owner: Any?) {
@@ -54,11 +57,11 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
 
     @Synchronized fun recordPipelineWindow(owner: Any?, nowNs: Long, durationNs: Long,
                                             expectedFps: Float, metrics: SceneFramePacing.Snapshot,
-                                            revision: Long) {
+                                            revision: Long, visible: Int = 1) {
         if (owner == null || surfaceOwner !== owner || !active || revision != pipelineRevision) return
         pipelineHealth.observe(nowNs, durationNs, expectedFps, metrics.latched,
             metrics.presented, metrics.callbackGaps, metrics.displayGaps, metrics.slowSwaps,
-            metrics.slowDraws, metrics.slowLatches, metrics.unavailableDraws)
+            metrics.slowDraws, metrics.slowLatches, metrics.unavailableDraws, visible)
     }
 
     // The Media3 application looper installs the actual decoder output surface.

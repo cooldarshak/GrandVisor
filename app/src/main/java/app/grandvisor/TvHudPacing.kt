@@ -13,6 +13,8 @@ internal class TvHudPacing {
         if (queuedMs >= 100) lastSlow = nowNs
     }
 
+    fun videoLate(nowNs: Long) { lastSlow = nowNs }
+
     fun observe(frameNs: Long, nowNs: Long) {
         if (frameNs == observedFrame || nowNs < frameNs) return
         observedFrame = frameNs

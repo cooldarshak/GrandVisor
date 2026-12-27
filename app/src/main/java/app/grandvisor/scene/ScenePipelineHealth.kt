@@ -6,6 +6,14 @@ internal class ScenePipelineHealth {
     companion object {
         const val FRESH_NS = 7_000_000_000L
     }
+    @Volatile private var pressureAtNs = Long.MIN_VALUE
+    @Volatile private var visibleWindows = 0
+    fun underPressure(nowNs: Long): Boolean {
+        val sample = pressureAtNs
+        return sample != Long.MIN_VALUE && nowNs - sample in 0L..FRESH_NS
+    }
+    fun sustained(nowNs: Long, visible: Int) = visible > 0 && visible == visibleWindows && allows(nowNs)
+
     private var goodWindows = 0
     private var lastSampleNs = Long.MIN_VALUE
     @Volatile private var healthyAtNs = Long.MIN_VALUE
@@ -13,7 +21,12 @@ internal class ScenePipelineHealth {
     @Synchronized fun observe(nowNs: Long, durationNs: Long, expectedFps: Float,
                               latched: Long, submitted: Long, callbackGaps: Long,
                               displayGaps: Long, slowSwaps: Long, slowDraws: Long,
-                              slowLatches: Long, unavailable: Long) {
+                              slowLatches: Long, unavailable: Long, visible: Int = 1) {
+        if (visible <= 0) { reset(); return }
+        if (visible != visibleWindows) {
+            reset()
+            visibleWindows = visible
+        }
         val expected = durationNs / 1_000_000_000.0 * expectedFps
         val healthy = durationNs in 4_000_000_000L..6_500_000_000L &&
             expectedFps.isFinite() && expectedFps >= 20f &&
@@ -21,7 +34,13 @@ internal class ScenePipelineHealth {
             callbackGaps <= latched * 0.02 && displayGaps <= submitted * 0.02 &&
             slowSwaps <= submitted * 0.02 && slowDraws <= submitted * 0.02 &&
             slowLatches <= latched * 0.02 && unavailable == 0L
-        if (!healthy) { reset(); return }
+        if (!healthy) {
+            reset()
+            visibleWindows = visible
+            if (durationNs in 4_000_000_000L..6_500_000_000L && expectedFps >= 20f)
+                pressureAtNs = nowNs
+            return
+        }
         if (lastSampleNs != Long.MIN_VALUE && nowNs - lastSampleNs !in 1L..FRESH_NS) goodWindows = 0
         lastSampleNs = nowNs
         goodWindows = (goodWindows + 1).coerceAtMost(2)
@@ -34,6 +53,7 @@ internal class ScenePipelineHealth {
     }
 
     @Synchronized fun reset() {
+        pressureAtNs = Long.MIN_VALUE; visibleWindows = 0
         goodWindows = 0; lastSampleNs = Long.MIN_VALUE; healthyAtNs = Long.MIN_VALUE
     }
 }

@@ -2860,7 +2860,22 @@ class FeedPlayer(
             player.playbackState != Player.STATE_READY || !hasRenderedFirstFrame ||
             activeVideoDecoderCount != 1 || activeVideoDecoderHardware != "hardware YES" ||
             current.frameRate != next.frameRate) return false
-        if (adaptiveSplice && current.adaptiveVideoEligible) return adaptiveDecoderFits(next)
+        if (adaptiveSplice && current.adaptiveVideoEligible) {
+            if (adaptiveDecoderFits(next)) return true
+            // Fixed Amlogic outputs have no adaptive envelope. Compare the actual
+            // installed generation, never an obsolete root after a previous cut.
+            val active = archiveSceneSession ?: return false
+            val codec = activeVideoDecoderName ?: return false
+            if (!isTclG09() || outputCadence.archiveLimits != null ||
+                !codec.startsWith("OMX.amlogic.hevc.", ignoreCase = true) ||
+                !active.adaptiveVideoEligible || !next.adaptiveVideoEligible ||
+                active.frameRate != next.frameRate || active.width != next.width || active.height != next.height ||
+                active.codedWidth != next.codedWidth || active.codedHeight != next.codedHeight ||
+                installedArchiveAtlas?.codecFormatId != active.codecFormatId) return false
+            return try {
+                active.matchesInitialization(next) && next.supportsAdaptiveOutput(codec, player.playbackParameters.speed)
+            } catch (_: RuntimeException) { false }
+        }
         if (current.codedWidth != next.codedWidth || current.codedHeight != next.codedHeight) return false
         return try { current.matchesInitialization(next) }
         catch (_: RuntimeException) { false }

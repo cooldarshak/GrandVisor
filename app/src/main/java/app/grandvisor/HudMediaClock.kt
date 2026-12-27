@@ -179,6 +179,7 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
             if (!eventDriven && motionRequired && !stationaryHudDue(frame,previous,stationary,changedEpoch))
                 return@sample 16L
             val tickNs = if (tvPacing != null && !eventDriven) System.nanoTime() else frame
+            if (tvPacing != null && !eventDriven && app.hudVideoPressure(tickNs)) tvPacing.videoLate(tickNs)
             tvPacing?.observe(frame, tickNs)
             val effectiveInterval = tvPacing?.markerNs(motionInterval, tickNs) ?: motionInterval
             if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch,effectiveInterval)){

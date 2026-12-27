@@ -16193,6 +16193,7 @@ class AppState(
         return !feed.buffering && !composedArchiveFillingBuffer && feed.player.playbackState == Player.STATE_READY
     }
 
+    internal fun hudVideoPressure(nowNs: Long) = leaderTile()?.feed?.sceneCodecCorrelation?.underPressure(nowNs) == true
     internal val hudLocalClockPlayer get()=leaderTile()?.feed?.playerOrNull
 
     fun mapTimeMs(): Long? {
