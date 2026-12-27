@@ -50,6 +50,14 @@ internal class F1ArchiveFeedCapture(
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
 
+    /** Short-lived authorization scope. No manifest, URL, key or picture escapes. */
+    internal suspend fun publishedWindow(feed: F1DashFeedCapture.Feed): PublishedMediaWindow? =
+        when (ManifestProtocol.fromUrl(feed.manifestUrl)) {
+            ManifestProtocol.HLS -> hls.publishedWindow(feed)
+            ManifestProtocol.DASH -> dash.publishedWindow(feed)
+            else -> null
+        }
+
     fun prioritizeProgramme() {
         programmePriority = true
         (factory as? app.grandvisor.MediaOriginRecovery.Factory)?.prioritizeProgramme()

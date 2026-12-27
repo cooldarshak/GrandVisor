@@ -765,6 +765,14 @@ internal class F1DashFeedCapture(
         feed.initializationUri.toString(),
     ).joinToString("|")
 
+    /** Probe only authorized indexes. Never read a sample or create another CDM. */
+    internal suspend fun publishedWindow(feed: Feed): PublishedMediaWindow? {
+        val loaded = loadFeed(feed)
+        val selected = chooseRequestedRepresentations(listOf(loaded)).singleOrNull() ?: return null
+        return PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
+            selected.index ?: return null,System.currentTimeMillis())
+    }
+
     private fun recentSegments(feed: LoadedFeed): List<SegmentCandidate> {
         val index = feed.index
         val periodDurationUs = feed.periodDurationUs

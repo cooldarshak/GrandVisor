@@ -2068,6 +2068,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             ?: throw PermanentCaptureException("$label has no available HEVC rendition at or below ${requested}p")
     }
 
+    internal suspend fun publishedWindow(feed: F1DashFeedCapture.Feed): PublishedMediaWindow? =
+        runInterruptible(Dispatchers.IO) {
+            val offers = authorizedOffers(feed)
+            val candidate = chooseCommon(listOf(offers), preferredHeight = autoPreferredHeight,
+                manualHeight = feed.preferredHeight?.takeIf { it > 0 }).singleOrNull() ?: return@runInterruptible null
+            PublishedMediaWindow.hls(loadMedia(candidate))
+        }
+
     private fun loadMedia(offer: Offer): HlsMediaPlaylist {
         val key = FiniteArchiveMetadataReuse.PlaylistKey(offer.uri.toString(), offer.master)
         val playlist = vodPlaylists[key] ?: run {

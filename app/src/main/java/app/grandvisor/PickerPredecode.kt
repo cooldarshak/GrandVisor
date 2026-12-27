@@ -1,6 +1,6 @@
 package app.grandvisor
 
-/** Main-looper state for ONE explicitly selected, still invisible camera.
+/** Main-looper state for one atomic masked HEVC picture (one or more new cameras).
  * Preparation/arm don't authorize display. Only the ordinary picker Apply
  * can reveal the installed source after a matching decoder + swap receipt. */
 internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
@@ -71,8 +71,8 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
 
         fun eligible(adding: Int, removing: Int, room: Int, installed: Int, visible: Int,
                      decoderCount: Int, bufferMs: Long, speed: Float, lowRam: Boolean,
-                     recovering: Boolean, programmeReads: Int): Boolean =
-            adding == 1 && removing == 0 && room > 0 && visible >= 1 && installed == visible &&
+                     recovering: Boolean, programmeReads: Int, qualifiedLimit: Int = 1): Boolean =
+            adding in 1..minOf(room, qualifiedLimit) && removing == 0 && visible >= 1 && installed == visible &&
                 decoderCount == 1 && speed == 1f && bufferMs >= MIN_BUFFER_MS && !lowRam &&
                 !recovering && !PickerWarmSelectionPolicy.metadataOnly(bufferMs, programmeReads, lowRam)
     }

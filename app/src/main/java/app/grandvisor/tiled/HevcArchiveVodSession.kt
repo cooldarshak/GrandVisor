@@ -1026,6 +1026,8 @@ internal class HevcArchiveVodSession(
         private set
     var sourceDisplayHeight: Int = 0
         private set
+    @Volatile internal var standbyGrid: StandbyGrid? = null
+        private set
     var mixedSourceRects: List<HevcMixedArchiveAtlasPlan.SourceRect> = emptyList()
         private set
     val durationUs: Long get() = groups.last().let { it.startUs + it.durationUs }
@@ -2915,6 +2917,17 @@ internal class HevcArchiveVodSession(
                         sourceCodedWidth = sourceSps.width; sourceCodedHeight = sourceSps.height
                         sourceDisplayWidth = sourceSps.displayWidth; sourceDisplayHeight = sourceSps.displayHeight
                         // Equal coded sizes may contain different visible pictures.
+                        if (stitchVideo && reservedAtlasSlots == null) {
+                            val filler = mixedAtlas?.fillerSlots?.toSet() ?: cells.indices.filterTo(mutableSetOf()) { i ->
+                                val cell = cells[i]
+                                (cell.outputRow / rows) * atlasColumns + cell.outputColumn / columns >= sourceInputs.size
+                            }
+                            standbyGrid = StandbyGrid(codedWidth, codedHeight, sourceLabels, cells.toList(), filler,
+                                mixedAtlas?.sourceRects ?: mixedInputs.mapIndexed { i, source ->
+                                    HevcMixedArchiveAtlasPlan.visibleRect((i % atlasColumns) * sourceSps.width,
+                                        (i / atlasColumns) * sourceSps.height, source.sps)
+                                })
+                        }
                         mixedSourceRects = mixedAtlas?.sourceRects ?: if (reservedAtlasSlots != null) {
                             List(encodedSlotCount) { i ->
                                 HevcMixedArchiveAtlasPlan.visibleRect((i % atlasColumns) * sourceSps.width,

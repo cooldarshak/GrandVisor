@@ -1,0 +1,33 @@
+package app.grandvisor
+
+/** A successful masked submission buys one trial slot for the same playback
+ * owner, at most. Pressure and identity changes revoke earned slots. */
+internal class CameraPreparationBudget {
+    private var owner: Any? = null
+    private var output: Long? = null
+    private var proven = 0
+    private var lastProof = Long.MIN_VALUE
+
+    fun limit(host: Any, epoch: Long, now: Long, tv: Boolean, constrained: Boolean, sustained: Boolean,
+              pressure: Boolean, visible: Int, spare: Int, room: Int): Int {
+        if (host !== owner || output != epoch || pressure || constrained ||
+            lastProof != Long.MIN_VALUE && now - lastProof !in 0..120_000_000_000L) {
+            clear()
+            owner = host
+            output = epoch
+        }
+        if (constrained || pressure || visible <= 0 || room <= 0 || tv && !sustained) return 0
+        val trial = if (sustained && spare > 0) minOf(proven + 1, spare) else 1
+        return minOf(trial, if (tv) 2 else 4, room,
+            app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS - visible).coerceAtLeast(0)
+    }
+
+    fun observed(host: Any, epoch: Long?, count: Int, now: Long) {
+        if (owner === host && output == epoch && count in 1..proven+1) {
+            lastProof = now
+            proven = maxOf(proven,count)
+        }
+    }
+
+    fun clear() { owner = null; output = null; proven = 0; lastProof = Long.MIN_VALUE }
+}

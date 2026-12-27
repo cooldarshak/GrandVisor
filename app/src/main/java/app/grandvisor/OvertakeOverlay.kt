@@ -121,6 +121,7 @@ private data class DirectorOvertakeSample(
     val shots: List<DirectorShot>,
     val pits: DirectorPitFrame?,
     val yellow: Boolean,
+    val preparation: DirectorShot?,
 )
 
 /** Compose hardware layers in the existing HWUI viewer. No GL context, decoder,
@@ -167,6 +168,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             val queue = OvertakeQueue(capacity, o.thresholdMs)
             val sampler = OvertakeFrameSampler()
             val coverage = DirectorCoverage()
+            val forecast = CameraPrediction(directorOptions)
             var epoch:Long?=null
             var lastSound:Long?=null
             var tone:ToneGenerator?=null
@@ -200,7 +202,8 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         return@collect
                     }
                     val priorDirectorUtc = directorUtc
-                    val (batch, moments, shots, pits, yellow) = withContext(Dispatchers.Default) {
+                    val ahead = if (pitDirector && director) app.predictionLeadMs(tick.utc) else 0L
+                    val (batch, moments, shots, pits, yellow, preparation) = withContext(Dispatchers.Default) {
                         val result = if (alertOptions.enabled || directorEngine != null)
                             sampler.through(t, tick.utc, native, engine, directorEngine) else null
                         val events = if (!director) emptyList() else buildList {
@@ -217,7 +220,9 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         val pits = if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null
                         val yellow = (pitDirector || observeOnly && director && DirectorView.INCIDENT in views) &&
                             t.flags.at(tick.utc, native).yellow.isNotEmpty()
-                        DirectorOvertakeSample(result, events, shots, pits, yellow)
+                        val privateShot = if (ahead > 0) forecast.sample(t,tick.utc,tick.utc+ahead,
+                            tick.epoch,views,native) else null
+                        DirectorOvertakeSample(result, events, shots, pits, yellow, privateShot)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
                         currentOptions != signalOptions || currentViews!=views)return@collect
@@ -234,6 +239,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         if (shot != null) app.observeDirectorOnOutput(shot)
                     }
                     if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)
+                    if (pitDirector && director) app.preparePredictedCamera(tick.epoch,tick.utc,preparation)
                     if(director){
                         directorUtc = tick.utc
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)
