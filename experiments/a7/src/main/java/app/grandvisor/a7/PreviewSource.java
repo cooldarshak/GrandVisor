@@ -36,6 +36,7 @@ final class PreviewSource implements Extractor {
     volatile int submitted=-1, cut=-1;
     volatile String next="main";
     private String current;
+    long videoLeadUs=300_000;
     private long audioPts;
     PreviewSource() {
         // 960 mono samples per picture, integral cycles. Media3 owns and clocks both tracks.
@@ -95,7 +96,7 @@ final class PreviewSource implements Extractor {
             audio.sampleMetadata(audioPts,C.BUFFER_FLAG_KEY_FRAME,sound.length,0,null);
             audioPts+=STEP;
         }
-        if(pts>Math.max(600_000,at+300_000)) {
+        if(pts>Math.max(600_000,at+videoLeadUs)) {
             if(audioPts>at+1_000_000) SystemClock.sleep(2);
             return RESULT_CONTINUE;
         }

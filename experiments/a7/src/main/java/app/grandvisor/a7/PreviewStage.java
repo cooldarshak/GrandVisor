@@ -33,7 +33,7 @@ final class PreviewStage {
 
     PreviewStage(int pool) {
         count=pool;
-        columns=pool==22 ? 7:pool==25 ? 6:4;
+        columns=pool==2 ? 2:pool==22 ? 7:pool==25 ? 6:4;
         rows=pool==22 ? 6:pool==25 ? 5:3;
         x=new int[pool+1]; y=new int[pool+1];
         int slot=1;
@@ -133,7 +133,7 @@ final class PreviewStage {
         // Probe all resident slots in one readback, even offscreen. Erase probes before display.
         draw(0,0,count==22?4:2,0,0,16,1);
         for(int i=1;i<=count;i++) draw(x[i],y[i],1,16*i,0,16,1);
-        if(count<=4) draw(2,0,2,16*(count+1),0,16,1);
+        if(count==4) draw(2,0,2,16*(count+1),0,16,1);
         read(0);
         stamp=(word(0,16)>>6)&127;
         int expectedMain=pattern(0,stamp,true) | (count==22?16384:0);
@@ -145,7 +145,7 @@ final class PreviewStage {
             check(mark==pattern(i,stamp,false),"wrong or out of sync preview "+i);
             active|=1<<(i-1);
         }
-        int quality=count<=4 ? word(16*(count+1),16):0;
+        int quality=count==4 ? word(16*(count+1),16):0;
         hd=(quality>>1)&31;
         check(quality==0 || (hd>0 && hd<=count && quality==pattern(hd,stamp,true)),"invalid HD");
         glClear(GL_COLOR_BUFFER_BIT);

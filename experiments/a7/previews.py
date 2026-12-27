@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 DEST = Path('generated/assets')
 FPS, GOP = 50, 96
@@ -77,6 +78,13 @@ def pool(n, cols):
 
 if __name__ == '__main__':
     DEST.mkdir(parents=True,exist_ok=True)
+    if '--compact' in sys.argv:
+        encode('pair',2,3,SMALL[:3])
+        encode('base',2,3,SMALL[:1])
+        for i in (1,2):
+            encode(f'compact{i}',2,3,[SMALL[0],SMALL[i]])
+            encode(f'likely{i}',2,3,SMALL[:i+1])
+        sys.exit(0)
     encode('main',4,3,SMALL[:1])
     for i in (1,2,3,4):
         encode(f'pick{i}',4,3,SMALL[:i+1])

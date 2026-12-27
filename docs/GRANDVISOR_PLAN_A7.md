@@ -71,3 +71,7 @@ Time through two distinct, synchronized destination barcodes after the request a
 ### Separate all-driver composition control
 
 Test a sixth case, pool22, with the unmodified GrandVisor Rust Atlas writer. Independently encode the main 1920×1080 region and 22 distinct 480×270 regions using padded, motion-constrained, generated inputs. Verify their output markers with FFmpeg, then use the same remuxed 96-frame output on all three Android profiles and select all 22 slots once each. This exercises the real host composition algorithm ahead of playback. Its Android timing excludes fetch and composition. Keep the 25-preview pre-encoded stress test separate because the Rust writer currently accepts at most 24 input tracks including the main programme.
+
+### Compact follow-up after the overload screen
+
+The first all-driver phone trial lost unambiguous programme motion. Both TV profiles showed stalls with the large input. Preserve those failures. Run a separate 960×810 layout on each profile with a 960×540 programme above two 480×270 slots. Reduce steady video admission from 300 to 120 ms ahead. Keep a separate PCM reserve. This compares combined policies, so a change cannot be attributed to either pixel load or queueing alone. Repeat eight stratified fresh choices, 100 alternating prepared promotions from two moving previews and ten scripted event decisions. Use the same clocks, 1,920 ms groups and continuity limits. No pooling with the first run or relabelling prepared work as fresh.
