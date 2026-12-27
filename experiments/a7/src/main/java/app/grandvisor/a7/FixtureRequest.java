@@ -14,7 +14,13 @@ import static app.grandvisor.a7.PreviewStage.check;
 final class FixtureRequest {
     volatile long first, last, available;
     private static final String GET="GET /fixture HTTP/1.0\r\n\r\n";
-    void fetch(AssetManager assets, String key, PreviewSource source) throws Exception {
+    void fetch(AssetManager assets,String key,PreviewSource source) throws Exception {
+        exchange(assets,key,source,false,false);
+    }
+    void packets(AssetManager assets,String key,PreviewSource source,boolean early) throws Exception {
+        exchange(assets,key,source,true,early);
+    }
+    private void exchange(AssetManager assets,String key,PreviewSource source,boolean packets,boolean early) throws Exception {
         InetAddress ip=InetAddress.getByName("127.0.0.1");
         try (ServerSocket listener=new ServerSocket(0,1,ip);
              Socket client=new Socket(ip,listener.getLocalPort());
@@ -23,6 +29,31 @@ final class FixtureRequest {
             server.setSoTimeout(3000);
             check(server.getPort()==client.getLocalPort(),"loopback mismatch");
             FutureTask<Integer> sender=new FutureTask<>(()->{
+                if(packets) {
+                    // Only the origin reads the pre-validated fixture. No camera
+                    // bytes are admitted into the player before the HTTP read.
+                    byte[][] data=source.readAsset(assets,key);
+                    for(byte b:GET.getBytes(StandardCharsets.US_ASCII))
+                        check(server.getInputStream().read()==b,"request");
+                    int length=0;
+                    for(byte[] pic:data) length+=pic.length+12;
+                    Thread.sleep(480);
+                    DataOutputStream out=new DataOutputStream(new BufferedOutputStream(server.getOutputStream()));
+                    out.writeBytes("HTTP/1.0 200 OK\r\nContent-Length: "+length+"\r\n\r\n");
+                    int index=0;
+                    for(int burst=0;burst<=10;burst++) {
+                        if(burst>0) Thread.sleep(50);
+                        int end=burst==0?1:9+(burst-1)*(data.length-9)/9;
+                        while(index<end) {
+                            out.writeLong(index*PreviewSource.STEP);
+                            out.writeInt(data[index].length);
+                            out.write(data[index++]);
+                        }
+                        out.flush();
+                    }
+                    server.shutdownOutput();
+                    return length;
+                }
                 try (InputStream file=assets.open(key+".mp4")) {
                     for(byte b:GET.getBytes(StandardCharsets.US_ASCII))
                         check(server.getInputStream().read()==b,"request");
@@ -54,6 +85,34 @@ final class FixtureRequest {
                 end=end<<8|c;
             }
             check(header.toString("US-ASCII").startsWith("HTTP/1.0 200 OK"),"HTTP status");
+            if(packets) {
+                // Identical access units in both cells. The only difference
+                // is admission after the first nine or all 96 pictures.
+                DataInputStream in=new DataInputStream(stream);
+                byte[][] data=new byte[PreviewSource.GOP][];
+                int bytes=0;
+                for(int i=0;i<data.length;i++) {
+                    check(in.readLong()==i*PreviewSource.STEP,"packet time");
+                    if(i==0) first=us();
+                    int size=in.readInt();
+                    check(size>0 && size<=1024*1024 && bytes+12+size<=2*1024*1024,"packet size");
+                    data[i]=new byte[size];
+                    in.readFully(data[i]);
+                    bytes+=12+size;
+                    if(i==data.length-1) {
+                        last=us();
+                        check(in.read()==-1 && bytes==sender.get(1,TimeUnit.SECONDS),"incomplete body");
+                    }
+                    if(early && i>=8 || i==data.length-1) {
+                        source.publish(key,data);
+                        if(available==0) {
+                            available=us();
+                            if(!source.stopped) source.next=key;
+                        }
+                    }
+                }
+                return;
+            }
             ByteArrayOutputStream body=new ByteArrayOutputStream();
             byte[] block=new byte[16384];
             for(int n;(n=stream.read(block))!=-1;) {

@@ -54,10 +54,13 @@ final class PreviewSource implements Extractor {
         }
     }
     void add(AssetManager assets,String key) throws IOException {
+        clips.put(key,readAsset(assets,key));
+    }
+    byte[][] readAsset(AssetManager assets,String key) throws IOException {
         MediaExtractor in=new MediaExtractor();
         try(AssetFileDescriptor fd=assets.openFd(key+".mp4")) {
             in.setDataSource(fd);
-            parse(in,key);
+            return parse(in,key);
         } finally { in.release(); }
     }
     void received(String key, byte[] data) throws IOException {
@@ -73,11 +76,12 @@ final class PreviewSource implements Extractor {
                 @Override public long getSize() { return data.length; }
                 @Override public void close() {}
             });
-            parse(in,key);
+            clips.put(key,parse(in,key));
         } finally { in.release(); }
     }
     void evict(String key) { clips.remove(key); }
-    private void parse(MediaExtractor in, String key) {
+    void publish(String key,byte[][] clip) { clips.put(key,clip.clone()); }
+    private byte[][] parse(MediaExtractor in, String key) {
             in.selectTrack(0);
             MediaFormat f=in.getTrackFormat(0);
             ByteBuffer csd=f.getByteBuffer("csd-0").duplicate();
@@ -100,7 +104,7 @@ final class PreviewSource implements Extractor {
                 in.advance();
             }
             check(in.getSampleTime()<0,"long group");
-            clips.put(key,clip);
+            return clip;
     }
     @Override public boolean sniff(ExtractorInput in) { return true; }
     @Override public void init(ExtractorOutput out) {

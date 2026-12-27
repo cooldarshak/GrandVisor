@@ -54,6 +54,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         if(getIntent().getBooleanExtra("switches",false))
             cases=getIntent().getBooleanExtra("traceOnly",false)
                     ? new String[]{"deadline96"} : SwitchTrials.MODES;
+        if(getIntent().getBooleanExtra("delivery",false)) cases=SwitchTrials.DELIVERY;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String profile=getIntent().getStringExtra("profile");
         tv=profile!=null && profile.startsWith("tv");
@@ -123,7 +124,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         boolean upgrading;
         Cell(String mode) {
             this.mode=mode; tag=" mode="+mode;
-            switches=java.util.Arrays.asList(SwitchTrials.MODES).contains(mode)?new SwitchTrials(mode,source):null;
+            switches=(java.util.Arrays.asList(SwitchTrials.MODES).contains(mode) || java.util.Arrays.asList(SwitchTrials.DELIVERY).contains(mode))?new SwitchTrials(mode,source):null;
             pair=mode.equals("pair");
             compact=pair || mode.startsWith("compact") || switches!=null && !switches.moving;
             picker=mode.equals("picker"); director=mode.equals("director") || mode.equals("compactDirector");
@@ -324,7 +325,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             }
             if(target<0) {
                 // Stratify surprise selections across the entire closed group.
-                int desired=switches!=null?SwitchTrials.PHASES[trial]:12*((trial*5+3)%8)+seed.nextInt(12);
+                int desired=switches!=null?(switches.network?SwitchTrials.NET_PHASES:SwitchTrials.PHASES)[trial]:12*((trial*5+3)%8)+seed.nextInt(12);
                 target=fresh?frame+3+Math.floorMod(desired-phase-3,96):frame+10+seed.nextInt(12);
                 return;
             }

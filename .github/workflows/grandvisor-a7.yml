@@ -23,7 +23,7 @@ jobs:
           - { profile: tv31-standard, arch: x86, target: android-tv, model: tv_1080p, ram: 3072M, order: CAB }
     env:
       ORDER: ${{ matrix.order }}
-      STAGE: switches
+      STAGE: delivery
       PROFILE: ${{ matrix.profile }}
       ABI: ${{ matrix.arch }}
     steps:

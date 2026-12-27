@@ -11,9 +11,13 @@ import static app.grandvisor.a7.MovingPool.Signal;
  * change the visible rows and event leads independently of decoder readiness. */
 final class SwitchTrials {
     static final String[] MODES={"control96","deadline96","control24","deadline24","transfer96","moving"};
+    static final String[] DELIVERY={"whole96","prefix96"};
+    // Sample either side of the measured byte-ready window. Include two
+    // negative controls, too close and too far from the upcoming entry.
+    static final int[] NET_PHASES={81,66,41,64,65,66,81,66,41,64,65,66};
     static final int[] PHASES={47,5,66,34,84,55,17,76,85,86,83,82};
     final MovingPool pool=new MovingPool();
-    final boolean moving, transfer;
+    final boolean moving, transfer, network, progressive;
     final int interval;
     final String prefix;
     int queued, selectedMask, initial, lastBudgetFrame;
@@ -21,7 +25,9 @@ final class SwitchTrials {
     FixtureRequest fetch;
     SwitchTrials(String mode,PreviewSource source) {
         moving=mode.equals("moving");
-        transfer=mode.startsWith("transfer");
+        progressive=mode.equals("prefix96");
+        network=progressive || mode.equals("whole96");
+        transfer=network || mode.startsWith("transfer");
         interval=mode.endsWith("24")?24:96;
         source.interval=interval;
         source.late=!mode.startsWith("control");
@@ -103,8 +109,16 @@ final class SwitchTrials {
             String key=prefix+bit(camera);
             c.source.evict(key);
             FixtureRequest job=fetch=new FixtureRequest();
+            int number=c.trial+1;
+            long t0=c.request;
             new Thread(()->{
-                try { job.fetch(c.assets(),key,c.source); }
+                try {
+                    if (network) {
+                        job.packets(c.assets(),key,c.source,progressive);
+                        c.record("WIRE"+c.tag+" trial="+number+" cam="+camera+" firstByteUs="+
+                            (job.first-t0)+" usableUs="+(job.available-t0)+" lastByteUs="+(job.last-t0));
+                    } else job.fetch(c.assets(),key,c.source);
+                }
                 catch(Exception e) { c.finish(e); }
             },"a7-HTTP").start();
         } else c.source.next=prefix+bit(camera);
@@ -115,7 +129,7 @@ final class SwitchTrials {
             " atMask="+c.startMask+" activeAtChoice="+c.activeAtChoice+
             " requestClass="+(transfer?"http":moving?(c.trial%2==0?"director":"picker"):"local")+
             " firstByteUs="+(fetch==null?-1:fetch.first-c.request)+
-            " lastByteUs="+(fetch==null?-1:fetch.last-c.request)+
+            " lastByteUs="+(fetch==null || fetch.last==0?-1:fetch.last-c.request)+
             " usableUs="+(fetch==null?-1:fetch.available-c.request)+" flushes="+c.source.flushes;
     }
 }

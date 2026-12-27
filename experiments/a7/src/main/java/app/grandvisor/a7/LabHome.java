@@ -38,7 +38,7 @@ public final class LabHome extends Activity {
         notes=new TextView(this);
         notes.setTextSize(16);
         notes.setPadding(0,pad,0,pad);
-        notes.setText("Run 72 automatic camera changes. Allow about 5 minutes. Keep the app open. "+
+        notes.setText("Choose 24 network changes (about 2 minutes) or 72 camera changes (about 5 minutes). Keep the app open. "+
             "You will see moving test patterns and hear a steady tone. Set a comfortable volume first. "+
             "This test uses generated video and a local connection on this device. No F1 account is needed.");
         box.addView(notes);
@@ -49,19 +49,25 @@ public final class LabHome extends Activity {
         box.addView(save);
         Button start=new Button(this);
         start.setText("Run camera tests");
-        start.setOnClickListener(v->{
-            boolean tv=(getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK)
-                    == Configuration.UI_MODE_TYPE_TELEVISION;
-            boolean low=getSystemService(android.app.ActivityManager.class).isLowRamDevice();
-            startActivityForResult(new Intent(this,PreviewScreen.class)
-                .putExtra("switches",true).putExtra("report",true)
-                .putExtra("profile",tv?(low?"tv-lowram":"tv"):"phone"),RUN);
-        });
+        Button network=new Button(this);
+        network.setText("Run network tests");
+        network.setOnClickListener(v->runCases(true));
+        start.setOnClickListener(v->runCases(false));
+        box.addView(network);
         box.addView(start);
         scroll.addView(box);
         setContentView(scroll);
         if(state!=null && state.getString("report")!=null) show(state.getString("report"));
-        else start.requestFocus();
+        else network.requestFocus();
+    }
+
+    private void runCases(boolean network) {
+        boolean tv=(getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK)
+                == Configuration.UI_MODE_TYPE_TELEVISION;
+        boolean low=getSystemService(android.app.ActivityManager.class).isLowRamDevice();
+        startActivityForResult(new Intent(this,PreviewScreen.class)
+            .putExtra("switches",true).putExtra("delivery",network).putExtra("report",true)
+            .putExtra("profile",tv?(low?"tv-lowram":"tv"):"phone"),RUN);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -78,6 +84,7 @@ public final class LabHome extends Activity {
         report=data;
         int[] hits=new int[3], attempts=new int[3];
         int failures=0, gaps=0;
+        boolean network=data.contains("BEGIN mode=whole96 ");
         for(String line:data.split("\n")) {
             if(line.startsWith("FAIL ")) failures++;
             if(line.startsWith("END ") && (field(line,"gapUs")>100000 || field(line,"stalls")!=0 ||
@@ -85,13 +92,19 @@ public final class LabHome extends Activity {
                     field(line,"jumps")!=0 || field(line,"releases")!=0 || field(line,"drops")!=0 ||
                     field(line,"tracks")!=1 || field(line,"flushes")!=0 || field(line,"headGapUs")>100000)) gaps++;
             if(!line.startsWith("ROW ")) continue;
-            int idx=line.contains("mode=deadline96 ")?0:line.contains("mode=transfer96 ")?1:
+            int idx=line.contains("mode=deadline96 ") || line.contains("mode=whole96 ")?0:
+                    line.contains("mode=transfer96 ") || line.contains("mode=prefix96 ")?1:
                     line.contains("mode=moving ")&&line.contains("resident=true ")?2:-1;
             if(idx<0) continue;
             attempts[idx]++;
             if(field(line,"motionUs")<700000) hits[idx]++;
         }
-        notes.setText(String.format(Locale.ROOT,
+        if(network) notes.setText(String.format(Locale.ROOT,
+            "Motion under 700 ms\nFull response    %d / 12\nEarly delivery    %d / 12\n"+
+            "Cases with continuity warnings    %d\nFailed cases    %d\n"+
+            "Synthetic local network. Includes deliberately late and early selections.",
+            hits[0],hits[1],gaps,failures));
+        else notes.setText(String.format(Locale.ROOT,
             "Motion under 700 ms\nFresh, local bytes    %d / 12\nFresh, delayed HTTP    %d / 12\n"+
             "Already moving    %d / %d\n\nCases with continuity warnings    %d\nFailed cases    %d\n"+
             "Save the full report for control, timing and quality results.",

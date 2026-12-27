@@ -27,6 +27,11 @@ final class LateVideoAdapter extends ForwardingMediaCodecAdapter {
 
     @Override public int dequeueInputBufferIndex() {
         int next = source.queued + 1;
+        // A progressively delivered group may have more pictures in flight.
+        // Never cross to another stream mid-group. The cell watchdog counts
+        // a failed transfer instead of submitting an incomplete picture.
+        if (source.late && selected!=null && next%source.interval!=0 &&
+                source.packet(selected,next)==null) return MediaCodec.INFO_TRY_AGAIN_LATER;
         // Only defer the entry itself. Never sleep on the playback thread or
         // gate audio. A stalled clock, stall recovery, or recent pressure disables it.
         if (source.late && next > 0 && next % source.interval == 0 && !source.pressure
