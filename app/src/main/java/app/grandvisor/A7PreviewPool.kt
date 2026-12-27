@@ -21,6 +21,13 @@ internal object A7PreviewPool {
             .coerceAtLeast(0)
     }
 
+    // Read the current, independently indexed parent if only the incoming
+    // camera is missing. A historical network estimate is a fallback and
+    // cannot authorize a cut. The renderer and loader recheck both clocks.
+    fun preferIndexedParent(waitMs:Long, reserveMs:Long, speed:Float, resident:Boolean): Boolean =
+        resident && reserveMs >= PickerPredecode.MIN_BUFFER_MS && speed==1f &&
+            waitMs > app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS
+
     fun horizonMs(recentReadMs: Long): Long =
         (PickerWarmSelectionPolicy.PICKER_BUDGET_MS + recentReadMs.coerceIn(500L, MAX_LEAD_MS / 2))
             .coerceAtMost(MAX_LEAD_MS)
@@ -28,15 +35,18 @@ internal object A7PreviewPool {
     fun <T> covers(pool: List<T>, selected: List<T>): Boolean =
         selected.isNotEmpty() && selected.distinct().size == selected.size && pool.containsAll(selected)
 
+    fun <T> overlaps(pool: List<T>, selected: List<T>): Boolean =
+        selected.distinct().size == selected.size && selected.any { it in pool }
+
     data class Offer(val channel: Channel, val stream: PlayInfo, val height: Int)
 
     suspend fun inspect(channel: Channel, stream: PlayInfo, position: Long,
                         cache: FiniteArchiveMetadataReuse.Scope, factory: MediaOriginRecovery.Factory,
-                        archive: HevcArchiveVodSession, codec: String,
+                        archive: HevcArchiveVodSession, codec: String, ceiling: Int,
                         valid: () -> Boolean): Offer? = withContext(Dispatchers.IO) {
         val url=stream.authorizedHlsCandidateUrl ?: stream.url
         for (height in listOf(270,360,540)) {
-            if (!valid()) break
+            if (!valid() || height > ceiling) break
             val (scope,receipt)=cache.withWarmReceipt()
             val capture=F1HlsFeedCapture(factory,finiteReuse=scope,speculativeMetadata=true)
             var check="NO_OFFER"

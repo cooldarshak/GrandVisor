@@ -5,6 +5,50 @@ import org.json.JSONObject
 /** Reuse the actual player callbacks captured at both endpoints. Endpoint
  * counts alone never prove that the same decoder or audio track survived. */
 internal object A7PhoneEvidence {
+    /** A cold request needs a missing input and an actual post-Apply
+     * transfer on the new lane. An unrelated programme read cannot qualify. */
+    fun category(report: JSONObject): String {
+        val timing = report.optJSONObject("switchTiming") ?: return "UNVERIFIED"
+        val intent = timing.optJSONObject("atIntent") ?: return "UNVERIFIED"
+        val picker = timing.optJSONObject("pickerActivation") ?: return "UNVERIFIED"
+        if (intent.optInt("incomingCount",-1) != 1) return "MULTIPLE_OR_REMOVAL"
+        if (intent.optInt("incomingAlreadyInstalled",-1) == 1)
+            return if (picker.optString("predecodeAtApply") == "ADVANCING") "MOVING" else "INSTALLED"
+        if (intent.optInt("incomingAlreadyInstalled",-1) != 0 ||
+            !picker.optBoolean("freshOnboardAtChoice") || picker.optString("predecodeAtApply") != "NONE" ||
+            intent.optInt("pendingPreviouslySelected",-1) != 0) return "UNVERIFIED"
+        val readiness = timing.optJSONObject("verifiedReadinessAtActivation") ?: return "UNVERIFIED"
+        val supply = readiness.optJSONArray("incomingSupply")?.optString(0)
+        if (readiness.optBoolean("warmReady") || supply=="RESIDENT") return "PREPARED"
+        if (supply !in setOf("MASTER","PLAYLIST","INIT","VIDEO") ||
+            timing.optBoolean("pickerPromoted")) return "UNVERIFIED"
+        val lane = intent.optInt("visibleCount",-1)
+        val reads = timing.optJSONArray("reads") ?: return "UNVERIFIED"
+        if (lane <= 0 || report.optJSONArray("addedSources")?.length()!=1) return "UNVERIFIED"
+        val incoming = (0 until reads.length()).mapNotNull { reads.optJSONObject(it) }
+            .filter { it.optString("role")=="VIDEO" && it.optInt("lane",-1)==lane }
+        return if (incoming.any { it.optLong("requestId",-1) >= 0 && it.optDouble("beginMs") >= 0 &&
+            it.optBoolean("completed") && it.optLong("bytes")>0 } &&
+            incoming.none { it.optString("source")=="CACHE" }) "FRESH_NETWORK" else "UNVERIFIED"
+    }
+
+    fun steadyProgramme(report: JSONObject, evidence: JSONObject): Boolean {
+        val a = report.optJSONObject("outputCallbacksBefore")?.optJSONObject("programme")
+        val b = report.optJSONObject("outputCallbacksAfter")?.optJSONObject("programme")
+        val before = a?.optJSONObject("sink") ?: return false
+        val after = b?.optJSONObject("sink") ?: return false
+        return evidence.optBoolean("samePlayer") && evidence.optBoolean("sameProgramme") &&
+            evidence.optBoolean("audibleAtStart") && evidence.optBoolean("audibleAtEnd") &&
+            evidence.optInt("decoderCountAtStart",-1)==1 && evidence.optInt("decoderCountAtEnd",-1)==1 &&
+            listOf("videoDecoderEvents","audioTrackEvents","audioUnderruns","audioErrors").all {
+                evidence.optLong(it,-1)==0L
+            } && a.optBoolean("playing") && b.optBoolean("playing") &&
+            before.optLong("acceptedBytes",-1)>=0 && after.optLong("acceptedBytes",-1)>before.optLong("acceptedBytes") &&
+            listOf("pauses","flushes","discontinuities","regressions","pcmGapsOver20ms").all {
+                before.optLong(it,-1)>=0 && before.optLong(it)==after.optLong(it,-1)
+            }
+    }
+
     fun summarize(report: JSONObject): JSONObject {
         val start = report.optJSONObject("outputCallbacksBefore")
         val end = report.optJSONObject("outputCallbacksAfter")
@@ -40,5 +84,13 @@ internal object A7PhoneEvidence {
             .put("audioErrors", delta(audio,lastAudio,"audioSinkErrors"))
             .put("audibleAtStart", start?.opt("audible") ?: JSONObject.NULL)
             .put("audibleAtEnd", end?.opt("audible") ?: JSONObject.NULL)
+            .put("category",category(report))
+            .also { result ->
+                val continuous = steadyProgramme(report,result) &&
+                    report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0
+                result.put("continuityObserved",continuous)
+                    .put("freshUnder700WithContinuity",result.optString("category")=="FRESH_NETWORK" &&
+                        elapsed != null && elapsed < 700.0 && continuous)
+            }
     }
 }

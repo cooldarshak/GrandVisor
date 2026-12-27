@@ -19,6 +19,7 @@ internal interface ProgressiveReadObserver {
     fun beforeRead() {}
     fun acceptsTail():Boolean = false
     fun tail(bytes:ByteArray) {}
+    fun singleBody(end:Int):Boolean = false
 }
 
 /** An opt-in clear, finite replay producer using the existing decoder's exact
@@ -45,6 +46,7 @@ internal class ProgressiveNetworkCapture(
 ):AutoCloseable {
     private val buffers=arrayOfNulls<ByteArray>(inits.size)
     private val exactExtents=BooleanArray(inits.size)
+    private val bodyEnds=IntArray(inits.size)
     private val tails=arrayOfNulls<ByteArray>(inits.size)
     private val phone by lazy { !app.grandvisor.isTvDevice(context) }
     private var firstUnitProbeAttempted=false
@@ -283,6 +285,13 @@ internal class ProgressiveNetworkCapture(
             !retired && trial==null && deliverySink!=null && !deliveryRejected && exactExtents[index] &&
                 arrived.get(index)<(buffers[index]?.size ?: 0) && isCurrent() && phone
         }
+        override fun singleBody(end:Int) = synchronized(this@ProgressiveNetworkCapture) {
+            if (!acceptsTail() || end <= 0 || tails[index]!=null) false else {
+                bodyEnds[index]=end
+                // Opening lanes can complete out of order.
+                if (handle>0L && submitted[index]>=committed[index]) admitBody(index) else true
+            }
+        }
         override fun tail(bytes:ByteArray) = synchronized(this@ProgressiveNetworkCapture) {
             if (bytes.size in 8..4096 && acceptsTail() && tails[index]==null) {
                 tails[index]=bytes.copyOf()
@@ -379,6 +388,21 @@ internal class ProgressiveNetworkCapture(
         }catch(error:RuntimeException){reject("PREFIX_APPEND_RUNTIME_FAILURE");Log.i("PitwallPlanR","PLAN_R_STREAM_DECLINED type=${error.javaClass.simpleName}")}
         catch(error:LinkageError){reject("PREFIX_APPEND_LIBRARY_UNAVAILABLE")}
     }
+    private fun admitBody(i: Int): Boolean {
+        val end=bodyEnds[i]
+        bodyEnds[i]=0
+        if (end<=0 || !isCurrent() || retired || deliveryRejected) return false
+        val accepted=try { NativeProgressiveDownload.singleBody(handle,i,end)==1 }
+            catch (_: LinkageError) { false }
+        if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
+            "A7_PREFIX sequence=$sequence lane=$i independent=$accepted pictures=$latestPictures")
+        if (accepted) {
+            attemptedPictures=-1
+            publishAvailable()
+        }
+        return accepted
+    }
+
     private fun attest(i:Int) {
         val bytes=tails[i] ?: return
         tails[i]=null
@@ -428,6 +452,7 @@ internal class ProgressiveNetworkCapture(
                     }
                 }
             }
+            if (submitted[i]==committed[i] && bodyEnds[i]!=0) admitBody(i)
             if (submitted[i]==committed[i] && tails[i]!=null) attest(i)
             if (retired) return
             publishAvailable()

@@ -568,7 +568,7 @@ impl<'a> ProgressiveAtlas<'a>{
         for &total in lengths{
             let mut bytes=Vec::new();
             bytes.try_reserve_exact(total).map_err(|_|Error::Limit)?;
-            feeds.push(ProgressiveFeed{bytes,total,layout:None,validated_suffix:false,tail:None});
+            feeds.push(ProgressiveFeed{bytes,total,layout:None,validated_suffix:false,single_body:false,tail:None});
         }
         let can_gate_filter=atlas.own_seams;
         Ok(ProgressiveAtlas{atlas,feeds,sequence,trackers:[Tracker::default();MAX_FEEDS],
@@ -588,7 +588,9 @@ fn reserve_progressive_payload(payload: &mut Vec<u8>, required: usize, limit: us
 
 
 struct ProgressiveFeed{
-    bytes:Vec<u8>,total:usize,layout:Option<FragmentLayout>,validated_suffix:bool,tail:Option<Vec<u8>>,
+    bytes:Vec<u8>,total:usize,layout:Option<FragmentLayout>,validated_suffix:bool,
+    #[cfg_attr(not(any(target_os="android",test)),allow(dead_code))]
+    single_body:bool,tail:Option<Vec<u8>>,
 }
 impl ProgressiveFeed {
     fn append_with(&mut self,count:usize,fill:impl FnOnce(&mut [u8])->bool)->Result<(),Error>{
@@ -614,12 +616,25 @@ pub struct ProgressiveAtlas<'a>{
 impl ProgressiveAtlas<'_>{
     pub fn pictures_prepared(&self)->usize{self.samples.len()}
 
+    // The independent moof+mdat is wholly contained in one HTTPS response.
+    // No second request, no inferred suffix and no change to the parent proof.
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn single_body(&mut self, feed:usize, end:usize)->Result<(),Error>{
+        if self.failed {return Err(Error::Metadata);}
+        let input=self.feeds.get_mut(feed).ok_or(Error::Metadata)?;
+        let layout=input.layout.as_ref().ok_or(Error::Metadata)?;
+        if input.tail.is_some() || input.validated_suffix || input.bytes.len()>=end ||
+            !layout.isolated_media(&input.bytes,input.total,end) {return Err(Error::Extent);}
+        input.single_body=true;
+        Ok(())
+    }
+
     #[cfg(any(target_os="android",test))]
     pub(crate) fn attest_tail(&mut self, feed:usize, tail:Vec<u8>)->Result<(),Error>{
         if self.failed {return Err(Error::Metadata);}
         let input=self.feeds.get_mut(feed).ok_or(Error::Metadata)?;
         let layout=input.layout.as_ref().ok_or(Error::Metadata)?;
-        if input.validated_suffix || input.bytes.len() >= layout.mdat_end {return Err(Error::Extent);}
+        if input.single_body || input.validated_suffix || input.bytes.len() >= layout.mdat_end {return Err(Error::Extent);}
         layout.check_tail(input.total,&tail)?;
         input.tail=Some(tail);
         input.validated_suffix=true;
@@ -657,9 +672,13 @@ impl ProgressiveAtlas<'_>{
             input.layout=prefix_layout(&input.bytes,input.total,self.atlas.sources[feed].context)?;
         }
         if input.bytes.len()==input.total && input.layout.as_ref().is_some_and(|layout| !layout.terminal_mdat){
-            // Legal trailing clear boxes can arrive before another lane's media.
-            // The complete parser rejects additional fragments and protected or
-            // unknown boxes before this lane can qualify for early publication.
+            // A prefix proof never validates the parent. On the single-body
+            // path also require the exact standalone clear index at EOF.
+            #[cfg(any(target_os="android",test))]
+            if input.single_body {
+                let layout=input.layout.as_ref().ok_or(Error::Metadata)?;
+                layout.check_tail(input.total,&input.bytes[layout.mdat_end..])?;
+            }
             input.layout.as_ref().ok_or(Error::Metadata)?.validate_complete_suffix(
                 &input.bytes,self.atlas.sources[feed].context)?;
             input.validated_suffix=true;
@@ -739,7 +758,7 @@ impl ProgressiveAtlas<'_>{
         }
         for (feed,source) in self.feeds.iter().zip(&self.atlas.sources){
             let layout=feed.layout.as_ref().ok_or(Error::Metadata)?;
-            if !layout.terminal_mdat && !feed.validated_suffix{return Err(Error::Unsupported);}
+            if !layout.terminal_mdat && !feed.validated_suffix && !feed.single_body{return Err(Error::Unsupported);}
             let first=layout.samples.first().ok_or(Error::Metadata)?.borrow(&feed.bytes)?;
             if first.flags&0x1_0000!=0 || !independent_idr(first.bytes,source.nal_prefix)?{
                 return Err(Error::Unsupported);
@@ -790,7 +809,7 @@ impl ProgressiveAtlas<'_>{
         for (feed,source) in self.feeds.iter().zip(&self.atlas.sources){
             let other=feed.layout.as_ref().ok_or(DeliveryError::SourceLayoutMismatch)?;
             if other.samples.len()!=reference.samples.len(){return Err(DeliveryError::SourceLayoutMismatch);}
-            if !other.terminal_mdat && !feed.validated_suffix{return Err(DeliveryError::SourceSuffixPending);}
+            if !other.terminal_mdat && !feed.validated_suffix && !feed.single_body{return Err(DeliveryError::SourceSuffixPending);}
             for (a,b) in reference.samples.iter().zip(&other.samples){
                 let metadata=|s:&crate::cmaf_input::SampleExtent| Sample {
                     bytes:&[],duration:s.duration,flags:s.flags,composition_offset:s.composition_offset,
@@ -1103,7 +1122,7 @@ mod progressive_payload_tests {
 
     #[test]
     fn direct_fill_preserves_prefix_and_never_grows_reserved_owner() {
-        let mut feed=ProgressiveFeed{bytes:Vec::with_capacity(8),total:8,layout:None,validated_suffix:false,tail:None};
+        let mut feed=ProgressiveFeed{bytes:Vec::with_capacity(8),total:8,layout:None,validated_suffix:false,single_body:false,tail:None};
         let address=feed.bytes.as_ptr();
         feed.append_with(3,|dst|{dst.copy_from_slice(b"abc");true}).unwrap();
         assert_eq!(feed.bytes,b"abc");

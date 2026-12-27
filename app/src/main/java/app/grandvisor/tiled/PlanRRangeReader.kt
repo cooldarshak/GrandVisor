@@ -134,6 +134,15 @@ internal object PlanRRangeReader {
         } catch (_: Unsupported) { null }
     }
 
+    // A missing validator rules out a second HTTP request. The one clear
+    // response can still contain a self-contained, explicitly sized fragment.
+    internal fun singleBody(headers: Map<String,List<String>>, size: Int, status: Int): Boolean = try {
+        status == 200 && size > 0 && header(headers,"Content-Length")?.toLongOrNull() == size.toLong() &&
+            header(headers,"Content-Encoding")?.equals("identity",true) != false &&
+            header(headers,"Content-Range") == null && header(headers,"Transfer-Encoding") == null &&
+            header(headers,"ETag") == null
+    } catch (_: Exception) { false }
+
     fun requestSuffix(factory:DataSource.Factory, spec:DataSpec, source:DataSource,
                       total:Int, offset:Int, observer:ProgressiveReadObserver):java.util.concurrent.Future<*>? {
         if (total-offset !in 8..4096 || spec.position!=0L || spec.length!=C.LENGTH_UNSET.toLong() ||
@@ -149,7 +158,9 @@ internal object PlanRRangeReader {
             val status=(source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode ?: -1
             val tag=suffixIdentity(source.responseHeaders,total,status)
             if (tag==null || source.uri!=spec.uri) {
-                record("NO_STABLE_ENTITY")
+                if (source.uri == spec.uri && singleBody(source.responseHeaders,total,status) &&
+                    observer.singleBody(offset)) record("SINGLE_BODY")
+                else record("NO_STABLE_ENTITY")
                 return null
             }
             val optional=DataSource.Factory {

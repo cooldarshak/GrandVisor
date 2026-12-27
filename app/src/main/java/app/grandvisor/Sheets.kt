@@ -856,9 +856,10 @@ fun SettingsScreen(app: AppState) {
                     SwitchRow("Anticipate Smart Director cameras", s.predictCameras) {
                         s.updateCameraPrediction(it); app.resetCameraWork()
                     }
-                    SwitchRow("Small previews in Auto quality", s.previewCameras) {
+                    SwitchRow("Small camera previews", s.previewCameras) {
                         s.updateCameraPreviews(it); app.resetCameraWork()
                     }
+                    SettingsHint("On a phone, eligible onboards can start at 270p and sharpen as playback settles. Individual camera quality settings stay fixed.")
                     SettingsSubheading("Streaming and DRM")
                     SwitchRow("Software DRM", s.softwareDrm, s::updateSoftwareDrm)
                     SettingsHint("Requests authorized Widevine L3 playback. Some devices are more stable in this mode. When off, normal hardware-secure negotiation is used. Content availability and capture restrictions still apply.")

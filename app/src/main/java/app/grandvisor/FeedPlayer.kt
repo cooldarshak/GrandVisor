@@ -609,7 +609,7 @@ class FeedPlayer(
             else -> now + 1200L
         }
         if (pendingCamera && !CameraPacing.comparing && active.totalBufferedDuration >= PickerPredecode.MIN_BUFFER_MS &&
-            activeVideoDecoderCount==1 && !sceneCodecCorrelation.underPressure(System.nanoTime()))
+            activeVideoDecoderCount==1 && !sceneCodecCorrelation.recentGap(System.nanoTime()))
             graph.lateEditUntilMs=graph.editReadAheadUntilMs
         if (provedCutUs != null && !CameraPacing.comparing && graph.editReadAheadUntilMs > now)
             graph.protectedPickerCut = HevcArchiveVodSession.ProtectedPickerCut(provedCutUs, graph.editReadAheadUntilMs)

@@ -104,6 +104,9 @@ def run(tmp,runner=None):
         pool.encode((tmp,i))
     if '--suffix' in sys.argv:
         sp.run([tmp/'gate',tmp,'suffix'],check=True)
+        if decode(tmp/'units.mp4') != decode(tmp/'whole.mp4'):
+            raise ValueError('Single-response units differ from the full decode')
+        print('single_body decoded_frames=96 markers=matched pixels=identical')
         return
     body=(tmp/'2.frag').read_bytes()
     class Origin(BaseHTTPRequestHandler):

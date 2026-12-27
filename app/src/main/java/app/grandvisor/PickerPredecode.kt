@@ -15,7 +15,10 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         private set
     var appliedNs: Long? = null
         private set
-    private var firstPtsUs = -1L
+    internal var firstPtsUs = -1L
+        private set
+    internal var advancingPtsUs = -1L
+        private set
     var abandoned = false
         private set
 
@@ -41,7 +44,10 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
     }
 
     fun observe(ptsUs: Long) {
-        if (phase == Phase.INSTALLED && ptsUs > firstPtsUs) phase = Phase.ADVANCING
+        if (phase == Phase.INSTALLED && ptsUs > firstPtsUs) {
+            advancingPtsUs = ptsUs
+            phase = Phase.ADVANCING
+        }
     }
 
     fun accept(handlerNs: Long, exact: Boolean): Boolean {

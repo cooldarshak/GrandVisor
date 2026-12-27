@@ -77,8 +77,10 @@ internal class ArchiveCameraReadAhead {
         // The real chunk loader needs 225 ms to arm. Its watermark must stay
         // >60 ms behind that entry. Do not copy the lab's raw-codec 40 ms
         // limit into the production chunk loader or renew the wall deadline.
-        if (late && guardedCutUs - queuedUs in (ArchiveCameraChange.UNREAD_MARGIN_US+1L)..100_000L &&
-            guardedCutUs-positionUs in (ArchiveCameraChange.PINNED_IDR_LEAD_US+1L)..400_000L &&
+        // Begin before a burst crosses the last replaceable sample. Keep
+        // the same 150 ms absolute cap and the codec and loader floors.
+        if (late && CameraPacing.nearUnreadCut(guardedCutUs,queuedUs) &&
+            guardedCutUs-positionUs in (ArchiveCameraChange.PINNED_IDR_LEAD_US+1L)..500_000L &&
             queuedUs-positionUs >= 145_000L) {
             if (heldCut != guardedCutUs) {
                 heldCut=guardedCutUs

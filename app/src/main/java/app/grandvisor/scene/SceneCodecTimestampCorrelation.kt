@@ -39,8 +39,14 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     private val pipelineHealth = ScenePipelineHealth()
     @Volatile private var swapNs = 0L
     @Volatile private var gapNs = 0L
+    // Monotonic for this owner, independent of five-second metrics resets.
+    @Volatile var outputBreaks = 0L
+        private set
     private fun advancingSwap(now: Long) {
-        if (swapNs > 0 && now-swapNs > 100_000_000L) gapNs = now
+        if (swapNs > 0 && now-swapNs > 100_000_000L) {
+            gapNs = now
+            outputBreaks++
+        }
         swapNs = now
     }
     fun recentGap(now: Long) = active && swapNs > 0L &&
@@ -447,6 +453,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
 
     /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
     @Synchronized fun reset() {
+        if (swapNs > 0L) outputBreaks++
         swapNs = 0L
         gapNs = 0L
         val prior=snapshotAndReset()

@@ -3538,6 +3538,11 @@ private fun LayoutSheet(app: AppState) {
                     val diagnosticContext=androidx.compose.ui.platform.LocalContext.current
                     Text(ShizukuDiagnostics.status,style=UiType.footnote)
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
+                    if (!app.isTv && !PlanRProductionBenchmark.running) {
+                        PlayerSecondaryButton("Check A7 with real onboards") { app.runA7PhoneCheck() }
+                        Text("Start with one audible HEVC replay at 1× and Smart Director off. Leave the picker untouched. This adds up to two onboards and leaves them on screen.",style=UiType.footnote)
+                        Text(app.a7Status,style=UiType.footnote)
+                    }
                     if(!PlanRProductionBenchmark.running){
                         PlayerSecondaryButton("Run automatic Plan A2 Rust benchmark"){PlanRProductionBenchmark.startA2(app)}
                         Text("Start with one audible recorded replay feed at 1×, Track map and tower enabled. Compares the ordinary path with eligible Rust candidates, using matched replay windows and actual activation logs. Keep the network and layout unchanged; physical picture verification remains separate.",style=UiType.footnote)

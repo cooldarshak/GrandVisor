@@ -73,6 +73,20 @@ The production [capture](../../../app/src/main/java/app/grandvisor/tiled/Progres
 - The logged budget field is a process ceiling. [Admission](../../../app/src/main/java/app/grandvisor/tiled/SpeculativeMemoryAdmission.kt) also charges current foreground and optional work. Each of the three declines involved four lanes. These records cannot establish that raising a byte limit is safe.
 - A future authorized service probe should check whether the same object supports accurate byte ranges with a stable validator. A separately validated suffix would need to match the exact response, declared media end and object length with no gaps or extra boxes. An unsupported range, changed object, encryption or ambiguous response must retain complete validation. No range support was demonstrated and no such request was sent. Keep protected playback on its existing authorized route.
 
+### Single-response check after build 150
+
+Run `python3 docs/a7/switches/progressive.py --suffix` with Rust, Kvazaar
+and FFmpeg available. The [recorded output](single-body.txt) uses generated
+main and onboard video. It reproduces the 76-byte trailer length observed
+on the phone with a synthetic type box and index. Ordinary unqualified
+inputs still wait for their suffix. With the exact response boundary
+supplied, Rust packaged the first independent unit with 13 pictures staged.
+The test rejected a wrong boundary, a second source of index bytes and
+a corrupted final index. The valid parent matched the control byte for byte.
+All 96 frames decoded from the units matched the control pixels and the
+expected camera markers. This test measures media correctness. Real CDN
+transfer, Android decoder timing and programme sound require the phone run.
+
 ### Rust composition check
 
 [Host output](atlas.txt) · [Independent input generation](atlas.py) · [Writer harness](atlas.rs) · [Unchanged writer](../../../native/architecture-g/src/clear_atlas.rs)

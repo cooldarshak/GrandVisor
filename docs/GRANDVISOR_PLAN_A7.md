@@ -110,8 +110,12 @@ AVC stays on its existing route. Protected streams and receivers require their
 own tests. TV qualification is deferred.
 
 1. Inspect up to two likely onboards at 12 s buffered or four at 24 s, within
-   the remaining camera, memory and decoder limits. Require sustained healthy
-   output. Prefer compatible 270p, then 360p or 540p, only for Auto quality.
+   the remaining camera, memory and decoder limits. A healthy phone may
+   prepare up to two previews during a slow overlay window if the current
+   decoder is advancing at 90% or more of its nominal rate with no new
+   drops or recent swap gap. Larger pools require the two healthy GL
+   windows. Prefer compatible 270p, then 360p or 540p, within the global
+   quality limit. Exclude individual camera overrides.
 2. Reveal only selected, authorized cameras on advancing frames of the current
    masked picture. A stale grant, seek, changed output or unready picture loses
    the instant path. Count the regular switch in its own readiness class.
@@ -120,27 +124,51 @@ own tests. TV qualification is deferred.
 4. For an eligible clear fragment with a known extent, try a bounded suffix
    range against the same HTTPS resource with a strong entity validator.
    Compare arriving bytes and still verify the complete fragment. If the
-   index cannot be verified early, wait for the regular response.
+   response lacks an ETag, permit a single exact-length, identity-encoded
+   HTTPS 200 body. The native parser must prove an isolated clear moof
+   and explicitly sized mdat with exact sample coverage before packaging
+   independent units. Check the trailing index and complete parent at EOF.
+   A failed final check rejects that parent. Never mix responses or cache
+   a partial object.
 5. Keep an imminent replaceable entry unread for up to 150 ms while an edit
    is pending. Retain 145 ms of queued media and require more than 225 ms to
    the entry, more than 60 ms beyond the renderer read position, an advancing
    programme and a fresh prepared resource. Recovery cancels the extra time.
-6. After a stable reveal, request an Auto upgrade on a compatible one-decoder
+6. After a stable reveal, request the preferred quality on a compatible one-decoder
    cut. Preserve other visible heights and keep the preview when unavailable.
 
 ### Run on the phone
 
 Enable diagnostic logs and select Single decoder, Auto quality, Moving cameras,
-Anticipate Smart Director cameras and Small previews in Auto quality. Disable
-Smart Director during the manual comparison. Start with only F1 Live at 1×
-with sound and let the replay stabilize for 20 seconds. Open Feeds, wait about
+Anticipate Smart Director cameras and Small camera previews. Disable
+Smart Director for the comparison. Start with only F1 Live at 1× with
+sound and let the replay stabilize for 20 seconds.
+
+In Layout, show advanced diagnostics and select **Check A7 with real
+onboards**. Leave the picker untouched. The check uses the open replay
+and leaves up to two additional cameras visible. A promotion needs two
+distinct timestamps from the same installed composite, verified source
+membership and a 270p rendition. An unavailable pool is an explicit
+miss. A second driver outside the inspected group is selected without
+a preparation delay. Require evidence of the incoming network transfer
+after Apply to count a fresh addition. An already cached or ambiguous
+selection cannot pass as fresh.
+
+Read A7_PHONE_PREVIEW for each source and A7_PHONE_RESULT for each
+attempt. A7_PHONE_SPAN covers preparation through completion. It checks
+for decoder changes, audio track changes, output resets, frame gaps and
+audio sink interruptions. Keep the time to prepare the pool separate
+from the time to reveal it. A single comparison cannot establish a
+percentile or demonstrate Smart Director coverage.
+
+For manual verification, open Feeds, wait about
 two seconds and add one of the first two drivers. After the picture settles,
 add a different driver farther down the list immediately. Repeat with distinct
 drivers across different positions. Then enable Smart Director and play through
 a battle and overlapping stops. Keep the programme audible. Export every rotated
 file for the session from Download/Pitwall.
 
-Inspect A7_POOL, A7_RENDITION, A7_SUFFIX, A7_CUT and A7_UPGRADE alongside
+Inspect A7_POOL, A7_RENDITION, A7_SUFFIX, A7_PREFIX, A7_CUT and A7_UPGRADE alongside
 SELECTION_RESULT_SUMMARY. Group moving, preparing, compressed-only and
 unexpected additions separately by the recorded readiness. A tap does not
 establish a cold selection. Measure the Apply handler through the second

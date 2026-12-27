@@ -159,6 +159,54 @@ fn suffix_check(atlas: &Atlas, main: &[u8], onboard: &[u8], fresh: &[u8]) {
         .write_fragment(&[main, onboard, fresh], 1, &mut out)
         .unwrap();
     let full = out[..expected].to_vec();
+    // Shape observed on the phone. One 24-byte styp, a version 1
+    // sidx with one reference, and no inter-response identity claim.
+    let mut index = 24u32.to_be_bytes().to_vec();
+    index.extend_from_slice(b"stypmsdh");
+    index.extend_from_slice(&0u32.to_be_bytes());
+    index.extend_from_slice(b"msdhmsix");
+    index.extend_from_slice(&52u32.to_be_bytes());
+    index.extend_from_slice(b"sidx");
+    for n in [0x0100_0000,1,90_000,0,0,0,0,1,fresh.len() as u32,96*1800,0x9000_0000] {
+        index.extend_from_slice(&n.to_be_bytes());
+    }
+    assert_eq!(index.len(),76);
+    for invalid in [false,true] {
+        let mut staged=atlas.progressive(&[main.len(),onboard.len(),fresh.len()+index.len()],1).unwrap();
+        staged.push(0,main).unwrap();
+        staged.push(1,onboard).unwrap();
+        let split=fresh.len()*2/11;
+        staged.push(2,&fresh[..split]).unwrap();
+        assert!(staged.single_body(2,fresh.len()+1).is_err());
+        assert!(matches!(staged.first_delivery_unit_diagnostic(cap,0,96*1800,1800),
+            Err(DeliveryError::SourceSuffixPending)));
+        staged.single_body(2,fresh.len()).unwrap();
+        assert!(staged.attest_tail(2,index.clone()).is_err());
+        let (first,clock)=staged.first_delivery_unit_diagnostic(cap,0,96*1800,1800).unwrap();
+        assert_eq!(clock,0);
+        let mut units=[atlas.initialization(),&first].concat();
+        let ready=staged.pictures_prepared();
+        staged.push(2,&fresh[split..]).unwrap();
+        for ordinal in 1..13 {
+            let (unit,_)=staged.continuation_unit(ordinal,cap).unwrap();
+            units.extend_from_slice(&unit);
+        }
+        if invalid {
+            let mut bad=index.clone();
+            bad[28..32].copy_from_slice(b"pssh");
+            assert!(staged.push(2,&bad).is_err());
+            assert!(staged.finish(&mut out).is_err());
+            println!("single_body invalid_index parent=Rejected");
+        } else {
+            staged.push(2,&index).unwrap();
+            let n=staged.finish(&mut out).unwrap();
+            assert_eq!(&out[..n],full);
+            let dir=PathBuf::from(env::args().nth(1).unwrap());
+            fs::write(dir.join("units.mp4"),units).unwrap();
+            fs::write(dir.join("whole.mp4"),[atlas.initialization(),&full].concat()).unwrap();
+            println!("single_body pictures_at_prefix={ready} early=Ready parent=identical");
+        }
+    }
     for (label, tail) in [
         ("terminal", &[][..]),
         ("styp+sidx", suffix.as_slice()),

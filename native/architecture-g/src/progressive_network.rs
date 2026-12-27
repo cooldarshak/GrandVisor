@@ -73,6 +73,9 @@ impl NetworkProgressive {
         self.stream.push_with(feed,count,fill)?;
         Ok(self.stream.pictures_prepared())
     }
+    pub(crate) fn single_body(&mut self, feed:usize, end:usize)->Result<(),Error>{
+        self.stream.single_body(feed,end)
+    }
     pub(crate) fn attest_tail(&mut self, feed:usize, tail:Vec<u8>)->Result<(),Error>{
         self.stream.attest_tail(feed,tail)
     }

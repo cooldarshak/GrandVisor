@@ -356,6 +356,23 @@ pub(crate) struct FragmentLayout {
 }
 
 impl FragmentLayout {
+    // Only a clear moof immediately followed by a sized mdat, with no
+    // padding, missing sample bytes or externally referenced data. The
+    // streaming parser has already validated the entire trun against mdat.
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn isolated_media(&self, prefix:&[u8], total:usize, end:usize)->bool {
+        if self.terminal_mdat || end!=self.mdat_end || prefix.len()>=end ||
+            !matches!(total.checked_sub(end),Some(32..=4096)) ||
+            !matches!(prefix.get(4..8),Some(b"moof")) {return false;}
+        let Some(size)=prefix.get(..4).and_then(|n| <[u8;4]>::try_from(n).ok()) else {return false;};
+        let mdat=u32::from_be_bytes(size) as usize;
+        let Some(header)=prefix.get(mdat..).and_then(|s|s.get(..8)) else {return false;};
+        let len=u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        len>=8 && header[4..]==*b"mdat" && mdat.checked_add(len)==Some(end) &&
+            self.samples.first().is_some_and(|s|s.range.start==mdat+8) &&
+            self.samples.last().is_some_and(|s|s.range.end==end)
+    }
+
     // A separately received suffix can attest framing only. It contributes
     // no samples or timestamps and never substitutes for the final parse.
     #[cfg(any(target_os="android",test))]
@@ -801,6 +818,15 @@ mod tests {
         tail[35]=1;
         let total=data.len()+tail.len();
         let layout=prefix_layout(&data[..data.len()-1], total, init.fragment_context()).unwrap().unwrap();
+        let prefix=&data[..data.len()-1];
+        assert!(layout.isolated_media(prefix,total,data.len()));
+        assert!(!layout.isolated_media(prefix,total,data.len()+1));
+        assert!(!layout.isolated_media(prefix,data.len()+8,data.len()));
+        assert!(!layout.isolated_media(&data,total,data.len()));
+        assert!(!layout.isolated_media(&prefix[..8],total,data.len()));
+        let mut fake=prefix.to_vec();
+        fake[4..8].copy_from_slice(b"pssh");
+        assert!(!layout.isolated_media(&fake,total,data.len()));
         assert!(layout.check_tail(total,&tail).is_ok());
         assert!(layout.check_tail(total+1,&tail).is_err());
         assert!(layout.check_tail(total,&tail[1..]).is_err());

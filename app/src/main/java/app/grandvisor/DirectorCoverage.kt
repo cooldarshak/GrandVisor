@@ -361,6 +361,12 @@ internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, insta
 internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, List<T>>>, freeSlots: Int,
                                           canBatch: Boolean, prepared: (T) -> Boolean = { false },
                                           ready: (T) -> Boolean): List<Pair<DirectorShot, List<T>>> {
+    return directorMovingBatch(candidates, freeSlots, canBatch, prepared, { false }, ready)
+}
+
+internal fun <T : Any> directorMovingBatch(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
+                                         canBatch: Boolean, prepared: (T) -> Boolean,
+                                         advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> {
     if (freeSlots <= 0) return emptyList()
     val used = mutableSetOf<T>()
     val reveals = buildList {
@@ -374,6 +380,11 @@ internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, L
         }
     }
     if (reveals.isNotEmpty()) return reveals
+    // A moving slot needs no I/O. A cache hit can still need another cut.
+    if (canBatch) for ((shot,cameras) in candidates) {
+        val advancingNow = cameras.distinct().filter(advancing).take(freeSlots)
+        if (advancingNow.isNotEmpty()) return listOf(shot to advancingNow)
+    }
     if (canBatch) for ((shot, cameras) in candidates) {
         val resident = cameras.distinct().filter(prepared).take(freeSlots)
         if (resident.isNotEmpty()) return listOf(shot to resident)
