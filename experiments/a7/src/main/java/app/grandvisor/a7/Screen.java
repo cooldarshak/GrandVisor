@@ -69,12 +69,21 @@ public final class Screen extends Activity {
         // Negative controls for the motion and audio-progress conditions.
         require(!confirmed(1,1,7,7,1,2) && !confirmed(1,2,7,8,1,2)
                 && !confirmed(1,1,7,8,1,1) && confirmed(1,1,7,8,1,2), "controls");
+        // System services can recreate the activity just after emulator boot.
+        // Start the lab once the foreground window has settled. No player
+        // exists during this delay and no T0 is moved.
+        ui.postDelayed(this::awaitWindow, 6000);
+    }
+    void awaitWindow() {
+        if (isDestroyed() || isFinishing()) return;
+        if (!hasWindowFocus()) { ui.postDelayed(this::awaitWindow,250); return; }
         next();
     }
     static boolean confirmed(int expected, int seen, int prev, int frame, int before, int head) {
         return expected > 0 && seen == expected && prev >= 0 && frame > prev && head > before;
     }
     void next() {
+        if (isDestroyed() || isFinishing()) return;
         if (index == 15) { log("FINISHED"); return; }
         Cell cell = new Cell(order.charAt(index % 3), new int[]{96,48,24,10,4}[index / 3]);
         index++;
@@ -144,6 +153,7 @@ public final class Screen extends Activity {
             }
         }
         public void onSurfaceTextureAvailable(SurfaceTexture texture,int w,int h) {
+            if (surface!=null) { fail(new IOException("surface recreated")); return; }
             surface = new Surface(texture);
             log("BEGIN "+id);
             new Thread(() -> {
@@ -186,7 +196,15 @@ public final class Screen extends Activity {
                 player.addListener(new Player.Listener() {
                     public void onPlayerError(PlaybackException e) { fail(e); }
                     public void onPlaybackStateChanged(int s) {
-                        if (frame>=0 && s==Player.STATE_BUFFERING) stalls++;
+                        if (frame>=0 && s==Player.STATE_BUFFERING) {
+                            stalls++;
+                            // Consume the callback even if buffering begins and ends
+                            // between two position polls.
+                            if (arm=='B') {
+                                reserveUs=Math.min(310_000,reserveUs+60_000);
+                                refills++;
+                            }
+                        }
                     }
                     public void onPositionDiscontinuity(Player.PositionInfo oldPos,
                             Player.PositionInfo newPos,int reason) {
@@ -217,7 +235,7 @@ public final class Screen extends Activity {
                     // original T0 and include every stall in the evidence.
                     boolean hungry = frame>=0 && (player.getPlaybackState()==Player.STATE_BUFFERING
                             || us()-lastProgress>80_000);
-                    if (hungry && lastInput*STEP <= position+reserveUs+40_000) {
+                    if (hungry && us()-lastProgress>80_000 && reserveUs<310_000) {
                         reserveUs=Math.min(310_000,reserveUs+60_000);
                         refills++;
                     }
@@ -374,7 +392,7 @@ public final class Screen extends Activity {
                     +" cut="+cut+" decisionUs="+(chosen-start)+" firstUs="+(first-start)
                     +" motionUs="+(now-start)+" gapUs="+trialGap+" headDelta="+(head-audioStart)
                     +" underruns="+(tone.getUnderrunCount()-underruns)+" decoders="+decoders
-                    +" releases="+releases+" wrong="+wrong);
+                    +" releases="+releases+" wrong="+wrong+" reserveUs="+reserveUs);
             requested=0; target=-1; start=-1;
             if (trials==SCREEN) finishCell(null);
         }
@@ -386,7 +404,8 @@ public final class Screen extends Activity {
             log("END "+id+" n="+trials+" codec="+codecName+" decoders="+decoders+
                     " releases="+releases+" stalls="+stalls+" discontinuities="+discontinuities+
                     " wrong="+wrong+" dropped="+dropped+" skipped="+skips+" gapUs="+maxGap+
-                    " underruns="+tone.getUnderrunCount()+" rust="+rustCalls);
+                    " underruns="+tone.getUnderrunCount()+" rust="+rustCalls
+                    +" refills="+refills+" reserveUs="+reserveUs);
             ui.post(() -> {
                 if (player!=null) player.release();
                 new Thread(() -> {

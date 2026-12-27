@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 adb install -r experiments/a7/build/outputs/apk/debug/*-debug.apk
+# Allow boot-time user, locale and display setup to settle on API 31.
+sleep 15
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
 adb logcat -c
 adb shell am start -W -n app.grandvisor.a7/.Screen --es order "$ORDER"
 for (( i=0; i<420; i++ )); do
