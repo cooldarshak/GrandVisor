@@ -11,13 +11,13 @@ import static app.grandvisor.a7.MovingPool.Signal;
  * change the visible rows and event leads independently of decoder readiness. */
 final class SwitchTrials {
     static final String[] MODES={"control96","deadline96","control24","deadline24","transfer96","moving"};
-    static final String[] DELIVERY={"whole96","prefix96"};
+    static final String[] DELIVERY={"whole96","prefix96","tight96"};
     // Sample either side of the measured byte-ready window. Include two
     // negative controls, too close and too far from the upcoming entry.
     static final int[] NET_PHASES={81,66,41,64,65,66,81,66,41,64,65,66};
     static final int[] PHASES={47,5,66,34,84,55,17,76,85,86,83,82};
     final MovingPool pool=new MovingPool();
-    final boolean moving, transfer, network, progressive;
+    final boolean moving, transfer, network, progressive, tight;
     final int interval;
     final String prefix;
     int queued, selectedMask, initial, lastBudgetFrame;
@@ -25,7 +25,8 @@ final class SwitchTrials {
     FixtureRequest fetch;
     SwitchTrials(String mode,PreviewSource source) {
         moving=mode.equals("moving");
-        progressive=mode.equals("prefix96");
+        tight=mode.equals("tight96");
+        progressive=tight || mode.equals("prefix96");
         network=progressive || mode.equals("whole96");
         transfer=network || mode.startsWith("transfer");
         interval=mode.endsWith("24")?24:96;
@@ -106,6 +107,11 @@ final class SwitchTrials {
             // Do not let a queued eviction remove a camera being promoted.
             c.source.next=prefix+c.stage.active;
         } else if(transfer) {
+            if(network) {
+                c.source.decidedAt=0;
+                c.source.measureEntry=(c.at/interval+1)*interval;
+                c.source.awaitingPackets=tight;
+            }
             String key=prefix+bit(camera);
             c.source.evict(key);
             FixtureRequest job=fetch=new FixtureRequest();
@@ -125,7 +131,10 @@ final class SwitchTrials {
     }
     String details(PreviewScreen.Cell c) {
         Trace.endAsyncSection("A7 request to motion",c.trial);
-        return " queued="+queued+" firstLegal="+((c.at/interval+1)*interval)+
+        long decision=c.source.decidedAt;
+        return (network ? " decisionUs="+(decision==0?-1:decision-c.request)+
+            " leadUs="+(decision==0?-1:c.source.leadAtDecision)+
+            " pressure="+(decision!=0 && c.source.decisionPressure):"")+" queued="+queued+" firstLegal="+((c.at/interval+1)*interval)+
             " atMask="+c.startMask+" activeAtChoice="+c.activeAtChoice+
             " requestClass="+(transfer?"http":moving?(c.trial%2==0?"director":"picker"):"local")+
             " firstByteUs="+(fetch==null?-1:fetch.first-c.request)+

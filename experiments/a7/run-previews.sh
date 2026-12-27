@@ -20,8 +20,8 @@ if [[ "${STAGE:-full}" == switches ]]; then
     upgrades=12
 fi
 if [[ "${STAGE:-full}" == delivery ]]; then
-    cells=2
-    rows=24
+    cells=3
+    rows=36
     upgrades=0
 fi
 adb install -r experiments/a7/build/outputs/apk/debug/*-debug.apk

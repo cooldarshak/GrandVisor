@@ -38,7 +38,7 @@ public final class LabHome extends Activity {
         notes=new TextView(this);
         notes.setTextSize(16);
         notes.setPadding(0,pad,0,pad);
-        notes.setText("Choose 24 network changes (about 2 minutes) or 72 camera changes (about 5 minutes). Keep the app open. "+
+        notes.setText("Choose 36 network changes (about 3 minutes) or 72 camera changes (about 5 minutes). Keep the app open. "+
             "You will see moving test patterns and hear a steady tone. Set a comfortable volume first. "+
             "This test uses generated video and a local connection on this device. No F1 account is needed.");
         box.addView(notes);
@@ -94,16 +94,16 @@ public final class LabHome extends Activity {
             if(!line.startsWith("ROW ")) continue;
             int idx=line.contains("mode=deadline96 ") || line.contains("mode=whole96 ")?0:
                     line.contains("mode=transfer96 ") || line.contains("mode=prefix96 ")?1:
-                    line.contains("mode=moving ")&&line.contains("resident=true ")?2:-1;
+                    (line.contains("mode=tight96 ") || line.contains("mode=moving ")&&line.contains("resident=true "))?2:-1;
             if(idx<0) continue;
             attempts[idx]++;
             if(field(line,"motionUs")<700000) hits[idx]++;
         }
         if(network) notes.setText(String.format(Locale.ROOT,
-            "Motion under 700 ms\nFull response    %d / 12\nEarly delivery    %d / 12\n"+
+            "Motion under 700 ms\nFull response    %d / 12\nEarly delivery    %d / 12\nLate decision    %d / 12\n"+
             "Cases with continuity warnings    %d\nFailed cases    %d\n"+
             "Synthetic local network. Includes deliberately late and early selections.",
-            hits[0],hits[1],gaps,failures));
+            hits[0],hits[1],hits[2],gaps,failures));
         else notes.setText(String.format(Locale.ROOT,
             "Motion under 700 ms\nFresh, local bytes    %d / 12\nFresh, delayed HTTP    %d / 12\n"+
             "Already moving    %d / %d\n\nCases with continuity warnings    %d\nFailed cases    %d\n"+

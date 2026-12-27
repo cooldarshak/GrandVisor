@@ -108,6 +108,7 @@ final class FixtureRequest {
                         if(available==0) {
                             available=us();
                             if(!source.stopped) source.next=key;
+                            source.awaitingPackets=false;
                         }
                     }
                 }

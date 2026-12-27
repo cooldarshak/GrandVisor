@@ -32,7 +32,9 @@ final class PreviewSource implements Extractor {
     private int width,height;
     int interval=GOP;
     boolean late;
-    volatile boolean pressure;
+    volatile boolean pressure, awaitingPackets, decisionPressure;
+    volatile int measureEntry=-1;
+    volatile long decidedAt, leadAtDecision;
     volatile int queued=-1, flushes;
     volatile long codecBytes;
     String base;

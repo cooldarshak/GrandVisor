@@ -34,11 +34,15 @@ final class LateVideoAdapter extends ForwardingMediaCodecAdapter {
                 source.packet(selected,next)==null) return MediaCodec.INFO_TRY_AGAIN_LATER;
         // Only defer the entry itself. Never sleep on the playback thread or
         // gate audio. A stalled clock, stall recovery, or recent pressure disables it.
+        // Give only a pending delivery more time. Return to the original
+        // reserve immediately on arrival, pressure, expiry or non-entry input.
+        boolean pending=source.awaitingPackets && next==source.measureEntry;
+        long reserveUs=pending ? 40_000L : 145_000L;
         if (source.late && next > 0 && next % source.interval == 0 && !source.pressure
-                && next * PreviewSource.STEP > source.clock + 145_000) {
+                && next * PreviewSource.STEP > source.clock + reserveUs) {
             long now = System.nanoTime();
             if (waitStartNs == 0) waitStartNs = now;
-            if (now - waitStartNs < 145_000_000L) return MediaCodec.INFO_TRY_AGAIN_LATER;
+            if (now - waitStartNs < (pending ? 280_000_000L : 145_000_000L)) return MediaCodec.INFO_TRY_AGAIN_LATER;
         }
         return super.dequeueInputBufferIndex();
     }
@@ -68,6 +72,11 @@ final class LateVideoAdapter extends ForwardingMediaCodecAdapter {
             check(input != null && index == i && offset == 0, "codec input ownership");
             if (n % source.interval == 0) {
                 String desired = source.next;
+                if (n==source.measureEntry) {
+                    source.decisionPressure=source.pressure;
+                    source.leadAtDecision=n*PreviewSource.STEP-source.clock;
+                    source.decidedAt=PreviewScreen.us();
+                }
                 if (!desired.equals(selected)) {
                     selected = desired;
                     source.cut = n;
