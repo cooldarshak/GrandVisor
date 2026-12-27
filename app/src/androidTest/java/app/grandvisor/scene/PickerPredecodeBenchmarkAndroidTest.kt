@@ -220,12 +220,15 @@ class PickerPredecodeBenchmarkAndroidTest {
                     continue
                 }
                 lane.installed(pts,System.nanoTime())
+                // Keep the early Apply timestamp above the loader gate. Its
+                // measured latency includes waiting for the second masked PTS.
+                check(!lane.mayReveal(System.nanoTime()))
+                bind(hidden)
+                waitFor("advancing masked camera") {
+                    fence.installedSubmissionUs(next)?.let(lane::observe)
+                    submitted.get() == hidden && lane.phase == PickerPredecode.Phase.ADVANCING
+                }
                 if (!tapImmediately) {
-                    bind(hidden)
-                    waitFor("advancing masked camera") {
-                        fence.installedSubmissionUs(next)?.let(lane::observe)
-                        submitted.get() == hidden && lane.phase == PickerPredecode.Phase.ADVANCING
-                    }
                     if (late.isEmpty()) pixels(false)
                     check(lane.accept(System.nanoTime(),true))
                 }
