@@ -6,6 +6,7 @@ from math import ceil
 from pathlib import Path
 
 MODES=('control96','deadline96','control24','deadline24','transfer96','moving')
+DELIVERY=('whole96','prefix96','tight96')
 COUNT=12
 
 
@@ -14,7 +15,7 @@ def parse(text):
         if '): ' in line:
             line=line.split('): ',1)[1]
         first, _, rest=line.strip().partition(' ')
-        if first not in ('ROW','BEGIN','END','FINISHED','FAIL','POOL','UPGRADE','START'):
+        if first not in ('ROW','BEGIN','END','FINISHED','FAIL','POOL','UPGRADE','START','WIRE'):
             continue
         fields={}
         for item in rest.split():
@@ -47,6 +48,35 @@ def validate(row):
         raise ValueError('Illegal or already submitted cut')
     if mode=='transfer96' and not (0<row['firstByteUs']<=row['lastByteUs']<=row['usableUs']<row['firstUs']):
         raise ValueError('Transfer missing or misordered')
+    if mode in DELIVERY:
+        if not 0<row['firstByteUs']<=row['usableUs']<row['firstUs']:
+            raise ValueError('Invalid access-unit readiness')
+        if mode=='whole96' and not row['firstByteUs']<=row['lastByteUs']<=row['usableUs']:
+            raise ValueError('Whole-response control released early')
+
+
+def join_transfers(records):
+    # A fast result can precede the end of the HTTP response. Cross-check
+    # against the eventual transfer rather than inventing an end time.
+    wires={}
+    for tag,w in records:
+        if tag!='WIRE':
+            continue
+        key=w['mode'],w['trial']
+        if key in wires or w['mode'] not in DELIVERY:
+            raise ValueError('Unknown or duplicate wire event')
+        wires[key]=w
+    for tag,r in records:
+        if tag!='ROW' or r['mode'] not in DELIVERY:
+            continue
+        w=wires.get((r['mode'],r['trial']))
+        if not w:
+            continue
+        if (any(r[k]!=w[k] for k in ('cam','firstByteUs','usableUs')) or
+            r['lastByteUs'] not in (-1,w['lastByteUs']) or w['lastByteUs']<w['firstByteUs']):
+            raise ValueError('Conflicting wire evidence')
+        r['lastByteUs']=w['lastByteUs']
+    return records
 
 
 def percentile(rows,key,q):
@@ -74,6 +104,7 @@ def summary(records,mode):
     complete=bool(end and end['n']==len(rows)==COUNT and not events('FAIL') and
         len(events('START'))==len(events('BEGIN'))==1 and events('BEGIN')[0]['total']==COUNT
         and sum(k=='FINISHED' for k,_ in records)==1
+        and (mode not in DELIVERY or sorted(w['trial'] for w in events('WIRE'))==list(range(1,COUNT+1)))
         and (mode!='moving' or len(upgrades)==len(events('POOL'))==COUNT))
     metrics=dict(mode=mode,planned=COUNT,observed=len(rows),complete=int(complete),
         under700=sum(r['motionUs']<700000 for r in rows),
@@ -104,8 +135,10 @@ if __name__=='__main__':
     results=[]
     requests=[]
     for path in args.files:
-        records=list(parse(path.read_text()))
-        for mode in MODES:
+        records=join_transfers(list(parse(path.read_text())))
+        observed={r.get('mode') for _,r in records}
+        delivery=DELIVERY if 'tight96' in observed else DELIVERY[:2]
+        for mode in (delivery if observed.intersection(DELIVERY) else MODES):
             result=summary(records,mode)
             results.append(dict(profile=path.stem,**result))
             print(path.stem,mode,*(f'{k}={result[k]}' for k in

@@ -8,6 +8,38 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0,str(ROOT/'experiments/a7'))
 import pool
+from source_probe import inspect_mp4
+
+
+def cadence_controls(folder):
+    # Repeat exactly the same 24-picture closed group four times. Only this
+    # input compatibility control repeats its barcode at each 480 ms boundary.
+    short=folder/'short'
+    short.mkdir()
+    try:
+        pool.GOP=24
+        for cam in (0,1,2):
+            pool.encode((short,cam))
+            output=folder/f'{10+cam}.mp4'
+            payload=(short/f'{cam}.hevc').read_bytes()*4
+            sp.run(['ffmpeg','-v','error','-r','50','-f','hevc','-i','pipe:0','-c:v','copy',
+                    '-tag:v','hvc1','-video_track_timescale','90000','-movflags',
+                    '+empty_moov+default_base_moof+skip_trailer','-frag_duration','1920000',
+                    output],input=payload,check=True)
+            raw=output.read_bytes()
+            if raw.count(b'moof')!=1:
+                raise ValueError('expected one parent')
+            pos=raw.index(b'moof')-4
+            (folder/f'{10+cam}.init').write_bytes(raw[:pos])
+            (folder/f'{10+cam}.frag').write_bytes(raw[pos:])
+            for path,expected in [(folder/f'{cam}.mp4',1),(output,4)]:
+                info=inspect_mp4(path)
+                if info['samples']!=96 or len(info['idrPtsDtsUs'])!=expected or any(
+                        gap!=(480000,480000) for gap in info['idrGapsUs']):
+                    raise ValueError('wrong IDR pattern')
+    finally:
+        pool.GOP=96
+
 
 
 def run(folder):
@@ -20,6 +52,7 @@ def run(folder):
         pool.encode((folder,i))
     for i,driver in [(5,1),(6,3)]:
         pool.encode((folder,i),driver=driver,scale=2)
+    cadence_controls(folder)
     sp.run([folder/'atlas',folder],check=True)
     # Concatenate elementary access units in one uninterrupted software decode.
     stream=b''.join(sp.check_output(['ffmpeg','-v','error','-i',folder/f'group{i}.mp4',

@@ -7,10 +7,19 @@
     "960x540": 13
   },
   "alignedIdrCandidateReports": 34,
+  "fragmentBoxOrders": {
+    "moof,mdat,styp,sidx": 461
+  },
   "fragmentRecords": 461,
+  "groupExtentReports": {
+    "exact": 8
+  },
   "initShapeEvidence": {
     "1920x1080:tiles=true": 83,
     "960x540:tiles=false": 29
+  },
+  "laneZeroPairs": {
+    "sameIndexesAndStartOnly": 245
   },
   "missingExactTiming": 461,
   "nonPressSchedules": 10,
@@ -23,6 +32,10 @@
     "960x540": 0
   },
   "possibleMosaicSchemaHints": 0,
+  "prefixDeclines": {
+    "LOCAL_UNIT_WAITING_FOR_SOURCE_SUFFIX": 5,
+    "MEMORY_ADMISSION": 3
+  },
   "recoveryReasons": {
     "CAPACITY": 16,
     "PRESENTATION": 10,

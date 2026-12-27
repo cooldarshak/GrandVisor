@@ -4,6 +4,8 @@
 
 [Plan](GRANDVISOR_PLAN_A7.md) · [Reproduction and limitations](a7/previews/README.md) · [Per-device summary](a7/previews/summary.csv) · [Individual requests](a7/previews/requests.csv) · [Host composition check](a7/previews/host.txt)
 
+[Follow-up on late selection, adaptive previews and source compatibility](a7/switches/README.md)
+
 ## First screen
 
 The clock runs from a scripted camera choice through two advancing pictures in the enlarged rectangle, checked against the same programme time and an advancing audio head. The seven official app estimates ended at first picture after selection acknowledgement. They do not establish what was cached, the entry cadence, or the resolution used for previews.

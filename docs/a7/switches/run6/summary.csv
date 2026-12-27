@@ -1,0 +1,10 @@
+profile,mode,planned,observed,complete,under700,continuousUnder700,resident,missedEntry,firstP50,motionP50,motionP95,worstMs,qualityP50,fullContinuity,codec,decoders,tracks,releases,flushes,underruns,stalls,drops,jumps,errors,gapUs,headGapUs,durationUs,cpuMs,pssKiB
+phone31,whole96,12,12,1,0,0,0,12,2525.7,2550.6,3053.3,3053.3,,0,c2.android.hevc.decoder,1,1,0,0,0,0,0,0,0,181555,185352,67867692,42806,56300
+phone31,prefix96,12,12,1,0,0,0,10,2514.9,2536.8,2599.1,2599.1,,0,c2.android.hevc.decoder,1,1,0,0,0,0,0,0,0,129573,129573,63907035,40244,50527
+phone31,tight96,12,12,1,7,7,0,3,623.9,645.2,2589.6,2589.6,,0,c2.android.hevc.decoder,1,1,0,0,0,0,0,0,0,110306,114418,50498123,30594,50991
+tv31-lowram,whole96,12,12,1,0,0,0,12,2529.6,2560.8,3073.7,3073.7,,0,OMX.google.hevc.decoder,1,1,0,0,0,1,16,0,0,166375,182526,68030369,33904,57370
+tv31-lowram,prefix96,12,12,1,0,0,0,10,2512.5,2545.1,2593.9,2593.9,,0,OMX.google.hevc.decoder,1,1,0,0,0,0,0,0,0,89462,101413,63888440,37608,51879
+tv31-lowram,tight96,12,12,1,8,8,0,2,631.1,649.4,2267.1,2267.1,,1,OMX.google.hevc.decoder,1,1,0,0,0,0,0,0,0,86193,86193,48519068,28121,52858
+tv31-standard,whole96,12,12,1,0,0,0,12,2525.2,2539.8,3035.1,3035.1,,1,OMX.google.hevc.decoder,1,1,0,0,0,0,0,0,0,79872,79872,67762122,32216,56080
+tv31-standard,prefix96,12,12,1,0,0,0,10,2518.4,2537.2,2579.0,2579.0,,1,OMX.google.hevc.decoder,1,1,0,0,0,0,0,0,0,61455,71173,63890216,29730,49878
+tv31-standard,tight96,12,12,1,8,8,0,2,619.7,636.3,2295.8,2295.8,,1,OMX.google.hevc.decoder,1,1,0,0,0,0,0,0,0,65256,72990,48528414,24199,50477

@@ -1,0 +1,3 @@
+terminal pictures_at_prefix=13 early=Ready parent=identical
+styp+sidx pictures_at_prefix=13 early=SourceSuffixPending parent=identical
+extra_moof early=SourceSuffixPending all_pictures=SourceSuffixPending parent=Rejected

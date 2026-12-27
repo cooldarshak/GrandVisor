@@ -79,3 +79,22 @@ The first all-driver phone trial lost unambiguous programme motion. Both TV prof
 ### Paired queue control
 
 The 120 ms run recorded repeated buffering transitions. Repeat its compact cases, phases and deadlines with the previous 300 ms video lead, changing no other timing policy. Keep the negative short-queue result as a separate series. Require the same full-run continuity checks, regardless of selection speed. Stop this feasibility comparison here. The existing production queue is unchanged.
+
+## Additional 700 ms investigation within the same two-day limit
+
+These A–D labels refer to the follow-up questions. The original three engine arms above retain their original results. [Evidence, scripts and device instructions](a7/switches/README.md).
+
+| Question | Test | Decision rule |
+|---|---|---|
+| A · Show a moving preview first | Check two synchronized pictures of the selected 270p region, enlarge that region, then confirm the replacement at 540p. Record both selection time and time since opening the picker. | A quick selection from a moving preview counts only as a prepared switch. Keep the programme moving during the quality change. |
+| B · Choose a small set before selection | Start with two slots. Rank focused, visible, battle, pit, recent and favourite drivers. Shrink immediately on pressure and recover gradually. Include short and long leads and decisions outside the pool. | Report ready coverage and every missed prediction. Reject admission policies that cause programme gaps or undermine the main audio. |
+| C · Check the actual sources | Inventory authorized logs, inspect local clear HEVC and playlist controls, and ask the unmodified Rust writer to combine equal and unequal entry patterns. Include a fresh HTTP control. | Require compatible main and onboard access points with measured timing and available bytes. A resolution listing alone cannot qualify a route. |
+| D · Keep the next entry writable | Compare selection at extraction and at the Media3 codec input, retaining independent audio reserve and the same fixture. Compare 96 and 24 frames at 50 fps. | Count lost entries and motion strictly below 700 ms, separately from continuity. No changes to buffers already owned by the decoder. |
+
+Use twelve selections per cell on each of three emulators. This is a cause-isolation screen with deliberately sampled near-boundary requests. Preserve the earlier continuity gates and hardware requirements. A successful CI job only means the screen produced the expected records. The original hard stop, production freeze and authorized playback restrictions still apply.
+
+### Follow the bytes through the first cut
+
+Keep a full-response control. On the host, send a generated 270p fragment over a delayed local connection, use the native prefix validation and continuation checks, verify the full parent and compare all decoded pixels. Test a paced host decoder with 300, 600 and 1,100 ms until the next entry. The host has no audio or display.
+
+For Android, repeat the same generated packet transport with early and full admission. Require data arrival logs for every request, one video decoder and an advancing main picture and audio head. Record first nine pictures available, last byte, entry frame, first and second presented pictures and continuity. Test nominal 300, 600, 620, 640 and 1,100 ms leads. This deliberately oversamples the expected crossover point. It cannot estimate real-world coverage. A recorded motion before the last byte proves only that this fixture can start without a full response. The live service, protected streams, receivers and physical hardware remain separate decisions.

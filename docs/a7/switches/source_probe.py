@@ -14,6 +14,7 @@ def lines(path):
         with zipfile.ZipFile(path) as z:
             for entry in z.infolist():
                 if entry.filename.endswith(('.txt', '.log')) and entry.file_size <= 128 << 20:
+                    yield b''  # Never match lanes from different exports.
                     with z.open(entry) as src:
                         yield from src
     else:
@@ -21,16 +22,49 @@ def lines(path):
             yield from src
 
 
+def lane_evidence(fields):
+    """Match only explicit metadata. Do not interpolate IDR times from flag indexes."""
+    if fields.get('timingComplete') != 'true' or not re.fullmatch(
+            r'\d+(?:,\d+)*',fields.get('syncIndexes','')):
+        return None
+    try:
+        scale=int(fields['scale'])
+        marks=tuple(map(int,fields['syncIndexes'].split(',')))
+        count=int(fields['samples'])
+        if scale<=0 or not marks or sorted(set(marks))!=list(marks) or marks[-1]>=count:
+            return None
+        shape=(count,Fraction(int(fields['ticks']),scale),Fraction(int(fields['baseDts']),scale),marks)
+        ticks=fields.get('syncDtsPtsTicks','')
+        if re.fullmatch(r'-?\d+/-?\d+(?:,-?\d+/-?\d+)*',ticks):
+            sample_times=tuple(Fraction(int(t),scale) for t in re.split('[,/]',ticks))
+            if len(sample_times)==2*len(marks):
+                return (shape,sample_times)
+        return (shape,None)
+    except (KeyError,ValueError):
+        return None
+
+
 def inventory(records):
     feeds = defaultdict(set)
+    export=0
+    boxes,declines,exact=Counter(),Counter(),Counter()
+    groups=defaultdict(dict)
     opens, parts, intervals, syncs, init_shapes, causes = (Counter() for _ in range(6))
     mosaic, fragments, unknown, verified, tricks, shifted, schedules = 0, 0, 0, 0, 0, 0, 0
     for raw in records:
+        if not raw:
+            export+=1
+            continue
         if len(raw) > 65536:
             continue
         line = raw.decode(errors='replace')
         fields = dict(re.findall(r'\b(\w+)=([^\s]+)', line))
         event = fields.get('event')
+        if 'S37_PREFIX_GROUP_EXTENTS ' in line and fields.get('trial')=='production':
+            exact['exact' if fields.get('feeds') and fields.get('feeds')==fields.get('exactExtents') else 'unknown']+=1
+        if 'S37_PREFIX_DECLINE ' in line and fields.get('trial')=='production':
+            stage=fields.get('stage')
+            declines[stage if stage in ('MEMORY_ADMISSION','LOCAL_UNIT_WAITING_FOR_SOURCE_SUFFIX') else 'other']+=1
         if 'PICKER_WARM epoch=' in line and fields.get('result') == 'SCHEDULED':
             schedules += 1
             if fields.get('press') == 'false':
@@ -38,7 +72,8 @@ def inventory(records):
         if 'A6_RECOVERY ' in line and fields.get('reason') in ('CAPACITY','PRESENTATION','STABLE'):
             causes[fields['reason']] += 1
         if 'S37_CMAF_RAP_CANDIDATES ' in line and fields.get('sampleCapped')=='false':
-            verified += int(int(fields.get('alignedIdrCandidates', '0'))>0)
+            count=fields.get('alignedIdrCandidates','')
+            verified += int(count.isdigit() and int(count)>0)
         if 'HEVC_ARCHIVE_V1 ' not in line:
             continue
         if event == 'HLS_MASTER':
@@ -63,6 +98,15 @@ def inventory(records):
                 parts[size]+=int(fields['parts'])
         elif event=='SOURCE_FRAGMENT' and fields.get('protected')=='false':
             fragments+=1
+            order=fields.get('boxes','')
+            boxes[order if order in ('moof,mdat','moof,mdat,styp,sidx','styp,sidx,moof,mdat') else 'other']+=1
+            keys=('atlas','epoch','group')
+            lane=None
+            if fields.get('lane','').isdigit() and all(fields.get(k,'') not in ('','null','-') for k in keys):
+                lane=int(fields['lane'])
+                pending=groups[(export,*(fields[k] for k in keys))]
+                duplicate=lane in pending
+                pending[lane]=None
             # Do not assign a resolution to a fragment based on an unrelated last init.
             if fields.get('syncCapped')=='true' or fields.get('syncFlagsUnknown','0')!='0':
                 unknown+=1
@@ -70,6 +114,8 @@ def inventory(records):
             indexes = fields.get('syncIndexes','')
             if re.fullmatch(r'\d+(?:,\d+)*',indexes):
                 syncs[indexes]+=1
+            if lane is not None and not duplicate:
+                pending[lane]=lane_evidence(fields)
             gaps = fields.get('syncDtsPtsGapsUs','')
             if re.fullmatch(r'\d+/\d+(?:,\d+/\d+)*',gaps):
                 intervals.update(gaps.split(','))
@@ -77,9 +123,26 @@ def inventory(records):
                 unknown+=1
         elif event=='CONTENT_PLAY_SCHEMA' and re.search(r'\b(mosaic|multiviewpreview|thumbnailgrid)\b',line,re.I):
             mosaic+=1
-    return dict(advertisedHevcFeedCounts={k:len(v) for k,v in feeds.items()},
+    pairs=Counter()
+    for group in groups.values():
+        if 0 not in group or len(group)<2:
+            continue
+        for slot,other in group.items():
+            if not slot:
+                continue
+            main=group[0]
+            if not other or not main:
+                pairs['ambiguous']+=1
+            elif main[0]!=other[0]:
+                pairs['differentShapeOrStart']+=1
+            elif main[1] is None or other[1] is None:
+                pairs['sameIndexesAndStartOnly']+=1
+            else:
+                pairs['matchingSyncTicks' if main[1]==other[1] else 'differentSyncTicks']+=1
+    return dict(advertisedHevcFeedCounts={k:len(v) for k,v in feeds.items()},laneZeroPairs=pairs,
                 openedHevc=opens, initShapeEvidence=init_shapes, partialSegments=parts,
                 trickPlayOffersExcluded=tricks, possibleMosaicSchemaHints=mosaic,
+                fragmentBoxOrders=boxes,prefixDeclines=declines,groupExtentReports=exact,
                 fragmentRecords=fragments, syncIndexCounts=syncs,
                 syncGapCountsDtsPtsUs=intervals, missingExactTiming=unknown,
                 alignedIdrCandidateReports=verified, warmSchedules=schedules,

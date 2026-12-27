@@ -35,6 +35,20 @@ class SwitchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             score.validate(dict(transfer,firstByteUs=80000))
 
+    def test_early_wire_join(self):
+        row=dict(self.row,mode='prefix96',firstByteUs=30000,usableUs=60000,lastByteUs=-1)
+        wire=dict(mode='prefix96',trial=1,cam=1,firstByteUs=30000,usableUs=60000,lastByteUs=333000)
+        events=[('ROW',row),('WIRE',wire)]
+        score.join_transfers(events)
+        self.assertEqual(row['lastByteUs'],333000)
+        score.validate(row)
+        with self.assertRaises(ValueError):
+            score.validate(dict(row,mode='whole96'))
+        with self.assertRaises(ValueError):
+            score.join_transfers(events+[('WIRE',wire)])
+        with self.assertRaises(ValueError):
+            score.join_transfers([('ROW',row),('WIRE',dict(wire,cam=2))])
+
     def test_offers_only_and_redaction(self):
         x=source_probe.inventory([b'HEVC_ARCHIVE_V1 event=HLS_MASTER feed=private formats=480x270/50/10/20/hvc1/-1/-1/0/0/false|480x270/50/20/22/avc1/-1/-1/16384/0/false'])
         self.assertEqual(x['advertisedHevcFeedCounts'],{'480x270':1})
@@ -51,6 +65,22 @@ class SwitchTests(unittest.TestCase):
             source.write_bytes(b'encv')
             with self.assertRaises(ValueError):
                 source_probe.inspect_mp4(source)
+
+    def test_lane_join(self):
+        def pairs(rows):
+            return source_probe.inventory(rows)['laneZeroPairs']
+        base=(b'HEVC_ARCHIVE_V1 event=SOURCE_FRAGMENT protected=false timingComplete=true '
+              b'atlas=2 epoch=3 group=5 samples=96 syncIndexes=0,24,48,72 baseDts=0 ')
+        main=base+b'lane=0 scale=50 ticks=96 syncDtsPtsTicks=0/0,24/24,48/48,72/72'
+        other=base+b'lane=1 scale=100 ticks=192 syncDtsPtsTicks=0/0,48/48,96/96,144/144'
+        self.assertEqual(pairs([main,other]),{'matchingSyncTicks':1})
+        self.assertEqual(pairs([main,other.replace(b'48/48',b'48/47')]),{'differentSyncTicks':1})
+        self.assertEqual(pairs([main,other.split(b' syncDts')[0]]),{'sameIndexesAndStartOnly':1})
+        self.assertEqual(pairs([main,other.replace(b'0,24,48,72',b'0')]),{'differentShapeOrStart':1})
+        self.assertEqual(pairs([main,other,other]),{'ambiguous':1})
+        self.assertFalse(pairs([main,b'',other]))
+        self.assertFalse(pairs([main,other.replace(b'epoch=3',b'epoch=4')]))
+        self.assertFalse(pairs([main,other.replace(b'protected=false',b'protected=true')]))
 
 
 if __name__=='__main__':
