@@ -1,0 +1,56 @@
+# A7 · Can a fresh onboard move in under 100 ms?
+
+**Decision window** · 27 December 2026 11:33:23 UTC through **29 December 2026 11:33:23 UTC**. Two calendar days including setup, failed runs and waiting for devices. No extensions or resets.
+
+**Baseline** · [Successful signed candidate #149](https://github.com/cooldarshak/GrandVisor/actions/runs/52084551513) on `rustnativev2`, commit `3ce1a7e0f1207246c7d0e7e12d6609bd3a11474a`. Start `rustnativev3` here. Keep the release player, app settings, Cast receivers, credentials, signing and release workflows untouched. Use a disposable lab package, generated content and read-only CI. No second player, spare video decoder or hidden decoded camera in the fresh cohort. No rollout from this plan.
+
+## Decision to make
+
+Is the delay dominated by source readiness, by waiting for an independent compressed picture, by player queues or by output presentation? A Rust rewrite is justified only if a measured improvement survives the same source, phase, device, continuity and resource checks. Do not infer another app's implementation from its UI.
+
+Build #149's PickerPredecodeBenchmarkAndroidTest uses synthetic 1.92 s fragments. Its immediate arm recorded 0/4 under 100 ms on each of phone31, tv31-lowram and tv31-standard. The prepared control and the direct decode instrumentation test answer different questions. Neither supplies a three-way comparison. Retain #149 as historical context only.
+
+## Three experiments
+
+| Arm | Mechanism under test | What would justify going further |
+| --- | --- | --- |
+| A · Media3 | Use the repository's Media3 version, ExoPlayer and its standard video renderer. Choose the first still writable independent picture in the source. Instrument ahead-of-playback loading and renderer consumption. | If this passes, retain Media3. A custom engine adds unnecessary risk. |
+| B · Hybrid Rust | Keep the same Media3 player and renderer. Have Rust own the deadline, admission and camera decision on the compressed sample path. Limit speculative queueing, preserve monotonic timestamps and feed the incumbent until the first writable eligible frame. Count decisions actually consumed. | Compare A to B at identical phases. Attribute any difference to the combined scheduling change. A language-only conclusion needs an identical Kotlin or Java scheduler. |
+| C · Direct MediaCodec | Reuse B's Rust policy and source bytes. Own input and output buffer timing directly, reference the same audio clock, release by presentation time to the same display surface. Record output lateness and lifecycle. | Compare B to C. Only investigate a larger replacement if C alone qualifies with a repeatable advantage and no continuity or resource regression. |
+
+All three use the same audio source and output policy. An independent PCM test track isolates video scheduling. Label it explicitly and subsequently require integrated programme audio before a production decision. One video decoder starts once and stays alive from programme start to end. Record codec name, creation, release, reconfiguration, flush, seek, pause, generation and errors. A skipped device is unverified.
+
+## Inputs and controls
+
+1. **Lower-bound screen.** Use small, clear, synthetic synchronized HEVC streams. Pre-encode alternative complete layouts with identical moving programme content, different driver colours and advancing marks. Select a previously absent onboard at a random time, then prove the requested identity and motion in presented pixels. No transcoding during playback. This favourable test removes download, authorization and live composition costs. It cannot certify production feed stitching. Verify dimensions, codec configuration, timestamps and closed access points before use.
+2. **Entry spacing.** Start at 1,920 ms as in the historical fixture. Repeat at 960, 480, 200 and 80 ms for sensitivity, using 96, 48, 24, 10 and 4 frames at 50 fps. These are experimental inputs. Check actual lawful stream entry spacing separately. No assumption that the provider exposes a shorter interval. Measure phase at choice, next legal entry and the first entry still writable after read-ahead. If no path can reach the deadline, keep playback running and count the miss.
+3. **Readiness classes.** Report independently (a) an already decoding hidden feed revealed as a positive control, (b) a nominated compressed feed warmed before Apply, (c) surprise choice with compressed bytes locally available and no prior decode, and (d) surprise choice requiring a new request. Count only c and d as fresh and publish them separately. Include a controlled HTTP response with a delayed first byte and an authorized real-network sample where available. A missing byte, key or legal entry at 100 ms fails that trial. Do not delay the starting clock, score a thumbnail, replay old pictures or mix warmed results into the fresh denominator.
+4. **Escalation after the screen.** For surviving combinations test actual independent onboards through the existing Rust composer with 1080p50 programme and 270p, 540p and 1080p candidates. Check codec and tile compatibility, two and multiple simultaneous additions, separate readiness per camera, manual Apply and Smart Director. Test replay and live independently. Do not assume future live media. Include limited bandwidth, jitter, seek, cancellation, pause/resume and a ten-minute soak with map and tower running.
+5. **Profiles.** Run paired API 31 phone and 2/3 GiB TV emulators. Repeat qualifying cells on physical Android phone and TCL TV. Record hardware decoder, display refresh, memory, CPU, dropped frames, thermal state and audio route. Test clear and authorized protected playback separately, including GrandVisor Cast and Google Cast where supported. Measure from sender action to receiver display. Preserve secure output and existing boundaries. Never export protected pixels, media, account details or keys. AVC single-decoder stays on hold. Miracast remains retired.
+
+## Measurement contract
+
+Use the same seeded request phases and media across arms. Rotate order across profiles. Log actual choice phase to detect missed targets or bias. Run one arm at a time. Reset between arms and establish moving main video plus advancing audio before each independent addition. Separate startup from additions. For overlapping events use one row per requested camera.
+
+| Point | Evidence |
+| --- | --- |
+| T0 | Original tap, automatic decision or scripted surprise request on a monotonic clock |
+| Ready | Request, first byte, last required byte, initialization, authorization and independent picture available |
+| Cut | Current media time, submitted horizon, first legal and first writable PTS, chosen PTS, decision owner and cause of any skipped entry |
+| Decode | Compressed submission, output ready and release, codec counts and clock drift |
+| Present | First correct new driver frame followed by a second distinct advancing frame, main still moving. Score the second confirmation minus T0. Retain both times. Texture readback is a lab proxy. Physical proof requires observed display motion and audible continuity. |
+| Continuity | Maximum programme presentation gap, audio head progress, underruns, discontinuities, dropped frames, buffer and memory peaks during each selection and the whole run |
+
+End a trial at confirmed movement or timeout. Keep wrong, late, aborted, black, frozen or missing presentations in the denominator and list failures. Missing instrumentation cannot pass. Distinguish clock estimates, decoder callbacks, texture observations and actual display. Record raw rows, fixture hashes, revision, profile, sample size, under-target count and nearest-rank p50, p95 and worst. Treat timeouts as lower bounds. Never substitute predicted latency for an observation.
+
+## Gates and stopping rules
+
+- **Fresh motion.** For each arm, device, source spacing and readiness class separately, require at least 95 of 100 randomized attempts strictly below 100 ms, p95 below 100 ms and no correctness failure. Prespecify 100 trials per qualifying cell. Start with a short paired screen. Six deadline misses make a 95/100 pass impossible. Stop that cell for futility after the paired screen and report only observed samples. Still run all three arms and shorter-spacing diagnostics. Small samples never qualify.
+- **Playback.** Require one continuously owned video decoder, zero resets, zero interrupted or replaced main feeds, zero black or wrong frames, no main presentation gap above 100 ms, no audio underrun, no audible gap above 20 ms, and no audio restart or seek. An advancing software clock alone cannot prove sound. Use independent synchronized capture for physical confirmation.
+- **Startup and cost.** Report choice-to-first-moving-programme and audible start separately, with a one-second local target. Require no added stalls, no runaway queue, stable memory in soak, and no sustained CPU, bandwidth, quality or TV responsiveness regression against A. No extra hidden work without a measured device budget.
+- **Hour 0–6** · Freeze baseline, fixtures, scoring and negative controls. Verify detection fails on wrong or static pixels and absent audio progress.
+- **Hour 6–24** · Run A, B and C on identical local media. Account for time lost before versus after the next legal entry. Publish early failures.
+- **Hour 24–42** · Repeat surviving cells, stress network and real composition, then authorized hardware and receiver checks. If all fail at source spacing, prioritize cause isolation and stop expensive qualification.
+- **Hour 42–48** · Freeze evidence, report unsupported or missing cells and decide. End earlier on decisive failure. Cancel outstanding trials at the deadline. No automatic restart, signature, merge or new implementation phase.
+
+If all arms miss with local bytes, a network speedup alone is insufficient for those inputs. If only short intervals pass, establish real source support before any further engine work. If only predecoded reveals pass, describe them as prepared switches. If C cannot beat B without harming the programme, keep Media3. If evidence is incomplete, retain #149 playback and report the unanswered question. A separate reviewed proposal is required for any production change.
