@@ -18,7 +18,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 import static app.grandvisor.a7.PreviewStage.check;
 
@@ -26,10 +26,17 @@ import static app.grandvisor.a7.PreviewStage.check;
 final class PreviewSource implements Extractor {
     static final int GOP=96;
     static final long STEP=20000;
-    private final Map<String,byte[][]> clips=new HashMap<>();
+    private final Map<String,byte[][]> clips=new ConcurrentHashMap<>();
     private final byte[] sound=new byte[1920];
     private byte[] init;
     private int width,height;
+    int interval=GOP;
+    boolean late;
+    volatile boolean pressure;
+    volatile int queued=-1, flushes;
+    volatile long codecBytes;
+    String base;
+    byte[] packet(String key,int n) { return clips.get(key)[n%GOP]; }
     private TrackOutput video,audio;
     volatile boolean stopped;
     volatile long clock, bytes;
@@ -49,7 +56,29 @@ final class PreviewSource implements Extractor {
     void add(AssetManager assets,String key) throws IOException {
         MediaExtractor in=new MediaExtractor();
         try(AssetFileDescriptor fd=assets.openFd(key+".mp4")) {
-            in.setDataSource(fd); in.selectTrack(0);
+            in.setDataSource(fd);
+            parse(in,key);
+        } finally { in.release(); }
+    }
+    void received(String key, byte[] data) throws IOException {
+        MediaExtractor in=new MediaExtractor();
+        try {
+            in.setDataSource(new android.media.MediaDataSource() {
+                @Override public int readAt(long pos,byte[] out,int offset,int size) {
+                    if(pos<0 || pos>=data.length) return -1;
+                    int n=Math.min(size,data.length-(int)pos);
+                    System.arraycopy(data,(int)pos,out,offset,n);
+                    return n;
+                }
+                @Override public long getSize() { return data.length; }
+                @Override public void close() {}
+            });
+            parse(in,key);
+        } finally { in.release(); }
+    }
+    void evict(String key) { clips.remove(key); }
+    private void parse(MediaExtractor in, String key) {
+            in.selectTrack(0);
             MediaFormat f=in.getTrackFormat(0);
             ByteBuffer csd=f.getByteBuffer("csd-0").duplicate();
             byte[] config=new byte[csd.remaining()];
@@ -62,7 +91,7 @@ final class PreviewSource implements Extractor {
             ByteBuffer packet=ByteBuffer.allocateDirect(1024*1024);
             byte[][] clip=new byte[GOP][];
             for(int i=0;i<GOP;i++) {
-                check(in.getSampleTime()==i*STEP && ((in.getSampleFlags()&1)!=0)==(i==0),"GOP");
+                check(in.getSampleTime()==i*STEP && ((in.getSampleFlags()&1)!=0)==(i%interval==0),"GOP");
                 packet.clear();
                 int n=in.readSampleData(packet,0);
                 check(n>0,"empty packet");
@@ -72,7 +101,6 @@ final class PreviewSource implements Extractor {
             }
             check(in.getSampleTime()<0,"long group");
             clips.put(key,clip);
-        } finally { in.release(); }
     }
     @Override public boolean sniff(ExtractorInput in) { return true; }
     @Override public void init(ExtractorOutput out) {
@@ -101,13 +129,13 @@ final class PreviewSource implements Extractor {
             return RESULT_CONTINUE;
         }
         input.skipFully(1);
-        if(n%GOP==0) {
-            String wanted=next;
-            if(!wanted.equals(current)) { current=wanted; cut=n; }
+        if(n%interval==0) {
+            String wanted=late ? base : next;
+            if(!wanted.equals(current)) { current=wanted; if(!late) cut=n; }
         }
         byte[] packet=clips.get(current)[n%GOP];
         video.sampleData(new ParsableByteArray(packet),packet.length);
-        video.sampleMetadata(pts,n%GOP==0?C.BUFFER_FLAG_KEY_FRAME:0,packet.length,0,null);
+        video.sampleMetadata(pts,n%interval==0?C.BUFFER_FLAG_KEY_FRAME:0,packet.length,0,null);
         bytes+=packet.length;
         submitted=n;
         return RESULT_CONTINUE;

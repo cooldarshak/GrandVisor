@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.extractor.Extractor;
@@ -43,8 +44,11 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         PreviewPolicy.test();
+        MovingPool.test();
         if(getIntent().getBooleanExtra("compact",false))
             cases=new String[]{"compactFresh","pair","compactDirector"};
+        if(getIntent().getBooleanExtra("switches",false))
+            cases=SwitchTrials.MODES;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String profile=getIntent().getStringExtra("profile");
         tv=profile!=null && profile.startsWith("tv");
@@ -70,6 +74,12 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
 
     final class Cell implements AnalyticsListener {
         final String mode;
+        final SwitchTrials switches;
+        int activeAtChoice;
+        boolean tvProfile() { return tv; }
+        boolean lowProfile() { return low; }
+        void memory(ActivityManager.MemoryInfo info) { getSystemService(ActivityManager.class).getMemoryInfo(info); }
+        android.content.res.AssetManager assets() { return getAssets(); }
         final boolean picker, director, fresh, hidden, pair, compact;
         final String mainKey, soloKey, pickKey;
         final int count, total;
@@ -97,12 +107,14 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         boolean upgrading;
         Cell(String mode) {
             this.mode=mode; tag=" mode="+mode;
-            pair=mode.equals("pair"); compact=pair || mode.startsWith("compact");
+            switches=java.util.Arrays.asList(SwitchTrials.MODES).contains(mode)?new SwitchTrials(mode,source):null;
+            pair=mode.equals("pair");
+            compact=pair || mode.startsWith("compact") || switches!=null && !switches.moving;
             picker=mode.equals("picker"); director=mode.equals("director") || mode.equals("compactDirector");
-            fresh=mode.equals("fresh") || mode.equals("compactFresh"); hidden=mode.startsWith("pool");
+            fresh=mode.equals("fresh") || mode.equals("compactFresh") || switches!=null && !switches.moving; hidden=mode.startsWith("pool");
             count=compact ? 2:hidden ? Integer.parseInt(mode.substring(4)):4;
-            total=pair?100:hidden?count:director?10:8;
-            mainKey=compact?"base":"main";
+            total=switches!=null?SwitchTrials.PHASES.length:pair?100:hidden?count:director?10:8;
+            mainKey=switches!=null?source.base:compact?"base":"main";
             pickKey=compact?"likely":"pick";
             soloKey=compact?"compact":"solo";
             if(compact && getIntent().getBooleanExtra("shortQueue",false))
@@ -119,7 +131,9 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             thread.start(); render=new Handler(thread.getLooper());
             render.post(()->{
                 try {
-                    if(hidden || pair) {
+                    if(switches!=null) {
+                        switches.load(source,getAssets());
+                    } else if(hidden || pair) {
                         source.next=mode;
                         source.add(getAssets(),mode);
                     } else {
@@ -146,6 +160,14 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         void start() {
             started=us(); startCpu=android.os.Process.getElapsedCpuTime();
             DefaultRenderersFactory factory=new DefaultRenderersFactory(PreviewScreen.this) {
+                @Override protected MediaCodecAdapter.Factory getCodecAdapterFactory() {
+                    MediaCodecAdapter.Factory delegate=super.getCodecAdapterFactory();
+                    return configuration -> {
+                        MediaCodecAdapter codec=delegate.createAdapter(configuration);
+                        return switches!=null && "video/hevc".equals(configuration.format.sampleMimeType)
+                                ? new LateVideoAdapter(codec,source):codec;
+                    };
+                }
                 @Override protected AudioSink buildAudioSink(Context context,boolean fp,boolean params) {
                     return new DefaultAudioSink.Builder(context).setAudioTrackProvider((cfg,attr,id,ctx)->{
                         AudioTrack t=DefaultAudioSink.AudioTrackProvider.DEFAULT.getAudioTrack(cfg,attr,id,ctx);
@@ -179,8 +201,10 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             if(ended.get()) return;
             // Reserve during buffering only. Count the whole interval, including recovery.
             boolean buffering=player.getPlaybackState()==Player.STATE_BUFFERING;
+            source.pressure=buffering || player.getTotalBufferedDuration()<100 ||
+                    (playing && us()-lastVideo>85_000);
             source.clock=player.getCurrentPosition()*1000+(buffering?600_000:0);
-            if(us()-started>(pair ? 130_000_000:90_000_000) || (lastVideo==0 ? us()-started>10_000_000:us()-lastVideo>5_000_000)) {
+            if(us()-started>(pair || switches!=null ? 145_000_000:90_000_000) || (lastVideo==0 ? us()-started>10_000_000:us()-lastVideo>5_000_000)) {
                 finish(new IllegalStateException("watchdog position="+source.clock+" queued="+source.submitted+" state="+player.getPlaybackState()+" head="+head));
             } else ui.postDelayed(this::poll,10);
         }
@@ -193,7 +217,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         int underruns() { return track==null ? -1:track.getUnderrunCount(); }
 
         void sample() {
-            stage.frame(picker || pair,choice);
+            stage.frame(picker || pair || switches!=null && switches.moving && trial%2==0,choice);
             long now=us();
             int delta=phase<0?1:Math.floorMod(stage.stamp-phase,96);
             if(delta==0) return;
@@ -235,6 +259,10 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                     else {
                         log("UPGRADE"+tag+" trial="+trial+" cam="+choice+" firstUs="+(hdSince-request)+
                                 " motionUs="+(now-request)+" gapUs="+gap+" underruns="+(underruns()-audioStart));
+                        if(switches!=null) {
+                            source.next=mainKey;
+                            open=0;
+                        }
                         choice=0; upgrading=false; request=0; hdSince=0;
                         target=frame+13;
                     }
@@ -255,6 +283,12 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 return;
             }
             if(fresh && mask!=0) return;
+            if(switches!=null && switches.moving && open==0) {
+                if(mask!=0 || stage.hd!=0) return;
+                open=us();
+                target=switches.open(this);
+                return;
+            }
             if(picker && open==0) {
                 open=us(); source.next="pick4";
                 log("OPEN"+tag+" frame="+frame);
@@ -272,12 +306,12 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             }
             if(target<0) {
                 // Stratify surprise selections across the entire closed group.
-                int desired=12*((trial*5+3)%8)+seed.nextInt(12);
+                int desired=switches!=null?SwitchTrials.PHASES[trial]:12*((trial*5+3)%8)+seed.nextInt(12);
                 target=fresh?frame+3+Math.floorMod(desired-phase-3,96):frame+10+seed.nextInt(12);
                 return;
             }
             if(frame<target) return;
-            int camera=director?candidate:order[trial%count];
+            int camera=director || switches!=null && switches.moving?candidate:order[trial%count];
             if(fresh) check(mask==0,"fresh camera already resident");
             if(picker || pair || hidden) check(ready==(1<<count)-1,"pool lost");
             check(!picker || stage.hd!=camera,"already high");
@@ -285,7 +319,9 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             gap=0; headGap=0; first=0; at=frame; horizon=source.submitted;
             startMask=ready; request=us();
             choice=camera;
-            if(fresh || (director && choice>budget)) source.next=soloKey+camera;
+            activeAtChoice=mask;
+            if(switches!=null) switches.request(this,camera);
+            else if(fresh || (director && choice>budget)) source.next=soloKey+camera;
         }
         void prepareDirector() {
             ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
@@ -319,11 +355,12 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                     " underruns="+(underruns()-audioStart)+" decoders="+decoders+" releases="+releases+
                     " tracks="+tracks+" stalls="+(stalls-stallStart)+" drops="+(drops-dropStart)+
                     " jumps="+jumps+" errors="+sinkErrors+" fromOpenUs="+(open==0?-1:now-open)+
-                    " budget="+budget+" cue="+(director?Cue.values()[cue]:"none"));
-            if(picker) {
+                    " budget="+budget+" cue="+(director?Cue.values()[cue]:"none")+
+                    (switches==null?"":switches.details(this)));
+            if(picker || switches!=null && switches.moving) {
                 // Only switch to the 540p crop when its optical identity and phase both match.
                 upgrading=true; upgrade=now;
-                source.next="upgrade"+choice;
+                source.next=(switches==null?"upgrade":"focus")+choice;
             } else {
                 choice=0; request=0; target=trial==total?frame+15:-1;
                 if(!hidden && !pair) { source.next=mainKey; open=0; }

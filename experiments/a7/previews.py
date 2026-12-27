@@ -35,13 +35,13 @@ def image(cols, rows, layout, tick):
     return y + bytes([128])*(width*height//2)
 
 
-def encode(name, cols, rows, layout):
+def encode(name, cols, rows, layout, interval=GOP):
     width, height = cols*W, rows*H
     filename = DEST / (name+'.mp4')
     with subprocess.Popen(['ffmpeg','-y','-v','error','-f','rawvideo','-pix_fmt','yuv420p',
             '-s',f'{width}x{height}','-r',str(FPS),'-i','pipe:0','-an','-c:v','libx265',
             '-preset','ultrafast','-x265-params',
-            f'keyint={GOP}:min-keyint={GOP}:scenecut=0:bframes=0:open-gop=0:qp=23:pools=none:frame-threads=2:log-level=error',
+            f'keyint={interval}:min-keyint={interval}:scenecut=0:bframes=0:open-gop=0:qp=23:pools=none:frame-threads=2:log-level=error',
             '-tag:v','hvc1',str(filename)], stdin=subprocess.PIPE) as enc:
         for i in range(GOP):
             enc.stdin.write(image(cols,rows,layout,i))
@@ -50,7 +50,7 @@ def encode(name, cols, rows, layout):
             raise RuntimeError(name)
     info = json.loads(subprocess.check_output(['ffprobe','-v','error','-show_packets',
         '-show_entries','packet=pts_time,flags','-of','json',str(filename)]))['packets']
-    if len(info)!=GOP or any(float(p['pts_time'])!=i/FPS or ('K' in p['flags'])!=(i==0)
+    if len(info)!=GOP or any(float(p['pts_time'])!=i/FPS or ('K' in p['flags'])!=(i%interval==0)
                              for i,p in enumerate(info)):
         raise ValueError('Invalid entry cadence')
     with subprocess.Popen(['ffmpeg','-v','error','-i',str(filename),'-pix_fmt','yuv420p',
@@ -78,6 +78,18 @@ def pool(n, cols):
 
 if __name__ == '__main__':
     DEST.mkdir(parents=True,exist_ok=True)
+    if '--switches' in sys.argv:
+        # Same programme stamp in every variant. A choice only changes on a closed entry.
+        for interval in (96, 24):
+            for mask in (0, 1, 2):
+                layout = [SMALL[0]] + [SMALL[i] for i in (1, 2) if mask & (1 << (i - 1))]
+                encode(f'entry{interval}m{mask}', 2, 3, layout, interval)
+        for mask in range(16):
+            layout = [SMALL[0]] + [s for s in SMALL[1:] if mask & (1 << (s[0] - 1))]
+            encode(f'roster{mask}', 4, 3, layout)
+        for i in range(1, 5):
+            encode(f'focus{i}', 4, 3, [SMALL[0], SMALL[i], (i, 2, 0, 2)])
+        sys.exit(0)
     if '--compact' in sys.argv:
         encode('pair',2,3,SMALL[:3])
         encode('base',2,3,SMALL[:1])

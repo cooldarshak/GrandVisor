@@ -23,7 +23,7 @@ jobs:
           - { profile: tv31-standard, arch: x86, target: android-tv, model: tv_1080p, ram: 3072M, order: CAB }
     env:
       ORDER: ${{ matrix.order }}
-      STAGE: compact
+      STAGE: switches
       PROFILE: ${{ matrix.profile }}
       ABI: ${{ matrix.arch }}
     steps:
@@ -63,7 +63,7 @@ jobs:
           mkdir -p "generated/jni/$ABI"
           rustc --target "$triple" --crate-type cdylib -O schedule.rs -o "generated/jni/$ABI/libschedule.so" \
             -C linker="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${triple}31-clang"
-          python3 previews.py --compact | tee hashes.txt
+          python3 previews.py --switches | tee hashes.txt
           sha256sum src/main/assets/pool22.mp4 | tee -a hashes.txt
           ../../gradlew -p . assembleDebug --console plain
       - uses: reactivecircus/android-emulator-runner@v2
