@@ -20,6 +20,58 @@ import java.nio.ByteBuffer
 
 @RunWith(RobolectricTestRunner::class)
 class F1HlsFeedCaptureTest {
+    @Test fun qualityChangeKeepsOnlyIdenticalProgrammeTextTracks() {
+        val master = Uri.parse("https://media.test/authorised/master.m3u8")
+        val manifest = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="cc",NAME="English",LANGUAGE="en",URI="en.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="cc",NAME="French",LANGUAGE="fr",URI="fr.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,SUBTITLES="cc"
+            1080.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,SUBTITLES="cc"
+            720.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=960x540,SUBTITLES="cc"
+            540.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=480x270,SUBTITLES="cc"
+            270.m3u8
+        """.trimIndent()
+        val playlist = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+            .parse(master, manifest.byteInputStream()) as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        val texts = playlist.subtitles.map {
+            ArchiveCaptionRendition(requireNotNull(it.url), requireNotNull(it.format.language), requireNotNull(it.format.label))
+        }
+        assertEquals(2, texts.size)
+        fun source(height: Int): ArchiveCaptionSource {
+            val variant = playlist.variants.indexOfFirst { it.format.height == height && it.subtitleGroupId == "cc" }
+            check(variant >= 0)
+            val keys = listOf(androidx.media3.common.StreamKey(
+                androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist.GROUP_INDEX_VARIANT, variant)) +
+                texts.indices.map { androidx.media3.common.StreamKey(
+                    androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist.GROUP_INDEX_SUBTITLE, it) }
+            return ArchiveCaptionSource(master, keys, texts)
+        }
+        for ((from, to) in listOf(1080 to 540, 540 to 720, 720 to 540, 540 to 270, 270 to 1080)) {
+            val active = source(from)
+            val next = source(to)
+            assertNotEquals(active, next)
+            assertTrue(ArchiveCaptionSource.canRetain(active, next))
+        }
+        val current = source(1080)
+        val next = source(540)
+        assertTrue(ArchiveCaptionSource.canRetain(null, null))
+        assertFalse(ArchiveCaptionSource.canRetain(null, next))
+        assertFalse(ArchiveCaptionSource.canRetain(current, null))
+        assertFalse(ArchiveCaptionSource.canRetain(current, next.copy(masterUri = Uri.parse("https://other.test/master.m3u8"))))
+        assertFalse(ArchiveCaptionSource.canRetain(current, next.copy(renditions = texts.reversed())))
+        assertFalse(ArchiveCaptionSource.canRetain(current, next.copy(renditions =
+            listOf(texts.first().copy(uri = Uri.parse("https://media.test/other.m3u8")), texts.last()))))
+        assertFalse(ArchiveCaptionSource.canRetain(current, next.copy(streamKeys =
+            listOf(next.streamKeys[0], next.streamKeys[2], next.streamKeys[1]))))
+        assertFalse(ArchiveCaptionSource.canRetain(current, next.copy(streamKeys = next.streamKeys.drop(1))))
+        assertFalse(ArchiveCaptionSource.canRetain(current, next.copy(streamKeys =
+            listOf(androidx.media3.common.StreamKey(1,0,1)) + next.streamKeys.drop(1))))
+    }
+
     @Test fun warmVideoSignalDoesNotJoinTheOptionalCompanionTail() = runBlocking<Unit> {
         val job = kotlinx.coroutines.Job()
         val progress = F1HlsFeedCapture.WarmProgress()

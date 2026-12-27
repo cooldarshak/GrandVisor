@@ -8,6 +8,31 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun refusalInsideReleaseCallbackStillAllowsUnpublishedCameraRollback() = runBlocking<Unit> {
+        val boundary = ClearHandoffBoundary()
+        val startup = ArchiveCompositionStartup()
+        var restored = false
+        var disposed = false
+        try {
+            startup.start(preflight = { Unit },
+                releaseSources = { throw IOException(ArchiveCameraChange.Block.CAPTIONS.detail) },
+                replaceHost = { fail("Must not replace the host") },
+                restoreSources = { restored = !it }, dispose = { disposed = true })
+            fail("Expected an incompatible caption offer")
+        } catch (failure: IOException) {
+            assertEquals(ArchiveCameraChange.Block.CAPTIONS.detail, failure.message)
+        }
+        assertTrue(startup.sourceDecodersTouched)
+        assertTrue(restored && disposed)
+        assertTrue(boundary.canDiscardDraft(true, false, startup.hostReplaced))
+        assertFalse(boundary.canDiscardDraft(false, false, false))
+        assertFalse(boundary.canDiscardDraft(true, true, false))
+        assertFalse(boundary.canDiscardDraft(true, false, true))
+        boundary.beginDecoderRelease()
+        assertFalse(boundary.canDiscardDraft(true, false, false))
+        assertFalse(ClearHandoffBoundary().apply { rejectClaim() }.canDiscardDraft(true, false, false))
+    }
+
     @Test fun savedCamerasWaitForMainPictureAudioAndRefillReserve() {
         assertFalse(archiveStartupCanRestoreCameras(false, true, 1, 12_000, 1f))
         assertFalse(archiveStartupCanRestoreCameras(true, false, 1, 12_000, 1f))

@@ -191,6 +191,7 @@ class AppState(
         val visiblePreviewHeights: Map<String,Int> = emptyMap(),
     ) {
         val retirement = PlaybackWorkCoordinator.CameraRetirement()
+        var retirementRetried = false
         val installedAtMs = android.os.SystemClock.elapsedRealtime()
     }
     private val retentionCost = CameraRetentionCost(scope)
@@ -6058,6 +6059,22 @@ class AppState(
         val leader = leaderTile() ?: return
         playbackWork.cancelRetry()
         android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_RETRY requested=USER")
+        // Retrying a masked removal may have just the programme left. A full
+        // restart requires two feeds and would discard a healthy audio clock.
+        val owner = runningClearProgramme(leader.contentId)
+        if (owner != null && owner.archiveVideoGraph?.adaptiveVideoEligible == true &&
+            owner.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1) {
+            if (busy || !planA22SelectionSettled || cameraPublication != null ||
+                compositionHandoffOwner != null || compositionReleaseGateOwner != null) return
+            val projection = activeClearProjection(owner.installedArchiveAtlas)
+            startArchiveSingleDecoderComposition(leader.contentId, preserveProgrammeOnSelection = true,
+                retirement = projection?.takeIf { it.removed.isNotEmpty() }?.retirement)
+            return
+        }
+        if (tiles.size == 1 && singleDecoderSceneActive && !protectedRollingSceneActive) {
+            message = "Resume the main feed before retrying the camera change."
+            return
+        }
         startArchiveSingleDecoderComposition(leader.contentId, allowPersistentVideoSplice = false)
     }
 
@@ -8112,7 +8129,9 @@ class AppState(
         val network=DefaultNetworkEpoch.snapshot()
         val now=System.nanoTime()
         val cap=phoneSlots(owner,now)
-        if (cap==0 || observedActiveVideoDecoders!=1 || archive.sourceLabels.size!=tiles.size) return skip("HEADROOM_OR_HIDDEN")
+        if (observedActiveVideoDecoders != 1) return skip("DECODER_COUNT")
+        if (archive.sourceLabels.size != tiles.size) return skip("HIDDEN_SOURCES")
+        if (cap == 0) return skip("HEADROOM")
         val entries=ranked.distinctBy { it.racingNumber }.mapNotNull { channel ->
             if (channel.racingNumber==null || isPlaying(content,channel)) return@mapNotNull null
             val stream=runCatching { offer.channelStream(channel,content) }.getOrNull() ?: return@mapNotNull null
@@ -9773,6 +9792,19 @@ class AppState(
             }
             try {
                 status("Waiting for steady programme playback")
+                // A layout-only removal can leave cameras masked in the old
+                // picture. Never score a retained camera as an unexpected pick.
+                fun programmeOnly() = owner.archiveSceneSession?.sourceLabels?.singleOrNull() ==
+                    main.feed.sourceStream.profileLabel && owner.installedArchiveAtlas?.sourceLabels?.singleOrNull() ==
+                    main.feed.sourceStream.profileLabel
+                if (!programmeOnly()) {
+                    status("Waiting for hidden cameras to retire")
+                    val projection = activeClearProjection(owner.installedArchiveAtlas)
+                    if (projection != null && projection.removed.isNotEmpty() && settled() &&
+                        cameraUndoJob?.isActive != true) scheduleCameraRetirement(main, projection, resume = true)
+                    if (!waitFor(12_000) { settled() && programmeOnly() })
+                        return@launch status("Hidden cameras still active. No comparison recorded.")
+                }
                 if (!waitFor(12_000) { settled() && cameraRecovery.level==CameraLevel.MOVING && phoneSlots(owner,System.nanoTime())>0 })
                     return@launch status("Pool unavailable · ${cameraRecovery.reason}. No measured promotion.")
                 before=planA31SelectionEndpoints()
@@ -10777,9 +10809,11 @@ class AppState(
     private fun withdrawCameraWork(keepInstalledPicker: Boolean = false) {
         clearPublishedPreparation()
         parallelCameras.clear()
-        predictedShot = null
         cameraPreparationBudget.clear()
+        // A transient buffer drop after the splice stops optional reads.
+        // Keep the event identity needed to claim an already committed lane.
         if (keepInstalledPicker) return
+        predictedShot = null
         if (pickerLane != null || previewInspection != null || pickerMetadataWarm != null || pickerAdmission != null ||
             directorCoverageWarm != null || focusWarmJob != null)
             cancelPickerWarmup(keepPromoted = true)
@@ -10878,7 +10912,8 @@ class AppState(
             scheduleCameraRetirement(host,projection,resume=true)
     }
 
-    private fun scheduleCameraRetirement(host: Tile, projection: ClearProjection, resume: Boolean = false) {
+    private fun scheduleCameraRetirement(host: Tile, projection: ClearProjection, resume: Boolean = false,
+                                         retryDelayMs: Long = 0L) {
         cameraUndoJob?.cancel()
         cameraUndoJob = null
         val deadline = projection.undoDeadlineMs ?: return
@@ -10890,6 +10925,11 @@ class AppState(
         val graph = owner.archiveSceneSession ?: return
         cameraUndoJob = scope.launch {
             kotlinx.coroutines.yield() // finish the visible layout transaction before starting retirement
+            if (retryDelayMs > 0) {
+                kotlinx.coroutines.delay(retryDelayMs)
+                if (clearProjection !== projection || singleDecoderScenePlayer !== owner ||
+                    owner.archiveSceneSession !== graph || owner.installedArchiveAtlas !== atlas) return@launch
+            }
             val audioWait = RetainedArchiveProjection.AudioWait()
             var reportedPickerHold=false
             fun outputReady() = !externalDisplayActive ||
@@ -13278,11 +13318,33 @@ class AppState(
                 phase = "FAILED"
                 if (error is app.grandvisor.tiled.ArchiveCameraChange.ProgrammePreflightStalled)
                     android.util.Log.w("GrandVisorSingleDecoder", "CAMERA_PREFLIGHT_ABORT reason=PROGRAMME_REBUFFERING")
-                if (retainingPreviousScene && !clearHandoff.decoderReleaseStarted &&
-                    !startup.sourceDecodersTouched && !transferred && discardUnpublishedSelection?.invoke() == true) {
+                val incumbentIntact = replacingActiveScene && previousScene != null &&
+                    host.feed.archiveSceneSession === previousScene && protectedCompositionHost === host &&
+                    previousBinding != null && clearSceneBinding === previousBinding
+                val unpublished = clearHandoff.canDiscardDraft(incumbentIntact, transferred, startup.hostReplaced)
+                if ((unpublished || retainingPreviousScene && !clearHandoff.requiresRecovery &&
+                    !startup.sourceDecodersTouched && !transferred) && discardUnpublishedSelection?.invoke() == true) {
+                    recordPlaybackActionError(failedAt, failure.orEmpty())
                     finishSelectionTrace("ARCHIVE_FAILED_$failedAt", actionTrace)
-                    android.util.Log.i("GrandVisorSingleDecoder", "DIRECTOR_PIT_DRAFT_RETIRED stage=$failedAt")
+                    android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_DRAFT_RETIRED stage=$failedAt reason=$failure")
+                    activeClearProjection(host.feed.installedArchiveAtlas)?.takeIf { it.removed.isNotEmpty() }
+                        ?.let { scheduleCameraRetirement(host, it, resume = true) }
                     return@launchCapture
+                }
+                // Masked cleanup isn't a failed user selection. A failed
+                // cleanup must not poison subsequent additions or closes.
+                if (unpublished && retirement != null) {
+                    val projection = activeClearProjection(host.feed.installedArchiveAtlas)
+                    if (projection != null && projection.retirement === retirement) {
+                        val retry = !projection.retirementRetried
+                        android.util.Log.w("GrandVisorSingleDecoder",
+                            "CAMERA_RETIRE_DEFERRED retry=$retry hidden=${projection.removed.size} reason=$failure")
+                        if (retry) {
+                            projection.retirementRetried = true
+                            scheduleCameraRetirement(host, projection, resume = true, retryDelayMs = 500L)
+                        }
+                        return@launchCapture
+                    }
                 }
                 val retryWithoutCompact = prepared?.compactTrialActive == true && clearHandoff.decoderReleaseStarted
                 retryableFailure = when (error) {

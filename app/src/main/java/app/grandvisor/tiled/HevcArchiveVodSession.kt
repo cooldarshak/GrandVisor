@@ -1574,7 +1574,7 @@ internal class HevcArchiveVodSession(
         val primary = audioUris[programme] ?: return ArchiveCameraChange.Block.AUDIO
         if (primary != next.audioUris[programme] || primary !in stableAudioUris || primary !in next.stableAudioUris)
             return ArchiveCameraChange.Block.AUDIO
-        if (captionSources[programme] != next.captionSources[programme]) return ArchiveCameraChange.Block.CAPTIONS
+        if (!canRetainCaptions(next, programme)) return ArchiveCameraChange.Block.CAPTIONS
         if (archiveStartTimeMs != next.archiveStartTimeMs || frameRate != next.frameRate ||
             groups.size != next.groups.size) return ArchiveCameraChange.Block.CLOCK
         if (next.preparedStaticManifest() == null) return ArchiveCameraChange.Block.PROVIDER
@@ -1590,6 +1590,19 @@ internal class HevcArchiveVodSession(
         return null
     }
 
+    private fun canRetainCaptions(next: HevcArchiveVodSession, programme: String): Boolean {
+        val before = captionSources[programme]
+        val after = next.captionSources[programme]
+        val retain = ArchiveCaptionSource.canRetain(before, after)
+        if (before != after && app.grandvisor.DiagnosticLogs.recording) {
+            android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_TEXT_CHECK retain=$retain " +
+                "masterSame=${before?.masterUri == after?.masterUri} renditionsSame=${before?.renditions == after?.renditions} " +
+                "videoFrom=${before?.streamKeys?.firstOrNull()?.streamIndex} videoTo=${after?.streamKeys?.firstOrNull()?.streamIndex} " +
+                "textKeysSame=${before?.streamKeys?.drop(1) == after?.streamKeys?.drop(1)}")
+        }
+        return retain
+    }
+
     internal val localVideoSplice = ArchiveVideoSplice<HevcArchiveVodSession>()
 
     /** A static DASH source hashes its own representation ID and publishes a
@@ -1602,7 +1615,7 @@ internal class HevcArchiveVodSession(
             reservedAtlasSlots != next.reservedAtlasSlots ||
             archiveStartTimeMs == null || archiveStartTimeMs != next.archiveStartTimeMs ||
             primary != next.audioUris[programme] || primary !in stableAudioUris || primary !in next.stableAudioUris ||
-            captionSources[programme] != next.captionSources[programme] ||
+            !canRetainCaptions(next, programme) ||
             width != next.width || height != next.height || codedWidth != next.codedWidth || codedHeight != next.codedHeight ||
             atlasColumns != next.atlasColumns || sourceCodedWidth != next.sourceCodedWidth ||
             sourceCodedHeight != next.sourceCodedHeight || sourceDisplayWidth != next.sourceDisplayWidth ||

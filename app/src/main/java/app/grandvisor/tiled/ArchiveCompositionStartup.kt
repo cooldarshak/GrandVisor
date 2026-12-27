@@ -143,6 +143,10 @@ internal class ClearHandoffBoundary {
     var claimFailed=false
         private set
     val requiresRecovery get() = decoderReleaseStarted || claimFailed
+    // ArchiveCompositionStartup enters releaseSources before checking the
+    // splice. That callback alone does not mean a decoder was released.
+    fun canDiscardDraft(sameScene: Boolean, transferred: Boolean, hostReplaced: Boolean): Boolean =
+        sameScene && !requiresRecovery && !transferred && !hostReplaced
     fun rejectClaim(){claimFailed=true}
     fun freezeClock(){clockFrozen=true}
     fun beginDecoderRelease(){decoderReleaseStarted=true}
