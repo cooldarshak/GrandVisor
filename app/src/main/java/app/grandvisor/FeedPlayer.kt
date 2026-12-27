@@ -914,6 +914,10 @@ class FeedPlayer(
     internal val programmeTrace = ProgrammeSinkTrace()
     internal var audioPositionStarts=0L
         private set
+    private var advancingProgrammeAudio = false
+    internal fun programmeAudioReady(muted: Boolean): Boolean =
+        muted || advancingProgrammeAudio && activeAudioTracks > 0 && audioTrackEnabled
+
     private val memoryLoads = Media3LoadLedger()
     @Volatile private var memoryOwnerRetired = false
     private var registeredVideoMetadata:VideoFrameMetadataListener? = null
@@ -2023,6 +2027,7 @@ class FeedPlayer(
 
             override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,
                                                 config: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
+                advancingProgrammeAudio = false
                 activeAudioTracks++
                 audioTrackLifecycleEvents++
             }
@@ -2030,10 +2035,14 @@ class FeedPlayer(
             override fun onAudioTrackReleased(eventTime: AnalyticsListener.EventTime,
                                              config: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
                 activeAudioTracks=(activeAudioTracks-1).coerceAtLeast(0)
+                if (activeAudioTracks == 0) advancingProgrammeAudio = false
                 audioTrackLifecycleEvents++
             }
 
             override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                if (!memoryOwnerRetired && (eventTime.mediaPeriodId == null ||
+                        eventTime.currentMediaPeriodId == null || eventTime.mediaPeriodId == eventTime.currentMediaPeriodId))
+                    advancingProgrammeAudio = true
                 audioPositionStarts++
             }
 

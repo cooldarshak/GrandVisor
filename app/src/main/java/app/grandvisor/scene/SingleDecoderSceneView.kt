@@ -1355,12 +1355,15 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         }
         if (trianglesAvailable) {
             if (triangleBatch.vertexCount > 0) {
-                GLES20.glVertexAttribPointer(positionAttribute, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.positions)
-                GLES20.glVertexAttribPointer(uvAttribute, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.uv)
+                if (videoShader.needsVertexBinding(triangleBatch.positions, triangleBatch.uv)) {
+                    GLES20.glVertexAttribPointer(positionAttribute, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.positions)
+                    GLES20.glVertexAttribPointer(uvAttribute, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.uv)
+                }
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, triangleBatch.vertexCount)
             }
             return model
         }
+        videoShader.discardAttributes()
         for ((positions, coordinates) in cachedQuads) {
             GLES20.glVertexAttribPointer(positionAttribute, 2, GLES20.GL_FLOAT, false, 0, positions)
             GLES20.glVertexAttribPointer(uvAttribute, 2, GLES20.GL_FLOAT, false, 0, coordinates)

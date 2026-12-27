@@ -10,10 +10,30 @@ internal class SceneVideoShaderState {
 
     fun markBound() { bindingRequired = false }
 
-    fun borrowedContext() { bindingRequired = true }
+    private var positions: Any? = null
+    private var coordinates: Any? = null
+
+    // GL retains direct array addresses. A borrowed context, quad fallback,
+    // EGL recreation or changed buffer must rebind both attributes.
+    fun needsVertexBinding(p: Any, uv: Any): Boolean {
+        if (positions === p && coordinates === uv) return false
+        positions = p
+        coordinates = uv
+        return true
+    }
+
+    fun discardAttributes() {
+        positions = null
+        coordinates = null
+    }
+
+    fun borrowedContext() {
+        bindingRequired = true
+        discardAttributes()
+    }
 
     fun reset() {
-        bindingRequired = true
+        borrowedContext()
         transformKnown = false
     }
 

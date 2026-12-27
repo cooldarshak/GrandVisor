@@ -1927,7 +1927,7 @@ internal fun PlaybackVideoCanvas(
     // capture still needs the capture-compatible output during Cast or clips.
     val windowCaptureRequired = app.bakedCastSession != null || app.bakedQualityTransitionActive || app.castingActive ||
         app.replayClipRequested || app.replayClipRunning || app.externalDisplayActive
-    val preferTvSurface = app.isTv && isTclG09() && LocalPlanJScene.current?.vector == null
+    val preferTvSurface = app.constrainedTv && LocalPlanJScene.current?.vector == null
     var tvSurfaceFailed by remember { mutableStateOf(false) }
     val clearOutputMode = selectClearSceneOutput(
         app.settings.clearSceneSurfaceExperiment || preferTvSurface && !tvSurfaceFailed,

@@ -278,6 +278,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
     private var outputWidth = 0
     private var outputHeight = 0
     private val transform = FloatArray(16)
+    private val videoShader = SceneVideoShaderState()
     private var cachedModel: VideoScene? = null
     // Shared by clear archive, authorized Widevine and the TV Cast receiver.
     // Reuses small native vertex buffers during dragging and layout transitions.
@@ -648,6 +649,8 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         textureMatrixUniform = GLES20.glGetUniformLocation(program, "st")
         positionAttribute = GLES20.glGetAttribLocation(program, "p")
         texcoordAttribute = GLES20.glGetAttribLocation(program, "uv")
+        videoShader.reset()
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
         val textures = IntArray(1); GLES20.glGenTextures(1, textures, 0); texture = textures[0]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -805,7 +808,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         var sampledScene = model
         fun clearOutput() {
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
-            GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         }
         val independent = asyncInput
         val sampledAt = if (!hasFrame) {
@@ -1052,12 +1055,20 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
 
     private fun drawVideoGl(requested: VideoScene): VideoScene {
         val model = if (protectedOutput) requested else codecCorrelation?.atlasFence?.sceneForSample(requested) ?: requested
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
-        GLES20.glUniform1i(imageUniform, 0)
-        GLES20.glUniformMatrix4fv(textureMatrixUniform, 1, false, transform, 0)
-        val p = positionAttribute; val uv = texcoordAttribute
-        GLES20.glEnableVertexAttribArray(p); GLES20.glEnableVertexAttribArray(uv)
+        val p = positionAttribute
+        val uv = texcoordAttribute
+        if (videoShader.bindingRequired) {
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glUniform1i(imageUniform, 0)
+            GLES20.glEnableVertexAttribArray(p)
+            GLES20.glEnableVertexAttribArray(uv)
+            videoShader.markBound()
+        }
+        // SurfaceTexture may rebind an external texture while acquiring the image.
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
+        if (videoShader.updateTransform(transform))
+            GLES20.glUniformMatrix4fv(textureMatrixUniform, 1, false, transform, 0)
         if (cachedModel != model) {
             trianglesAvailable = triangleBatch.update(model)
             cachedQuads = if (trianglesAvailable) emptyList() else quadBuffers.update(model)
@@ -1065,12 +1076,15 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         }
         if (trianglesAvailable) {
             if (triangleBatch.vertexCount > 0) {
-                GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.positions)
-                GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.uv)
+                if (videoShader.needsVertexBinding(triangleBatch.positions, triangleBatch.uv)) {
+                    GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.positions)
+                    GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 0, triangleBatch.uv)
+                }
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, triangleBatch.vertexCount)
             }
             return model
         }
+        videoShader.discardAttributes()
         for ((positions, coordinates) in cachedQuads) {
             GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, positions)
             GLES20.glVertexAttribPointer(uv, 2, GLES20.GL_FLOAT, false, 0, coordinates)
@@ -1224,6 +1238,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         // after unbinding/destroying this context, not while another owner
         // is current. The shared display registry still owns eglTerminate.
         steps.run("egl-thread") { check(EGL14.eglReleaseThread()) }
+        videoShader.reset()
         cachedModel = null
         cachedQuads = emptyList()
         quadBuffers.clear()

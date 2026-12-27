@@ -8084,7 +8084,8 @@ class AppState(
             network == DefaultNetworkEpoch.snapshot() && hudClockEpoch == epoch &&
             PlanRProduction.allowsPreparedPicker(trial) && owner.archiveVideoGraph === graph &&
             owner.preparedArchiveOutputEpoch() == output && runningClearProgramme(content) === owner &&
-            host === protectedCompositionHost && host.audible && settings.commentary == commentary &&
+            host === protectedCompositionHost && host.audible && owner.programmeAudioReady(mutedAll) &&
+            settings.commentary == commentary &&
             settings.nativeRustStitching && !settings.compactClearAtlasTrial &&
             labels.map(settings::videoQualityForFeed) == qualities && labels.filter(settings::hasQualityOverride) == pinned
         fun requested() = wanted() && sheet.choiceNs == choice && sheet.selected.singleOrNull() == channel &&
@@ -14904,7 +14905,8 @@ class AppState(
                             val generation = programme.installedArchiveAtlas?.generation
                             val outputReady = if (presentation) externalProgrammeFrameReady(startupProgramme)
                                 else generation != null && submittedClearScene?.atlasGeneration == generation
-                            if (app.grandvisor.tiled.archiveStartupCanRestoreCameras(outputReady, !programme.recoveringProgramme,
+                            if (app.grandvisor.tiled.archiveStartupCanRestoreCameras(outputReady,
+                                    !programme.recoveringProgramme && programme.programmeAudioReady(mutedAll),
                                     observedActiveVideoDecoders, programme.player.totalBufferedDuration,
                                     programme.player.playbackParameters.speed)) return@withTimeoutOrNull true
                         }
