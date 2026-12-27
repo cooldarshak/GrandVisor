@@ -96,6 +96,8 @@ public final class Screen extends Activity {
         Thread videoThread, audioThread;
         volatile boolean done;
         volatile int requested, lastInput = -1;
+        long lastProgress, lastPosition;
+        int reserveUs, refills;
         volatile long playUs, chosen = -1, cut = -1;
         int current, rustCalls;
         int decoders, releases, dropped, stalls, discontinuities;
@@ -203,9 +205,29 @@ public final class Screen extends Activity {
         }
         void watchdog() {
             if (done) return;
-            if (player!=null) playUs = 1000L*player.getCurrentPosition();
+            if (player!=null) {
+                long position = 1000L*player.getCurrentPosition();
+                if (position!=lastPosition || lastProgress==0) {
+                    lastProgress=us();
+                    lastPosition=position;
+                }
+                if (arm=='B') {
+                    // A buffered renderer can stop its own clock. Refill from a
+                    // bounded reserve even if position is stationary. Keep the
+                    // original T0 and include every stall in the evidence.
+                    boolean hungry = frame>=0 && (player.getPlaybackState()==Player.STATE_BUFFERING
+                            || us()-lastProgress>80_000);
+                    if (hungry && lastInput*STEP <= position+reserveUs+40_000) {
+                        reserveUs=Math.min(310_000,reserveUs+60_000);
+                        refills++;
+                    }
+                    playUs=position+(hungry ? 310_000:reserveUs);
+                } else {
+                    playUs=position;
+                }
+            }
             if ((start>=0 && us()-start>6_000_000) || us()-begun>65_000_000
-                    || (frame<0 && us()-begun>8_000_000)) {
+                    || (frame<0 && us()-begun>8_000_000) || (frame>=0 && us()-previous>5_000_000)) {
                 fail(new IOException("timeout trial="+trials+" frame="+frame+" input="+lastInput));
                 return;
             }
@@ -300,7 +322,7 @@ public final class Screen extends Activity {
         }
         int requestedAt, ahead;
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-            if (done) return;
+            if (done || tone==null) return;
             view.getBitmap(sample);
             long now = us();
             int stamp = counter(0);

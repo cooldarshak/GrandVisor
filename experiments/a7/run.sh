@@ -12,3 +12,5 @@ cat a7.log
 grep -q 'FINISHED' a7.log
 if grep -q "FAIL " a7.log; then exit 1; fi
 test "$(grep -c 'ROW arm=' a7.log)" -eq 120
+test "$(grep -c 'BEGIN arm=' a7.log)" -eq 15
+test "$(grep -c 'END arm=' a7.log)" -eq 15
