@@ -116,14 +116,7 @@ internal class SceneFramePacing {
                        drawNs: Long = 0L, callbackStartNs: Long = frameTimeNs) {
         if (lastVsyncNs > 0 && frameTimeNs > lastVsyncNs) allVsyncIntervals.record(frameTimeNs - lastVsyncNs)
         lastVsyncNs = frameTimeNs
-        eglSwapDurations.record(swapNs)
-        val swapMs = swapNs.coerceAtLeast(0L) / 1_000_000L
-        maxSwapMs = maxOf(maxSwapMs, swapMs)
-        if (swapMs > 18) slowSwaps++
-        val drawMs = drawNs.coerceAtLeast(0L) / 1_000_000L
-        glDrawDurations.record(drawNs)
-        maxDrawMs = maxOf(maxDrawMs, drawMs)
-        if (drawMs > 18L) slowDraws++
+        recordDrawCost(swapNs, drawNs)
         if (callbackStartNs >= frameTimeNs) {
             callbackDelays.record(callbackStartNs - frameTimeNs)
             maxVsyncCallbackDelayMs = maxOf(maxVsyncCallbackDelayMs,
@@ -142,7 +135,23 @@ internal class SceneFramePacing {
 
     @Synchronized fun onPacingDeferred() { pacingDeferrals++ }
 
-    /** Output lifecycle rejection; not a decoded or SurfaceFlinger dropped picture. */
+    /** Measure geometry cost separately from advancing video and display vsync. */
+    @Synchronized fun onLayoutDraw(swapNs: Long, drawNs: Long) {
+        recordDrawCost(swapNs, drawNs)
+        noNewVideoDraws++
+    }
+
+    private fun recordDrawCost(swapNs: Long, drawNs: Long) {
+        eglSwapDurations.record(swapNs)
+        val swapMs = swapNs.coerceAtLeast(0L) / 1_000_000L
+        maxSwapMs = maxOf(maxSwapMs, swapMs)
+        if (swapMs > 18) slowSwaps++
+        val drawMs = drawNs.coerceAtLeast(0L) / 1_000_000L
+        glDrawDurations.record(drawNs)
+        maxDrawMs = maxOf(maxDrawMs, drawMs)
+        if (drawMs > 18L) slowDraws++
+    }
+
     @Synchronized fun onDrawUnavailable() { unavailableDraws++ }
 
     @Synchronized fun snapshotAndReset(): Snapshot {

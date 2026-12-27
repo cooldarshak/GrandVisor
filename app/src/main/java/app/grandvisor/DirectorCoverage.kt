@@ -354,11 +354,13 @@ internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, insta
 }
 
 /**
- * Submit verified layout-only reveals together. A cold camera gets its own
- * cut, so a late download or an expired event can't hold a ready camera.
+ * Prefer layout-only reveals. Otherwise combine only exact, resident
+ * inputs for one event at the same unread parent. No waiting for siblings:
+ * an expired event cannot veto another shot or delay an installed camera.
  */
 internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, List<T>>>, freeSlots: Int,
-                                          canBatch: Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot, List<T>>> {
+                                          canBatch: Boolean, prepared: (T) -> Boolean = { false },
+                                          ready: (T) -> Boolean): List<Pair<DirectorShot, List<T>>> {
     if (freeSlots <= 0) return emptyList()
     val used = mutableSetOf<T>()
     val reveals = buildList {
@@ -372,6 +374,10 @@ internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, L
         }
     }
     if (reveals.isNotEmpty()) return reveals
+    if (canBatch) for ((shot, cameras) in candidates) {
+        val resident = cameras.distinct().filter(prepared).take(freeSlots)
+        if (resident.isNotEmpty()) return listOf(shot to resident)
+    }
     val (shot, cameras) = candidates.firstOrNull { it.second.isNotEmpty() } ?: return emptyList()
     return listOf(shot to cameras.take(1))
 }

@@ -8,7 +8,8 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
     private val coverage = DirectorCoverage()
     private var last: Long? = null
     private var epoch = Long.MIN_VALUE
-    private var previous: DirectorShot? = null
+    private var upcoming = emptyList<DirectorShot>()
+    val others: List<DirectorShot> get() = upcoming.drop(1)
 
     fun sample(t: SessionTiming, displayed: Long, through: Long, clock: Long,
                views: Set<DirectorView>, native: Boolean): DirectorShot? {
@@ -17,12 +18,16 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
             sampler.reset()
             engine = OvertakeEngine(options)
             last = null
-            previous = null
+            upcoming = emptyList()
             epoch = clock
         }
-        if (through <= displayed || views.isEmpty() || t.archivePartial) return null
+        if (through <= displayed || views.isEmpty() || t.archivePartial) {
+            upcoming = emptyList()
+            return null
+        }
         val prior = last
-        if (prior != null && through-prior < 350L) return previous?.takeIf { it.utc >= displayed }
+        upcoming = upcoming.filter { it.view in views && it.utc in (displayed+1)..through }
+        if (prior != null && through-prior < 350L) return upcoming.firstOrNull()
         val batch = if (options.enabled) sampler.through(t,through,native,engine) else null
         val moments = buildList {
             if (batch != null) addAll(directorOvertakeMoments(batch.events))
@@ -37,10 +42,11 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
         }
         // Event deltas (fastest laps, passes) are emitted only once. Keep
         // an unexpired hint between batches, never across a seek or switch.
-        previous?.takeIf { it.view != DirectorView.PIT_STOPS && it.view in views &&
-            it.utc in (displayed+1)..through }?.let { candidates.add(it) }
+        candidates.addAll(upcoming.filter { it.view != DirectorView.PIT_STOPS })
         last = through
-        return candidates.filter { it.utc in (displayed+1)..through && it.view in views }
-            .maxByOrNull { it.view.priority }.also { previous = it }
+        upcoming = candidates.filter { it.utc in (displayed+1)..through && it.view in views }
+            .distinctBy { Triple(it.view,it.drivers,it.utc) }
+            .sortedByDescending { it.view.priority }.take(4)
+        return upcoming.firstOrNull()
     }
 }

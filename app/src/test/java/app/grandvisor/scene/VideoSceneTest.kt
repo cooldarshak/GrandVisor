@@ -7,6 +7,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoSceneTest {
+    @Test fun immediateRedrawRequiresSameAtlasRevisionAndDoesNotCountAsMotion() {
+        val main = VideoWindow(1,0,0f,0f,160f,96f,0f)
+        val camera = VideoWindow(2,1,160f,0f,160f,96f,1f)
+        val one = VideoScene(320f,96f,320,96,2,listOf(main),atlasGeneration=1L,codecFormatId="known",sourceRevision=3L)
+        val two = one.copy(windows=listOf(main,camera))
+        assertTrue(two.visibilityChangeFrom(one))
+        assertTrue(one.visibilityChangeFrom(two))
+        assertFalse(two.copy(sourceRevision=4L).visibilityChangeFrom(one))
+        assertFalse(two.copy(atlasGeneration=2L).visibilityChangeFrom(one))
+        assertFalse(two.copy(codecFormatId="other").visibilityChangeFrom(one))
+        assertFalse(two.copy(windows=listOf(main.copy(source=1),camera)).visibilityChangeFrom(one))
+        assertFalse(two.copy(width=640f).visibilityChangeFrom(one))
+        assertFalse(one.copy(windows=listOf(main.copy(width=100f))).visibilityChangeFrom(one))
+        val pacing = SceneFramePacing()
+        pacing.onLayoutDraw(3_000_000L,1_000_000L)
+        val result = pacing.snapshotAndReset()
+        assertEquals(0L,result.presented)
+        assertEquals(1L,result.noNewVideoDraws)
+        assertEquals(3L,result.maxSwapMs)
+    }
+
     @Test fun dockedOutputAllocatesOnlyVideoPixelsAndPreservesOriginalQuadPlacement() {
         val scene = VideoScene(1920f, 1080f, 1920, 1080, 1,
             listOf(VideoWindow(1, 0, 12.25f, 20.5f, 1270f, 720f, 0f)))

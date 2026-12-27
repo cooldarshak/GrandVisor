@@ -21,3 +21,26 @@ class ReportTest(TestCase):
         self.assertEqual(48,first["apply"]["completedP95Ms"])
         self.assertEqual(1,results["excluded"]["malformed"])
         self.assertEqual(610,results["receivedOnly"]["GOOGLE_BAKED"]["completedMedianMs"])
+
+    def test_camera_receipts_require_matching_epoch_event_and_driver_across_files(self):
+        def entry(ms, text):
+            return f"12-27 13:52:17.{ms:03} GrandVisorDirector: {text}"
+        rows = [
+            entry(90, "DIRECTOR_CAMERA_SUBMITTED view=BATTLE_PAIR driver=77 epoch=1 eventUtc=10"),
+            entry(55, "DIRECTOR_VIEW_SUBMITTED view=BATTLE_PAIR drivers=43,77 epoch=2 eventUtc=10"),
+            entry(45, "DIRECTOR_CAMERA_SUBMITTED view=BATTLE_PAIR driver=1 epoch=1 eventUtc=10"),
+            entry(43, "DIRECTOR_CAMERA_SUBMITTED view=BATTLE_PAIR driver=43 epoch=1 eventUtc=11"),
+            entry(44, "DIRECTOR_PIT_SUBMITTED driver=10 epoch=1 enteredUtc=7"),
+            entry(30, "DIRECTOR_VIEW_DETECTED view=BATTLE_PAIR drivers=43,77 epoch=1 eventUtc=10"),
+            entry(20, "DIRECTOR_VIEW_DETECTED view=BATTLE_PAIR drivers=43,77 epoch=2 eventUtc=10"),
+            entry(10, "DIRECTOR_VIEW_DETECTED view=BATTLE_PAIR drivers=12,14 epoch=1 eventUtc=5"),
+            entry(4, "DIRECTOR_PIT_REQUEST driver=10 epoch=1 enteredUtc=7"),
+            entry(3, "CAMERA_PARALLEL driver=12 result=FINISHED resident=true"),
+        ]
+        result = analyze(rows + rows)["director"]
+        self.assertEqual(3, result["detections"])
+        self.assertEqual(dict(full=1, cameraOnly=1, noMatchingSubmission=1), result["receipts"])
+        self.assertEqual(60, result["detectionToFirstSubmission"]["completedWorstMs"])
+        self.assertEqual(2, result["detectionToFullSubmission"]["missing"])
+        self.assertEqual(40, result["pitRequestToSubmission"]["completedMedianMs"])
+        self.assertEqual(2, result["parallelPreparation"]["exactResidentAtFinish"])

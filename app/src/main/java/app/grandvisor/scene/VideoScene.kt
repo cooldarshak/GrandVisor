@@ -35,6 +35,14 @@ data class VideoScene(val width: Float, val height: Float, val atlasWidth: Int,
             sourceDisplayHeight == other.sourceDisplayHeight &&
             sourceRects == other.sourceRects
 
+    /** A visibility change can redraw a validated, already latched picture.
+     * Drag, resize and source revisions still follow regular display pacing. */
+    internal fun visibilityChangeFrom(previous: VideoScene?): Boolean =
+        previous != null && atlasGeneration != 0L && sourceRevision == previous.sourceRevision &&
+            sources == previous.sources && width == previous.width && height == previous.height &&
+            sameEncodedAtlasAs(previous) && windows.size != previous.windows.size &&
+            windows.all { window -> previous.windows.none { it.id == window.id && it.source != window.source } }
+
     /** Keep the installed cameras in their last complete layout while a different
      * selection is preparing. IDs can be reused for a replacement camera. */
     internal fun duringSelection(previous: VideoScene?, selectionMatches: Boolean, inPip: Boolean): VideoScene {

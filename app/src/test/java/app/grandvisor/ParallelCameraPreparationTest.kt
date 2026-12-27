@@ -1,0 +1,93 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+
+class ParallelCameraPreparationTest {
+    @Test fun readySiblingFinishesBeforeBlockedLeaderAndFailureIsIsolated() = runBlocking<Unit> {
+        val pool = ParallelCameraPreparation<String>()
+        val slow = CompletableDeferred<Unit>()
+        val fast = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val failed = CompletableDeferred<Unit>()
+        val completed = mutableListOf<String>()
+        fun schedule(key: String, work: suspend () -> Unit) = pool.submit(this,key,100L,2,{ failed.complete(Unit) },work)
+        try {
+            assertTrue(schedule("first") { started.complete(Unit); slow.await(); completed.add("first") })
+            assertFalse(schedule("first") { fail() })
+            assertTrue(schedule("second") { started.await(); completed.add("second"); fast.complete(Unit) })
+            assertFalse(schedule("third") { fail() })
+            withTimeout(2000) { fast.await() }
+            assertEquals(listOf("second"),completed)
+            assertFalse(schedule("second") { fail() })
+            assertTrue(schedule("third") { throw IllegalStateException("Failed optional input") })
+            withTimeout(2000) { failed.await() }
+            assertTrue(slow.isActive)
+            pool.clear()
+            slow.complete(Unit)
+            assertEquals(listOf("second"),completed)
+        } finally { pool.clear() }
+    }
+
+    @Test fun secondCameraWinsWhenResidentAndBothShareOnlyOneEventsCut() {
+        val shot = DirectorShot(DirectorView.BATTLE_PAIR,listOf("43","77"),100)
+        val second = DirectorShot(DirectorView.PIT_EXIT,listOf("10","5"),101)
+        val candidates = listOf(shot to shot.drivers,second to second.drivers)
+        fun group(slots: Int, have: Set<String>, installed: Set<String> = emptySet()) =
+            directorCameraBatch(candidates,slots,true,have::contains,installed::contains)
+        assertEquals(listOf(shot to listOf("77")),group(2,setOf("77")))
+        assertEquals(listOf(second to listOf("5")),group(2,setOf("5")))
+        assertEquals(listOf(shot to shot.drivers),group(4,setOf("43","77","5")))
+        assertEquals(listOf(shot to listOf("43")),group(1,setOf("43","77")))
+        assertEquals(listOf(second to listOf("10")),group(2,setOf("77"),setOf("10")))
+        assertEquals(listOf(shot to listOf("43")),group(2,emptySet()))
+    }
+
+    @Test fun recheckRetainsExactParentOrOneSuccessorOnly() {
+        val first = PickerMediaWindow(0,1000,2_000_000,480)
+        val otherCut = first.copy(queueBoundaryMs=1440)
+        val successor = PickerMediaWindow(2000,2_001_000,2_000_000)
+        assertEquals(otherCut,nextWarmParent(first,otherCut))
+        assertEquals(successor,nextWarmParent(first,successor))
+        assertNull(nextWarmParent(first,successor.copy(durationUs=5)))
+        assertNull(nextWarmParent(first,successor.copy(programmeStartUs=4_001_000)))
+        assertNull(nextWarmParent(successor,first))
+        assertNull(nextWarmParent(first,null))
+    }
+
+    @Test fun idleRecoveryRampOnlyAllowsRequestedMetadataAfterHealthySample() {
+        val recovery = CameraRecovery()
+        recovery.sample(1000L,"PRESENTATION",CameraLevel.MOVING)
+        assertFalse(recovery.canReadRequestedMetadata())
+        assertEquals(CameraLevel.OFF,recovery.sample(1100L,null,CameraLevel.MOVING))
+        assertTrue(recovery.canReadRequestedMetadata())
+        for (reason in listOf("AUDIO","CPU","IDENTITY","RESOURCE","RESERVE")) {
+            recovery.sample(1200L,reason,CameraLevel.MOVING)
+            recovery.sample(1300L,null,CameraLevel.MOVING)
+            assertFalse(recovery.canReadRequestedMetadata())
+        }
+    }
+
+    @Test fun temporaryReserveContractionKeepsOnlyCommittedCurrentCamera() {
+        val camera = PickerPredecode(1,2)
+        assertFalse(camera.keepCommitted(3612,true))
+        camera.arm(100,2)
+        assertTrue(camera.keepCommitted(3612,true))
+        assertFalse(camera.keepCommitted(3612,false))
+        camera.installed(100,3)
+        assertTrue(camera.keepCommitted(3612,true))
+        assertFalse(camera.keepCommitted(1,true))
+        assertFalse(camera.mayReveal(4))
+        camera.observe(101)
+        assertFalse(camera.mayReveal(5))
+        assertTrue(camera.accept(6,true))
+        assertTrue(camera.mayReveal(6))
+        camera.abandon()
+        assertFalse(camera.keepCommitted(3612,true))
+        assertFalse(camera.mayReveal(7))
+    }
+}

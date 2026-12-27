@@ -14,6 +14,9 @@ internal class CameraRecovery {
     private var healthySince: Long? = null
     private var previous: Long? = null
 
+    fun canReadRequestedMetadata() = healthySince != null && reason in
+        setOf("STABLE", "CAPACITY", "PRESENTATION", "CLOCK", "BUFFERING")
+
     fun withdraw(now: Long, why: String) {
         level = CameraLevel.OFF
         reason = why

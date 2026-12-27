@@ -242,6 +242,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         @Volatile var offerMatched = false
             private set
         private val metadata = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        private val video = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fun videoReady() { video.complete(Unit) }
+        suspend fun awaitVideo(job: kotlinx.coroutines.Job) = kotlinx.coroutines.selects.select<Unit> {
+            video.onAwait { }
+            job.onJoin { }
+        }
         val published get() = metadata.isCompleted && stored
         @Volatile var reusedPrerequisites = false
             internal set
@@ -260,6 +266,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                              upcoming: PickerMediaWindow? = null, progress: WarmProgress? = null,
                              refreshWindow: (suspend (PickerMediaWindow) -> PickerMediaWindow?)? = null,
                              inspectRendition: ((CmafBoxInspector.Report, Float) -> Boolean)? = null,
+                             sharedCamera: Boolean = false,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
         // A later camera may adopt its own metadata while this camera's
@@ -322,6 +329,22 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             nextMap.byteRangeOffset != map.byteRangeOffset || nextMap.byteRangeLength != map.byteRangeLength)
             return@withContext stored
         val network = metadataScope() ?: return@withContext stored
+        if (sharedCamera) {
+            // Independent candidates must be joinable by the next edit, even
+            // when its primary picker receipt belongs to a different driver.
+            // Publish only through the existing validated replay flight.
+            val replay = finiteReuse.replayForCamera() ?: return@withContext stored
+            PickerReadCancellation.read {
+                readEarlyCamera(LoadedVod(offer, playlist, init), target, -1,
+                    ClearCompositionCertificates.digest(init.bytes), replay) {
+                    admitted() && network == metadataScope()
+                }
+            }
+            return@withContext stored || replay.pickerSupply(
+                mapOf(feed.label to (feed.manifestUrl to height)), network, System.nanoTime(),
+                target.programmeStartUs, target.durationUs, null)?.singleOrNull() ==
+                FiniteArchiveMetadataReuse.Supply.RESIDENT
+        }
         val mediaTimeout = if (height >= 1080) 1_600L else 1_200L
         val mediaUntil = android.os.SystemClock.elapsedRealtime() + mediaTimeout
         val prepared = try {
@@ -843,8 +866,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     /** One clear, bounded response on the incumbent programme's actual
      * timeline. It may enter the existing flight/cache, never the decoder.
      * The final fitter still reconstructs every key and proves the bytes. */
-    private fun readEarlyCamera(lane: LoadedVod, target: PickerMediaWindow, index: Int, digest: String) {
-        val reuse = finiteReuse ?: return
+    private fun readEarlyCamera(lane: LoadedVod, target: PickerMediaWindow, index: Int, digest: String,
+                                replay: FiniteArchiveMetadataReuse.Scope? = null,
+                                admitted: () -> Boolean = { true }) {
+        val reuse = replay ?: finiteReuse ?: return
         val init = lane.sharedInit ?: return
         val playlist = lane.playlist
         val network = metadataScope() ?: return
@@ -869,7 +894,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(), segment.byteRangeOffset,
             segment.byteRangeLength, digest, segment.relativeStartTimeUs,
             segment.durationUs, playlist.discontinuitySequence + segment.relativeDiscontinuitySequence)
-        fun current() = !Thread.currentThread().isInterrupted && network == metadataScope() &&
+        fun current() = !Thread.currentThread().isInterrupted && admitted() && network == metadataScope() &&
             reuse.activeTransfers() === flights && reuse.fragmentTicket() == ticket
         if (!current() || reuse.hasFragments(listOf(key), budget, network) ||
             app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0) return

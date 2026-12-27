@@ -53,6 +53,10 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
 
     fun abandon() { abandoned = true }
 
+    fun keepCommitted(bufferMs: Long, current: Boolean): Boolean =
+        current && !abandoned && bufferMs >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
+            (phase == Phase.ARMED || phase == Phase.INSTALLED || phase == Phase.ADVANCING)
+
     // Once the loader has claimed the stream, finishing the masked swap is
     // mandatory even when the picker closes. Never cancel the active reader.
     fun shouldPrepare(nowNs: Long, mustFinishMasked: Boolean): Boolean =

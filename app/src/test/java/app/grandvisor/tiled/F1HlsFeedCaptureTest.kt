@@ -20,6 +20,21 @@ import java.nio.ByteBuffer
 
 @RunWith(RobolectricTestRunner::class)
 class F1HlsFeedCaptureTest {
+    @Test fun warmVideoSignalDoesNotJoinTheOptionalCompanionTail() = runBlocking<Unit> {
+        val job = kotlinx.coroutines.Job()
+        val progress = F1HlsFeedCapture.WarmProgress()
+        try {
+            progress.published(true)
+            val signal = async(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { progress.awaitVideo(job) }
+            assertFalse(signal.isCompleted)
+            progress.videoReady()
+            kotlinx.coroutines.withTimeout(1000) { signal.await() }
+            assertTrue(job.isActive)
+            job.cancel()
+            kotlinx.coroutines.withTimeout(1000) { F1HlsFeedCapture.WarmProgress().awaitVideo(job) }
+        } finally { job.cancel() }
+    }
+
     @Test fun metadataJoinEndsWithoutWaitingForMediaOrClaimingACancelledRead() = runBlocking<Unit> {
         val job = kotlinx.coroutines.Job()
         try {
@@ -2652,7 +2667,12 @@ unsupported-video.m3u8
         checkPickerMedia(onlyMedia=false,advance=true)
     }
 
-    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false,advance:Boolean=false,direct:Boolean=false) {
+    @Test fun parallelCameraCanBeConsumedByASeparateCutInTheSameReplayOnly() = runBlocking<Unit> {
+        checkPickerMedia(onlyMedia=false,snapshot=true,shared=true)
+    }
+
+    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false,advance:Boolean=false,
+                                         direct:Boolean=false,shared:Boolean=false) {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured", tileDir != null)
         val files = network(1,samplesPerFragment=50,annexBFile=File(tileDir!!,"source_vod_tiled_2x2.hevc"),
@@ -2682,6 +2702,23 @@ unsupported-video.m3u8
                 assertEquals(0L,policy.directWindow(media,pdt/1000,1200,1f)?.positionMs)
                 assertNull(policy.directWindow(media,pdt/1000,4000,1f))
                 requireNotNull(policy.directWindow(media,pdt/1000,1500,1f)).also { assertEquals(expected,it) }
+            }
+            if (shared) {
+                val digest = ClearCompositionCertificates.digest(files.getValue(root+"init.mp4"))
+                val key = FiniteArchiveMetadataReuse.FragmentKey(root+"s1.m4s",0,C.LENGTH_UNSET.toLong(),digest,
+                    2_000_000L,2_000_000L,0)
+                val cap = 16L*1024*1024
+                assertNull(scope.fragment(key,cap,network))
+                val camera = feeds(1).first()
+                assertTrue(capture.warmMetadata(camera,100,128,upcoming,sharedCamera=true) { true })
+                assertEquals(listOf(root+"s1.m4s"),net.requested.filter { it.endsWith(".m4s") })
+                receipt.retireReads()
+                val next = scope.expectingReceipt(scope.withWarmReceipt().second)
+                assertNull(next.fragment(key,cap,Any()))
+                assertNull(next.fragment(key.copy(initDigest="other"),cap,network))
+                assertArrayEquals(files.getValue(root+"s1.m4s"),next.fragment(key,cap,network))
+                assertNull(cache.scope("ua","other","entitlement").fragment(key,cap,network))
+                return
             }
             if (advance) {
                 val first=F1HlsFeedCapture.PickerMediaWindow(0,pdt,2_000_000L)

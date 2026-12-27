@@ -1,0 +1,62 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Owned by the playback looper. These workers prepare compressed inputs only.
+ * One slow or unsuccessful child must never form a barrier for another or
+ * cancel the active player. A job's completion is never a readiness proof.
+ */
+internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) {
+    private val permits = Semaphore(workers)
+    private val jobs = linkedMapOf<K, Job>()
+    private val attempted = linkedMapOf<K, Long>()
+
+    fun clear() {
+        jobs.values.toList().forEach { it.cancel() }
+        jobs.clear()
+        attempted.clear()
+    }
+
+    fun submit(scope: CoroutineScope, key: K, now: Long, limit: Int,
+               failed: (Exception) -> Unit, run: suspend () -> Unit): Boolean {
+        val budget = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+        attempted.entries.removeAll { now - it.value !in 0 until budget }
+        if (key in jobs || jobs.size >= minOf(workers, limit) || key in attempted) return false
+        // Only a small rotating set of hints in one budget, even on noisy timing.
+        if (attempted.size >= workers * 2) return false
+        attempted[key] = now
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                withTimeoutOrNull(budget) { permits.withPermit { run() } }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                failed(failure)
+            } finally {
+                jobs.remove(key, coroutineContext[Job])
+            }
+        }
+        jobs[key] = job
+        job.start()
+        return true
+    }
+}
+
+/** A second internal IDR in the same segment does not need another read. */
+internal data class CameraParent(val epoch: Long, val content: Long, val network: Any,
+                                val stream: PlayInfo, val height: Int, val startUs: Long, val durationUs: Long)
+
+/** Foreground publication always looks up the actual unread parent again. */
+internal fun nextWarmParent(first: PickerMediaWindow, next: PickerMediaWindow?): PickerMediaWindow? =
+    next?.takeIf {
+        it.durationUs == first.durationUs && (it.programmeStartUs == first.programmeStartUs ||
+            PickerWarmSelectionPolicy.advanceWindow(first.programmeStartUs, first.durationUs, it.programmeStartUs))
+    }

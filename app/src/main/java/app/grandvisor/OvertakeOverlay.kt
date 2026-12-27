@@ -242,7 +242,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     // A masked edit can itself occupy the producer. Lack of a
                     // new prediction sample is not a correction to the event.
                     if (pitDirector && director && ahead > 0L)
-                        app.preparePredictedCamera(tick.epoch,tick.utc,preparation)
+                        app.preparePredictedCamera(tick.epoch,tick.utc,preparation,forecast.others)
                     if(director){
                         directorUtc = tick.utc
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)

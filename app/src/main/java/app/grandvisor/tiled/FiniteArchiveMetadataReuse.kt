@@ -879,6 +879,10 @@ internal class FiniteArchiveMetadataReuse(
             if (epoch == owner.generation && pickerArchiveAccess?.staging != true) owner.metadataFlights else null
         }
         fun pickerSnapshotsEnabled() = owner.replaySnapshots && warmReceipt != null
+        // Preserve both the account epoch and the cache owner. This scope
+        // never exposes private picker entries or transfers their ownership.
+        internal fun replayForCamera(): Scope? =
+            if (pickerSnapshotsEnabled() && warmReceipt?.isCurrent() == true) Scope(owner, epoch) else null
         fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
         fun retainedBytes() = synchronized(owner) {
             if (epoch==owner.generation && owner.mediaAllowed) owner.fragmentBytes else 0L

@@ -78,7 +78,13 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("timingOverlayKey(app.timingOverlayOwner, timing", tower)
         self.assertIn("remember(app, sessionOwner)", tower)
         self.assertIn("LaunchedEffect(app, sessionOwner, nativeRequested,nativeTowerOrderCandidate,sharedHudClock,app.settings.speedUnit,timing.isRace,sampleInterval)", tower)
-        self.assertIn("delay(sampleInterval)", tower)
+        # Only a local TV can slow the sampling cadence for remote input.
+        # Cast receivers, baked outputs and phones keep the session interval.
+        self.assertIn(
+            "delay(if (app.isTv && bakedTree == null && !app.castPlaybackHandedOff && !app.castingActive) "
+            "app.tvHudPacing.towerMs(sampleInterval, System.nanoTime()) else sampleInterval)",
+            " ".join(tower.split()),
+        )
         self.assertIn("currentTiming === source", tower)
         self.assertNotIn("if (timing.live || timing.radioBase.isEmpty()) timing", tower)
         self.assertNotIn("LaunchedEffect(app, sessionOwner, timing.laps", tower)

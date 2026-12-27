@@ -712,6 +712,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             val bindingEpoch = outputReadiness.generation()
             gl.post { guarded(lifetime) {
                 if (!outputReadiness.matches(bindingEpoch)) return@guarded
+                val reveal = !bindingChanged && !rateChanged && !suppressLocalPreview() && hasFrame &&
+                    nextScene.visibilityChangeFrom(renderScene) && scene == nextScene &&
+                    codecCorrelation?.atlasFence?.ownsScene(nextScene) == true
                 if (renderScene != nextScene) lastSubmittedScene = null
                 renderScene = nextScene
                 if (invalidatedEpoch != null) {
@@ -753,6 +756,17 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 }
                 if (bindingChanged) recordGraphicsOwner()
                 if (rateChanged || bindingChanged) applyOutputFrameRateHint()
+                // Layout only. Reuse a validated latch without waiting for
+                // another display callback. A pending picture keeps its
+                // original vsync and only a new PTS can prove motion.
+                if (reveal && !frameDemand.hasPendingVideo() && !frameDemand.hasExplicitDraw() &&
+                    lastAsyncSubmitted == latestAsyncLatchNs && lastSyncSubmitted == lastSyncLatchNs) {
+                    val timing = draw()
+                    if (timing != null) {
+                        pacing.onLayoutDraw(timing.swapNs,timing.glDrawNs)
+                        return@guarded
+                    }
+                }
                 scheduleDisplayFrame()
             } }
         }

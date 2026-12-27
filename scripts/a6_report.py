@@ -1,6 +1,7 @@
 """Summarise A6 app submissions and receiver receipts without exporting log content."""
 import argparse
 from collections import Counter, defaultdict
+from datetime import datetime
 import json
 import math
 from pathlib import Path
@@ -45,11 +46,89 @@ def category(obj, name, allowed):
     return v if v in allowed.split() else "UNKNOWN"
 
 
+# Log files in an export can be in reverse order. Match identity before
+# calculating delay. Preparation and scheduling alone never establish display.
+DIRECTOR = re.compile(r"\b(DIRECTOR_VIEW_DETECTED|DIRECTOR_VIEW_SUBMITTED|DIRECTOR_CAMERA_SUBMITTED|"
+                      r"DIRECTOR_PIT_REQUEST|DIRECTOR_PIT_SUBMITTED|CAMERA_PARALLEL) ")
+STAMP = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d\d\d)\s")
+
+
+class DirectorEvidence:
+    def __init__(self):
+        self.detected = {}
+        self.complete = {}
+        self.cameras = {}
+        self.pit_requests = {}
+        self.pit_submitted = {}
+        self.preparation = Counter()
+
+    def record(self, line):
+        match = DIRECTOR.search(line)
+        if not match:
+            return
+        marker = match[1]
+        fields = dict(re.findall(r"\b([A-Za-z]+)=([A-Za-z_0-9,]+)", line[match.end():]))
+        if marker == "CAMERA_PARALLEL":
+            self.preparation[category(fields, "result", "START FINISHED DECLINED")] += 1
+            if fields.get("result") == "FINISHED" and fields.get("resident") == "true":
+                self.preparation["exactResidentAtFinish"] += 1
+            return
+        try:
+            stamp = STAMP.match(line)
+            if not stamp:
+                return
+            instant = datetime.strptime("2000-" + stamp[1], "%Y-%m-%d %H:%M:%S.%f")
+            epoch = int(fields["epoch"])
+            if marker.startswith("DIRECTOR_PIT_"):
+                key = (epoch, int(fields["enteredUtc"]), int(fields["driver"]))
+                entries = self.pit_requests if marker == "DIRECTOR_PIT_REQUEST" else self.pit_submitted
+            else:
+                event = (epoch, int(fields["eventUtc"]), fields["view"])
+                if marker == "DIRECTOR_CAMERA_SUBMITTED":
+                    key = (*event, int(fields["driver"]))
+                    entries = self.cameras
+                else:
+                    key = (*event, tuple(map(int, fields["drivers"].split(","))))
+                    entries = self.detected if marker == "DIRECTOR_VIEW_DETECTED" else self.complete
+        except (KeyError, ValueError):
+            return
+        entries[key] = min(instant, entries.get(key, instant))
+
+    def summary(self):
+        counts = Counter()
+        first, full, pits = [], [], []
+        for key, at in self.detected.items():
+            submitted = [self.cameras[(*key[:3], driver)] for driver in key[3]
+                         if self.cameras.get((*key[:3], driver), datetime.min) >= at]
+            receipt = self.complete.get(key)
+            if receipt is not None and receipt >= at:
+                counts["full"] += 1
+                full.append((receipt - at).total_seconds() * 1000)
+                submitted.append(receipt)
+            elif submitted:
+                counts["cameraOnly"] += 1
+            else:
+                counts["noMatchingSubmission"] += 1
+            if submitted:
+                first.append((min(submitted) - at).total_seconds() * 1000)
+        for key, at in self.pit_requests.items():
+            received = self.pit_submitted.get(key)
+            if received is not None and received >= at:
+                pits.append((received - at).total_seconds() * 1000)
+        return dict(detections=len(self.detected), receipts=counts,
+                    detectionToFirstSubmission=latency(first, len(self.detected)),
+                    detectionToFullSubmission=latency(full, len(self.detected)),
+                    pitRequestToSubmission=latency(pits, len(self.pit_requests)),
+                    parallelPreparation=self.preparation)
+
+
 def analyze(lines):
+    director = DirectorEvidence()
     groups = defaultdict(list)
     receipts = defaultdict(list)
     counts = Counter()
     for line in lines:
+        director.record(line)
         motion = MOTION.search(line)
         if motion:
             receipts[motion[1]].append(int(motion[2]))
@@ -88,7 +167,7 @@ def analyze(lines):
                         choice=times("choiceToMotionMs"),apply=times("applyToMotionMs")))
     return dict(scope="App EGL estimates and matched receiver receipts only. Physical sound and display unverified.",
                 groupOrder="device route controller ceiling timeline speed readiness",
-                selections=out, excluded=counts,
+                selections=out, excluded=counts, director=director.summary(),
                 receivedOnly={k:latency(v,len(v)) for k,v in receipts.items()})
 
 
