@@ -1,5 +1,7 @@
 # GrandVisor Plan A5 — Faster TV, smoother playback and smarter replays
 
+[Plan A6](GRANDVISOR_PLAN_A6.md) carries TV responsiveness, Smart Director preparation and casting into the next set of physical playback tests.
+
 **Status.** Implementation on `rustnativev2`. Scope is the attached GitHub research and the outstanding A4 gates. Smart Director is the new product feature in this implementation. The Intelligent Replay Timeline, Virtual Race Engineer, Driver Telemetry Comparison, Battle Map, Advanced Stats for Nerds and the other product ideas in research section 6 are outside the current implementation. Existing app features and the current Media3 playback architecture remain in scope for regression testing. AVC single-decoder and the Rust NDK player remain on hold.
 
 ## What the branch already has
