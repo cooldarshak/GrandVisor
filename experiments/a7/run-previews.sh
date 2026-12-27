@@ -24,7 +24,22 @@ sleep 15
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
-adb shell am start -W -n app.grandvisor.a7/.PreviewScreen --es profile "$PROFILE" --ez compact "$compact" --ez shortQueue "$short_queue" --ez switches "$switches"
+# Run through the public launcher on both device types. Keep the explicit
+# low-RAM override because a 2 GiB emulator does not reliably set isLowRamDevice.
+launcher=false
+if [[ "$switches" == true && "$PROFILE" != tv31-lowram ]]; then
+    launcher=true
+    adb shell am start -W -n app.grandvisor.a7/.LabHome
+    sleep 2
+    adb shell input keyevent KEYCODE_DPAD_CENTER
+    sleep 2
+    if ! adb shell dumpsys activity activities | grep 'mResumedActivity.*PreviewScreen' >/dev/null; then
+        # The first navigation key can be consumed leaving touch mode.
+        adb shell input keyevent KEYCODE_DPAD_CENTER
+    fi
+else
+    adb shell am start -W -n app.grandvisor.a7/.PreviewScreen --es profile "$PROFILE" --ez compact "$compact" --ez shortQueue "$short_queue" --ez switches "$switches"
+fi
 # Stream instead of relying on the device ring buffer for the longer runs.
 adb logcat -v brief A7P:I AndroidRuntime:E '*:S' > a7.log &
 logger=$!
