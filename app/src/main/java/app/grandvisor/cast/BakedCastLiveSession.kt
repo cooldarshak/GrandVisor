@@ -235,15 +235,39 @@ internal class BakedCastLiveSession(
         Log.i("PitwallCast", "BAKED_CAST_SOURCE_CLOCK startMs=$sourceStartMs encoderPicture=${width}x$height")
     }
 
+    // A baked layout cannot be changed inside an already delivered segment.
+    // Track the first encoded sample of the new scene in the HLS programme clock.
+    @Volatile private var drawnScene: app.grandvisor.scene.VideoScene? = null
+    private var encodedScene: app.grandvisor.scene.VideoScene? = null
+    private var targetUs: Long? = null
+    @Volatile internal var onLayoutTarget: ((Long) -> Unit)? = null
+    internal fun drawingScene(scene: app.grandvisor.scene.VideoScene) { drawnScene = scene }
+
+    @Synchronized internal fun encodingScene(ptsUs: Long) {
+        val model = drawnScene ?: return
+        if (model === encodedScene || model == encodedScene) return
+        encodedScene = model
+        targetUs = ptsUs.takeIf { publishedVideoStartUs != null && receiverRendering && !stopped }
+    }
+
     /** GL encoder callback: validate/transfer and signal only, never mux or publish. */
     fun videoSample(sample: BakedCastTransportStream.Sample) {
         try {
             synchronized(this) {
                 if (stopped) { sample.bytes.fill(0); return }
+                val marker = targetUs
                 try { pending.offerVideo(sample) }
                 catch (failure: Throwable) {
                     sample.bytes.fill(0)
                     throw failure
+                }
+                if (marker != null && sample.ptsUs >= marker) {
+                    targetUs = null
+                    val start = publishedVideoStartUs
+                    if (start != null && marker >= start && sample.ptsUs == marker) {
+                        val utc = absoluteOriginMs + (marker-start+999L)/1000L
+                        scope.launch(Dispatchers.Main.immediate) { onLayoutTarget?.invoke(utc) }
+                    }
                 }
                 if (pending.hasReady()) publishRequests.trySend(Unit)
             }

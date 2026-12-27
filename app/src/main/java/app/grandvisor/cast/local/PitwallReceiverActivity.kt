@@ -2491,6 +2491,32 @@ class PitwallReceiverActivity : ComponentActivity() {
         pendingRetainedLayout = null
         owner.send(FcastProtocol.UI_CONTROL, receipt.packet()
             .put("bufferedMs", current.totalBufferedDuration.coerceIn(0L, 60_000L)))
+        val correlation = sceneCodecCorrelation
+        val generationAtDraw = correlation?.presentationGeneration
+        val epoch = timingState.clockEpoch
+        val baseline = correlation?.latestSubmittedFrame()?.latchNs ?: 0L
+        if (correlation != null && current.isPlaying) lifecycleScope.launch {
+            var first: Long? = null
+            repeat(90) {
+                kotlinx.coroutines.delay(16L)
+                if (generation != viewGeneration || model !== scene || player !== current ||
+                    receipt.revision != retainedLayoutRevision || receipt.playbackId != playbackId() ||
+                    connection !== owner || !active || !current.isPlaying || decoderCount != 1 ||
+                    pendingAuthorization != null || sceneCodecCorrelation !== correlation ||
+                    timingState.clockEpoch != epoch || correlation.presentationGeneration != generationAtDraw) return@launch
+                val frame = correlation.latestSubmittedFrame()?.takeIf {
+                    it.generation == generationAtDraw && it.latchNs > baseline && it.ptsUs >= 0
+                } ?: return@repeat
+                val before = first
+                if (before == null || frame.ptsUs < before || frame.ptsUs-before > 1_000_000L) {
+                    first = frame.ptsUs
+                } else if (frame.ptsUs > before) {
+                    owner.send(FcastProtocol.UI_CONTROL, receipt.packet().put("action","retainedLayoutMoving")
+                        .put("firstPtsUs",before).put("nextPtsUs",frame.ptsUs))
+                    return@launch
+                }
+            }
+        }
         Log.i("PitwallReceiver", "RETAINED_LAYOUT_SUBMITTED load=${receipt.playbackId} " +
             "revision=${receipt.revision} windows=${receipt.visibleWindows} decoderCount=$decoderCount physicalPresentation=NOT_MEASURED")
     }

@@ -87,6 +87,18 @@ assert.equal(channel.rendered(4),false); // same URL, previous generation
 mediaInfo={contentId:'replacement',customData:{playbackId:'load2'}};
 assert.equal(channel.rendered(4),true);
 assert.equal(messages.at(-1).playbackId,'load2');
+const changedLayout={type:'scene',playbackId:'load2',scene:moved,layoutRevision:5};
+custom({senderId:'controller',data:changedLayout});
+custom({senderId:'controller',data:{...changedLayout,layoutRevision:4,scene}});
+assert.equal(accepted,moved);
+const beforeLayout=messages.length;
+video.readyState=3;video.paused=false;
+channel.drawnFrame(1.0);channel.drawnFrame(1.0);
+assert.equal(messages.length,beforeLayout);
+channel.drawnFrame(1.04);channel.drawnFrame(1.08);
+assert.equal(messages.length,beforeLayout+1);
+assert.deepEqual(messages.at(-1),{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
+  visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000});
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
 assert.equal(load(nativeLoad),null);
@@ -224,6 +236,15 @@ bakedSeekableRange={start:8,end:20};
 assert.equal(channel.rendered(1,10.5),true);
 assert.deepEqual(messages.at(-1),{type:'rendering',sources:1,playbackId:'baked5',positionMs:10500,
   bakedClock:{id:'producer',zeroUtcMs:1700000000000,startMs:8000,endMs:20000}});
+const beforeBakedMotion=messages.length;
+custom({senderId:'controller',data:{type:'bakedMotionProbe',playbackId:'baked5',clockId:'producer',
+  layoutRevision:7,targetUtcMs:1700000011200}});
+channel.drawnFrame(10.9);channel.drawnFrame(11.1);
+bakedAbsoluteTime=1700000011.2;channel.drawnFrame(11.2);
+assert.equal(messages.length,beforeBakedMotion);
+bakedAbsoluteTime=1700000011.24;channel.drawnFrame(11.24);bakedAbsoluteTime=1700000010.5;
+assert.equal(messages.at(-1).type,'layoutMoving');
+assert.equal(messages.at(-1).layoutRevision,7);
 const bakedProbe={type:'bakedClockProbe',playbackId:'baked5',clockId:'producer',ticket:'probe1'};
 const beforeBakedProbe=messages.length;
 custom({senderId:'unexpected',data:bakedProbe});

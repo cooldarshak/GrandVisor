@@ -176,7 +176,9 @@ internal class BakedCastCaptureWorker(
             val layersReadyNs = System.nanoTime()
             maxCopyMs = maxOf(maxCopyMs, (layersReadyNs - requestedAtNs) / 1_000_000L)
             if (mediaClock.originMs == null) session.setOutputSize(width, height, position)
-            draw(checkNotNull(encoder), mediaClock.timestampNs(position))
+            val timestamp = mediaClock.timestampNs(position)
+            session.encodingScene(timestamp / 1000L)
+            draw(checkNotNull(encoder), timestamp)
             frames++
             maxEncoderMs = maxOf(maxEncoderMs, (System.nanoTime() - layersReadyNs) / 1_000_000L)
             if (lastReportNs == 0L) lastReportNs = requestedAtNs

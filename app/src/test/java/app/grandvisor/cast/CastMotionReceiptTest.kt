@@ -1,0 +1,28 @@
+package app.grandvisor.cast
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CastMotionReceiptTest {
+    @Test fun revisionLoadConnectionAndAdvancingVideoAreAllRequired() {
+        val gate = CastMotionReceipt()
+        val owner = Any()
+        val reply = JSONObject().put("playbackId","load").put("layoutRevision",4)
+            .put("visibleWindows",3).put("firstPtsUs",100L).put("nextPtsUs",100L)
+        gate.request(owner,"load",4L,3,100L)
+        assertNull(gate.receive(owner,"load",reply,125))
+        reply.put("nextPtsUs",20_100L)
+        assertNull(gate.receive(Any(),"load",reply,125))
+        assertNull(gate.receive(owner,"other",reply,125))
+        gate.request(owner,"load",5L,3,125L)
+        assertNull(gate.receive(owner,"load",reply,145))
+        assertNull(gate.receive(owner,"load",reply.put("layoutRevision","5"),146))
+        assertEquals(25L,gate.receive(owner,"load",reply.put("layoutRevision",5),150))
+        assertNull(gate.receive(owner,"load",reply,151))
+        gate.request(owner,"load",5L,3,125L)
+        assertNull(gate.receive(owner,"load",reply,16_000))
+        gate.cancel()
+        assertNull(gate.receive(owner,"load",reply,155))
+    }
+}

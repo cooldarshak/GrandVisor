@@ -201,6 +201,7 @@ function render(){
         gl.drawArrays(gl.TRIANGLES,0,triangleCount);
         if(gl.getError()!==gl.NO_ERROR)throw Error('The TV could not render this HEVC video texture.');
         drawGate.presented(frame,layoutRevision,w,h);
+        if(hasVideoCallback&&frameSerial>0)channel?.drawnFrame(frameMediaTime);
       }
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.

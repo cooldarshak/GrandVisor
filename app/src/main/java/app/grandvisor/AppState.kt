@@ -1131,6 +1131,8 @@ class AppState(
         val scene: VideoScene,
     )
     private var retainedLayoutSerial = 0L
+    private val pairedMotionReceipt = app.grandvisor.cast.CastMotionReceipt()
+    private val googleMotionReceipt = app.grandvisor.cast.CastMotionReceipt()
     private var pendingRetainedLayout: PendingRetainedLayout? = null
     private var retainedCastUndo: RetainedCastUndo? = null
     private var localOvertakesSupported = false
@@ -2894,6 +2896,14 @@ class AppState(
                             destination.muted.complete(true)
                         return
                     }
+                    if (action == "retainedLayoutMoving") {
+                        val current = localConnection ?: return
+                        if (castSceneConfirmed && current.secureSession != null && castCoordinator.accepts(localLoadId))
+                            pairedMotionReceipt.receive(current, localLoadId, body, android.os.SystemClock.elapsedRealtime())?.let {
+                                android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
+                            }
+                        return
+                    }
                     if (action == "retainedLayoutSubmitted") {
                         val pending = pendingRetainedLayout ?: return
                         val receipt = RetainedLayoutSubmission.decode(body) ?: return
@@ -3898,6 +3908,11 @@ class AppState(
                     return@setMessageReceivedCallbacks
                 }
                 when (event.optString("type")) {
+                    "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
+                        googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
+                            android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
+                        }
+                    }
                     "timingCapabilities" -> googleTimingNegotiation.accept(event)
                     "bakedClockReply" -> {
                         val probe = pairedDestinationTransfer?.bakedClockProbe ?:
@@ -4435,6 +4450,19 @@ class AppState(
                     }
                 }
                 session = next
+                next.onLayoutTarget = { utc ->
+                    val sender = googleCastSession
+                    if (bakedCastSession === next && !localChosen && usesLayoutCastReceiver &&
+                        sender != null && googleBakedClockLoadId == googleLoadId && next.receiverRendering) {
+                        val revision = ++retainedLayoutSerial
+                        googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime())
+                        runCatching {
+                            sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
+                                JSONObject().put("type","bakedMotionProbe").put("playbackId",googleLoadId)
+                                    .put("layoutRevision",revision).put("clockId",next.clockId).put("targetUtcMs",utc).toString())
+                        }
+                    }
+                }
                 host.player.volume = 0f // AAC is supplied independently to the receiver.
                 radioPlayer?.pause()
                 bakedCastSession = next
@@ -5608,6 +5636,10 @@ class AppState(
                                 localLoadId.isNotBlank() && connection?.secureSession != null)
                                 RetainedLayoutSubmission(localLoadId, ++retainedLayoutSerial, model.windows.size) else null
                             if (sendLocalCastScene(model, changesVisibility || directed != null, receipt?.revision)) {
+                                if (receipt != null && connection != null)
+                                    pairedMotionReceipt.request(connection,localLoadId,receipt.revision,receipt.visibleWindows,
+                                        android.os.SystemClock.elapsedRealtime())
+                                else pairedMotionReceipt.cancel()
                                 pendingRetainedLayout = if (receipt != null && connection != null)
                                     PendingRetainedLayout(session, connection, receipt, android.os.SystemClock.elapsedRealtime(), model, directed) else null
                                 if (changesVisibility && DiagnosticLogs.recording)
@@ -5678,9 +5710,14 @@ class AppState(
                     if (scene != last || loops % (if (localChosen && localTimingSupported) 50 else 10) == 0) {
                         runCatching {
                             if (localChosen && castSceneConfirmed) sendLocalCastScene(scene)
-                            else if (usesLayoutCastReceiver) googleCastSession?.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
-                                JSONObject().put("type", "scene").put("scene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
-                                    .put("playbackId", googleLoadId).toString())
+                            else if (usesLayoutCastReceiver) googleCastSession?.let { sender ->
+                                val revision = ++retainedLayoutSerial
+                                googleMotionReceipt.request(sender,googleLoadId,revision,scene.windows.size,
+                                    android.os.SystemClock.elapsedRealtime())
+                                sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
+                                    JSONObject().put("type","scene").put("scene",app.grandvisor.cast.CastSceneProtocol.encode(scene))
+                                        .put("layoutRevision",revision).put("playbackId",googleLoadId).toString())
+                            }
                         }.onFailure { android.util.Log.w("PitwallCast", "Scene send failed: ${it.javaClass.simpleName}") }
                         if (!localChosen || castSceneConfirmed) last = scene
                     }
