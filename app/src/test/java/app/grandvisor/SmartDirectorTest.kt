@@ -59,10 +59,10 @@ class SmartDirectorTest {
         val battle = DirectorShot(DirectorView.CLOSE_BATTLES, listOf("55"), 11_600L)
         val offers = mapOf("4" to "Norris", "55" to "Sainz")
         assertEquals(listOf(battle to listOf("Sainz")), directorCameraCandidates(
-            listOf(installed, unavailable, pair, battle), setOf("16"), 2, offers::get,
+            listOf(installed, unavailable, pair, battle), setOf("16"), 2, offer = offers::get,
         ))
         assertEquals(listOf(pair to listOf("Norris"), battle to listOf("Sainz")), directorCameraCandidates(
-            listOf(installed, unavailable, pair, battle), setOf("16", "11"), 1, offers::get,
+            listOf(installed, unavailable, pair, battle), setOf("16", "11"), 1, offer = offers::get,
         ))
     }
 

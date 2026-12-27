@@ -354,19 +354,11 @@ class F1HlsFeedCaptureTest {
         val root = "https://fixture.test/"
         val url = root + "master.m3u8"
         val master = parser.parse(Uri.parse(url),
-            "#EXTM3U
-#EXT-X-STREAM-INF:BANDWIDTH=1000
-video.m3u8
-".byteInputStream())
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo.m3u8\n".byteInputStream())
             as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
         val variant = root + "video.m3u8"
-        val media = parser.parse(Uri.parse(variant), (
-            "#EXTM3U
-#EXT-X-TARGETDURATION:2
-#EXTINF:2,
-segment.m4s
-#EXT-X-ENDLIST
-").byteInputStream())
+        val playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nsegment.m4s\n#EXT-X-ENDLIST\n"
+        val media = parser.parse(Uri.parse(variant), playlist.byteInputStream())
             as androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
         val init = FiniteArchiveMetadataReuse.InitKey(root + "init.mp4", 0, -1)
         val key = FiniteArchiveMetadataReuse.FragmentKey(root + "segment.m4s", 0, 2, "digest", 0, 2_000_000, 0)
