@@ -163,6 +163,9 @@ A4_ACTIVE_FIXTURES = {
         "removingTheMainTileRefitsTheSurvivingDirectFeedAndKeepsItFittedOnResize",
         "removingFourOnboardsPresentsBroadcastOutToTheTowerWithoutTogglingIt",
     },
+    "app.grandvisor.scene.PickerPredecodeBenchmarkAndroidTest": {
+        "freshCameraThroughOneContinuouslyPlayingDecoder",
+    },
     "app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest": {
         "retainedFourthSourceMovesAfterFiveWindowsBecomeOne",
     },

@@ -59,7 +59,7 @@ def expected_gates(mode, proof):
         return g0 + [sprite,plan_j,tls]
     integration = g0 + [gate("OverlayRetainedRenderNodeAndroidTest",2),sprite,plan_j,
         gate("SurfaceDecoderSceneInstrumentationTest",2),gate("SingleDecoderSceneInstrumentationTest",1),
-        gate("FiveSourceSceneRelayoutAndroidTest",1),
+        gate("FiveSourceSceneRelayoutAndroidTest",1),gate("PickerPredecodeBenchmarkAndroidTest",1),
         gate("SceneAsyncTextureLatchAndroidTest",1),gate("BakedCastCaptureAndroidTest",4),
         gate("HudPanelParityAndroidTest",3),
         gate("ArchiveSegmentDeliveryAndroidTest",2),

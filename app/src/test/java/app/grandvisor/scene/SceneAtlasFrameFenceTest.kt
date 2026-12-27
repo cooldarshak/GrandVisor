@@ -76,6 +76,7 @@ class SceneAtlasFrameFenceTest {
         assertFalse(fence.stagedSubmission(surface,prior,410_000L,40L))
         assertTrue(fence.stagedSubmission(surface,reduced,410_000L,40L))
         assertEquals(40L,splice.firstSubmission(source))
+        assertNull(fence.installedSubmissionUs(target))
         // An already accepted splice stays publishable without granting
         // that earlier swap to a third, different visibility mask.
         assertEquals(SceneAtlasFrameFence.Reduction.REDUCED,reduce(setOf(9,12,18),430_000L))
@@ -90,6 +91,8 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.allows(surface,previous.generation,500_000L,510_000L))
         assertEquals(listOf(4),fence.sceneForSample(old).windows.map { it.id })
         assertTrue(fence.recordSubmission(surface,previous.generation,510_000L))
+        assertNull(fence.installedSubmissionUs(previous))
+        assertEquals(50L, fence.installedSubmissionUs(target))
         assertEquals(target.generation,fence.submittedGeneration())
         assertEquals(4,full.windows.size)
     }
@@ -361,6 +364,7 @@ class SceneAtlasFrameFenceTest {
         assertFalse(fence.stagedSubmission(surface,old,410_000L,40L))
         assertTrue(fence.stagedSubmission(surface,next,410_000L,40L))
         assertEquals(40L,splice.firstSubmission(source))
+        assertNull(fence.installedSubmissionUs(target))
         splice.invalidateSubmission(Any())
         assertEquals(40L,splice.firstSubmission(source))
         fence.detach(surface)

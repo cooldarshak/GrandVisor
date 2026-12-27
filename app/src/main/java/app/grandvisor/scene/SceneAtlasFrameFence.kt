@@ -383,6 +383,12 @@ internal class SceneAtlasFrameFence {
             latchNs > 0 && lastSubmittedLatch == latchNs && eligibleLatch == latchNs }
     }
 
+    // Only the same published representation and surface can corroborate
+    // motion. Redrawing the last texture never advances its media time.
+    @Synchronized fun installedSubmissionUs(atlas: InstalledAtlasDescriptor): Long? =
+        lastSubmittedPtsUs.takeIf { it >= 0 && installed === atlas && staged == null &&
+            submitted == atlas.generation && outputAcknowledged && surface != null }
+
     @Synchronized fun submittedFrameCount(): Long = uniqueSubmissions
 
     @Synchronized fun submittedGeneration(): Long? = submitted.takeIf { it > 0L && installed?.generation == it }

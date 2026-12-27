@@ -1,0 +1,79 @@
+package app.grandvisor
+
+/** Main-looper state for ONE explicitly selected, still invisible camera.
+ * Preparation/arm don't authorize display. Only the ordinary picker Apply
+ * can reveal the installed source after a matching decoder + swap receipt. */
+internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
+    enum class Phase { PREPARING, ARMED, INSTALLED, ADVANCING, RETIRED }
+    var phase = Phase.PREPARING
+        private set
+    var armedNs: Long? = null
+        private set
+    var cutUs: Long? = null
+        private set
+    var installedNs: Long? = null
+        private set
+    var appliedNs: Long? = null
+        private set
+    private var firstPtsUs = -1L
+    var abandoned = false
+        private set
+
+    fun arm(startUs: Long, nowNs: Long) {
+        check(phase == Phase.PREPARING && startUs >= 0 && nowNs >= choiceNs)
+        cutUs = startUs
+        armedNs = nowNs
+        phase = Phase.ARMED
+    }
+
+    fun unclaimed() {
+        check(phase == Phase.ARMED)
+        phase = Phase.PREPARING
+        cutUs = null
+        armedNs = null
+    }
+
+    fun installed(ptsUs: Long, nowNs: Long) {
+        check(phase == Phase.ARMED && ptsUs >= checkNotNull(cutUs) && nowNs >= checkNotNull(armedNs))
+        firstPtsUs = ptsUs
+        installedNs = nowNs
+        phase = Phase.INSTALLED
+    }
+
+    fun observe(ptsUs: Long) {
+        if (phase == Phase.INSTALLED && ptsUs > firstPtsUs) phase = Phase.ADVANCING
+    }
+
+    fun accept(handlerNs: Long, exact: Boolean): Boolean {
+        if (abandoned || phase == Phase.RETIRED || !exact || appliedNs != null || handlerNs < choiceNs) return false
+        if (installedNs?.let { handlerNs - it !in 0..HOLD_MS * 1_000_000L } == true) return false
+        appliedNs = handlerNs
+        return true
+    }
+
+    fun abandon() { abandoned = true }
+
+    // Once the loader has claimed the stream, finishing the masked swap is
+    // mandatory even when the picker closes. Never cancel the active reader.
+    fun shouldPrepare(nowNs: Long, mustFinishMasked: Boolean): Boolean =
+        phase != Phase.RETIRED && (mustFinishMasked || !abandoned && (appliedNs != null ||
+            nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
+
+    fun mayReveal(nowNs: Long): Boolean = !abandoned && appliedNs?.let { nowNs >= it } == true &&
+        (phase == Phase.INSTALLED || phase == Phase.ADVANCING) &&
+        nowNs - checkNotNull(installedNs) in 0..HOLD_MS * 1_000_000L
+
+    fun retire() { phase = Phase.RETIRED }
+
+    companion object {
+        const val HOLD_MS = 3_000L
+        const val MIN_BUFFER_MS = 12_000L
+
+        fun eligible(adding: Int, removing: Int, room: Int, installed: Int, visible: Int,
+                     decoderCount: Int, bufferMs: Long, speed: Float, lowRam: Boolean,
+                     recovering: Boolean, programmeReads: Int): Boolean =
+            adding == 1 && removing == 0 && room > 0 && visible >= 1 && installed == visible &&
+                decoderCount == 1 && speed == 1f && bufferMs >= MIN_BUFFER_MS && !lowRam &&
+                !recovering && !PickerWarmSelectionPolicy.metadataOnly(bufferMs, programmeReads, lowRam)
+    }
+}

@@ -396,6 +396,10 @@ run_extra_integration_gate() {
         pattern="$pattern|MEDIA3_COMPOSED_CMAF_EMULATOR_PASS decoder=.*hardwareAccelerated=false hardwareProof=NOT_TESTED"
       fi
       grep -Eq "$pattern" "$output" || failed_gates+=("ComposedDecoderEvidence") ;;
+    *PickerPredecodeBenchmarkAndroidTest)
+      adb logcat -d -s GrandVisorPickerBench:I '*:S' | tee -a "$output"
+      grep -q 'PICKER_RESULT ready=\[n=20 .*early=\[n=4 .*decoders=1 releases=0 ' "$output" ||
+        failed_gates+=("PickerPredecodeEvidence") ;;
     *ArchiveStartupPlaybackAndroidTest)
       adb logcat -d -s PitwallArchiveProof:I '*:S' >> "$output"
       for marker in ARCHIVE_MATCHED_SUMMARY ARCHIVE_VISIBLE_HANDOFF ARCHIVE_VISIBLE_ROLLBACK ARCHIVE_PROGRESSIVE_DECODE_PARITY; do
@@ -442,6 +446,7 @@ if [[ "$mode" == a4 ]]; then
   run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (5 tests)'
   run_extra_integration_gate app.grandvisor.SingleFeedRelayoutAndroidTest 'OK (3 tests)'
   run_extra_integration_gate app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest 'OK (1 test)'
+  run_extra_integration_gate app.grandvisor.scene.PickerPredecodeBenchmarkAndroidTest 'OK (1 test)'
   if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then
     run_tv_multiview_gate
   fi
@@ -732,6 +737,12 @@ run_required_instrumentation \
   app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest \
   'OK (1 test)' "$five_source_report" || failed_gates+=("FiveSourceSceneRelayoutAndroidTest")
 cat "$five_source_report" >> "$report"
+
+picker_report="${RUNNER_TEMP:?}/pitwall-picker-predecode-benchmark.txt"
+run_required_instrumentation \
+  app.grandvisor.scene.PickerPredecodeBenchmarkAndroidTest \
+  'OK (1 test)' "$picker_report" || failed_gates+=("PickerPredecodeBenchmarkAndroidTest")
+cat "$picker_report" >> "$report"
 
 # Real clear shared-texture pixel check. An assumption skip on unsupported
 # emulator EGL is capability evidence only, never a physical GPU pass.

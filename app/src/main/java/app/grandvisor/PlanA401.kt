@@ -72,6 +72,7 @@ internal object PlanA401 {
             .put("physicalAcceptance", "UNVERIFIED")
             .put("planned", planned).put("attempted", rows.length())
             .put("notRun", (planned - rows.length()).coerceAtLeast(0))
+        val fresh = FreshAddTimes()
         val outcomes = linkedMapOf<String, Int>()
         val groups = linkedMapOf<List<String>, MutableList<JSONObject>>()
         for (index in 0 until rows.length()) {
@@ -79,6 +80,7 @@ internal object PlanA401 {
             val result = row?.let(::releaseTiming)
             if (row != null && result != null) {
                 row.put("releaseTiming", result)
+                fresh.record(row, result)
                 val direction = (row.optJSONArray("priorChannelIds")?.length() ?: -1).toString() +
                     "->" + row.optInt("targetFeeds", -1)
                 val route = when {
@@ -110,6 +112,54 @@ internal object PlanA401 {
             cohorts.put(cohort)
         }
         return report.put("outcomes", JSONObject(outcomes)).put("cohorts", cohorts)
+            .put("freshSingleOnboards", fresh.summary())
+    }
+
+    // This is intentionally independent of the release budget. Never count a
+    // re-add or a tap with missing decoder/motion evidence as an instant hit.
+    private class FreshAddTimes {
+        private var attempts = 0
+        private var unknown = 0
+        private var advancing = 0
+        private val fromApply = mutableListOf<Double>()
+        private val fromChoice = mutableListOf<Double>()
+
+        fun record(row: JSONObject, score: JSONObject) {
+            if (row.optString("operation") != "ADD") return
+            val timing = row.optJSONObject("switchTiming")
+            val initial = timing?.optJSONObject("pickerActivation")
+            if (initial == null || initial.isNull("freshOnboardAtChoice")) {
+                if (timing?.optJSONObject("atIntent")?.optInt("incomingCount") == 1) unknown++
+                return
+            }
+            if (!initial.optBoolean("freshOnboardAtChoice")) return
+            attempts++
+            if (initial.optString("predecodeAtApply") == "ADVANCING") advancing++
+            val apply = score.optDouble("submissionMs", Double.NaN)
+            val choice = row.optDouble("choiceToMovingLayoutSubmissionMs", Double.NaN)
+            if (apply.isFinite() && choice.isFinite() && choice >= apply && apply >= 0 &&
+                row.optString("eglMotionEvidence") == "MATCHED_ATLAS_MOTION") {
+                fromApply += apply
+                fromChoice += choice
+            }
+        }
+
+        fun summary(): JSONObject {
+            fun times(samples: List<Double>): JSONObject {
+                val sorted = samples.sorted()
+                val n = sorted.size
+                val result = JSONObject().put("within100Ms", sorted.count { it <= projectionLimitMs })
+                if (n > 0) result.put("medianMs", (sorted[(n - 1) / 2] + sorted[n / 2]) / 2)
+                    .put("p95Ms", sorted[kotlin.math.ceil(n * 0.95).toInt() - 1])
+                    .put("worstMs", sorted.last())
+                return result
+            }
+            return JSONObject().put("attempted", attempts).put("verified", fromApply.size)
+                .put("unclassifiedSingleAdds", unknown).put("advancingAtApply", advancing)
+                .put("applyToMovingSubmission", times(fromApply))
+                .put("choiceToMovingSubmission", times(fromChoice))
+                .put("scope", "MATCHED_EGL_NOT_SCANOUT_OR_AUDIO")
+        }
     }
 
     fun releaseTimingText(summary: JSONObject): String {
@@ -119,8 +169,12 @@ internal object PlanA401 {
         val slow = outcomes.optInt("OVER_LIMIT")
         val failed = outcomes.optInt("FAILED")
         val unknown = outcomes.optInt("UNVERIFIED") + outcomes.optInt("READINESS_UNVERIFIED")
+        val fresh = summary.optJSONObject("freshSingleOnboards")
+        val n = fresh?.optInt("attempted") ?: 0
+        val instant = fresh?.optJSONObject("applyToMovingSubmission")?.optInt("within100Ms") ?: 0
+        val detail = if (n > 0) " · Fresh onboard ≤100 ms after Apply $instant/$n" else ""
         return "$within/$planned met revised submission limits · $slow slow · $failed failed · " +
-            "$unknown unverified · ${summary.getInt("notRun")} not run"
+            "$unknown unverified · ${summary.getInt("notRun")} not run" + detail
     }
 
     fun isMain(channel:Channel?) = channel != null && channel.racingNumber == null &&
@@ -540,6 +594,13 @@ internal object PlanA401 {
             trace.optString("eglMotionEvidence")!="MATCHED_ATLAS_MOTION")
             return unknown("NO_MATCHED_ADVANCING_ATLAS")
         val elapsed=(start-handler)/1e6+moving
+        timing?.optJSONObject("pickerActivation")?.let { activation ->
+            val dwell = activation.optDouble("choiceToApplyMs", Double.NaN)
+            if (dwell.isFinite() && dwell >= 0 && ready && row.optBoolean("allRequestedFramesVerified")) {
+                row.put("choiceToMovingLayoutSubmissionMs", dwell + elapsed)
+                    .put("predecodeAtApply", activation.optString("predecodeAtApply", "UNKNOWN"))
+            }
+        }
         // Keep matched diagnostics even if a guard interrupted the action. Never score it.
         if (!ready) return unknown("ACTION_FAILED").put("handlerToMovingLayoutSubmissionMs",elapsed)
         val within=withinLimit(elapsed)

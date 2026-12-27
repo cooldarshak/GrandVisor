@@ -81,6 +81,20 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     fun projectionDeclined(reason:String) = add(projectionDeclines,8,
         JSONObject().put("reason",reason).put("atMs",elapsedMs()))
 
+    private var pickerActivation: JSONObject? = null
+    /** Immutable at handler entry. Never promote a later arm to a pre-Apply hit. */
+    @Synchronized fun pickerChoice(choiceNs: Long, handlerNs: Long, lane: PickerPredecode?, freshAtChoice: Boolean?) {
+        if (choiceNs <= 0L || handlerNs < choiceNs || pickerActivation != null) return
+        fun before(ns: Long?) = ns?.takeIf { it in choiceNs..handlerNs }?.let { (handlerNs - it) / 1e6 }
+        pickerActivation = JSONObject()
+            .put("choiceToApplyMs", (handlerNs - choiceNs) / 1e6)
+            .put("predecodeAtApply", lane?.phase?.name ?: "NONE")
+            .put("freshOnboardAtChoice", freshAtChoice)
+            .put("armedBeforeApplyMs", before(lane?.armedNs))
+            .put("installedBeforeApplyMs", before(lane?.installedNs))
+            .put("cutUs", lane?.cutUs)
+    }
+
     private var allReadyBeforeApply = false
     private var preparedBeforeApply:Boolean?=null
     private var preparedFragments:Int?=null
@@ -312,6 +326,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("boundaries",JSONArray(boundaries))
         .put("projectionDeclines",JSONArray(projectionDeclines)).put("projectionCommit",projection)
         .put("pickerPlaylistsBeforeApply",pickerParents?.first).put("pickerInitsBeforeApply",pickerParents?.second)
+        .put("pickerActivation",pickerActivation)
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerAllReadyBeforeApply",allReadyBeforeApply)
         .put("verifiedReadinessAtActivation", verifiedReadinessAtActivation)

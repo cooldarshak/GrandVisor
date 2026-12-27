@@ -3477,10 +3477,14 @@ internal object PlanRProductionBenchmark {
                 .put("failureReason", problem ?: JSONObject.NULL)
             val score = PlanA401.releaseTiming(measured)
             val prepared = score.optString("readiness") == "PREPARED"
-            row.put("measurement", measured).put("releaseTiming", score)
+            val advancing = score.optString("readiness") == "INSTALLED" &&
+                measured.optString("predecodeAtApply") == "ADVANCING" &&
+                measured.optJSONObject("switchTiming")?.optJSONObject("pickerActivation")
+                    ?.optBoolean("freshOnboardAtChoice") == true
+            row.put("measurement", measured).put("releaseTiming", score).put("predecodedBeforeApply", advancing)
                 .put("status", when {
                     problem != null -> "SELECTION_FAILED"
-                    prepared -> score.optString("outcome", "UNVERIFIED")
+                    prepared || advancing -> score.optString("outcome", "UNVERIFIED")
                     else -> "NO_PROVED_CUT_AT_APPLY"
                 })
             if (app.tiles.map { it.channel } != originalChannels) retireSingle(originalChannels, "A4_PREPARED_CUT_RETURN")

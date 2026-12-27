@@ -8,6 +8,7 @@
     "app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest#preparedLeaseDemandSchedulesBoundedFollowingFragment",
     "app.grandvisor.scene.BakedCastCaptureAndroidTest#productionViewerLayersReuseMatchesFreshClearCapture",
     "app.grandvisor.scene.SingleDecoderSceneInstrumentationTest#movesAndOverlapsCameraPixelsWithoutStartingAnotherVideoDecoder",
+    "app.grandvisor.scene.PickerPredecodeBenchmarkAndroidTest#freshCameraThroughOneContinuouslyPlayingDecoder",
     "app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest#retainedFourthSourceMovesAfterFiveWindowsBecomeOne",
     "app.grandvisor.scene.SurfaceDecoderSceneInstrumentationTest#oneDecoderSurfaceLayerMaintainsCameraIdentityAcrossLayoutReconfiguration",
     "app.grandvisor.tiled.ArchitectureG0AndroidTest#libraryLoadsAndRejectsInvalidBuffers",

@@ -1,5 +1,13 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### A4-01 · Fresh onboard activation (open)
+
+A fresh camera was absent from the decoder when the user selected it. Keep that classification even if it becomes available in the meantime. Time selection → Apply, Apply → verified moving scene and selection → verified moving scene. The phone report records the two motion intervals independently under `releaseTiming.freshSingleOnboards`. Include failed attempts in the denominator. Re-adds, first bytes, cached inputs and unverified changes cannot earn a fresh-camera hit.
+
+- On a local adaptive clear HEVC replay, admit one explicitly selected driver or one active automatic Director candidate. Keep the existing metadata promotion, memory reservation and programme read priority. Require the exact authenticated session, current network and output, one running decoder, normal speed and sufficient buffer. Skip speculation for restricted devices, live, protected and receiver-owned routes.
+- Run the existing verified video splice at selection. Retain the programme audio track. Hide the new slot through the first matching EGL submission, even if the loader claimed it before the viewer cancelled. Revalidate the offer and viewer intent on Apply. Join unfinished work, or reveal an already installed camera through the layout. Retire unused slots after a bounded hold. No extra player.
+- The Android test alternates two aligned synthetic HEVC/AAC readers. It runs 20 prepared and four immediate Apply attempts on one Media3 player. It checks decoded pixels and advancing submissions. The local fixture excludes F1 requests, production packing, screen scanout and speaker output. Keep actual F1 Live plus onboard tests, audio gaps, video continuity, cold misses and individual output routes as separate acceptance evidence.
+
 ### Build 141 phone follow-up
 
 All 20 scripted edits submitted moving pictures on one video decoder. The installed-camera re-add took 38 ms and removals took 22–39 ms. The eight fresh additions took 1.28–3.80 s, with a 2.37 s median versus 1.88 s in build 131. Two edits used no network video reads and still took 1.91 and 2.54 s. A staged cut was 441 ms ahead at Apply, then the renderer consumed it during foreground setup. The phone run also demonstrated short ten-feed playback, recorded a 102 ms hide acknowledgement and showed two short buffer indicators outside the primary ladder. Its cold main frame arrived at about 4.04 s. Saved-camera work started early and the four-feed layout appeared at about 10.25 s.
