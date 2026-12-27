@@ -105,7 +105,8 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             mainKey=compact?"base":"main";
             pickKey=compact?"likely":"pick";
             soloKey=compact?"compact":"solo";
-            if(compact) source.videoLeadUs=120_000;
+            if(compact && getIntent().getBooleanExtra("shortQueue",false))
+                source.videoLeadUs=120_000;
             stage=new PreviewStage(count);
             order=new int[count];
             for(int i=0;i<count;i++) order[i]=i+1;
@@ -114,7 +115,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             }
         }
         void run() {
-            log("BEGIN"+tag+" slots="+count+" total="+total);
+            log("BEGIN"+tag+" slots="+count+" total="+total+" leadUs="+source.videoLeadUs);
             thread.start(); render=new Handler(thread.getLooper());
             render.post(()->{
                 try {

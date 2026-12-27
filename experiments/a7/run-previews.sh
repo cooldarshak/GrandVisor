@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 compact=false
+short_queue=false
 cells=6
 rows=81
 upgrades=8
-if [[ "${STAGE:-full}" == compact ]]; then
+if [[ "${STAGE:-full}" == compact || "${STAGE:-full}" == short ]]; then
+    if [[ "$STAGE" == short ]]; then short_queue=true; fi
     compact=true
     cells=3
     rows=118
@@ -15,7 +17,7 @@ sleep 15
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
-adb shell am start -W -n app.grandvisor.a7/.PreviewScreen --es profile "$PROFILE" --ez compact "$compact"
+adb shell am start -W -n app.grandvisor.a7/.PreviewScreen --es profile "$PROFILE" --ez compact "$compact" --ez shortQueue "$short_queue"
 # Stream instead of relying on the device ring buffer for the longer runs.
 adb logcat -v brief A7P:I AndroidRuntime:E '*:S' > a7.log &
 logger=$!

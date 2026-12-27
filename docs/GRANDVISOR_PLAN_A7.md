@@ -75,3 +75,7 @@ Test a sixth case, pool22, with the unmodified GrandVisor Rust Atlas writer. Ind
 ### Compact follow-up after the overload screen
 
 The first all-driver phone trial lost unambiguous programme motion. Both TV profiles showed stalls with the large input. Preserve those failures. Run a separate 960×810 layout on each profile with a 960×540 programme above two 480×270 slots. Reduce steady video admission from 300 to 120 ms ahead. Keep a separate PCM reserve. This compares combined policies, so a change cannot be attributed to either pixel load or queueing alone. Repeat eight stratified fresh choices, 100 alternating prepared promotions from two moving previews and ten scripted event decisions. Use the same clocks, 1,920 ms groups and continuity limits. No pooling with the first run or relabelling prepared work as fresh.
+
+### Paired queue control
+
+The 120 ms run recorded repeated buffering transitions. Repeat its compact cases, phases and deadlines with the previous 300 ms video lead, changing no other timing policy. Keep the negative short-queue result as a separate series. Require the same full-run continuity checks, regardless of selection speed. Stop this feasibility comparison here. The existing production queue is unchanged.
