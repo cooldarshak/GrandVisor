@@ -8140,7 +8140,7 @@ class AppState(
         fun wanted() = if (director == null) picker === sheet else
             picker == null && directorCoverageWarm === director && director.isCurrent() &&
                 settings.directorMode == DirectorMode.AUTO && director.shot.view in settings.directorViews
-        if (pickerLane != null || !wanted() || sheet.live || isTclG09() || pickerLowRam ||
+        if (cameraRecovery.level < CameraLevel.MOVING || pickerLane != null || !wanted() || sheet.live || isTclG09() || pickerLowRam ||
             !PlanRProduction.prefetch ||
             !PlanRProduction.allowsPreparedPicker(trial) || !settings.nativeRustStitching ||
             settings.compactClearAtlasTrial || !principal.hasMultiview || tiles.firstOrNull() !== host ||
@@ -8722,7 +8722,8 @@ class AppState(
         val reserveMs = owner.player.totalBufferedDuration
         if (owner.recoveringProgramme) return result("AUDIO_RECOVERY")
         if (reserveMs < 4_000L || owner.buffering) return result("FOREGROUND_BUFFER reserveMs=$reserveMs")
-        val metadataOnly = PickerWarmSelectionPolicy.metadataOnly(reserveMs,
+        if (cameraRecovery.level == CameraLevel.OFF) return result("PROGRAMME_PRIORITY")
+        val metadataOnly = cameraRecovery.level == CameraLevel.METADATA || PickerWarmSelectionPolicy.metadataOnly(reserveMs,
             MediaOriginRecovery.programmeReads.get(), pickerLowRam)
         val offer = sessions[sheet.contentId] ?: return result("NO_CACHED_OFFER")
         val stream = runCatching { offer.channelStream(candidate,sheet.contentId) }.getOrNull() ?: return result("CHANNEL_NOT_OFFERED")
@@ -8778,7 +8779,7 @@ class AppState(
         val pause = if (upcoming != null && reserveMs >= 6500L)
             owner.archiveSceneSession?.deferOptionalForCameraChange(reserveMs,2500L) else null
         val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
-        val previewBase = owner.archiveSceneSession?.takeIf { pending != null && !metadataOnly &&
+        val previewBase = owner.archiveSceneSession?.takeIf { settings.previewCameras && pending != null && !metadataOnly &&
             !constrainedTv && reserveMs >= PickerPredecode.MIN_BUFFER_MS && it.adaptiveVideoEligible &&
             stream.licenseUrl == null && settings.videoQualityForFeed(stream.profileLabel) == VideoQuality.AUTO &&
             !settings.hasQualityOverride(stream.profileLabel) && owner.programmeAudioReady(mutedAll) }
@@ -10322,7 +10323,101 @@ class AppState(
     internal val avcRetentionUnderPressure: Boolean get() =
         android.os.SystemClock.elapsedRealtime() < retentionPressureUntilMs ||
             playbackThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE
+    private val cameraRecovery = CameraRecovery()
+    private var recoveryOwner: FeedPlayer? = null
+    private var recoveryNetwork: DefaultNetworkEpochReducer.Snapshot? = null
+    private var recoveryClock = Long.MIN_VALUE
+    private var recoveryOutput = Long.MIN_VALUE
+    private var recoveryUnderruns = 0L
+    private var recoveryCast: Any? = null
+    private var recoveryPosition = -1L
+    private var recoveryCpuAt = 0L
+    private var recoveryCpu = 0L
+    private var saturatedSamples = 0
+
+    internal fun resetCameraWork() {
+        cameraRecovery.withdraw(android.os.SystemClock.elapsedRealtime(),"RESET")
+        withdrawCameraWork()
+    }
+
+    private fun withdrawCameraWork() {
+        livePreparation?.cancel()
+        livePreparation = null
+        livePreparedChannels = emptyList()
+        livePreparedCurrent = null
+        livePreparedUntil = 0
+        predictedShot = null
+        cameraPreparationBudget.clear()
+        if (pickerLane != null || pickerMetadataWarm != null || pickerAdmission != null ||
+            directorCoverageWarm != null || focusWarmJob != null)
+            cancelPickerWarmup(keepPromoted = true)
+    }
+
+    // Main-thread controller, sampled by the existing player tick. An accepted
+    // foreground edit is never cancelled by the optional work governor.
+    internal fun updateCameraRecovery() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now-recoveryCpuAt in 0..199L) return
+        val nowNs = System.nanoTime()
+        val host = tiles.singleOrNull { it.audible }?.feed ?: leaderTile()?.feed
+        val player = host?.playerOrNull
+        val receiver = if (localChosen) localConnection else googleCastSession
+        val remote = castPlaybackHandedOff
+        val output = externalDisplayGeneration
+        val network = DefaultNetworkEpoch.snapshot()
+        val position = if (remote) castFramePositionMs else player?.currentPosition ?: -1L
+        val reserve = if (remote) pairedPlaybackClock(localLoadId)?.bufferedMs ?: 0L
+            else player?.totalBufferedDuration ?: 0L
+        val cpu = android.os.Process.getElapsedCpuTime()
+        val interval = now-recoveryCpuAt
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        saturatedSamples = if (interval in 200..1500 && cpu-recoveryCpu >= interval*cores*9/10)
+            (saturatedSamples+1).coerceAtMost(4) else 0
+        recoveryCpu = cpu
+        recoveryCpuAt = now
+        val was = cameraRecovery.level
+        val scene = singleDecoderScenePlayer?.sceneCodecCorrelation ?: host?.sceneCodecCorrelation
+        val previousReason = cameraRecovery.reason
+        val pressure = when {
+            host == null || !playing || inPip || auth != AuthState.SIGNED_IN -> "INACTIVE"
+            recoveryOwner !== host || recoveryNetwork != network || recoveryClock != hudClockEpoch ||
+                output != recoveryOutput || recoveryCast !== receiver || !network.known -> "IDENTITY"
+            host.observedAudioUnderruns != recoveryUnderruns || host.recoveringProgramme -> "AUDIO"
+            avcRetentionUnderPressure -> "RESOURCE"
+            isTv && tvHudPacing.late(nowNs) -> "INPUT"
+            saturatedSamples >= 3 -> "CPU"
+            benchmarkSeekPending || !remote && (host.buffering || player?.isPlaying != true) ||
+                remote && castRemoteBuffering -> "BUFFERING"
+            !remote && (scene?.recentGap(nowNs) == true || scene?.underPressure(nowNs) == true) -> "PRESENTATION"
+            position <= recoveryPosition || !remote && !host.programmeAudioReady(mutedAll) -> "CLOCK"
+            reserve < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS -> "RESERVE"
+            else -> null
+        }
+        recoveryOwner = host
+        recoveryNetwork = network
+        recoveryPosition = position
+        recoveryClock = hudClockEpoch
+        recoveryCast = receiver
+        recoveryOutput = output
+        recoveryUnderruns = host?.observedAudioUnderruns ?: 0L
+        val ceiling = minOf(settings.cameraLevel, when {
+            constrainedTv || pickerLowRam || reserve < 6_000L || remote -> CameraLevel.METADATA
+            reserve < PickerPredecode.MIN_BUFFER_MS || scene?.recentSwap(nowNs) != true -> CameraLevel.COMPRESSED
+            else -> CameraLevel.MOVING
+        })
+        val next = cameraRecovery.sample(now,pressure,ceiling)
+        if (next < was || pressure != null && previousReason != pressure &&
+            (pickerLane != null || livePreparation?.isActive == true)) withdrawCameraWork()
+        if (next != was && DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+            "A6_RECOVERY from=$was to=$next reason=${cameraRecovery.reason} reserveMs=$reserve constrained=$constrainedTv")
+    }
+
     internal fun onPlaybackMemoryPressure() {
+        resetCameraWork()
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val bytes = finiteArchiveMetadataReuse.withdrawUnusedOptional()
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT","A6_MEMORY retiredBytes=$bytes")
+        }
         retentionPressureUntilMs = android.os.SystemClock.elapsedRealtime() + RetainedArchiveProjection.UNDO_MS
         cancelPickerWarmup()
         val projection = clearProjection ?: return
@@ -17951,7 +18046,8 @@ class AppState(
     private var livePreparedCurrent: (() -> Boolean)? = null
 
     internal fun predictionLeadMs(displayed: Long): Long {
-        if (!playing || picker != null || inPip || !PlanRProduction.prefetch ||
+        if (!settings.predictCameras || cameraRecovery.level == CameraLevel.OFF ||
+            !playing || picker != null || inPip || !PlanRProduction.prefetch ||
             settings.directorMode != DirectorMode.AUTO || !api.hasMultiview ||
             benchmarkSeekPending || controlledPlaybackExperiment || archiveCompositionStarting ||
             !directorLiveProgrammeHasReserve() || roomForFeeds <= 0 || constrainedTv ||
@@ -18010,7 +18106,7 @@ class AppState(
      * The normal producer retains exclusive ownership of DRM and video. */
     private fun preparePublishedWindows(programme: Tile, channels: List<Channel>, epoch: Long,
                                         shot: DirectorShot? = null, sheet: FeedPicker? = null) {
-        if (!isLive || !PlanRProduction.prefetch || channels.isEmpty() || !api.hasMultiview ||
+        if (cameraRecovery.level == CameraLevel.OFF || !isLive || !PlanRProduction.prefetch || channels.isEmpty() || !api.hasMultiview ||
             !directorLiveProgrammeHasReserve() || !playing || benchmarkSeekPending ||
             MediaOriginRecovery.programmeReads.get() != 0 || archiveCompositionStarting ||
             protectedCompositionHost?.feed?.recoveringProgramme == true || castPlaybackHandedOff &&
@@ -21699,6 +21795,11 @@ class AppState(
         finishSelectionTrace("PLAYBACK_STOPPED")
         lastCompositionFailure = null
         lastPlaybackActionError = null
+        resetCameraWork()
+        recoveryOwner = null
+        recoveryCast = null
+        pairedMotionReceipt.cancel()
+        googleMotionReceipt.cancel()
         cancelPickerWarmup()
         finiteArchiveMetadataReuse.clear()
         if (cancelOffer) playbackWork.cancelOffer()
@@ -23657,6 +23758,7 @@ class AppState(
     private var lastCastSenderDiagnosticMs = 0L
 
     fun syncTick() {
+        updateCameraRecovery()
         singleDecoderScenePlayer?.observeSteadyArchiveFreePool(settings.steadyArchiveFreeTrimTrial &&
             !castControllerOnly && !castingActive && !castBusy && !externalDisplayActive)
         if (castControllerOnly) {

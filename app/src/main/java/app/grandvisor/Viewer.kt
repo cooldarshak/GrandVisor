@@ -483,7 +483,7 @@ private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
     }
     LaunchedEffect(Unit) {
         while (true) {
-            if (app.bakedCastSession == null) app.syncTick()
+            if (app.bakedCastSession == null) app.syncTick() else app.updateCameraRecovery()
             delay(500)
         }
     }

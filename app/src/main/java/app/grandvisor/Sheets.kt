@@ -849,6 +849,16 @@ fun SettingsScreen(app: AppState) {
                     SettingsHint("Automatically adjusts supported playback behavior when your device heats up. Turning this off does not disable Android's thermal protection.")
                     SwitchRow("Stream stats on tiles", s.showStats, s::updateShowStats)
                     SettingsHint("Show the current stream resolution, bitrate and playback statistics on video tiles.")
+                    SettingsSubheading("Camera preparation")
+                    SettingsDropdown("Maximum preparation", CameraLevel.entries.toList(), s.cameraLevel,
+                        { it.title }) { s.updateCameraLevel(it); app.resetCameraWork() }
+                    SettingsHint("Playback takes priority. A TV with limited memory can prepare camera information without playing hidden video.")
+                    SwitchRow("Anticipate Smart Director cameras", s.predictCameras) {
+                        s.updateCameraPrediction(it); app.resetCameraWork()
+                    }
+                    SwitchRow("Small previews in Auto quality", s.previewCameras) {
+                        s.updateCameraPreviews(it); app.resetCameraWork()
+                    }
                     SettingsSubheading("Streaming and DRM")
                     SwitchRow("Software DRM", s.softwareDrm, s::updateSoftwareDrm)
                     SettingsHint("Requests authorized Widevine L3 playback. Some devices are more stable in this mode. When off, normal hardware-secure negotiation is used. Content availability and capture restrictions still apply.")

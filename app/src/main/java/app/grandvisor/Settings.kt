@@ -252,6 +252,27 @@ class Settings(context: Context) {
      * fallback for unsupported paths remain independently reported. */
     val nativeRustStitching: Boolean = true
 
+    internal var cameraLevel by mutableStateOf(CameraLevel.entries.firstOrNull {
+        it.name == prefs.getString("cameraPreparation",null)
+    } ?: CameraLevel.MOVING)
+        private set
+    internal fun updateCameraLevel(value: CameraLevel) {
+        cameraLevel = value
+        prefs.edit().putString("cameraPreparation",value.name).apply()
+    }
+    var predictCameras by mutableStateOf(prefs.getBoolean("cameraPrediction",true))
+        private set
+    fun updateCameraPrediction(value: Boolean) {
+        predictCameras = value
+        prefs.edit().putBoolean("cameraPrediction",value).apply()
+    }
+    var previewCameras by mutableStateOf(prefs.getBoolean("cameraSmallPreview",true))
+        private set
+    fun updateCameraPreviews(value: Boolean) {
+        previewCameras = value
+        prefs.edit().putBoolean("cameraSmallPreview",value).apply()
+    }
+
     var thermalPlaybackAdaptation by mutableStateOf(prefs.getBoolean("thermalPlaybackAdaptation", true))
         private set
 

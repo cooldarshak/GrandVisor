@@ -37,6 +37,15 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         return presentationGeneration.takeIf { active && atlasFence.attachedTo(owner,atlas) }
     }
     private val pipelineHealth = ScenePipelineHealth()
+    @Volatile private var swapNs = 0L
+    @Volatile private var gapNs = 0L
+    private fun advancingSwap(now: Long) {
+        if (swapNs > 0 && now-swapNs > 100_000_000L) gapNs = now
+        swapNs = now
+    }
+    fun recentGap(now: Long) = active && swapNs > 0L &&
+        (now-swapNs > 100_000_000L || gapNs > 0L && now-gapNs in 0..1_000_000_000L)
+    fun recentSwap(now: Long) = active && swapNs > 0L && now-swapNs in 0..100_000_000L
     private var pipelineRevision = 0L
     private var epochStartedNs = Long.MIN_VALUE
 
@@ -109,6 +118,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             sampledLatchNs < epochStartedNs || sampledLatchNs <= lastSubmittedLatchNs || nowNs < sampledLatchNs) return
         latchToSwap.record(nowNs - sampledLatchNs)
         submitted++
+        advancingSwap(nowNs)
         lastSubmittedLatchNs = sampledLatchNs
         if (pendingLatch == sampledLatchNs) pendingLatch = 0L
     }
@@ -397,6 +407,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (nowNs >= pendingLatch) {
             latchToSwap.record(nowNs - pendingLatch)
             submitted++
+            advancingSwap(nowNs)
             lastSubmittedLatchNs = pendingLatch
         }
         pendingLatch = 0
@@ -436,6 +447,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
 
     /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
     @Synchronized fun reset() {
+        swapNs = 0L
+        gapNs = 0L
         val prior=snapshotAndReset()
         if (prior.backwardsPts>0 || prior.reorderedMatches>0) {
             lastRetiredAnomaly=prior

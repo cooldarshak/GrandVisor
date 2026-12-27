@@ -1575,6 +1575,27 @@ internal class FiniteArchiveMetadataReuse(
             FragmentHit(output,null,epoch,it.usage)
         }
     }
+    // Run on the cleanup dispatcher. Do not invalidate a foreground transfer,
+    // the current programme, a camera reservation or any protected rewind.
+    @Synchronized internal fun withdrawUnusedOptional(): Long {
+        val now = nowMs()
+        val at = retentionCursor(now)
+        var dropped = 0L
+        val iterator = fragments.entries.iterator()
+        while (iterator.hasNext()) {
+            val (key,entry) = iterator.next()
+            if (!entry.optional || entry.usage.used || entry.reserved(now) || entry.programme ||
+                protectedProgramme(key,entry,at) || at == null || key.startUs <= at) continue
+            removed(key,"A6_WITHDRAWAL")
+            iterator.remove()
+            fragmentBytes -= entry.bytes.size
+            dropped += entry.bytes.size
+            entry.bytes.fill(0)
+        }
+        if (dropped > 0L) accountFragments()
+        return dropped
+    }
+
     @Synchronized private fun trimFragments(epoch:Long){
         if(epoch==generation)clearFragmentsLocked()
     }
