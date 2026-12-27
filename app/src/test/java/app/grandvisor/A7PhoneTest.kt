@@ -94,6 +94,21 @@ class A7PhoneTest {
         assertEquals("MOVING",A7PhoneEvidence.category(report))
     }
 
+    @Test fun directorPromotionUsesTheSelectionTraceClock() {
+        val report = JSONObject().put("input", JSONObject().put("source", "DIRECTOR_VIEW_OVERTAKES"))
+            .put("switchTiming", JSONObject().put("pickerActivation", JSONObject().put("predecodeAtApply", "ADVANCING")))
+            .put("outcome", "MOVING_REQUESTED_ATLAS")
+            .put("hasMovingRequestedEglEdge", true)
+            .put("eglMotionEvidence", "MATCHED_ATLAS_MOTION")
+            .put("confirmedMovingRequestedAtlasEglMs", 47.346)
+        val result = A7PhoneEvidence.summarize(report)
+        assertEquals("TRACE_TO_SECOND_EGL", result.getString("clock"))
+        assertEquals(47.346, result.getDouble("confirmedMs"), 0.001)
+
+        report.put("input", JSONObject().put("source", "APP_SCRIPTED_HANDLER"))
+        assertTrue(A7PhoneEvidence.summarize(report).isNull("confirmedMs"))
+    }
+
     @Test fun motionAndProgrammeContinuityAreSeparateVerdicts() {
         fun callbacks(bytes:Long) : JSONObject {
             val sink=JSONObject().put("acceptedBytes",bytes)

@@ -429,7 +429,9 @@ internal class NativeClearArchiveBridge(
             fun validateOutput(out: NativeClearArchiveJob.WindowOutput): ValidatedNativeOutput {
             val validatingSince = System.nanoTime()
             reason = "NATIVE_CLEAR_OUTPUT_VALIDATION"
-            require(prior == null || out.initialization.contentEquals(prior))
+            require(prior == null || out.initialization.contentEquals(prior)) {
+                "Native composition changed its initialization within one media generation"
+            }
             val report = outputInspection.find(out.initialization) ?: CmafBoxInspector.inspect(out.initialization)
             require(report.errors.isEmpty())
             val track = report.tracks.single()
@@ -627,7 +629,7 @@ internal class NativeClearArchiveBridge(
                     state = state.copy(published = false, reason = reason, retryAdmission = null)
             }
             Log.w("GrandVisorSingleDecoder", "S_NATIVE_OUTPUT_BLOCKED reason=$reason jvmPublished=false", failure)
-            throw java.io.IOException("Rust composition unavailable: $reason", failure)
+            throw NativeClearCompositionException(reason, failure)
         } catch (failure: LinkageError) {
             closeOwned()
             synchronized(control) {

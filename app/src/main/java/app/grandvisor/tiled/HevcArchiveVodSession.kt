@@ -1213,10 +1213,18 @@ internal class HevcArchiveVodSession(
                 if (actionTrace != null) probeStartedNs = System.nanoTime()
                 val sample = currentClock
                 val group = groups[spec.group]
-                val progressiveMoving = progressiveAdaptiveDelivery && localProgressiveEnabled &&
-                    fragmentNetworkScope() != null &&
-                    progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) &&
-                    !localCameraInputs(spec.group)
+                val progressiveBlock = when {
+                    !progressiveAdaptiveDelivery || !localProgressiveEnabled -> "ROUTE"
+                    fragmentNetworkScope() == null -> "NETWORK_SCOPE"
+                    !progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) -> "PARENT_OR_RENDERER_FENCE"
+                    localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
+                    else -> null
+                }
+                val progressiveMoving = progressiveBlock == null
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                    "A7_PROGRESSIVE_PROBE group=${spec.group} admitted=$progressiveMoving reason=${progressiveBlock ?: "ELIGIBLE"} " +
+                        "positionMs=${sample.positionMs} rendererReadUs=${sample.rendererReadUs} " +
+                        "parentStartUs=${group.startUs} candidateStartUs=${spec.startUs}")
                 progressiveProbe = if (progressiveMoving) spec.group else -1
                 runInterruptible(Dispatchers.IO) { prepareProbe(sample.positionMs, sample, spec.group, progressiveMoving) }
                 tryRetainCachedHandoffAt((spec.startUs + 999L) / 1000L)

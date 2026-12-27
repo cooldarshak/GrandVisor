@@ -6982,6 +6982,7 @@ class AppState(
     val laptopMapPanel = MapPanel()
     /** The map window on screen now. */
     private val logoMapPanel = MapPanel()
+    private var logoMapPlacementKey: String? = null
     val tvLandscapeLayout get() = layoutMode == LayoutMode.TV && !laptopActive && canvasW > canvasH
     private fun towerColumnFor(width: Float, height: Float): Boolean = towerOpen && !laptopActive && width > height &&
         (layoutMode == LayoutMode.TV || layoutMode.isF1Style || snapMode && (!mapMode.inWindow || !mapReserve || trackLogoAnchored))
@@ -7806,7 +7807,14 @@ class AppState(
                         choices.filter { it.racingNumber?.toString() in favourites }
                     }
                     // The first visible drivers also qualify when there are no favourites.
-                    val poolOrder = (ranked + choices).distinct()
+                    // Prepare new cameras while the verified hidden cameras
+                    // remain available for immediate selection.
+                    val installed = singleDecoderScenePlayer?.installedArchiveAtlas?.sourceLabels.orEmpty()
+                    val current = sessions[contentId]
+                    val poolOrder = (ranked + choices).distinct().filter { channel ->
+                        runCatching { current?.channelStream(channel, contentId)?.profileLabel }
+                            .getOrNull()?.let { it !in installed } == true
+                    }
                     val inspecting = preparePhonePool(sheet,poolOrder)
                     if (!inspecting && poolOrder.isNotEmpty() && settings.previewCameras &&
                         settings.cameraLevel == CameraLevel.MOVING) scope.launch {
@@ -8106,6 +8114,22 @@ class AppState(
     private fun previewCeiling(label: String) = settings.videoQualityForFeed(label).maxHeight
 
 
+    private fun canRefreshPhonePool(owner: FeedPlayer): Boolean {
+        val atlas = owner.installedArchiveAtlas ?: return false
+        if (atlas.sourceLabels.size == tiles.size) return true
+        val hidden = activeClearProjection(atlas)?.removed ?: return false
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val nowNs = System.nanoTime()
+        return hidden.isNotEmpty() && hidden.all {
+            val clock = it.predecode
+            when {
+                clock != null -> clock.abandoned || clock.phase == PickerPredecode.Phase.RETIRED ||
+                    clock.installedNs?.let { at -> nowNs - at > PickerPredecode.HOLD_MS * 1_000_000L } == true
+                else -> clearProjection?.undoDeadlineMs?.let { deadline -> nowMs >= deadline } == true
+            }
+        }
+    }
+
     private fun preparePhonePool(sheet: FeedPicker, ranked: List<Channel>): Boolean {
         val content=sheet.contentId
         fun skip(reason: String): Boolean {
@@ -8130,7 +8154,7 @@ class AppState(
         val now=System.nanoTime()
         val cap=phoneSlots(owner,now)
         if (observedActiveVideoDecoders != 1) return skip("DECODER_COUNT")
-        if (archive.sourceLabels.size != tiles.size) return skip("HIDDEN_SOURCES")
+        if (!canRefreshPhonePool(owner)) return skip("HIDDEN_SOURCES")
         if (cap == 0) return skip("HEADROOM")
         val entries=ranked.distinctBy { it.racingNumber }.mapNotNull { channel ->
             if (channel.racingNumber==null || isPlaying(content,channel)) return@mapNotNull null
@@ -8297,6 +8321,11 @@ class AppState(
         val trial = PlanRProduction.current
         val current = tiles.map { it.id to it.feed }
         val previous = tiles.map { it.feed.sourceStream }
+        val installedLabels = archive.sourceLabels
+        val visibleLabels = previous.map { it.profileLabel }
+        val canReplaceExpiredPool = pooled && canRefreshPhonePool(owner) &&
+            visibleLabels.all(installedLabels::contains) &&
+            incoming.none { it.profileLabel in installedLabels }
         val streams = previous + incoming
         val labels = streams.map { it.profileLabel }
         val qualities = labels.map(settings::videoQualityForFeed)
@@ -8312,14 +8341,15 @@ class AppState(
             !host.audible || owner !== host.feed || !owner.hasRenderedFirstFrame ||
             owner.activeVideoDecoderCount != 1 || stableClearScene?.first !== binding.atlas ||
             !isInstalledClearSceneOwner(owner, binding.atlas) || !selectionMatchesInstalledAtlas(binding.atlas) ||
-            archive.sourceLabels != previous.map { it.profileLabel } || labels.distinct().size != labels.size ||
+            (installedLabels != visibleLabels && !canReplaceExpiredPool) || labels.distinct().size != labels.size ||
             streams.any { it.licenseUrl != null || it.profileGroup != previous.first().profileGroup ||
                 ManifestProtocol.fromUrl(it.url) != ManifestProtocol.HLS || Uri.parse(it.url).scheme != "https" } ||
             tiles.indices.any { runCatching { offer.channelStream(tiles[it].channel, content) }.getOrNull() != previous[it] } ||
             !canRetainFiniteHost(content, streams) || !planA22SelectionSettled ||
             finiteProjectionBlock(emptyList(), true, false, true, false) != null ||
             !PickerPredecode.eligible(channels.size, sheet.removing.size, roomForFeeds,
-                binding.atlas.sourceLabels.size, tiles.size, observedActiveVideoDecoders,
+                if (canReplaceExpiredPool) visibleLabels.size else binding.atlas.sourceLabels.size,
+                tiles.size, observedActiveVideoDecoders,
                 owner.player.totalBufferedDuration, owner.player.playbackParameters.speed, pickerLowRam,
                 owner.recoveringProgramme || owner.buffering, MediaOriginRecovery.programmeReads.get(), limit)) return
         fun authorized() = auth == AuthState.SIGNED_IN && api === principal && api.hasMultiview &&
@@ -8355,6 +8385,7 @@ class AppState(
             if (!requested() || pickerLane != null || !canRetainFiniteHost(content, streams)) return@launch
             val bytes = qualities.indices.sumOf { i ->
                 val height = pool.getOrNull(i - previous.size)?.height
+                    ?: archive.actualSourceDimensions[labels[i]]?.second
                     ?: qualities[i].targetHeight.takeIf { it > 0 } ?: 1080
                 PickerWarmSelectionPolicy.videoLimit(height).toLong()
             }
@@ -9845,8 +9876,8 @@ class AppState(
                 before=planA31SelectionEndpoints()
                 breaks=scene.outputBreaks
                 if (!applyOne(open(),unexpected,"unexpected")) return@launch status("Unexpected pick unconfirmed. Check logs.")
-                status(results.joinToString(" · "))
-                message=a7Status
+                    status(results.joinToString(" · "))
+                message = "Camera test finished. See the results in advanced diagnostics."
             } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
               catch (error:Exception) { status("Check stopped · ${error.javaClass.simpleName}") }
             finally {
@@ -10698,8 +10729,9 @@ class AppState(
                 val clock = hudClockEpoch
                 val epoch = host.feed.preparedArchiveOutputEpoch()
                 scope.launch {
-                    while (System.nanoTime() - began in 0..PickerPredecode.HOLD_MS * 1_000_000L) {
-                        kotlinx.coroutines.delay(50L)
+                    var attempts = 0
+                    while (System.nanoTime() - began in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L) {
+                        kotlinx.coroutines.delay(100L)
                         if (clearProjection !== projection || selected != tiles.map { it.id to it.feed } ||
                             hudClockEpoch != clock || epoch == null || host.feed.preparedArchiveOutputEpoch() != epoch ||
                             castingActive || castPlaybackHandedOff || qualityRestartPending || picker != null) return@launch
@@ -10717,9 +10749,10 @@ class AppState(
                             host.feed.player.totalBufferedDuration >= 4_000L) {
                             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                                 "A6_PREVIEW_UPGRADE generation=${binding.atlas.generation} requestedAtNs=$began")
-                            startArchiveSingleDecoderComposition(contentId,preserveProgrammeOnSelection = true,
-                                upgradePreviews=previews)
-                            return@launch
+                            startArchiveSingleDecoderComposition(contentId, preserveProgrammeOnSelection = true,
+                                upgradePreviews = previews)
+                            if (++attempts == 2) return@launch
+                            kotlinx.coroutines.delay(RetainedArchiveProjection.UNDO_MS)
                         }
                     }
                 }
@@ -11648,6 +11681,7 @@ class AppState(
         onSelectionInstalled: (() -> Unit)? = null,
         standby: PickerLane? = null,
         upgradePreviews: Map<String,Int> = emptyMap(),
+        qualityChange: Boolean = false,
     ) {
         cancelQualityRestart()
         if (castPlaybackHandedOff) {
@@ -11736,7 +11770,7 @@ class AppState(
                 owner.installedArchiveProgrammeLabel == label && scene.sourceLabels.singleOrNull() == label &&
                 installedAtlasFor(owner) === binding.atlas && binding.tiles.source(tile.id, label) != null &&
                 owner.hasRenderedFirstFrame && owner.player.isPlaying && owner.hasCameraProgramme(mutedAll) &&
-                (!settings.hasQualityOverride(label) || height == 0 || scene.actualSourceDimensions[label]?.second == height)) {
+                (!qualityChange && height == 0 || height > 0 && scene.actualSourceDimensions[label]?.second == height)) {
                 // A failed addition can leave the original one-feed graph live.
                 // Restoring that exact selection has no camera splice to perform.
                 if (singleDecoderFailure != null && message?.startsWith("Camera change could not finish.") == true)
@@ -11748,7 +11782,7 @@ class AppState(
                 return
             }
         }
-        if ((standby != null || upgradePreviews.isNotEmpty()) &&
+        if ((standby != null || upgradePreviews.isNotEmpty() || qualityChange) &&
             (!preserveProgramme || runningGraph?.adaptiveVideoEligible != true)) return
         fun leaveProgrammePlaying(reason: String) {
             if (standby != null) return
@@ -12274,13 +12308,20 @@ class AppState(
                         val exactQualityTrial = PlanRBenchmarkRequest.running && planA26MixedMain != null && selected.size <= 2
                         val fixedExisting = previousScene?.actualSourceDimensions.orEmpty()
                             .filterKeys { it in desired && it !in upgradePreviews }.mapValues { it.value.second }
+                        val selectionAddition = local && preserveProgramme && standby == null &&
+                            !qualityChange && upgradePreviews.isEmpty() &&
+                            desired.keys.any { it !in fixedExisting }
+                        val reuseIncumbentHeights = selectionAddition && pinned.isEmpty() &&
+                            desired.values.all { it == 0 } && fixedExisting.values.distinct().size == 1 &&
+                            fixedExisting.values.firstOrNull() == preferredHeight
                         val previewHeights = when {
-                            standby?.pooled==true -> fixedExisting + standby.previewHeights
-                            upgradePreviews.isNotEmpty() -> fixedExisting
+                            standby?.pooled == true -> fixedExisting + standby.previewHeights
+                            upgradePreviews.isNotEmpty() || reuseIncumbentHeights -> fixedExisting
                             else -> standby?.previewHeights.orEmpty()
                         }
                         val exactLocalHeights = if (local)
-                            desired.filter { (label, height) -> height > 0 && (label in pinned || exactQualityTrial) } + previewHeights
+                            desired.filter { (label, height) -> height > 0 &&
+                                (label in pinned || exactQualityTrial || qualityChange && selected.size == 1) } + previewHeights
                         else emptyMap()
                         val captureHeights = when {
                             reservedHeight != null -> desired.mapValues { reservedHeight }
@@ -12600,13 +12641,14 @@ class AppState(
                                         }
                                         if (upgradePreviews.isNotEmpty() && (!boundary.adaptive ||
                                                 !host.feed.adaptiveDecoderFits(session) || upgradePreviews.any { (label,old) ->
-                                                    (session.actualSourceDimensions[label]?.second ?: 0) < old ||
+                                                    (session.actualSourceDimensions[label]?.second ?: 0) <= old ||
                                                         settings.hasQualityOverride(label)
                                                 })) throw IOException("Preview upgrade unavailable")
                                         if (standby != null && (!boundary.adaptive || previousScene == null ||
-                                                previousScene.sourceLabels.any {
-                                                    session.actualSourceDimensions[it] != previousScene.actualSourceDimensions[it]
-                                                })) throw IOException("Standby would change an incumbent rendition")
+                                                visibleSelection.any { tile ->
+                                                    val label = tile.feed.sourceStream.profileLabel
+                                                    session.actualSourceDimensions[label] != previousScene.actualSourceDimensions[label]
+                                                })) throw IOException("Standby would change a visible rendition")
                                         if (standby != null) {
                                             val grid = previousScene?.standbyGrid
                                             val spare = session.standbyGrid?.let { grid?.admits(it) } == true
@@ -13405,6 +13447,8 @@ class AppState(
                 diagnostic()
                 message = if (clearHandoff.claimFailed)
                     "Playback was interrupted during the camera change. Retry when playback resumes."
+                else if (qualityChange && !clearHandoff.requiresRecovery && singleDecoderSceneActive)
+                    "The selected quality could not be applied safely. Playback continues at the current quality."
                 else if (preserveProgramme && !clearHandoff.requiresRecovery && singleDecoderSceneActive)
                     "Camera change could not finish. The existing selection was kept. Use Retry."
                 else "Single decoder could not start. " +
@@ -17239,7 +17283,11 @@ class AppState(
                                            val cameraPresentation: DirectorShotPresentation = DirectorShotPresentation().also {
                                                it.installed(android.os.SystemClock.elapsedRealtime())
                                            }) {
-        fun keepAfterEvent(nowMs: Long) = shot.view.allowsDirectorViewingHold && cameraPresentation.keepAfterEvent(nowMs)
+        fun keepAfterEvent(nowMs: Long): Boolean {
+            if (!shot.view.allowsDirectorViewingHold) return false
+            return if (presentation.hasSubmitted) presentation.keepAfterEvent(nowMs)
+            else cameraPresentation.keepAfterEvent(nowMs)
+        }
     }
     private val directorRetirementRetry = DirectorRetirementRetry()
     private var directorLatestPublicationMs: Long? = null
@@ -18312,6 +18360,7 @@ class AppState(
             if (carry.isNotEmpty()) {
                 val presentation = directorCoverageFeeds.values.firstOrNull { it.shot.sameEvent(pitExit) }?.presentation
                     ?: DirectorShotPresentation()
+                presentation.installed(now)
                 carry.forEach { (tile, old) ->
                     directorPitFeeds.remove(tile)
                     directorCoverageFeeds[tile] = DirectorCoverageFeed(pitExit, epoch, old.channel, old.feed, presentation, old.presentation)
@@ -18754,8 +18803,13 @@ class AppState(
         if (shot == null || shot.view !in settings.directorViews || shot.utc <= displayed) {
             if (displayed < predictedThrough && predictedShot != null) {
                 val old = predictedShot
+                val warm = directorCoverageWarm
+                val lane = pickerLane
+                val reserve = singleDecoderScenePlayer?.playerOrNull?.totalBufferedDuration ?: 0L
+                if (old != null && warm != null && warm.shot === old && lane != null && lane.sheet === warm.sheet &&
+                    lane.clock.keepCommitted(reserve, lane.authorized() && warm.isCurrent())) return
                 predictedShot = null
-                if (directorCoverageWarm?.shot === old) cancelDirectorCoverageWarm()
+                if (old != null && warm?.shot === old) cancelDirectorCoverageWarm()
             }
             return
         }
@@ -20113,12 +20167,20 @@ class AppState(
         val request = layoutRequest
         val observedSingle = if (DiagnosticLogs.recording) tiles.singleOrNull() else null
         val previousSlot = observedSingle?.let { Slot(it.x, it.y, it.w) }
+        val beforeMap = if (DiagnosticLogs.recording && mapMode.inWindow && activeMapPanel.placed)
+            activeMapPanel.let { Area(it.x, it.y, it.w, it.h) } else null
         try {
             traceTimingWork("PitwallLayoutSolve") {
                 layOut(width, height)
                 finishNamedLayoutIfPending(width, height)
             }
             layoutDone = request
+            if (beforeMap != null) {
+                val after = activeMapPanel.let { Area(it.x, it.y, it.w, it.h) }
+                if (after != beforeMap) android.util.Log.i("PitwallLayout",
+                    "MAP_WINDOW_GEOMETRY cause=LAYOUT mode=$layoutMode reserved=$mapReserve " +
+                        "locked=$mapLocked visibleFeeds=${tiles.size} before=$beforeMap after=$after")
+            }
             observedSingle?.let { tile ->
                 android.util.Log.i("PitwallLayout",
                     "SINGLE_FEED_FIT mode=$layoutMode canvas=${width}x$height auto=$automaticSingleFeedLayout " +
@@ -20516,9 +20578,14 @@ class AppState(
     private fun placeLogoMap(main: Slot) {
         if (main.w <= 0f || mapGrabbed || canvasW <= 0f || canvasH <= 0f) return
         val panel = logoMapPanel
+        val key = canvasTrackMapKey()
+        // A camera edit resizes the main tile. Use that tile only to place a
+        // new floating map, then keep the map in canvas coordinates.
+        if (panel.placed && logoMapPlacementKey == key) return
+        logoMapPlacementKey = key
         panel.rotation = 0f
         panel.place(Layouts.logoMapOver(main))
-        val saved = panel.restore(prefs.getString(canvasTrackMapKey(), null), canvasW, canvasH)
+        val saved = panel.restore(prefs.getString(key, null), canvasW, canvasH)
             ?: panel.restore(prefs.getString(logoMapKey(), null), main.w, main.h, main.x, main.y)
         saved?.let { mapOpacity = it }
         panel.placed = true
@@ -21569,12 +21636,21 @@ class AppState(
             arrangements[screenKey(canvasW, canvasH)] =
                 tiles.associate { it.id to floatArrayOf(it.x / canvasW, it.y / canvasH, it.w / canvasW) }
         }
-        if (refit && mapPanel.placed) {
-            // The map keeps its place relative to the screen.
-            mapPanel.x *= width / canvasW
-            mapPanel.y *= height / canvasH
-            mapPanel.w *= width / canvasW
-            mapPanel.h *= height / canvasH
+        if (refit) {
+            // Floating positions are canvas-relative, including the track
+            // map initially anchored to the main picture's logo.
+            if (mapPanel.placed) {
+                mapPanel.x *= width / canvasW
+                mapPanel.y *= height / canvasH
+                mapPanel.w *= width / canvasW
+                mapPanel.h *= height / canvasH
+            }
+            if (!turned && logoMapPanel.placed) {
+                logoMapPanel.x *= width / canvasW
+                logoMapPanel.y *= height / canvasH
+                logoMapPanel.w *= width / canvasW
+                logoMapPanel.h *= height / canvasH
+            }
         }
         if (turned) {
             towerSpot.place(Area(-1f, -1f, -1f, -1f))
@@ -23086,25 +23162,51 @@ class AppState(
         qualityRestartPending = false
     }
 
+    private fun hasAdaptiveLocalQuality(contentId: Long): Boolean =
+        singleDecoderSceneActive && !protectedRollingSceneActive && !isLive &&
+            !castingActive && !castPlaybackHandedOff && !externalDisplayRequested &&
+            protectedCompositionHost?.takeIf { it.contentId == contentId }
+                ?.feed?.archiveVideoGraph?.adaptiveVideoEligible == true
+
+    private fun canRetryLocalQuality(tile: Tile): Boolean {
+        val label = tile.feed.sourceStream.profileLabel
+        val requested = qualityFor(tile).targetHeight
+        val actual = actualSourceRendition(label) ?: return false
+        return requested > 0 && requested != actual.second && hasAdaptiveLocalQuality(tile.contentId) &&
+            !qualityRestartPending && sourceQualityOffers(tile).any { it.second == requested }
+    }
+
     private fun scheduleQualityRestart(contentId: Long) {
         // The preflight validates selection before releasing any decoder.
         // During the actual decoder handoff, supersede immediately; otherwise
         // collapse a burst of quality choices to one expensive preparation.
-        if (archiveCompositionStarting && compositionHandoffOwner != null &&
+        val adaptive = hasAdaptiveLocalQuality(contentId)
+        if (!adaptive && archiveCompositionStarting && compositionHandoffOwner != null &&
             compositionHandoffOwner === playbackWork.capture) {
             startArchiveSingleDecoderComposition(contentId)
             return
         }
         val selection = tiles.map { it.id to it.feed }
-        val receipt=selectionTransitions.reservePlaybackEffect(SelectionTransitionCoordinator.DelayedEffect.QUALITY)
+        val receipt = selectionTransitions.reservePlaybackEffect(SelectionTransitionCoordinator.DelayedEffect.QUALITY)
         qualityRestartPending = true
         playbackWork.coalesceQualityRestart(scope) {
             qualityRestartPending = false
-            if (!castPlaybackHandedOff && settings.decoderMode == DecoderMode.SINGLE &&
-                tiles.size > 1 && tiles.all { it.contentId == contentId } &&
-                tiles.map { it.id to it.feed } == selection &&
-                selectionTransitions.claimEffect(receipt))
+            if (castPlaybackHandedOff || settings.decoderMode != DecoderMode.SINGLE ||
+                tiles.isEmpty() || tiles.any { it.contentId != contentId } ||
+                tiles.map { it.id to it.feed } != selection || !selectionTransitions.claimEffect(receipt))
+                return@coalesceQualityRestart
+            if (adaptive) {
+                val owner = runningClearProgramme(contentId)
+                if (owner?.archiveVideoGraph?.adaptiveVideoEligible == true &&
+                    compositionHandoffOwner == null && cameraPublication == null) {
+                    startArchiveSingleDecoderComposition(contentId, preserveProgrammeOnSelection = true,
+                        qualityChange = true)
+                } else {
+                    message = "The quality preference is saved. Resume playback and select it again to apply it."
+                }
+            } else if (tiles.size > 1) {
                 startArchiveSingleDecoderComposition(contentId)
+            }
         }
     }
 
@@ -23236,7 +23338,7 @@ class AppState(
         // Changing inheritance without changing the effective request must not
         // tear down an otherwise healthy composition or its decoder surfaces.
         val target=settings.videoQualityForFeed(label).ordinal
-        val failed=singleDecoderFailure!=null
+        val failed = singleDecoderFailure != null || canRetryLocalQuality(tile)
         val decision = controls.dispatch(1,previousQuality.ordinal,target,if(failed)1 else 0,
             fallback={ PlaybackControlEffectPolicy.quality(previousQuality.ordinal,target,failed) }) {
             applyQualityChoice(tile,label)
@@ -23246,7 +23348,8 @@ class AppState(
 
     private fun applyQualityChoice(tile:Tile,label:String) {
         val selected = tiles.filter { it.contentId == tile.contentId }
-        val composed = selected.size > 1 && playbackDecoderPreference == DecoderMode.SINGLE && !directAvcRoute()
+        val composed = (selected.size > 1 || hasAdaptiveLocalQuality(tile.contentId)) &&
+            playbackDecoderPreference == DecoderMode.SINGLE && !directAvcRoute()
         singleDecoderFailure = null
         tiles.filter { it.feed.sourceStream.profileLabel == label }.forEach {
             it.feed.setVideoQuality(qualityFor(it))
@@ -23260,7 +23363,11 @@ class AppState(
     }
 
     fun chooseVideoQuality(value: VideoQuality) {
-        controls.chooseDefaultQuality(settings, value, tiles, activeMixedQualityMain() != null,
+        val retry = settings.videoQuality == value && tiles.any {
+            !settings.hasQualityOverride(it.feed.sourceStream.profileLabel) && canRetryLocalQuality(it)
+        }
+        if (retry) tiles.firstOrNull()?.let { scheduleQualityRestart(it.contentId) }
+        else controls.chooseDefaultQuality(settings, value, tiles, activeMixedQualityMain() != null,
             { it.feed.sourceStream.profileLabel }, ::applyDefaultQuality)
         qualitySheetOpen = false
         showChrome()
@@ -23276,7 +23383,8 @@ class AppState(
             prepareAvcProgramme()
         else if (!restartAvcForQuality(changed) &&
             !requestComposedCastQuality() && !directAvcRoute() && playbackDecoderPreference == DecoderMode.SINGLE &&
-            tiles.size > 1 && tiles.all { it.contentId == contentId } && !castPlaybackHandedOff)
+            (tiles.size > 1 || hasAdaptiveLocalQuality(contentId)) &&
+            tiles.all { it.contentId == contentId } && !castPlaybackHandedOff)
             scheduleQualityRestart(contentId)
     }
 

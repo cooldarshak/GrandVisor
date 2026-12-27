@@ -66,13 +66,14 @@ internal object A7PhoneEvidence {
         }
         val pick = report.optJSONObject("switchTiming")?.optJSONObject("pickerActivation")
         val confirmed = report.optDouble("confirmedMovingRequestedAtlasEglMs")
-        val handler = pick?.optDouble("applyToTraceMs")
+        val director = report.optJSONObject("input")?.optString("source")?.startsWith("DIRECTOR_") == true
+        val handler = if (director) null else pick?.optDouble("applyToTraceMs")
         val elapsed = if (confirmed.isFinite() && confirmed >= 0 &&
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" &&
             report.optBoolean("hasMovingRequestedEglEdge") && report.optString("eglMotionEvidence") == "MATCHED_ATLAS_MOTION" &&
             (handler == null || handler.isFinite() && handler >= 0)) confirmed + (handler ?: 0.0) else null
         return JSONObject().put("confirmedMs", elapsed ?: JSONObject.NULL)
-            .put("clock", if (pick == null) "TRACE_TO_SECOND_EGL" else "APPLY_TO_SECOND_EGL")
+            .put("clock", if (director || pick == null) "TRACE_TO_SECOND_EGL" else "APPLY_TO_SECOND_EGL")
             .put("under700", elapsed?.let { it < 700.0 } ?: JSONObject.NULL)
             .put("samePlayer", same(video,lastVideo))
             .put("sameProgramme", same(audio,lastAudio))

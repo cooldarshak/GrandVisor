@@ -7,6 +7,9 @@ import java.util.concurrent.TimeoutException
 
 internal open class PermanentCaptureException(message: String) : IOException(message)
 
+internal class NativeClearCompositionException(reason: String, cause: RuntimeException) :
+    IOException("Clear video composition rejected by native validation ($reason)", cause)
+
 /** An inspected master playlist declared AVC video exclusively. The source URL
  * is retained for ownership checks and is deliberately absent from the message. */
 internal class AvcOnlyHlsOffer(val source: F1DashFeedCapture.Feed) :
@@ -24,6 +27,9 @@ internal data class CaptureFailure(val reason: String, val retryable: Boolean) {
             // Wrappers from Media3 and the archive worker must not turn
             // explicit authorization/validation or cancelled requests into
             // generic retryable network IO. Keep the existing HTTP policy.
+            causes.filterIsInstance<NativeClearCompositionException>().firstOrNull()?.let {
+                return CaptureFailure(it.message.orEmpty(), false)
+            }
             causes.filterIsInstance<PermanentCaptureException>().firstOrNull()?.let{
                 return CaptureFailure(it.message.orEmpty(),false)
             }
