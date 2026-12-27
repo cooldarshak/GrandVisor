@@ -129,6 +129,15 @@ class CandidateInput(unittest.TestCase):
                 return smoke.review_pair(paths)
 
             self.assertEqual(review(phone, tv)["scope"], "SIGNED_OUT_EMULATOR_FORM_ONLY")
+            third = Path(folder) / "standard.json"
+            review(phone, dict(tv,memoryKiB=1_990_000))
+            standard = dict(tv,device="tv31-standard",memoryKiB=3_000_000)
+            third.write_text(json.dumps(standard))
+            self.assertEqual(3,len(smoke.review_pair(paths,third)["devices"]))
+            for field in (dict(memoryKiB=1_990_000),dict(commit="wrong"),dict(artifactId="wrong")):
+                third.write_text(json.dumps(dict(standard,**field)))
+                with self.assertRaises(RuntimeError):
+                    smoke.review_pair(paths,third)
             for change in (dict(linkFocused=False), dict(inputMethod="TAP"), dict(downPresses=True),
                            dict(resumedPid=43), dict(formObserved=None), dict(downPresses=0),
                            dict(downPresses=smoke.MAX_DOWN + 1)):

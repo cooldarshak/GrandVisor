@@ -1,4 +1,4 @@
-"""Open the signed-out token form without entering data, or review two receipts offline."""
+"""Open the signed-out token form without entering data, or verify signed candidate receipts offline."""
 import argparse
 import hashlib
 import json
@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 
 PACKAGE = "app.grandvisor"
 PROFILES = {"phone31": ("x86_64", False, "LAUNCHER"),
+            "tv31-standard": ("x86", True, "LEANBACK_LAUNCHER"),
             "tv31-lowram": ("x86", True, "LEANBACK_LAUNCHER")}
 FORM_LINK = "Use a token instead"
 MAX_DOWN = 5
@@ -163,10 +164,17 @@ def check_install(report):
             "Installed APK mismatch")
 
 
-def review_pair(paths):
+def review_pair(paths, standard_tv=None):
     rows = [json.loads(path.read_text()) for path in paths]
-    require(len(rows) == 2 and {row["device"] for row in rows} == set(PROFILES),
+    require(len(rows) == 2 and {row["device"] for row in rows} == {"phone31", "tv31-lowram"},
             "One phone and one Android TV receipt required")
+    if standard_tv is not None:
+        standard = json.loads(standard_tv.read_text())
+        require(standard["device"] == "tv31-standard", "Missing standard TV launch")
+        low = next(row for row in rows if row["device"] == "tv31-lowram")
+        require(1_000_000 <= low["memoryKiB"] <= 2_200_000 < standard["memoryKiB"],
+                "TV profiles do not have distinct memory budgets")
+        rows.append(standard)
     for row in rows:
         require(row["stage"] == "complete" and row["result"] == "SIGNED_OUT_LAUNCH_OBSERVED",
                 "Incomplete launch")
@@ -175,7 +183,7 @@ def review_pair(paths):
         check_input(row)
     identity = {}
     for key in ("commit", "run", "attempt", "artifactId", "expectedSha256", "versionName", "versionCode"):
-        require(rows[0][key] and rows[0][key] == rows[1][key], "Different or missing " + key)
+        require(rows[0][key] and all(row[key] == rows[0][key] for row in rows[1:]), "Different or missing " + key)
         identity[key] = rows[0][key]
     return dict(identity, scope="SIGNED_OUT_EMULATOR_FORM_ONLY",
                 devices={row["device"]: row["category"] for row in rows},
@@ -207,7 +215,9 @@ def smoke(report, temp):
             "Candidate differs from signing job")
 
     report["stage"] = "device"
-    report.update(api=adb("shell", "getprop", "ro.build.version.sdk"),
+    memory = re.search(r"^MemTotal:\s+(\d+)\s+kB",adb("shell","cat","/proc/meminfo"),re.M)
+    require(memory is not None, "No guest memory receipt")
+    report.update(memoryKiB=int(memory.group(1)), api=adb("shell", "getprop", "ro.build.version.sdk"),
                   abi=adb("shell", "getprop", "ro.product.cpu.abi"),
                   build=adb("shell", "getprop", "ro.build.fingerprint"),
                   boot=adb("shell", "cat", "/proc/sys/kernel/random/boot_id"))
@@ -248,10 +258,11 @@ def smoke(report, temp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pair", nargs=2, type=Path, metavar=("PHONE_JSON", "TV_JSON"))
+    parser.add_argument("--standard-tv", type=Path)
     args = parser.parse_args()
     if args.pair:
         try:
-            print(json.dumps(review_pair(args.pair), indent=2))
+            print(json.dumps(review_pair(args.pair,args.standard_tv), indent=2))
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
             parser.error(str(error))
         raise SystemExit(0)

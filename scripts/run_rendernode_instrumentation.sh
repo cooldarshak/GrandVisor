@@ -293,7 +293,7 @@ wait_for_android_services
 adb logcat -G 16M >/dev/null 2>&1 || echo "Log buffer resize unavailable; raw proof inventory still required."
 # Record actual guest resources, not just the requested AVD configuration.
 # This is a constrained x86 Android TV functional/stress proxy, NOT TCL GPU/codec proof.
-if [[ "${PITWALL_TEST_PROFILE:-}" == "tv31-lowram" ]]; then
+if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-* ]]; then
   profile_report="${RUNNER_TEMP:?}/pitwall-emulator-profile.txt"
   sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
   abi="$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
@@ -301,7 +301,7 @@ if [[ "${PITWALL_TEST_PROFILE:-}" == "tv31-lowram" ]]; then
   mem="$(adb shell cat /proc/meminfo | awk '/^MemTotal:/ {print $2; exit}' | tr -d '\r')"
   features="$(adb shell pm list features | tr -d '\r')"
   {
-    echo "PROFILE=tv31-lowram API=$sdk ABI=$abi CPU_ONLINE=$cpu MEMTOTAL_KIB=$mem"
+    echo "PROFILE=$PITWALL_TEST_PROFILE API=$sdk ABI=$abi CPU_ONLINE=$cpu MEMTOTAL_KIB=$mem"
     echo "ACCEL=${RENDERNODE_EMULATOR_ACCEL:-UNKNOWN} GPU=SWIFTSHADER TCL_HARDWARE_PROOF=NO"
     adb shell wm size
     adb shell wm density
@@ -311,7 +311,12 @@ if [[ "${PITWALL_TEST_PROFILE:-}" == "tv31-lowram" ]]; then
   } | tee "$profile_report"
   [[ "$sdk" == 31 && "$abi" == x86 ]]
   [[ "$cpu" == 0-1 || "$cpu" == 0,1 ]]
-  [[ "$mem" =~ ^[0-9]+$ ]] && (( mem >= 1000000 && mem <= 2200000 ))
+  [[ "$mem" =~ ^[0-9]+$ ]]
+  case "$PITWALL_TEST_PROFILE" in
+    tv31-lowram) (( mem >= 1000000 && mem <= 2200000 )) ;;
+    tv31-standard) (( mem > 2200000 )) ;;
+    *) exit 1 ;;
+  esac
   grep -Fxq 'feature:android.software.leanback' <<< "$features"
 fi
 if [[ -n "${PITWALL_GATE_LEDGER:-}" ]]; then
@@ -447,11 +452,11 @@ if [[ "$mode" == a4 ]]; then
   run_extra_integration_gate app.grandvisor.SingleFeedRelayoutAndroidTest 'OK (3 tests)'
   run_extra_integration_gate app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.scene.PickerPredecodeBenchmarkAndroidTest 'OK (1 test)'
-  if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then
+  if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-* ]]; then
     run_tv_multiview_gate
   fi
   case "${PITWALL_TEST_PROFILE:-}" in
-    phone31|tv31-lowram) run_candidate_cast_gates ;;
+    phone31|tv31-lowram|tv31-standard) run_candidate_cast_gates ;;
   esac
   finish_gates
   exit 0

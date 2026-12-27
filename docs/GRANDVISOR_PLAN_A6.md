@@ -1,6 +1,6 @@
 # GrandVisor Plan A6 — Smooth TV playback and instant camera changes
 
-**Status — proposed.** All seven milestones are open. This document records the plan and the baseline for comparison. It makes no change to playback, device eligibility or release criteria.
+**Status — implemented with device qualification pending.** Each optimization has a fallback. Automated fixtures check the code paths below. Only measurements from the target playback route can establish physical smoothness or an instant camera change.
 
 **First deliverable.** Make one race feed with the map and timing tower smooth on a physical TCL G09. Then sustain two visible feeds. Keep hidden video decoding off on this TV until both workloads pass. A fast camera change has value only if the programme, commentary and remote controls remain usable throughout.
 
@@ -194,16 +194,30 @@ Maintain the [A4 release criteria](GRANDVISOR_PLAN_A4.md), [physical checklist](
 4. Collect at least 20 independent attempts per claimed device, route, direction, speed and readiness class. Preserve all outcomes, including cancellations, refusals, timeouts and unverified results. Record first selection, Apply, event decision, first byte, usable sample, cut, visible motion, requested quality and retirement. Report p50, p95, worst, readiness rate and success rate. Publish completed-only latency alongside the all-attempt results.
 5. Compare overlays off, map only, tower only and both on. Follow A4-07 for matched 60–120 s stable windows, repetitions, CPU, process memory, energy and heat. Verify physical sound and motion separately from callbacks. Keep unknown results open. Exclude credentials, private URLs and protected payloads from reports.
 
-### Where to implement and what remains open
+### Implementation and outstanding measurements
 
-| Milestone | Starting points in the existing implementation | Related work | Status |
+| Milestone | Code paths | Related work | Evidence still needed |
 | --- | --- | --- | --- |
-| A6-01 | `HudMediaClock`, `OverlayHudScheduler`, `TrackMap`, `OverlayTowerSampler`, `TvTowerRow`, `WindowFrameDiagnostics` | A4-06, A5-02, A5-04 | Open |
-| A6-02 | `FeedPlayer`, `SingleDecoderSceneView`, `ProtectedDecoderSceneView`, `ScenePipelineHealth` | A4-02, A4-06, A5-03 | Open |
-| A6-03 | `AppState`, `ArchiveVideoSplice`, `SceneAtlasFrameFence`, `A4SwitchTiming` | A4-01, A4-07, A5-02 | Open |
-| A6-04 | `F1HlsFeedCapture`, `F1DashFeedCapture`, `HevcMixedArchiveAtlasPlan`, Rust tile validation | A4-03, A4-05, A5-03 | Open |
-| A6-05 | `PickerPredecode`, `LiveDashSegmentWindow`, `ProtectedHevcLiveComposition`, `SmartDirector`, `DirectorCoverage` | A4-01, A4-03, A5-06 | Open |
-| A6-06 | `NativeComposedCastSession`, `PitwallReceiverActivity`, `BakedCastHlsSession`, `web/cast/receiver.mjs` | A4-08, A5-07 | Open |
-| A6-07 | `PlaybackWorkCoordinator`, `SpeculativeMemoryAdmission`, `ScenePipelineHealth`, `PlanA401` | A4-02, A4-07, A4-08, A5-07 | Open |
+| A6-01 | `HudMediaClock`, `OverlayHudScheduler`, `TrackMap`, `OverlayTowerSampler`, `TvTowerRow`, `WindowFrameDiagnostics` | A4-06, A5-02, A5-04 | TCL overlay and remote comparison |
+| A6-02 | `FeedPlayer`, `SingleDecoderSceneView`, `ProtectedDecoderSceneView`, `ScenePipelineHealth` | A4-02, A4-06, A5-03 | Matched output paths, motion and sound |
+| A6-03 | `AppState`, `ArchiveVideoSplice`, `SceneAtlasFrameFence`, `A4SwitchTiming` | A4-01, A4-07, A5-02 | Two visible cameras under sustained load |
+| A6-04 | `F1HlsFeedCapture`, `F1DashFeedCapture`, `HevcMixedArchiveAtlasPlan`, Rust tile validation | A4-03, A4-05, A5-03 | Authorized variants and real secure output |
+| A6-05 | `PickerPredecode`, `LiveDashSegmentWindow`, `ProtectedHevcLiveComposition`, `SmartDirector`, `DirectorCoverage` | A4-01, A4-03, A5-06 | Fresh versus installed latency, live and replay |
+| A6-06 | `NativeComposedCastSession`, `PitwallReceiverActivity`, `BakedCastHlsSession`, `web/cast/receiver.mjs` | A4-08, A5-07 | TV receipts, sound and reconnection on each receiver |
+| A6-07 | `PlaybackWorkCoordinator`, `SpeculativeMemoryAdmission`, `ScenePipelineHealth`, `PlanA401` | A4-02, A4-07, A4-08, A5-07 | Physical churn, pressure, endurance and race-length sessions |
 
 For each row track implementation, fixture verification, signed build, physical phone, physical TV and each receiver independently. Attach build and route evidence to a pass. Record a blocked or unsupported combination and its fallback explicitly. A6 leaves existing A4 and A5 results intact.
+
+
+### Running the comparison
+
+Use the camera preparation setting to limit background work to programme only, camera information, buffered video or moving cameras. The selected value is a ceiling. Each trial starts with the programme. The controller restores one level at a time after stable samples and withdraws optional work after pressure, interruptions and ownership changes. Re-test each setting with identical playback and remote input.
+
+- TCL G09 and low-memory TVs stay at zero hidden cameras. Other TVs also need a sustained workload and real filler space. A phone can attempt an initial adaptive camera. Extra cameras require successful motion evidence on the same output, a compatible grid, available memory, permission and programme reserve.
+- Masked moving preparation is limited to eligible clear HEVC replays. The native composer and decoder still decide compatibility. An early Apply joins pending work. A camera needs a newer submitted timestamp before layout-only reveal. A manual quality setting overrides temporary previews. No synchronized provider preview grid has been established.
+- Live prediction uses available timing and the shortest common published window. It supplies private preparation and priority hints. The live producer owns media reads, admission and the final cut. A missing or stale clock leaves ordinary playback in control. Protected playback retains its existing authorized producer and secure surfaces. Neither a manifest probe nor a single submitted frame qualifies as moving video.
+- GrandVisor Cast needs an updated receiver for the additional motion receipt. The Google custom web receiver requires its separate hosted bundle update. Each signed candidate carries the matching web files in the separate `grandvisor-cast-receiver` workflow artifact. Older receivers continue with their existing protocol. Baked frames already queued must drain. Track the receiver receipt separately from the physical picture and sound.
+
+Run `python3 scripts/a6_report.py recording.zip` on one exported recording at a time. It reads full selection reports, not duplicate log summaries. Groups separate controller, device, local output path, speed, preparation ceiling, live or replay and whether the requested onboard was installed at choice. The report retains missing measurements. An all-attempt p95 is unknown when fewer than 95% have eligible evidence. Receipt timings cover only responses that arrived. Check missing receipts, continuity, correct identity and physical playback separately.
+
+The candidate workflow checks the Kotlin admission, cancellation, clock and recovery policies, the Cast protocol and packaging, and the synthetic HEVC pixel and AAC fixtures. `scripts/check_picker_fragments.py` verifies programme continuity across the alternating fragments. `scripts/check_a6_preview.py` verifies known moving crops on one fixed clear canvas. These tests cannot certify provider rendition compatibility, live availability, secure output or device scanout.

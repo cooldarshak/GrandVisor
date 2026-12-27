@@ -3719,7 +3719,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("APK_SIGNING_", matrix)
         self.assertNotIn("continue-on-error: true", workflow)
         self.assertNotIn("always()", candidate)
-        for target in ("phone31", "tv31-lowram"):
+        for target in ("phone31", "tv31-lowram", "tv31-standard"):
             self.assertIn("device: "+target+",", matrix)
             self.assertIn("device: "+target+",", smoke)
         self.assertIn("script: bash scripts/run_rendernode_instrumentation.sh a4", matrix)
@@ -3766,7 +3766,7 @@ class ProductionWiringTests(unittest.TestCase):
             r"run_extra_integration_gate app\.grandvisor\.tiled\.AvcPhasedTransportAndroidTest 'OK \((\d+) test\)'", a4)
         self.assertEqual(len(phased), 1)
         counts["AvcPhasedTransportAndroidTest"] = (phased[0], "test")
-        self.assertIn('if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then\n'
+        self.assertIn('if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-* ]]; then\n'
                       "    run_tv_multiview_gate", a4)
         self.assertIn("run_tv_multiview_gate() {\n"
                       "  run_extra_integration_gate app.grandvisor.TvMultiviewNavigationAndroidTest 'OK (1 test)'",
