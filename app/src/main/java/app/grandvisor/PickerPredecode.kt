@@ -60,7 +60,7 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
             nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
 
     fun mayReveal(nowNs: Long): Boolean = !abandoned && appliedNs?.let { nowNs >= it } == true &&
-        (phase == Phase.INSTALLED || phase == Phase.ADVANCING) &&
+        phase == Phase.ADVANCING &&
         nowNs - checkNotNull(installedNs) in 0..HOLD_MS * 1_000_000L
 
     fun retire() { phase = Phase.RETIRED }

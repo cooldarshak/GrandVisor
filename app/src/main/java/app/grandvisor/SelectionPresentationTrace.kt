@@ -21,6 +21,10 @@ internal class SelectionPresentationTrace(
     outgoingTextureSwapNs:Long? = null,
 ) {
     val switchTiming = A4SwitchTiming(startNs)
+    var controller: String = "OTHER"
+    var route: String = "UNKNOWN"
+    var preparation: String = "UNKNOWN"
+    var speedAtIntent: Float? = null
     private val actionStages=PlanAActionTrace(id,-1,-1,-1,startNs)
     // Keep pending metadata on the short-lived action. A retired player must
     // never retain a session through an unanswered codec callback.

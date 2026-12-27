@@ -16,7 +16,7 @@ internal class CameraPreparationBudget {
             owner = host
             output = epoch
         }
-        if (constrained || pressure || visible <= 0 || room <= 0 || tv && !sustained) return 0
+        if (constrained || pressure || visible <= 0 || room <= 0 || tv && (!sustained || spare <= 0)) return 0
         val trial = if (sustained && spare > 0) minOf(proven + 1, spare) else 1
         return minOf(trial, if (tv) 2 else 4, room,
             app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS - visible).coerceAtLeast(0)

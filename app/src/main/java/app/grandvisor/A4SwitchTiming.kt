@@ -88,6 +88,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         fun before(ns: Long?) = ns?.takeIf { it in choiceNs..handlerNs }?.let { (handlerNs - it) / 1e6 }
         pickerActivation = JSONObject()
             .put("choiceToApplyMs", (handlerNs - choiceNs) / 1e6)
+            .put("applyToTraceMs", (startNs - handlerNs).takeIf { it >= 0 }?.div(1e6))
             .put("predecodeAtApply", lane?.phase?.name ?: "NONE")
             .put("freshOnboardAtChoice", freshAtChoice)
             .put("armedBeforeApplyMs", before(lane?.armedNs))

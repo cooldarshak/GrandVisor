@@ -2916,7 +2916,7 @@ class AppState(
                         pending.directorScene?.let { directed ->
                             if (nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)) {
                                 directed.presented = true
-                                directed.presentation?.submitted(now)
+                                directed.startViewingInterval(now)
                                 android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_ATLAS_SUBMITTED " +
                                     "view=${directed.view} cameras=${directed.sources.size} elapsedMs=$elapsed")
                             }
@@ -3054,7 +3054,7 @@ class AppState(
                         if (directed != null && preparedDirector.eventCurrent && directed.isAuthorized() &&
                             settings.directorMode == DirectorMode.AUTO && directed.view in settings.directorViews) {
                             directed.presented = true
-                            directed.presentation?.submitted(android.os.SystemClock.elapsedRealtime())
+                            directed.startViewingInterval(android.os.SystemClock.elapsedRealtime())
                             android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_PREPARED_SUBMITTED " +
                                 "view=${directed.view} cameras=${directed.sources.size} live=${directed.session.live}")
                         } else nativeDirectorScene = null
@@ -8090,8 +8090,10 @@ class AppState(
 
     // onSceneSubmitted fires for scene changes only, so sample the exact
     // EGL fence again at Apply and when waiting for the diagnostic probe.
-    private fun pickerMotionReady(): Boolean {
-        val lane = pickerLane?.takeIf { it.installed } ?: return false
+    private fun pickerMotionReady(): Boolean = pickerLane?.let(::observePickerMotion) == true
+
+    private fun observePickerMotion(lane: PickerLane): Boolean {
+        if (!lane.installed) return false
         val owner = singleDecoderScenePlayer ?: return false
         val atlas = owner.installedArchiveAtlas ?: return false
         if (!lane.owns(activeClearProjection(atlas)?.removed ?: return false)) return false
@@ -8381,7 +8383,8 @@ class AppState(
                 tiles.singleOrNull { it.audible && it.contentId == sheet.contentId }?.let {
                     preparePublishedWindows(it, listOf(channel), hudClockEpoch, sheet = sheet)
                 }
-            else if (!pressed && channel !in sheet.selected) livePreparation?.cancel()
+            else if (!pressed && channel !in sheet.selected && channel in livePreparedChannels)
+                clearPublishedPreparation()
             return
         }
         if (!pressed) {
@@ -9565,12 +9568,36 @@ class AppState(
             it.put("programme", captionSourceFeed?.planSProgrammeEvidence(
                 tiles.firstOrNull { tile -> tile.audible }?.feed?.sourceStream?.profileLabel,
                 mutedAll,settings.subtitles) ?: JSONObject.NULL)
-            selectionReports.record(it)
-            DiagnosticLogs.appendSelection(it)
             val summary = JSONObject()
             for (key in listOf("id","outcome","requestedSources","nextUiFrameCallbackMs","qualifiedEglFrames",
                 "eglMotionEvidence","avcMotion","firstMovingRequestedAtlasEglMs","longestObservedEglGapWithinInteractionMs"))
                 summary.put(key,it.opt(key) ?: JSONObject.NULL)
+            val pick = it.optJSONObject("switchTiming")?.optJSONObject("pickerActivation")
+            val a6 = JSONObject()
+                .put("device",if (constrainedTv) "TV_CONSTRAINED" else if (isTv) "TV" else "PHONE")
+                .put("live",isLive).put("ceiling",trace.preparation)
+                .put("controller",trace.controller).put("route",trace.route).put("speed",trace.speedAtIntent)
+                .put("visible",tiles.size).put("decoders",observedActiveVideoDecoders)
+            if (pick != null) {
+                val activation = pick.optDouble("applyToTraceMs")
+                val motion = it.optDouble("firstMovingRequestedAtlasEglMs")
+                val delay = pick.optDouble("choiceToApplyMs")
+                val verified = reason == "MOVING_REQUESTED_ATLAS" && it.optBoolean("hasMovingRequestedEglEdge") &&
+                    it.optString("eglMotionEvidence") == "MATCHED_ATLAS_MOTION" && motion.isFinite() && motion >= 0 &&
+                    activation.isFinite() && activation >= 0
+                // Include work between the actual Apply handler and trace creation.
+                // Unknown or cancelled attempts stay in the denominator.
+                a6.put("fresh",pick.opt("freshOnboardAtChoice") ?: JSONObject.NULL)
+                    .put("ready",pick.optString("predecodeAtApply","NONE"))
+                    .put("choiceToApplyMs",pick.opt("choiceToApplyMs") ?: JSONObject.NULL)
+                    .put("applyToMotionMs",if (verified) activation+motion else JSONObject.NULL)
+                    .put("choiceToMotionMs",if (verified && delay.isFinite() && delay >= 0)
+                        delay+activation+motion else JSONObject.NULL)
+            }
+            summary.put("a6",a6)
+            it.put("a6",a6)
+            selectionReports.record(it)
+            DiagnosticLogs.appendSelection(it)
             android.util.Log.i("PitwallPlanT", "SELECTION_RESULT_SUMMARY $summary")
         }
     }
@@ -9619,6 +9646,18 @@ class AppState(
                 }
             }
         }
+        trace.controller = when {
+            origin.startsWith("DIRECTOR_") -> "DIRECTOR"
+            origin.startsWith("PICKER_APPLY") -> "PICKER"
+            else -> "OTHER"
+        }
+        trace.route = when {
+            controllerSecurity.secure() || protectedRollingSceneActive -> "SECURE"
+            singleDecoderSceneActive -> "LOCAL_ATLAS"
+            else -> "LOCAL_OTHER"
+        }
+        trace.preparation = settings.cameraLevel.name
+        trace.speedAtIntent = playbackSpeed
         selectionTrace = trace
         trace.windowTiming.start()
         selectionCacheBaseline = finiteArchiveMetadataReuse.lookupSnapshot()
@@ -10341,11 +10380,7 @@ class AppState(
     }
 
     private fun withdrawCameraWork() {
-        livePreparation?.cancel()
-        livePreparation = null
-        livePreparedChannels = emptyList()
-        livePreparedCurrent = null
-        livePreparedUntil = 0
+        clearPublishedPreparation()
         predictedShot = null
         cameraPreparationBudget.clear()
         if (pickerLane != null || pickerMetadataWarm != null || pickerAdmission != null ||
@@ -10407,7 +10442,9 @@ class AppState(
         })
         val next = cameraRecovery.sample(now,pressure,ceiling)
         if (next < was || pressure != null && previousReason != pressure &&
-            (pickerLane != null || livePreparation?.isActive == true)) withdrawCameraWork()
+            (pickerLane != null || livePreparedCurrent != null)) withdrawCameraWork()
+        if (livePreparedCurrent != null && (now-livePreparedAt !in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS ||
+            livePreparedCurrent?.invoke() != true)) clearPublishedPreparation()
         if (next != was && DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
             "A6_RECOVERY from=$was to=$next reason=${cameraRecovery.reason} reserveMs=$reserve constrained=$constrainedTv")
     }
@@ -15178,6 +15215,16 @@ class AppState(
                 pendingLane.settled.await()
                 if (!currentAddition()) return@task
             }
+            // An early Apply may join a reader that has submitted exactly one
+            // masked picture. Wait only for an advancing PTS on that same
+            // atlas. Normal preparation can proceed if the evidence is lost.
+            if (pendingLane?.installed == true && pendingLane.clock.phase == PickerPredecode.Phase.INSTALLED) {
+                kotlinx.coroutines.withTimeoutOrNull(100L) {
+                    while (currentAddition() && pendingLane.authorized() && !observePickerMotion(pendingLane))
+                        kotlinx.coroutines.android.awaitFrame()
+                }
+                if (!currentAddition()) return@task
+            }
             val failures = mutableListOf<String>()
             // For cold local clear replays, give the audible programme the
             // first network and CPU window before fetching the replay HUD.
@@ -16641,7 +16688,10 @@ class AppState(
 
     private val smartDirector = SmartDirector()
     private val directorPitAdmission = DirectorPitAdmission()
-    private data class DirectorPitFeed(val visit: DirectorPitVisit, val epoch: Long, val channel: Channel, val feed: FeedPlayer)
+    private data class DirectorPitFeed(val visit: DirectorPitVisit, val epoch: Long, val channel: Channel,
+        val feed: FeedPlayer, val presentation: DirectorShotPresentation = DirectorShotPresentation().also {
+            it.installed(android.os.SystemClock.elapsedRealtime())
+        })
     private data class DirectorPitTrial(val contentId: Long, val hostId: Int, val route: DirectorRouteKey,
                                        val logEpoch: Int, val networkEpoch: Long)
     private var directorPitTrial by mutableStateOf<DirectorPitTrial?>(null)
@@ -16697,6 +16747,13 @@ class AppState(
         val isAuthorized: () -> Boolean,
     ) {
         var presented by mutableStateOf(false)
+        val pitTimes = visits.associateWith {
+            DirectorShotPresentation().also { it.installed(android.os.SystemClock.elapsedRealtime()) }
+        }.toMutableMap()
+        fun startViewingInterval(now: Long) {
+            presentation?.submitted(now)
+            pitTimes.values.forEach { it.submitted(now) }
+        }
     }
     private var nativeDirectorScene by mutableStateOf<NativeDirectorScene?>(null)
     private var nativeDirectorRetryAtMs = 0L
@@ -17266,14 +17323,21 @@ class AppState(
                     tiles.all { session.ownsInstalledOffer(it.feed.sourceStream) }
             }
         if (!nativeDirectorSceneCurrent(directed, now)) return false
+        if (current != null && current.session === directed.session && current.epoch == epoch)
+            for (visit in visits) current.pitTimes[visit]?.let { directed.pitTimes[visit] = it }
         nativeDirectorScene = directed
         return true
     }
 
     private fun nativeDirectorPitTick(epoch: Long, frame: DirectorPitFrame) {
         val current = nativeDirectorScene?.takeIf { it.view == DirectorView.PIT_STOPS }
-        if (current != null && current.visits.any(frame::hasExited)) {
-            val remaining = current.visits.filterNot(frame::hasExited)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val held = current?.visits.orEmpty().filter { visit ->
+            frame.hasExited(visit) && current?.pitTimes?.get(visit)?.keepAfterEvent(now) == true &&
+                frame.visits.none { it.driver == visit.driver }
+        }
+        if (current != null && current.visits.any { frame.hasExited(it) && it !in held }) {
+            val remaining = current.visits.filter { !frame.hasExited(it) || it in held }
             if (remaining.isEmpty()) nativeDirectorScene = null
             else selectNativeDirectorScene(epoch, DirectorView.PIT_STOPS,
                 remaining.associate { it.driver to current.sources.getValue(it.driver) }, visits = remaining)
@@ -17281,7 +17345,7 @@ class AppState(
         if (nativeDirectorScene?.let { it.view.priority > DirectorView.PIT_STOPS.priority } == true ||
             directorPendingShot?.let { it.view.priority > DirectorView.PIT_STOPS.priority } == true ||
             !directorPitEnabled() || !directorMayStartCamera() || frame.visits.isEmpty()) return
-        val activeVisits = frame.visits.filterNot(frame::hasExited)
+        val activeVisits = frame.visits.filterNot(frame::hasExited) + held
         val available = retainedCastUndo?.session?.let { session ->
             nativeDirectorSources(session, activeVisits.mapTo(hashSetOf()) { it.driver })
         }.orEmpty()
@@ -17415,7 +17479,8 @@ class AppState(
         }
         val automatic = directorPitEnabled()
         val expired = directorPitFeeds.filter { (_, owned) ->
-            !automatic || owned.epoch != epoch || frame.hasExited(owned.visit)
+            !automatic || owned.epoch != epoch ||
+                frame.hasExited(owned.visit) && !owned.presentation.keepAfterEvent(now)
         }.keys.toList()
         if (expired.isNotEmpty()) {
             if (automatic && !directorMayStartCamera()) return
@@ -17572,6 +17637,7 @@ class AppState(
         for ((tile, owned) in directorPitFeeds) {
             if (owned.epoch != hudClockEpoch || tile !in tiles || tile.feed !== owned.feed || tile.channel != owned.channel ||
                 directorPitAdmission.isCovered(owned.epoch, owned.visit) || !present(tile)) continue
+            owned.presentation.submitted(android.os.SystemClock.elapsedRealtime())
             if (directorPitAdmission.presented(owned.epoch, owned.visit) && DiagnosticLogs.recording) {
                 android.util.Log.i("GrandVisorDirector", "DIRECTOR_PIT_SUBMITTED driver=${owned.visit.driver} epoch=${owned.epoch} enteredUtc=${owned.visit.enteredUtc}")
             }
@@ -18045,6 +18111,14 @@ class AppState(
     private var livePreparedUntil = 0L
     private var livePreparedCurrent: (() -> Boolean)? = null
 
+    private fun clearPublishedPreparation() {
+        livePreparation?.cancel()
+        livePreparation = null
+        livePreparedChannels = emptyList()
+        livePreparedCurrent = null
+        livePreparedUntil = 0L
+    }
+
     internal fun predictionLeadMs(displayed: Long): Long {
         if (!settings.predictCameras || cameraRecovery.level == CameraLevel.OFF ||
             !playing || picker != null || inPip || !PlanRProduction.prefetch ||
@@ -18152,11 +18226,26 @@ class AppState(
                         recoveryPriority=OriginRecoveryPriority.PREPARATION)
                     try {
                         val samples = mutableListOf<app.grandvisor.tiled.PublishedMediaWindow>()
-                        for (feed in feeds) {
+                        var reused = 0
+                        // Check the new cameras first. A missing driver window
+                        // shouldn't cause a refetch of all visible sources.
+                        for (index in feeds.indices.reversed()) {
                             if (!current() || MediaOriginRecovery.programmeReads.get() > 0 ||
                                 !directorLiveProgrammeHasReserve()) return@withTimeoutOrNull null
-                            samples.add(capture.publishedWindow(feed) ?: return@withTimeoutOrNull null)
+                            val player = owners.getOrNull(index)?.second?.playerOrNull
+                                ?.takeIf { !receiver && it.isPlaying && it.isCurrentMediaItemLive }
+                            val manifest = player?.currentManifest
+                            val format = player?.videoFormat
+                            val active = if (manifest != null && format != null)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    app.grandvisor.tiled.PublishedMediaWindow.playing(
+                                        manifest,format.id,format.height,System.currentTimeMillis())
+                                } else null
+                            if (active != null) reused++
+                            samples.add(active ?: capture.publishedWindow(feeds[index]) ?: return@withTimeoutOrNull null)
                         }
+                        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                            "A6_LIVE_WINDOWS active=$reused fetched=${feeds.size-reused}")
                         samples
                     } finally { capture.reset() }
                 } ?: return@launch

@@ -28,6 +28,23 @@ class DirectorCoverageTest {
         SessionTiming(type, racers, tracks, states, outline, true, emptyList(), 1_000L, laps = laps,
             flags = flags, clock = clock, live = live, marshalSectors = listOf(Corner(1, 0f, 0f)))
 
+    @Test fun previewingTwoUpcomingVisitsCannotConsumeTheVisiblePitEvents() {
+        val sample = timing(mapOf(
+            "4" to laps(1_000L to row(1), 3_000L to row(1,inPit=true)),
+            "16" to laps(1_000L to row(2), 3_200L to row(2,inPit=true))
+        ),live=true)
+        val forecast = CameraPrediction(OvertakeOptions(predictor=false,confirmed=false))
+        val switches = setOf(DirectorView.PIT_STOPS)
+        val result = forecast.sample(sample,2_000L,3_500L,1,switches,false)
+        assertEquals(listOf("4","16"),result?.drivers)
+        assertEquals(3_000L,result?.utc)
+        assertTrue(directorPitFrame(sample.laps,2_000L).visits.isEmpty())
+        assertEquals(listOf("4"),directorPitFrame(sample.laps,3_100L).visits.map { it.driver })
+        assertEquals(2,directorPitFrame(sample.laps,3_500L).visits.size)
+        assertNull(forecast.sample(sample,2_100L,3_550L,1,emptySet(),false))
+        assertNull(forecast.sample(sample,2_000L,2_500L,2,switches,false))
+    }
+
     @Test fun pitExitHoldStartsAtMatchingVideoAndCannotBeRenewedByRepeatedFrames() {
         val presentation = DirectorShotPresentation()
         assertFalse(presentation.keepAfterEvent(9_000))

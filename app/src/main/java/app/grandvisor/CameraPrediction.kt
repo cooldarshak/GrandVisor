@@ -35,6 +35,10 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
             if (entrants.isNotEmpty()) candidates.add(DirectorShot(DirectorView.PIT_STOPS,
                 entrants.map { it.driver }, entrants.first().enteredUtc))
         }
+        // Event deltas (fastest laps, passes) are emitted only once. Keep
+        // an unexpired hint between batches, never across a seek or switch.
+        previous?.takeIf { it.view != DirectorView.PIT_STOPS && it.view in views &&
+            it.utc in (displayed+1)..through }?.let { candidates.add(it) }
         last = through
         return candidates.filter { it.utc in (displayed+1)..through && it.view in views }
             .maxByOrNull { it.view.priority }.also { previous = it }

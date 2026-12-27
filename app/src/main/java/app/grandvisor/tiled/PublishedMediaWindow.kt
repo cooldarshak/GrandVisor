@@ -21,6 +21,21 @@ internal data class PublishedMediaWindow(val firstMs: Long, val endMs: Long) {
                 (playlist.startTimeUs + end.relativeStartTimeUs + end.durationUs)/1000)
         }
 
+        // Only trust the manifest currently owned by this programme player.
+        // A multivariant master or a different representation cannot stand in
+        // for the selected video track. Return null to consult the origin.
+        fun playing(manifest: Any?, formatId: String?, height: Int, nowMs: Long): PublishedMediaWindow? {
+            if (height <= 0) return null
+            if (manifest is androidx.media3.exoplayer.hls.HlsManifest)
+                return hls(manifest.mediaPlaylist)
+            if (manifest !is androidx.media3.exoplayer.dash.manifest.DashManifest ||
+                !manifest.dynamic || manifest.periodCount != 1 || formatId.isNullOrEmpty()) return null
+            val match = manifest.getPeriod(0).adaptationSets.asSequence()
+                .flatMap { it.representations.asSequence() }
+                .singleOrNull { it.format.id == formatId && it.format.height == height } ?: return null
+            return dash(manifest,0,match.index ?: return null,nowMs)
+        }
+
         fun dash(manifest: androidx.media3.exoplayer.dash.manifest.DashManifest,
                  periodIndex: Int, index: androidx.media3.exoplayer.dash.DashSegmentIndex,
                  nowMs: Long): PublishedMediaWindow? {

@@ -20,6 +20,8 @@ class CameraPreparationBudgetTest {
         assertEquals(1,limit(visible=9))
         assertEquals(0,limit(visible=10))
         assertEquals(0,limit(tv=true,steady=false))
+        assertEquals(0,limit(tv=true,spare=0))
+        assertEquals(1,limit(spare=0))
         assertEquals(1,limit(epoch=2))
         assertEquals(0,limit(tv=true,small=true))
         assertEquals(0,limit(pressure=true))
