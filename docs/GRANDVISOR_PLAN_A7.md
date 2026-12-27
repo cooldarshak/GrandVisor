@@ -54,3 +54,16 @@ End a trial at confirmed movement or timeout. Keep wrong, late, aborted, black, 
 - **Hour 42–48** · Freeze evidence, report unsupported or missing cells and decide. End earlier on decisive failure. Cancel outstanding trials at the deadline. No automatic restart, signature, merge or new implementation phase.
 
 If all arms miss with local bytes, a network speedup alone is insufficient for those inputs. If only short intervals pass, establish real source support before any further engine work. If only predecoded reveals pass, describe them as prepared switches. If C cannot beat B without harming the programme, keep Media3. If evidence is incomplete, retain #149 playback and report the unanswered question. A separate reviewed proposal is required for any production change.
+
+## Follow-up inside the original window · moving previews
+
+This reopens the prepared-camera question under a new 700 ms objective. Preserve the original three-arm decision, 100 ms results and hard stop. Run only the isolated Media3 package. No production, signing or receiver changes. Use one continuously advancing HEVC texture, a Media3 PCM track and a 96-frame closed group at 50 fps. Distinct 480×270 regions carry moving patterns, identity and an optical phase. A pre-encoded composite deliberately excludes network and live stitching. Programme resolution is 960×540. All trials use the same main picture and sound at a given timestamp.
+
+| Case | Choices per emulator | Decision |
+|---|---:|---|
+| Fresh local | 8 stratified phases | No onboard in the decoder at intent. Choose an absent driver from local compressed bytes. |
+| Visible picker | 8 | Open from programme only. Require all four visible and advancing. Enlarge the chosen crop directly, then verify its 960×540 replacement separately at an aligned entry. |
+| Director | 10 | Schedule battle, pit entry, pit exit, restart and incident hints with 2.6 s and 450 ms leads. Bound synthetic predictions by TV class, headroom and observed playback health. Count predicted misses separately. |
+| Background | 8 and 25 | Include every camera in the decoded picture from startup. Keep them hidden until selection. Prove every slot advances before selecting each once in shuffled order. The largest case models 22 drivers plus three additional feeds. |
+
+Time through two distinct, synchronized destination barcodes after the request and audio-head progress. Report first picture, second picture, time from opening the picker, and upgrade separately. Use nearest-rank p50 and p95, strict under 700 ms and a 1,000 ms p95 ceiling. Prepared promotion also has a 200 ms objective. Count missing trials against the planned total. Apply the same one-decoder and continuity gates as above, including 100 ms maximum observed programme gaps, across each entire cell. Report local byte, CPU and memory observations. Results describe the small feasibility screen only. Real service traffic, licence times, real composition and physical screens and speakers require separate proof. The recorded official app timings end at first picture and begin at visible acknowledgement.
