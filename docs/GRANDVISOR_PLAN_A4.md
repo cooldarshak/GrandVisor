@@ -2,6 +2,8 @@
 
 ### A4-01 · Fresh onboard activation (open)
 
+See [Live camera readiness](A401_LIVE_CAMERA_READINESS.md) for measured tile geometry, camera selection, clock ownership, route limits and the separate tests for prepared and surprise selections.
+
 A fresh camera was absent from the decoder when the user selected it. Keep that classification even if it becomes available in the meantime. Time selection → Apply, Apply → verified moving scene and selection → verified moving scene. The phone report records the two motion intervals independently under `releaseTiming.freshSingleOnboards`. Include failed attempts in the denominator. Re-adds, first bytes, cached inputs and unverified changes cannot earn a fresh-camera hit.
 
 - On a local adaptive clear HEVC replay, admit one explicitly selected driver or one active automatic Director candidate. Keep the existing metadata promotion, memory reservation and programme read priority. Require the exact authenticated session, current network and output, one running decoder, normal speed and sufficient buffer. Skip speculation for restricted devices, live, protected and receiver-owned routes.
