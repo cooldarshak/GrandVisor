@@ -34,7 +34,9 @@ import static app.grandvisor.a7.PreviewPolicy.*;
 public final class PreviewScreen extends Activity implements SurfaceHolder.Callback {
     static long us() { return System.nanoTime()/1000; }
     final StringBuffer report=new StringBuffer();
-    void log(String s) {
+    // HTTP completion and the rendered picture can arrive together. Publish
+    // each event to both destinations in the same order for exact exports.
+    synchronized void log(String s) {
         Log.i("A7P",s);
         report.append(s).append('\n');
     }
