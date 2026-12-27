@@ -223,6 +223,41 @@ internal object HevcArchiveTrace {
                     } ?: "")
             }
 
+    // Preserve native ticks even at non-integral frame rates. A sync flag is
+    // metadata only. The sampled S37 bitstream check identifies eligible IDRs.
+    private fun syncTiming(samples: List<CmafBoxInspector.SampleTiming>, scale: Long?): String {
+        val marks = ArrayList<Int>(4)
+        var count = 0
+        var unknown = 0
+        samples.forEachIndexed { i, sample ->
+            val flags = sample.sampleFlags
+            if (flags == null) unknown++
+            else if (flags and 0x10000L == 0L) {
+                if (marks.size < 32) marks.add(i)
+                count++
+            }
+        }
+        fun gapUs(a: Long?, b: Long?): String {
+            if (scale == null || scale <= 0 || a == null || b == null) return "?"
+            return try {
+                (Math.multiplyExact(Math.subtractExact(b, a), 1_000_000L) / scale).toString()
+            } catch (_: ArithmeticException) { "?" }
+        }
+        val ticks = marks.joinToString(",") { index ->
+            val sample = samples[index]
+            "${sample.decodeTimeTicks ?: "?"}/${sample.presentationTimeTicks ?: "?"}"
+        }
+        val gaps = marks.zipWithNext { a, b ->
+            val from = samples[a]
+            val to = samples[b]
+            gapUs(from.decodeTimeTicks, to.decodeTimeTicks) + "/" +
+                gapUs(from.presentationTimeTicks, to.presentationTimeTicks)
+        }
+        return "syncIndexes=${marks.joinToString(",")} syncCount=$count syncFlagsUnknown=$unknown " +
+            "syncCapped=${count > marks.size} syncDtsPtsTicks=${ticks.ifEmpty { "-" }} " +
+            "syncDtsPtsGapsUs=${gaps.joinToString(",").ifEmpty { "-" }} syncScope=CONTAINER_FLAGS"
+    }
+
     fun fragment(fragment: CmafBoxInspector.FragmentMetadata): String {
         val samples = fragment.sampleTimings
         val known = samples.count { it.sampleSizeBytes != null }
@@ -232,7 +267,7 @@ internal object HevcArchiveTrace {
             "ticks=${fragment.totalDurationTicks} samples=${fragment.sampleCount} timingComplete=${fragment.timingComplete} " +
             "protected=$protected knownSizes=$known sampleBytes=${samples.sumOf { it.sampleSizeBytes ?: 0 }} " +
             "maxSampleBytes=${samples.maxOfOrNull { it.sampleSizeBytes ?: 0 }} " +
-            "syncIndexes=${samples.asSequence().withIndex().filter { it.value.sampleFlags?.and(0x10000L) == 0L }.take(32).joinToString(",") { it.index.toString() }} " +
+            syncTiming(samples, fragment.timescale) + " " +
             "dtsPts=${samples.firstOrNull()?.decodeTimeTicks}/${samples.firstOrNull()?.presentationTimeTicks}.." +
             "${samples.lastOrNull()?.decodeTimeTicks}/${samples.lastOrNull()?.presentationTimeTicks}"
     }

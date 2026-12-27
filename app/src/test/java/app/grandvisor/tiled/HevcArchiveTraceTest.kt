@@ -52,4 +52,41 @@ class HevcArchiveTraceTest {
         assertFalse(line.contains("private"))
         assertFalse(line.contains("https://"))
     }
+
+    private fun timing(samples: List<CmafBoxInspector.SampleTiming>, scale: Long? = 50_000L) =
+        HevcArchiveTrace.fragment(CmafBoxInspector.FragmentMetadata(
+            trackId = 1, timescale = scale, baseDecodeTimeTicks = 0, sampleCount = samples.size,
+            totalDurationTicks = null, sampleTimings = samples, timingComplete = false,
+            sampleEncryptionBoxPresent = false, subsampleEncryptionSignalled = null,
+            sampleEncryptionCount = null, sampleAuxiliarySizesPresent = false,
+            sampleAuxiliaryOffsetsPresent = false, sampleGroupDescriptionPresent = false,
+            sampleToGroupPresent = false))
+
+    @Test fun replaySpacingIsTakenFromEachMarkedSample() {
+        val samples = List(288) { i ->
+            CmafBoxInspector.SampleTiming(i * 1000L, i * 1000L, 1000, 0,
+                sampleFlags = if (i % 96 == 0) 0 else 0x10000)
+        }
+        val line = timing(samples)
+        assertTrue(line.contains("syncIndexes=0,96,192 syncCount=3 syncFlagsUnknown=0 syncCapped=false"))
+        assertTrue(line.contains("syncDtsPtsTicks=0/0,96000/96000,192000/192000"))
+        assertTrue(line.contains("syncDtsPtsGapsUs=1920000/1920000,1920000/1920000"))
+        assertTrue(line.contains("syncScope=CONTAINER_FLAGS"))
+    }
+
+    @Test fun variableClocksDoNotAssumeUniformCadenceOrInventMissingEntries() {
+        val samples = listOf(
+            CmafBoxInspector.SampleTiming(1000, 1200, null, null, sampleFlags = 0),
+            CmafBoxInspector.SampleTiming(5000, 4900, null, null, sampleFlags = 0),
+            CmafBoxInspector.SampleTiming(6000, 6000, null, null, sampleFlags = null),
+            CmafBoxInspector.SampleTiming(9000, null, null, null, sampleFlags = 0))
+        val line = timing(samples)
+        assertTrue(line.contains("syncIndexes=0,1,3 syncCount=3 syncFlagsUnknown=1"))
+        assertTrue(line.contains("syncDtsPtsGapsUs=80000/74000,80000/?"))
+        assertTrue(timing(samples, null).contains("syncDtsPtsGapsUs=?/?,?/?"))
+        assertTrue(timing(samples.take(1)).contains("syncDtsPtsGapsUs=-"))
+        assertTrue(timing(List(33) { samples[0] }).contains("syncCount=33 syncFlagsUnknown=0 syncCapped=true"))
+        assertTrue(timing(listOf(samples[0],samples[0].copy(decodeTimeTicks=Long.MIN_VALUE)))
+            .contains("syncDtsPtsGapsUs=?/0"))
+    }
 }

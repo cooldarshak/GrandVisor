@@ -35,7 +35,10 @@ internal object PlanSRapEvidence {
     /** Absolute media-clock compatibility and exact response-byte evidence.
      * This is a potential arrival boundary, not an independently packaged
      * unit or permission to expose an incomplete source to Media3. */
-    internal fun alignedPrefixEvidence(sources: List<Source>): List<Int> {
+    internal fun alignedPrefixEvidence(sources: List<Source>): List<Int> =
+        alignedExtents(sources).map { it.second }
+
+    private fun alignedExtents(sources: List<Source>): List<Pair<Int, Int>> {
         if (sources.isEmpty() || sources.any { it.sourceBytes <= 0 || it.scale <= 0 }) return emptyList()
         fun key(source: Source, candidate: Candidate) =
             Key(candidate.index, ratio(candidate.dts, source.scale), ratio(candidate.pts, source.scale))
@@ -47,7 +50,7 @@ internal object PlanSRapEvidence {
         // For each aligned IDR, all source samples must have arrived. Report
         // the largest per-source percentage, conservatively rounded up.
         return shared.sortedBy { it.index }.map { aligned ->
-            bySource.indices.maxOf { i ->
+            aligned.index to bySource.indices.maxOf { i ->
                 val end = bySource[i].getValue(aligned).byteEnd.toLong()
                 ((end * 100 + sources[i].sourceBytes - 1) / sources[i].sourceBytes).toInt()
             }
@@ -57,9 +60,10 @@ internal object PlanSRapEvidence {
     fun describe(sources: List<Source>): String {
         require(sources.isNotEmpty())
         val aligned = sources.map(::keys).reduce { a, b -> a.intersect(b) }
-        val extents = alignedPrefixEvidence(sources)
+        val extents = alignedExtents(sources)
         return "absoluteAlignedExtentCandidates=${extents.size} " +
-            "earliestAllFeedPrefixPercent=${extents.firstOrNull() ?: -1} " +
+            "absoluteAlignedIdrIndexes=${extents.joinToString(",") { it.first.toString() }.ifEmpty { "-" }} " +
+            "earliestAllFeedPrefixPercent=${extents.firstOrNull()?.second ?: -1} " +
             "partialBoundaryScope=ARRIVAL_ESTIMATE_NOT_PUBLICATION " +
             "feeds=${sources.size} syncFlags=${sources.joinToString(",") { it.syncCount.toString() }} " +
             "inspected=${sources.joinToString(",") { it.inspected.toString() }} idrs=${sources.joinToString(",") { it.idrs.size.toString() }} " +

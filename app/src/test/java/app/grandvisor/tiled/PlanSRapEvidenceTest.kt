@@ -41,4 +41,13 @@ class PlanSRapEvidenceTest {
         assertTrue(PlanSRapEvidence.describe(listOf(a,shifted)).contains("alignedInternalIdrCandidates=0 "))
         assertTrue(PlanSRapEvidence.describe(listOf(a,b.copy(inspected=1))).contains("sampleCapped=true "))
     }
+
+    @Test fun reportsOnlyAlignedIndependentIndexesWithVerifiedExtents() {
+        val a = PlanSRapEvidence.Source(50_000, 0, 3, 3,
+            listOf(0, 96, 192).map { PlanSRapEvidence.Candidate(it, it*1000L, it*1000L, it, it+1) }, 288)
+        val b = a.copy(idrs=a.idrs.map { if (it.index == 96) it.copy(pts=it.pts+1) else it })
+        assertTrue(PlanSRapEvidence.describe(listOf(a,a)).contains("absoluteAlignedIdrIndexes=0,96,192 "))
+        assertTrue(PlanSRapEvidence.describe(listOf(a,b)).contains("absoluteAlignedIdrIndexes=0,192 "))
+        assertTrue(PlanSRapEvidence.describe(listOf(a,b.copy(sourceBytes=-1))).contains("absoluteAlignedIdrIndexes=- "))
+    }
 }
