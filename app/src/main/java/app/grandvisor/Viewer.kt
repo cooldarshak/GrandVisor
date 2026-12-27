@@ -863,7 +863,7 @@ internal fun ViewerLayers(
     // replay is paused share the event-driven HUD clock, including seek wakeups.
     val pausedHud = profile == null && hasLegacyHudClockConsumer && !app.playing && !app.isLive &&
         !app.castingActive && !app.castPlaybackHandedOff && app.hudLocalClockPlayer != null
-    val localTvHud = app.isTv && localEligible && profile == null && !app.isLive && !app.inPip &&
+    val localTvHud = app.isTv && localEligible && profile == null && !app.inPip &&
         app.hudLocalClockPlayer != null && shouldShareTvReplayHudClock(
             mapVisible = app.mapMode != MapMode.OFF || app.laptopActive,
             towerVisible = app.towerOpen || app.laptopActive,

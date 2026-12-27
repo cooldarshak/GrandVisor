@@ -87,7 +87,16 @@ fun SpeedReadout(app: AppState, timing: SessionTiming, number: String, modifier:
 
 private fun running(ms: Long): String {
     val tenths = ms / 100
-    return "%d:%02d.%d".format(tenths / 600, tenths / 10 % 60, tenths % 10)
+    // Hot badge path. Avoid creating a Formatter for each driver at 10 Hz.
+    val seconds = tenths / 10 % 60
+    return buildString(8) {
+        append(tenths / 600)
+        append(':')
+        if (seconds < 10) append('0')
+        append(seconds)
+        append('.')
+        append(tenths % 10)
+    }
 }
 
 /**
@@ -218,8 +227,10 @@ fun OnboardInfoBadge(
     val state = if (needsLapState) timing.laps[number]?.at(now, includeRunningTime = showLap || showSectors) else null
     val driver = timing.drivers[number]
     val team = driver?.color?.let { Color(it) } ?: Color.White
-    val fullName = (name?.substringAfterLast(' ') ?: driver?.tla ?: number).uppercase()
-    val shownName = if (compact) (driver?.tla ?: fullName.take(3)).uppercase() else fullName
+    val shownName = remember(name, driver?.tla, number, compact) {
+        val fullName = (name?.substringAfterLast(' ') ?: driver?.tla ?: number).uppercase()
+        if (compact) (driver?.tla ?: fullName.take(3)).uppercase() else fullName
+    }
     val completed = state != null && state.lastLap != null &&
         state.runningMs != null && state.runningMs < LAP_SHOWN_MS
     val lapClock = when {
@@ -232,7 +243,9 @@ fun OnboardInfoBadge(
     val speedText = if (showSpeed) {
         val unit = app.settings.speedUnit
         val kmh = timing.speeds[number]?.kmhAt(now)
-        if (kmh == null) "--" else "${speedIn(kmh, unit)}${if (unit == Settings.KMH) "km/h" else "mph"}"
+        remember(kmh, unit) {
+            if (kmh == null) "--" else "${speedIn(kmh, unit)}${if (unit == Settings.KMH) "km/h" else "mph"}"
+        }
     } else null
     // Narrow 334px TV thumbnails cannot display 125% text without overflow. Clamping the
     // effective font within that window preserves the user's setting for larger feeds.

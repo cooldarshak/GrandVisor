@@ -320,7 +320,7 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
     val currentTiming by rememberUpdatedState(timing)
     val sharedHudClock=LocalHudMediaClock.current
     val sampleInterval = when {
-        app.isTv && isTclG09() && bakedTree == null -> 500L
+        app.constrainedTv && bakedTree == null -> 500L
         app.isTv -> 250L
         else -> 500L
     }
@@ -394,7 +394,8 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
                 }
             }
             // Keep the existing rate cap, including during rapid paused seeks.
-            delay(sampleInterval)
+            delay(if (app.isTv && bakedTree == null && !app.castPlaybackHandedOff && !app.castingActive)
+                app.tvHudPacing.towerMs(sampleInterval, System.nanoTime()) else sampleInterval)
             if (sharedHudClock != null && !app.playing) {
                 sharedHudClock.awaitTowerChange(sampleEpoch, now) {
                     app.playing || app.hudClockEpoch != sampleEpoch ||

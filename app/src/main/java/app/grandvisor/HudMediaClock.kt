@@ -145,8 +145,10 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
     val localPaused=!app.playing&&player!=null&&runCatching{!player.playWhenReady}.getOrDefault(false)&&
         !app.castingActive&&!app.castPlaybackHandedOff
     val motionInterval = localMapMotionIntervalNs(app)
+    val tvPacing = app.tvHudPacing.takeIf { app.isTv && !app.castingActive && !app.castPlaybackHandedOff &&
+        app.bakedCastSession == null && !app.externalDisplayActive && LocalPlanJScene.current?.vector == null }
     LaunchedEffect(owner,app.playing,app.playbackSpeed,app.mapOffsetMs,motionRequired,app.hudClockEpoch,
-        motionInterval,player,localPaused,timing.takeIf{localPaused}) {
+        motionInterval,tvPacing,player,localPaused,timing.takeIf{localPaused}) {
         clock.setPlaybackPaused(!app.playing)
         clock.signalDemand()
         var previous=Long.MIN_VALUE
@@ -176,7 +178,10 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
             // and immediately re-arm at motion cadence when a map mounts.
             if (!eventDriven && motionRequired && !stationaryHudDue(frame,previous,stationary,changedEpoch))
                 return@sample 16L
-            if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch,motionInterval)){
+            val tickNs = if (tvPacing != null && !eventDriven) System.nanoTime() else frame
+            tvPacing?.observe(frame, tickNs)
+            val effectiveInterval = tvPacing?.markerNs(motionInterval, tickNs) ?: motionInterval
+            if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch,effectiveInterval)){
                 val sampled=probe.wantsSample()
                 val started=if(sampled)System.nanoTime()else 0L
                 val now=app.mapTimeMs()?:0L
@@ -203,10 +208,13 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
                 previous=frame
                 if(sampled)probe.record(System.nanoTime()-started,1,if(changed)1 else 0)
                 if(!motionRequired) hudMetadataRearmMs(previous, System.nanoTime())
-                else if(stationary>=4)48L else overlayDrawRearmDelayMs(frame,System.nanoTime())
+                else if(stationary>=4)48L
+                else if (tvPacing != null && effectiveInterval > OVERLAY_DRAW_INTERVAL_NS)
+                    tvPacing.rearmMs(frame,System.nanoTime(),effectiveInterval)
+                else overlayDrawRearmDelayMs(frame,System.nanoTime())
             }else if(!motionRequired) {
                 hudMetadataRearmMs(previous, System.nanoTime())
-            }else 0L
+            }else tvPacing?.rearmMs(previous,tickNs,effectiveInterval) ?: 0L
         }
         clock.tick = sample
         try {

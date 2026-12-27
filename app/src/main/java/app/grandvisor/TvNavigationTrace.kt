@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 
 /** App-side timing. A focus callback can precede presentation on the TV. */
-internal class TvNavigationTrace {
+internal class TvNavigationTrace(private val pacing: TvHudPacing? = null) {
     private var sequence = 0L
     private var lastDispatchNs = 0L
     var lastFocusOwner: String? = null
@@ -20,13 +20,15 @@ internal class TvNavigationTrace {
 
     fun dispatch(event: KeyEvent, route: String, deliver: () -> Boolean): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN || !navigationKey(event.keyCode)) return deliver()
+        val queuedMs = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
+        pacing?.input(System.nanoTime(), queuedMs)
+        if (!DiagnosticLogs.recording) return deliver()
         val repeat = event.repeatCount
         if (repeat % REPEAT_SAMPLE_INTERVAL != 0) {
             // Unsampled repeats must not be attributed to the initial press.
             lastDispatchNs = 0L
             return deliver()
         }
-        val queuedMs = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
         val id = ++sequence
         val startNs = System.nanoTime()
         lastDispatchNs = startNs
@@ -53,9 +55,8 @@ internal class TvNavigationTrace {
     fun observeWindow(window: Window, route: String): () -> Unit {
         val original = window.callback ?: return {}
         val observer = object : Window.Callback by original {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean = if (DiagnosticLogs.recording) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
                 dispatch(event, route) { original.dispatchKeyEvent(event) }
-            } else original.dispatchKeyEvent(event)
         }
         window.callback = observer
         return { if (window.callback === observer) window.callback = original }
@@ -76,7 +77,7 @@ internal class TvNavigationTrace {
 }
 
 internal fun AppState.tvPanelTrace(): TvNavigationTrace? =
-    tvNavigationTrace.takeIf { isTv && settings.diagnosticLogging }
+    tvNavigationTrace.takeIf { isTv }
 
 internal fun Modifier.tvFocusReceipt(app: AppState, owner: String): Modifier =
     tvFocusReceipt(app.tvPanelTrace(), owner)

@@ -282,7 +282,7 @@ internal fun isOverlaySampleDue(frameMs: Long, lastFrameMs: Long): Boolean =
 internal const val TV_MAP_FRAME_INTERVAL_NS = MAP_RENDER_INTERVAL_MS * 1_000_000L
 
 internal fun localMapMotionIntervalNs(app: AppState): Long =
-    if (app.isTv && isTclG09() && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
+    if (app.constrainedTv && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
         if (app.towerOpen || app.tiles.size > 1) 32_000_000L else OVERLAY_DRAW_INTERVAL_NS
     else OVERLAY_DRAW_INTERVAL_NS
 

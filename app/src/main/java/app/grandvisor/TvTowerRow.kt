@@ -129,10 +129,10 @@ internal fun TvTowerRow(
     Box(feedback.then(accessibility).clipToBounds()) {
         if(renderContent) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    // A telemetry tick should invalidate two small labels on the G09,
+    // A telemetry tick should invalidate two small labels on a local TV,
     // rather than re-recording the driver's name, gaps and lap times.
     val split = OverlayAtlasExperiment.splitTowerCommands ||
-        television && !bakedOwned && LocalPlanJScene.current?.vector == null && isTclG09()
+        television && !bakedOwned && LocalPlanJScene.current?.vector == null
     val retained = remember(number, split) { RetainedTowerRowLayers(split) }
     val recordProbe = remember { OverlayPerformanceProbe("tower-region-record") }
     val replayProbe = remember { OverlayPerformanceProbe("tower-region-replay") }

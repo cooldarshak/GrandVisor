@@ -214,7 +214,7 @@ class MainActivity : FragmentActivity() {
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (!ownsController()) return super.dispatchKeyEvent(event)
-        if (app.isTv && DiagnosticLogs.recording) {
+        if (app.isTv && (DiagnosticLogs.recording || event.action == android.view.KeyEvent.ACTION_DOWN)) {
             val route = when {
                 app.picker != null -> "picker"
                 app.layoutSheetOpen && app.inlineTvLayout -> "layout"

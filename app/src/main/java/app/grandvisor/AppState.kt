@@ -21417,7 +21417,9 @@ class AppState(
     // Match the same Leanback detection used by the focus-ring and remote controls. Some TV
     // launchers report NORMAL from UiModeManager even though the device exposes the TV feature.
     val isTv = isTvDevice(context)
-    internal val tvNavigationTrace = TvNavigationTrace()
+    internal val tvHudPacing = TvHudPacing()
+    internal val constrainedTv by lazy { isTv && (isTclG09() || pickerLowRam) }
+    internal val tvNavigationTrace = TvNavigationTrace(tvHudPacing)
     /** Whether something in the viewer has the remote's focus; arrows then move between controls. */
     var controlsFocused by mutableStateOf(false)
     /** Asks the viewer to put the remote's focus on play/pause. */
