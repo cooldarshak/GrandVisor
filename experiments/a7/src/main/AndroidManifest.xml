@@ -1,7 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The controlled HTTP arm only opens a numeric loopback socket. -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:allowBackup="false">
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-feature android:name="android.software.leanback" android:required="false"/>
+    <application android:label="GrandVisor A7 Lab" android:icon="@android:drawable/ic_media_play" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:allowBackup="false">
+        <activity android:name=".LabHome" android:exported="true" android:screenOrientation="sensorLandscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+            </intent-filter>
+        </activity>
         <activity android:name=".Screen" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"/>
         <activity android:name=".PreviewScreen" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"/>
     </application>

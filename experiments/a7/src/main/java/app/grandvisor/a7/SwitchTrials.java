@@ -5,7 +5,7 @@ import android.content.res.AssetManager;
 import android.os.Trace;
 import java.io.IOException;
 import static app.grandvisor.a7.MovingPool.Signal;
-import static app.grandvisor.a7.PreviewScreen.log;
+
 
 /** Identical scripted choices for early / late submission. For the picker,
  * change the visible rows and event leads independently of decoder readiness. */
@@ -16,7 +16,8 @@ final class SwitchTrials {
     final boolean moving, transfer;
     final int interval;
     final String prefix;
-    int queued, selectedMask, initial;
+    int queued, selectedMask, initial, lastBudgetFrame;
+    long bandwidth, memoryBytes;
     FixtureRequest fetch;
     SwitchTrials(String mode,PreviewSource source) {
         moving=mode.equals("moving");
@@ -54,7 +55,9 @@ final class SwitchTrials {
         c.lastUnderruns=c.underruns();
         c.lastStalls=c.stalls;
         // Headroom is a fixture input, distinct from the device's live feedback.
-        long bandwidth=round==4 ? 750000L : 4000000L;
+        lastBudgetFrame=c.frame;
+        memoryBytes=memory.availMem;
+        bandwidth=round==4 ? 750000L : 4000000L;
         int cap=PreviewPolicy.budget(c.tvProfile(),c.lowProfile(),4,memory.availMem,
                 bandwidth,662000,c.recentGap,risk);
         c.recentGap=0;
@@ -64,10 +67,30 @@ final class SwitchTrials {
         c.cue=auto?PreviewPolicy.Cue.BATTLE.ordinal():PreviewPolicy.Cue.PIT_ENTRY.ordinal();
         c.candidate=auto?(round%4==1?fight:pit):(round%4==0?focus:visible);
         int lead=round%3==2 ? 450:2600;
-        log("POOL"+c.tag+" trial="+(round+1)+" intent="+(auto?"director":"visible")+
+        c.record("POOL"+c.tag+" trial="+(round+1)+" intent="+(auto?"director":"visible")+
             " mask="+selectedMask+" cap="+cap+" leadMs="+lead+" target="+c.candidate+
             " availableMiB="+(memory.availMem>>20)+" spareBps="+bandwidth);
         return c.frame+(lead+19)/20;
+    }
+    // Re-evaluate pressure during a long dwell. The previous screen held a
+    // single startup hiccup against every candidate until the next selection.
+    void refresh(PreviewScreen.Cell c) {
+        if (c.frame-lastBudgetFrame<20) return;
+        lastBudgetFrame=c.frame;
+        int cap=PreviewPolicy.budget(c.tvProfile(),c.lowProfile(),4,memoryBytes,
+            bandwidth,662000,c.recentGap,c.underruns()>c.lastUnderruns || c.stalls>c.lastStalls);
+        c.lastUnderruns=c.underruns();
+        c.lastStalls=c.stalls;
+        c.recentGap=0;
+        pool.observed(c.ready);
+        int replacement=pool.select(cap);
+        if(replacement!=selectedMask) {
+            selectedMask=replacement;
+            c.budget=Integer.bitCount(replacement);
+            c.source.next=prefix+replacement;
+            c.record("RESIZE"+c.tag+" trial="+(c.trial+1)+" mask="+replacement+
+                " cap="+cap+" frame="+c.frame);
+        }
     }
     void request(PreviewScreen.Cell c,int camera) {
         queued=c.source.queued;

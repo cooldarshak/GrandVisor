@@ -27,14 +27,17 @@ final class PreviewStage {
     private final int columns, rows;
     private final int[] x, y;
     private final int count;
+    private final boolean folded;
     Surface input;
     int active, visible, stamp, promoted, hd, main;
     long timestamp;
 
-    PreviewStage(int pool) {
+    PreviewStage(int pool, boolean folded) {
+        this.folded=folded;
+        check(!folded || pool==4,"invalid folded geometry");
         count=pool;
-        columns=pool==2 ? 2:pool==22 ? 7:pool==25 ? 6:4;
-        rows=pool==22 ? 6:pool==25 ? 5:3;
+        columns=folded || pool==2 ? 2:pool==22 ? 7:pool==25 ? 6:4;
+        rows=folded ? 4:pool==22 ? 6:pool==25 ? 5:3;
         x=new int[pool+1]; y=new int[pool+1];
         int slot=1;
         for(int j=0;j<rows;j++) for(int i=0;i<columns;i++) {
@@ -133,21 +136,25 @@ final class PreviewStage {
         // Probe all resident slots in one readback, even offscreen. Erase probes before display.
         draw(0,0,count==22?4:2,0,0,16,1);
         for(int i=1;i<=count;i++) draw(x[i],y[i],1,16*i,0,16,1);
-        if(count==4) draw(2,0,2,16*(count+1),0,16,1);
+        if(count==4) draw(folded?0:2,folded?2:0,2,16*(count+1),0,16,1);
         read(0);
         stamp=(word(0,16)>>6)&127;
         int expectedMain=pattern(0,stamp,true) | (count==22?16384:0);
         check(stamp<96 && word(0,16)==expectedMain,"invalid programme barcode "+word(0,16));
+        int quality=count==4 ? word(16*(count+1),16):0;
+        int driver=(quality>>1)&31;
+        boolean exact=driver>0 && driver<=count && quality==pattern(driver,stamp,true);
+        // In the compact grid the lower half is four small views OR one HD
+        // picture. Ordinary preview edges can cross the middle HD probe.
+        hd=exact ? driver:0;
+        check(folded || quality==0 || exact,"invalid HD");
         active=0;
-        for(int i=1;i<=count;i++) {
+        for(int i=1;i<=count && !(folded && exact);i++) {
             int mark=word(i*16,16);
             if(mark==0) continue;
             check(mark==pattern(i,stamp,false),"wrong or out of sync preview "+i);
             active|=1<<(i-1);
         }
-        int quality=count==4 ? word(16*(count+1),16):0;
-        hd=(quality>>1)&31;
-        check(quality==0 || (hd>0 && hd<=count && quality==pattern(hd,stamp,true)),"invalid HD");
         glClear(GL_COLOR_BUFFER_BIT);
         visible=0;
         if(picker && active!=0) {
@@ -159,9 +166,9 @@ final class PreviewStage {
             check(visible==active,"picker marker");
         }
         draw(0,0,count==22?4:2,0,160,320,180);
-        boolean show=choice>0 && (active & (1<<(choice-1)))!=0;
+        boolean show=choice>0 && (hd==choice || (active & (1<<(choice-1)))!=0);
         if(show) {
-            if(hd==choice) draw(2,0,2,320,160,320,180);
+            if(hd==choice) draw(folded?0:2,folded?2:0,2,320,160,320,180);
             else draw(x[choice],y[choice],1,320,160,320,180);
         }
         read(250);

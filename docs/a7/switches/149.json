@@ -1,0 +1,37 @@
+{
+  "advertisedHevcFeedCounts": {
+    "1280x720": 13,
+    "1920x1080": 13,
+    "480x270": 13,
+    "640x360": 13,
+    "960x540": 13
+  },
+  "alignedIdrCandidateReports": 34,
+  "fragmentRecords": 461,
+  "initShapeEvidence": {
+    "1920x1080:tiles=true": 83,
+    "960x540:tiles=false": 29
+  },
+  "missingExactTiming": 461,
+  "nonPressSchedules": 10,
+  "openedHevc": {
+    "1920x1080": 83,
+    "960x540": 29
+  },
+  "partialSegments": {
+    "1920x1080": 0,
+    "960x540": 0
+  },
+  "possibleMosaicSchemaHints": 0,
+  "recoveryReasons": {
+    "CAPACITY": 16,
+    "PRESENTATION": 10,
+    "STABLE": 42
+  },
+  "syncGapCountsDtsPtsUs": {},
+  "syncIndexCounts": {
+    "0,96,192": 461
+  },
+  "trickPlayOffersExcluded": 118,
+  "warmSchedules": 10
+}

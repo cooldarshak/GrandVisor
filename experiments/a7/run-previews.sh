@@ -33,6 +33,8 @@ for ((i=0; i<350; i++)); do
     if grep -qE 'FINISHED|FATAL EXCEPTION' a7.log; then break; fi
     sleep 2
 done
+kill "$logger" 2>/dev/null || true
+trap - EXIT
 cat a7.log
 grep -q FINISHED a7.log
 test "$(grep -c 'BEGIN mode=' a7.log)" -eq "$cells"
@@ -43,4 +45,9 @@ test "$(grep -c 'UPGRADE mode=' a7.log)" -eq "$upgrades"
 if [[ "$switches" == true ]]; then
     test "$(grep -c 'ROW mode=.* queued=' a7.log)" -eq "$rows"
     test "$(grep -c 'POOL mode=moving' a7.log)" -eq "$upgrades"
+fi
+if [[ "$switches" == true && "${PROFILE:-}" == tv31-standard && -n "${RUNNER_TEMP:-}" ]]; then
+    # Optional diagnostic. Keep a failed trace visibly separate from the score.
+    timeout 100 bash experiments/a7/profile-switches.sh > profiler.log 2>&1 ||
+        echo "::warning::Additional profiler capture failed. See profiler.log."
 fi

@@ -85,10 +85,10 @@ if __name__ == '__main__':
                 layout = [SMALL[0]] + [SMALL[i] for i in (1, 2) if mask & (1 << (i - 1))]
                 encode(f'entry{interval}m{mask}', 2, 3, layout, interval)
         for mask in range(16):
-            layout = [SMALL[0]] + [s for s in SMALL[1:] if mask & (1 << (s[0] - 1))]
-            encode(f'roster{mask}', 4, 3, layout)
+            layout = [SMALL[0]] + [(i+1,i%2,2+i//2,1) for i in range(4) if mask & (1 << i)]
+            encode(f'roster{mask}', 2, 4, layout)
         for i in range(1, 5):
-            encode(f'focus{i}', 4, 3, [SMALL[0], SMALL[i], (i, 2, 0, 2)])
+            encode(f'focus{i}', 2, 4, [SMALL[0], (i, 0, 2, 2)])
         sys.exit(0)
     if '--compact' in sys.argv:
         encode('pair',2,3,SMALL[:3])

@@ -33,7 +33,11 @@ import static app.grandvisor.a7.PreviewPolicy.*;
 /** New experiments only. The original A/B/C screen is still independently runnable. */
 public final class PreviewScreen extends Activity implements SurfaceHolder.Callback {
     static long us() { return System.nanoTime()/1000; }
-    static void log(String s) { Log.i("A7P",s); }
+    final StringBuffer report=new StringBuffer();
+    void log(String s) {
+        Log.i("A7P",s);
+        report.append(s).append('\n');
+    }
     final Handler ui=new Handler(Looper.getMainLooper());
     String[] cases={"fresh","picker","director","pool8","pool25","pool22"};
     SurfaceHolder holder;
@@ -48,11 +52,14 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         if(getIntent().getBooleanExtra("compact",false))
             cases=new String[]{"compactFresh","pair","compactDirector"};
         if(getIntent().getBooleanExtra("switches",false))
-            cases=SwitchTrials.MODES;
+            cases=getIntent().getBooleanExtra("traceOnly",false)
+                    ? new String[]{"deadline96"} : SwitchTrials.MODES;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String profile=getIntent().getStringExtra("profile");
         tv=profile!=null && profile.startsWith("tv");
         low=tv && profile.endsWith("lowram");
+        if(getIntent().getBooleanExtra("report",false))
+            log("PROFILE device="+(tv?"tv":"phone")+" lowRam="+low+" api="+android.os.Build.VERSION.SDK_INT);
         SurfaceView target=new SurfaceView(this);
         target.getHolder().setFixedSize(640,360);
         target.getHolder().addCallback(this);
@@ -67,7 +74,15 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
     void next() {
         if(holder==null || isDestroyed() || isFinishing()) return;
         if(!hasWindowFocus()) { ui.postDelayed(this::next,200); return; }
-        if(index==cases.length) { log("FINISHED"); return; }
+        if(index==cases.length) {
+            log("FINISHED");
+            current=null;
+            if(getIntent().getBooleanExtra("report",false)) {
+                setResult(RESULT_OK,new android.content.Intent().putExtra("report",report.toString()));
+                finish();
+            }
+            return;
+        }
         current=new Cell(cases[index++]);
         current.run();
     }
@@ -76,6 +91,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         final String mode;
         final SwitchTrials switches;
         int activeAtChoice;
+        void record(String s) { log(s); }
         boolean tvProfile() { return tv; }
         boolean lowProfile() { return low; }
         void memory(ActivityManager.MemoryInfo info) { getSystemService(ActivityManager.class).getMemoryInfo(info); }
@@ -119,7 +135,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             soloKey=compact?"compact":"solo";
             if(compact && getIntent().getBooleanExtra("shortQueue",false))
                 source.videoLeadUs=120_000;
-            stage=new PreviewStage(count);
+            stage=new PreviewStage(count,switches!=null && switches.moving);
             order=new int[count];
             for(int i=0;i<count;i++) order[i]=i+1;
             for(int i=count-1;i>0;i--) {
@@ -252,6 +268,8 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 log("READY"+tag+" moving="+count+" fromStartUs="+(now-started));
             }
             if(!playing || frame<20) return;
+            if(switches!=null && switches.moving && open!=0 && request==0 && target>frame)
+                switches.refresh(this);
             if(upgrading) {
                 check(stage.promoted!=0,"lost onboard while upgrading");
                 if(stage.hd==choice) {
@@ -370,13 +388,17 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             if(!ended.compareAndSet(false,true)) return;
             source.stopped=true;
             render.post(()->{
-                if(error!=null) Log.e("A7P","FAIL"+tag+" trial="+(trial+1),error);
+                if(error!=null) {
+                    log("FAIL"+tag+" trial="+(trial+1)+" reason="+error.getClass().getSimpleName());
+                    Log.e("A7P","Lab error",error);
+                }
                 long cpu=android.os.Process.getElapsedCpuTime()-startCpu;
                 long duration=us()-started;
                 log("END"+tag+" n="+trial+" codec="+codec+" decoders="+decoders+" releases="+releases+
                         " tracks="+tracks+" stalls="+stalls+" jumps="+jumps+" drops="+drops+
                         " skipped="+skipped+" gapUs="+worstGap+" headGapUs="+maxHeadGap+
                         " underruns="+underruns()+" errors="+sinkErrors+" bytes="+source.bytes+
+                        " flushes="+source.flushes+" codecBytes="+source.codecBytes+
                         " durationUs="+duration+" cpuMs="+cpu+" pssKiB="+android.os.Debug.getPss());
                 ui.post(()->{
                     if(player!=null) player.release();

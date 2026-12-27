@@ -86,4 +86,7 @@ jobs:
           retention-days: 7
           path: |
             a7.log
+            trace-run.log
+            profiler.log
+            switch.perfetto-trace
             experiments/a7/hashes.txt

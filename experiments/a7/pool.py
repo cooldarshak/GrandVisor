@@ -9,9 +9,9 @@ from previews import panel, GOP, FPS
 HERE = Path(__file__).resolve().parent
 
 
-def encode(args):
+def encode(args, *, driver=None, scale=None):
     root, cam = args
-    size = 4 if cam == 0 else 1
+    size = scale or (4 if cam == 0 else 1)
     width, height = 512*size, 320*size
     es = root / f'{cam}.hevc'
     mp4 = root / f'{cam}.mp4'
@@ -20,11 +20,11 @@ def encode(args):
            '--qp','26','--period',str(GOP),'--vps-period','0','--gop','0','--no-open-gop',
            '--no-wpp','--mv-constraint','frametilemargin','--no-tmvp','--threads','1',
            '--no-info','--no-psnr','--hash','none']
-    if cam==0:
-        cmd += ['--tiles','4x4','--slices','tiles']
+    if size>1:
+        cmd += ['--tiles',f'{size}x{size}','--slices','tiles']
     with (root/f'{cam}.log').open('wb') as log, subprocess.Popen(cmd,stdin=subprocess.PIPE,stderr=log) as proc:
         for tick in range(GOP):
-            p = panel(cam,tick,size)
+            p = panel(cam if driver is None else driver,tick,size)
             coded = bytearray([16])*(width*height)
             stride = 480*size
             for y in range(270*size):
