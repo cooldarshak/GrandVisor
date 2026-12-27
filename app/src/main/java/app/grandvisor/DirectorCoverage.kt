@@ -105,23 +105,6 @@ internal class DirectorRetirementRetry {
     }
 }
 
-/** Before arm, a stale member can invalidate preparation, but cannot impose
- * its cooldown on the valid events that were paired with it. */
-internal class DirectorCoverageBatch(val epoch: Long, val requestedUtc: Long, val shots: List<DirectorShot>) {
-    var armed = false
-    private var replanned = false
-
-    data class Replan(val expired: List<DirectorShot>, val survivors: List<DirectorShot>)
-
-    fun replan(clockEpoch: Long, current: List<DirectorShot>): Replan? {
-        if (armed || replanned || clockEpoch != epoch || shots.size < 2) return null
-        val (survivors, expired) = shots.partition { shot -> current.any(shot::sameEvent) }
-        if (expired.isEmpty()) return null
-        replanned = true
-        return Replan(expired, survivors)
-    }
-}
-
 internal fun directorClearSceneCeiling(reserved: Int?, selectionLimit: Int, hasWideEditReserve: Boolean): Int =
     minOf(reserved ?: selectionLimit, selectionLimit,
         if (hasWideEditReserve) app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS else 8)
@@ -360,30 +343,35 @@ internal class DirectorCoverage {
 
 /** Rank only shots that would make an actual, fully authorized layout change. */
 internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, installed: Set<String>, freeSlots: Int,
-                                               offer: (String) -> T?): List<Pair<DirectorShot, List<T>>> {
+                                               allowPartial: Boolean = false, offer: (String) -> T?): List<Pair<DirectorShot, List<T>>> {
     return shots.mapNotNull { shot ->
         val missing = shot.drivers.filterNot(installed::contains)
-        if (shot.view == DirectorView.PIT_STOPS || missing.isEmpty() || missing.size > freeSlots) return@mapNotNull null
+        if (shot.view == DirectorView.PIT_STOPS || missing.isEmpty() || freeSlots <= 0) return@mapNotNull null
+        if (!allowPartial && missing.size > freeSlots) return@mapNotNull null
         val feeds = missing.mapNotNull(offer)
-        if (feeds.size == missing.size) shot to feeds else null
+        if (feeds.isNotEmpty() && (allowPartial || feeds.size == missing.size)) shot to feeds else null
     }
 }
 
-/** Allocate complete shots once. A ready shot does not wait for a cold companion. */
+/**
+ * Submit verified layout-only reveals together. A cold camera gets its own
+ * cut, so a late download or an expired event can't hold a ready camera.
+ */
 internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, List<T>>>, freeSlots: Int,
                                           canBatch: Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot, List<T>>> {
-    val readyShots = candidates.filter { (_, cameras) -> cameras.all(ready) }
-    val ranked = readyShots.ifEmpty { candidates }
-    val drivers = mutableSetOf<String>()
-    var slots = freeSlots
-    return buildList {
-        for (candidate in ranked) {
-            val (shot, cameras) = candidate
-            if (cameras.size > slots || shot.drivers.any(drivers::contains)) continue
-            add(candidate)
-            drivers.addAll(shot.drivers)
-            slots -= cameras.size
-            if (!canBatch || slots == 0) break
+    if (freeSlots <= 0) return emptyList()
+    val used = mutableSetOf<T>()
+    val reveals = buildList {
+        for ((shot, cameras) in candidates) {
+            val available = cameras.filter(ready).distinct().filterNot(used::contains)
+                .take(if (canBatch) freeSlots - used.size else 1)
+            if (available.isEmpty()) continue
+            add(shot to available)
+            used.addAll(available)
+            if (!canBatch || used.size == freeSlots) break
         }
     }
+    if (reveals.isNotEmpty()) return reveals
+    val (shot, cameras) = candidates.firstOrNull { it.second.isNotEmpty() } ?: return emptyList()
+    return listOf(shot to cameras.take(1))
 }

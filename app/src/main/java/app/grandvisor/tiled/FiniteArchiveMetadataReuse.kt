@@ -108,7 +108,8 @@ internal class FiniteArchiveMetadataReuse(
         private val consumedInit = java.util.concurrent.atomic.AtomicInteger()
         private val consumedMedia = java.util.concurrent.atomic.AtomicInteger()
         private val prepared = java.util.concurrent.atomic.AtomicInteger()
-        internal val hasPreparedFragment get() = prepared.get() > 0
+        @Volatile private var reusedResidentFragment = false
+        internal val hasPreparedFragment get() = prepared.get() > 0 || reusedResidentFragment
         internal fun preparedFragments() = prepared.get()
         internal fun consumedPlaylist() { consumed.incrementAndGet() }
         internal fun consumedInitialization() { consumedInit.incrementAndGet() }
@@ -119,7 +120,7 @@ internal class FiniteArchiveMetadataReuse(
         // This evidence never authorizes a read or changes cache recency.
         private class Prepared(val source: PickerFragmentTransfer.Source, val manifest: String,
                                master: HlsMultivariantPlaylist, media: HlsMediaPlaylist,
-                               val init: InitKey, val completedNs: Long) {
+                               val init: InitKey, val completedNs: Long, val resident: Boolean = false) {
             val master = java.lang.ref.WeakReference(master)
             val media = java.lang.ref.WeakReference(media)
         }
@@ -131,6 +132,25 @@ internal class FiniteArchiveMetadataReuse(
                 if (!closed && isCurrent()) preparedSources[source.label] =
                     Prepared(source, manifest, master, media, init, System.nanoTime())
             }
+        }
+
+        internal fun noteResident(source: PickerFragmentTransfer.Source, manifest: String,
+                                  master: HlsMultivariantPlaylist, media: HlsMediaPlaylist, init: InitKey,
+                                  maxBytes: Int): Boolean = synchronized(owner) {
+            if (closed || !isCurrent() || !owner.mediaAllowed ||
+                !Scope(owner, epoch, warmReceipt = this).prerequisitesResident(master, media, init, source.network))
+                return@synchronized false
+            val now = owner.nowMs()
+            // Look up by exact stream, range, init digest, media clock and
+            // discontinuity. Avoid even an LRU read on this advisory path.
+            val hit = owner.fragments.entries.any { (key, entry) ->
+                key == source.key && entry.warmReceipt == null && entry.networkScope == source.network &&
+                    entry.expires > now && entry.bytes.size in 1..maxBytes
+            }
+            if (!hit) return@synchronized false
+            preparedSources[source.label] = Prepared(source, manifest, master, media, init, System.nanoTime(), resident = true)
+            reusedResidentFragment = true
+            true
         }
 
         internal fun readyBefore(network: Any, handlerNs: Long, startUs: Long, durationUs: Long,
@@ -153,7 +173,8 @@ internal class FiniteArchiveMetadataReuse(
                     kotlin.math.abs(source.key.durationUs - durationUs) > 1_000L ||
                     !scope.prerequisitesResident(master, media, proof.init, network)) return null
                 val entry = owner.fragments.entries.firstOrNull { (key, item) ->
-                    key == source.key && item.warmReceipt === this && item.networkScope == network &&
+                    val ownsEntry = if (proof.resident) item.warmReceipt == null else item.warmReceipt === this
+                    key == source.key && ownsEntry && item.networkScope == network &&
                         item.expires > now && item.storedAtNs <= handlerNs
                 }?.value ?: return null
                 if (inputs.put(source.key, entry.bytes.size) != null) return null
@@ -165,8 +186,10 @@ internal class FiniteArchiveMetadataReuse(
         fun residentFragments(network: Any): Int = synchronized(owner) {
             if (!isCurrent() || !owner.mediaAllowed) return 0
             val now = owner.nowMs()
-            owner.fragments.values.count {
-                it.warmReceipt === this && it.networkScope == network && it.expires > now
+            val reused = preparedSources.values.filter { it.resident }.mapTo(hashSetOf()) { it.source.key }
+            owner.fragments.count { (key, item) ->
+                (item.warmReceipt === this || item.warmReceipt == null && key in reused) &&
+                    item.networkScope == network && item.expires > now
             }
         }
         /** Count this receipt's validated resident prerequisites at Apply.

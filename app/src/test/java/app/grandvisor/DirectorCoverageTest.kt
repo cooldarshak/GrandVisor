@@ -80,16 +80,16 @@ class DirectorCoverageTest {
         assertFalse(retry.allow(1, setOf(2), 1_100))
     }
 
-    @Test fun expiredBatchMemberRequeuesSurvivorsBeforeArmOnly() {
-        val incident = DirectorShot(DirectorView.INCIDENT, listOf("4"), 2_000)
-        val battle = DirectorShot(DirectorView.BATTLE_PAIR, listOf("16", "7"), 2_000)
-        val request = DirectorCoverageBatch(1, 2_500, listOf(incident, battle))
-        assertNull(request.replan(2, listOf(incident)))
-        request.armed = true
-        assertNull(request.replan(1, listOf(incident)))
-        request.armed = false
-        assertEquals(DirectorCoverageBatch.Replan(listOf(battle), listOf(incident)), request.replan(1, listOf(incident)))
-        assertNull(request.replan(1, listOf(incident)))
+    @Test fun anExpiredColdShotCannotBlockAReadyCameraFromAnotherEvent() {
+        val cold = DirectorShot(DirectorView.INCIDENT, listOf("4"), 2_000) to listOf("4")
+        val exit = DirectorShot(DirectorView.PIT_EXIT, listOf("16", "7"), 2_000)
+        val partial = exit to listOf("16", "7")
+        assertEquals(listOf(exit to listOf("7")),
+            directorCameraBatch(listOf(cold, partial), 2, true) { it == "7" })
+        assertEquals(listOf(exit to listOf("7")),
+            directorCameraBatch(listOf(partial), 2, true) { it == "7" })
+        val next = directorCameraCandidates(listOf(exit), setOf("7"), 1, allowPartial = true) { it }
+        assertEquals(listOf(exit to listOf("16")), directorCameraBatch(next, 1, true) { false })
     }
 
     @Test fun tenFeedDirectorCeilingRequiresCapacityAndIncumbentReserve() {
@@ -111,22 +111,16 @@ class DirectorCoverageTest {
         assertEquals(listOf("16"), director.sample(source, 11_001, null, emptyList(), enabled).single().drivers)
     }
 
-    @Test fun concurrentCoverageKeepsWholeShotsWithinTheActualSlotBudget() {
-        val ready = DirectorShot(DirectorView.INCIDENT, listOf("4"), 2_000) to listOf("4")
-        val open = DirectorShot(DirectorView.OVERTAKES, listOf("7"), 2_000) to listOf("7")
-        val pair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("4", "16"), 2_000) to listOf("4", "16")
-        val otherPair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("31", "87"), 2_000) to listOf("31", "87")
-        val ranked = listOf(ready, open, pair, otherPair)
-        assertEquals(listOf(ready), directorCameraBatch(ranked, 5, true) { it == "4" })
-        assertEquals(listOf(ready, open), directorCameraBatch(ranked, 3, true) { false })
-        assertEquals(listOf(ready, open, otherPair), directorCameraBatch(ranked, 4, true) { false })
-        assertEquals(listOf(ready), directorCameraBatch(ranked, 4, false) { false })
-
-        val nineOnboards = (1..9).map { driver ->
-            DirectorShot(DirectorView.OVERTAKES, listOf(driver.toString()), 2_000) to listOf(driver)
-        }
-        assertEquals(7, directorCameraBatch(nineOnboards, 7, true) { false }.size)
-        assertEquals(9, directorCameraBatch(nineOnboards, 9, true) { false }.size)
+    @Test fun readyWindowsFillSpareSlotsWithoutWaitingForABatchOfColdCameras() {
+        val a = DirectorShot(DirectorView.INCIDENT, listOf("4"), 2_000) to listOf("4")
+        val b = DirectorShot(DirectorView.CLOSE_BATTLES, listOf("18"), 2_000) to listOf("18")
+        val c = DirectorShot(DirectorView.PIT_EXIT, listOf("4", "16"), 2_000) to listOf("4", "16")
+        val ranked = listOf(a, b, c)
+        assertEquals(listOf(a, c.first to listOf("16")),
+            directorCameraBatch(ranked, 2, true) { it != "18" })
+        assertEquals(listOf(a), directorCameraBatch(ranked, 3, true) { false })
+        assertEquals(listOf(a), directorCameraBatch(ranked, 3, false) { true })
+        assertEquals(emptyList<Pair<DirectorShot, List<String>>>(), directorCameraBatch(ranked, 0, true) { true })
     }
 
     @Test fun battlePairWaitsForSustainedClosingAndDropsLappingOrSeparatedCars() {

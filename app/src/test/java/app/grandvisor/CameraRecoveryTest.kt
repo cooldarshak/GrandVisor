@@ -22,6 +22,16 @@ class CameraRecoveryTest {
         assertEquals(CameraLevel.OFF,step(11_000L,cap=CameraLevel.OFF))
     }
 
+    @Test fun aCapacityDropRequiresAnotherStableWindowBeforeMovingPreparation() {
+        val gate = CameraRecovery()
+        for (second in 0L..3L) gate.sample(second * 1_000L, null, CameraLevel.MOVING)
+        assertEquals(CameraLevel.MOVING, gate.level)
+        assertEquals(CameraLevel.COMPRESSED, gate.sample(3_500L, null, CameraLevel.COMPRESSED))
+        assertEquals(CameraLevel.COMPRESSED, gate.sample(4_500L, null, CameraLevel.MOVING))
+        assertEquals(CameraLevel.COMPRESSED, gate.sample(5_500L, null, CameraLevel.MOVING))
+        assertEquals(CameraLevel.MOVING, gate.sample(6_500L, null, CameraLevel.MOVING))
+    }
+
     @Test fun aHundredWithdrawalAndReadmissionCyclesCannotOscillateOrStackSlots() {
         val gate = CameraRecovery()
         val signals = listOf("AUDIO","BUFFERING","INPUT","CPU","RESOURCE","IDENTITY","PRESENTATION")

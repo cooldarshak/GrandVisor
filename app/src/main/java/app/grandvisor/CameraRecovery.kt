@@ -30,6 +30,7 @@ internal class CameraRecovery {
         if (level > ceiling) {
             level = ceiling
             reason = "CAPACITY"
+            next = now + PickerPredecode.HOLD_MS
             healthySince = null
         }
         if (previous?.let { now-it !in 0..1_500L } == true) healthySince = null

@@ -346,6 +346,59 @@ class F1HlsFeedCaptureTest {
         }
     }
 
+    @Test fun pickerBorrowsExactFreshVideoWithoutTyingItToThePickerLifetime() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }
+        val scope = cache.scope("ua", "account", "entitlement")
+        val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+        val root = "https://fixture.test/"
+        val url = root + "master.m3u8"
+        val master = parser.parse(Uri.parse(url),
+            "#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000
+video.m3u8
+".byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        val variant = root + "video.m3u8"
+        val media = parser.parse(Uri.parse(variant), (
+            "#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXTINF:2,
+segment.m4s
+#EXT-X-ENDLIST
+").byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+        val init = FiniteArchiveMetadataReuse.InitKey(root + "init.mp4", 0, -1)
+        val key = FiniteArchiveMetadataReuse.FragmentKey(root + "segment.m4s", 0, 2, "digest", 0, 2_000_000, 0)
+        val bytes = byteArrayOf(1, 2)
+        val network = "wifi"
+        assertTrue(scope.rememberPlaylistUntil(FiniteArchiveMetadataReuse.PlaylistKey(url, null),
+            master, 500L, false, null, network))
+        assertTrue(scope.rememberPlaylistUntil(FiniteArchiveMetadataReuse.PlaylistKey(variant, master),
+            media, 500L, false, null, network))
+        assertTrue(scope.rememberInitUntil(init, bytes, 500L, networkScope = network))
+        assertTrue(scope.rememberReplayFragment(key, bytes, 400L, 16L, scope.fragmentTicket()!!,
+            network, false, expiresAtMs = 300L))
+        val (_, receipt) = scope.withWarmReceipt()
+        val time = 42_000_000L
+        fun source(net: String = network, requested: FiniteArchiveMetadataReuse.FragmentKey = key) =
+            PickerFragmentTransfer.Source(requested, net, "driver", 540, variant, time)
+        val counters = cache.lookupSnapshot()
+        assertFalse(receipt.noteResident(source("mobile"), url, master, media, init, 2))
+        assertFalse(receipt.noteResident(source(requested = key.copy(initDigest = "other")), url, master, media, init, 2))
+        assertFalse(receipt.noteResident(source(), url, master, media, init, 1))
+        assertTrue(receipt.noteResident(source(), url, master, media, init, 2))
+        assertTrue(receipt.hasPreparedFragment)
+        assertEquals(0L, cache.lookupTotals(counters)["FRAGMENT_COPY_OUT_BYTES"])
+        val requests = mapOf("driver" to (url to 540))
+        assertTrue(receipt.readyBefore(network, System.nanoTime(), time, 2_000_000L, requests))
+        assertFalse(receipt.readyBefore(network, System.nanoTime(), time + 2_000_000L, 2_000_000L, requests))
+        receipt.retireReads()
+        assertArrayEquals(bytes, scope.fragment(key, networkScope = network))
+        now = 300L
+        assertFalse(scope.withWarmReceipt().second.noteResident(source(), url, master, media, init, 2))
+    }
+
     @Test fun wideEditRetainsExactMasterWithoutExtendingExpiryOrClaimingAHit() {
         var now = 100L
         val owner = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })

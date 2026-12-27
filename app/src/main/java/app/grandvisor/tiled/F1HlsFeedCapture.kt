@@ -351,6 +351,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             key.length, offer.format?.bitrate ?: -1, segment.durationUs, limit)
         val source = PickerFragmentTransfer.Source(key,network,label,height,playlist.baseUri,
             playlist.startTimeUs + segment.relativeStartTimeUs)
+        val initKey = FiniteArchiveMetadataReuse.InitKey(init.uri.toString(), init.offset, init.length)
+        if (admitted() && offer.master != null &&
+            reuse.pickerReads?.noteResident(source, offer.feed.manifestUrl, offer.master, playlist, initKey, limit) == true)
+            return true
         val lease = reuse.reservePicker(key, ticket, network, limit.toLong(), estimate) ?: return false
         lease.use {
             if (!admitted()) return false
@@ -379,7 +383,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network).also { stored ->
                             if (stored && offer.master != null) reuse.pickerReads?.noteStored(source,
                                 offer.feed.manifestUrl, offer.master, playlist,
-                                FiniteArchiveMetadataReuse.InitKey(init.uri.toString(), init.offset, init.length))
+                                initKey)
                         }
                 } finally {
                     if (!handedOff) response.bytes.fill(0)
