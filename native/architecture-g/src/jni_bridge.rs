@@ -2334,6 +2334,20 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(
     }));
     match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
 }
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_attestTail(
+    env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong,feed:jint,data:jni::objects::JByteArray<'_>)->jint {
+    let result=catch_unwind(AssertUnwindSafe(||->Option<jint>{
+        if feed<0 || !(8..=4096).contains(&env.get_array_length(&data).ok()?) {return None;}
+        let tail=env.convert_byte_array(&data).ok()?;
+        let mut registry=progressive_registry().lock().ok()?;
+        let (id,stream)=registry.active.as_mut()?;
+        if *id!=handle{return None;}
+        stream.attest_tail(feed as usize,tail).ok()?;
+        Some(1)
+    }));
+    match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
+}
 /// Returns only the byte count of a separately packaged and reparsed
 /// first-picture unit; never transfers incomplete parent media to Java.
 #[no_mangle]

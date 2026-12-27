@@ -544,7 +544,8 @@ internal object ArchiveCameraChange {
     fun canArmAt(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Boolean {
         if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return false
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
-        val leadUs = if (spec.adaptive) indexedLeadUs(speed, spec.internalCut && spec.pinnedIdr || !spec.internalCut && spec.pinnedParent) else 0L
+        val leadUs = if (spec.adaptive) indexedLeadUs(speed, spec.internalCut && spec.pinnedIdr ||
+            !spec.internalCut && (spec.pinnedParent || spec.lateProgressive && spec.progressiveEpoch != null)) else 0L
         return spec.startUs > positionUs && spec.startUs - positionUs > leadUs
     }
 

@@ -568,7 +568,7 @@ impl<'a> ProgressiveAtlas<'a>{
         for &total in lengths{
             let mut bytes=Vec::new();
             bytes.try_reserve_exact(total).map_err(|_|Error::Limit)?;
-            feeds.push(ProgressiveFeed{bytes,total,layout:None,validated_suffix:false});
+            feeds.push(ProgressiveFeed{bytes,total,layout:None,validated_suffix:false,tail:None});
         }
         let can_gate_filter=atlas.own_seams;
         Ok(ProgressiveAtlas{atlas,feeds,sequence,trackers:[Tracker::default();MAX_FEEDS],
@@ -588,7 +588,7 @@ fn reserve_progressive_payload(payload: &mut Vec<u8>, required: usize, limit: us
 
 
 struct ProgressiveFeed{
-    bytes:Vec<u8>,total:usize,layout:Option<FragmentLayout>,validated_suffix:bool,
+    bytes:Vec<u8>,total:usize,layout:Option<FragmentLayout>,validated_suffix:bool,tail:Option<Vec<u8>>,
 }
 impl ProgressiveFeed {
     fn append_with(&mut self,count:usize,fill:impl FnOnce(&mut [u8])->bool)->Result<(),Error>{
@@ -614,6 +614,18 @@ pub struct ProgressiveAtlas<'a>{
 impl ProgressiveAtlas<'_>{
     pub fn pictures_prepared(&self)->usize{self.samples.len()}
 
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn attest_tail(&mut self, feed:usize, tail:Vec<u8>)->Result<(),Error>{
+        if self.failed {return Err(Error::Metadata);}
+        let input=self.feeds.get_mut(feed).ok_or(Error::Metadata)?;
+        let layout=input.layout.as_ref().ok_or(Error::Metadata)?;
+        if input.validated_suffix || input.bytes.len() >= layout.mdat_end {return Err(Error::Extent);}
+        layout.check_tail(input.total,&tail)?;
+        input.tail=Some(tail);
+        input.validated_suffix=true;
+        Ok(())
+    }
+
     /// One feed's next bytes. Source bytes are append-only; never allow a
     /// caller to replace already inspected samples or append beyond the entity.
     pub fn push(&mut self,feed:usize,bytes:&[u8])->Result<(),Error>{
@@ -635,6 +647,12 @@ impl ProgressiveAtlas<'_>{
     fn push_inner(&mut self,feed:usize,count:usize,fill:impl FnOnce(&mut [u8])->bool)->Result<(),Error>{
         let input=self.feeds.get_mut(feed).ok_or(Error::Metadata)?;
         input.append_with(count,fill)?;
+        if let Some(tail)=input.tail.as_ref() {
+            let start=input.total-tail.len();
+            if input.bytes.len()>start && !tail.starts_with(&input.bytes[start..]) {
+                return Err(Error::Metadata);
+            }
+        }
         if input.layout.is_none(){
             input.layout=prefix_layout(&input.bytes,input.total,self.atlas.sources[feed].context)?;
         }
@@ -1085,7 +1103,7 @@ mod progressive_payload_tests {
 
     #[test]
     fn direct_fill_preserves_prefix_and_never_grows_reserved_owner() {
-        let mut feed=ProgressiveFeed{bytes:Vec::with_capacity(8),total:8,layout:None,validated_suffix:false};
+        let mut feed=ProgressiveFeed{bytes:Vec::with_capacity(8),total:8,layout:None,validated_suffix:false,tail:None};
         let address=feed.bytes.as_ptr();
         feed.append_with(3,|dst|{dst.copy_from_slice(b"abc");true}).unwrap();
         assert_eq!(feed.bytes,b"abc");

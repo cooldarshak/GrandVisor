@@ -116,6 +116,63 @@ internal object PlanRRangeReader {
             try{if(!closed)source.close()}finally{buffer?.fill(0)}
         }
     }
+    // Two optional reads at most, no queue and no wait on the programme loader.
+    // If the same authorized HTTP representation cannot be proved, the original
+    // uninterrupted GET and the complete CMAF parser remain authoritative.
+    private val tails by lazy {
+        ThreadPoolExecutor(0,2,8L,TimeUnit.SECONDS,java.util.concurrent.SynchronousQueue<Runnable>(),
+            java.util.concurrent.ThreadFactory { work -> Thread(work,"GrandVisorIndex").apply { isDaemon=true } })
+    }
+    internal fun suffixIdentity(headers:Map<String,List<String>>, size:Int, status:Int):String? {
+        if (status!=200 || size<=0) return null
+        return try {
+            if (header(headers,"Content-Length")?.toLongOrNull()!=size.toLong() ||
+                header(headers,"Content-Range")!=null ||
+                header(headers,"Content-Encoding")?.equals("identity",true)==false ||
+                header(headers,"Accept-Ranges")?.equals("bytes",true)==false) null
+            else strongTag(header(headers,"ETag"))
+        } catch (_: Unsupported) { null }
+    }
+
+    fun requestSuffix(factory:DataSource.Factory, spec:DataSpec, source:DataSource,
+                      total:Int, offset:Int, observer:ProgressiveReadObserver):java.util.concurrent.Future<*>? {
+        if (total-offset !in 8..4096 || spec.position!=0L || spec.length!=C.LENGTH_UNSET.toLong() ||
+            spec.httpMethod!=DataSpec.HTTP_METHOD_GET || spec.httpBody!=null || spec.uri.scheme!="https" ||
+            spec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP) || spec.httpRequestHeaders.keys.any {
+                it.equals("Range",true) || it.startsWith("If-",true)
+            } || !observer.acceptsTail()) return null
+        fun record(reason:String) {
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanS",
+                "A7_SUFFIX result=$reason bytes=${total-offset}")
+        }
+        return try {
+            val status=(source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode ?: -1
+            val tag=suffixIdentity(source.responseHeaders,total,status)
+            if (tag==null || source.uri!=spec.uri) {
+                record("NO_STABLE_ENTITY")
+                return null
+            }
+            val optional=DataSource.Factory {
+                when(factory) {
+                    is app.grandvisor.MediaOriginRecovery.Factory -> factory.create(true,
+                        playbackReadCancelled={ !observer.acceptsTail() })
+                    is PickerArchiveAccess -> factory.create(true,
+                        playbackReadCancelled={ !observer.acceptsTail() })
+                    else -> factory.createDataSource()
+                }
+            }
+            tails.submit(Runnable {
+                if (!observer.acceptsTail()) return@Runnable
+                try {
+                    val bytes=readPart(optional,spec,offset.toLong(),total-offset,total.toLong(),tag).bytes
+                    try { if (observer.acceptsTail()) observer.tail(bytes) else record("SUPERSEDED") }
+                    finally { bytes.fill(0) }
+                } catch (_: Exception) { record("FULL_RESPONSE") }
+            })
+        } catch (_: java.util.concurrent.RejectedExecutionException) { record("BUSY"); null }
+          catch (_: Exception) { record("UNAVAILABLE"); null }
+    }
+
     fun tryRead(factory:DataSource.Factory,spec:DataSpec,limit:Int,cacheMetadata:Boolean,
                 trial:PlanRProduction.Trial):CmafHttpReader.Response?{
         val parts=when(trial.profile){

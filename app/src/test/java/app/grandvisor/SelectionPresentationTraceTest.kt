@@ -375,6 +375,7 @@ class SelectionPresentationTraceTest {
         assertTrue(trace.observedMovement())
         val after = trace.report("MOVING_REQUESTED_ATLAS")
         assertEquals(61.0,after.getDouble("firstMovingRequestedAtlasEglMs"),0.0)
+        assertEquals(81.0,after.getDouble("confirmedMovingRequestedAtlasEglMs"),0.0)
         assertEquals(60.0,after.getJSONObject("stagedEgl").getDouble("firstToPublishedSwapMs"),0.0)
     }
 }

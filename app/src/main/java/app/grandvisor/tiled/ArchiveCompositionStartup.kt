@@ -19,13 +19,14 @@ internal fun archiveStartupCanRestoreCameras(outputReady: Boolean, programmeRead
 
 /** A progressive reader can replace a whole parent. Internal IDRs require
  * the complete parent's independently indexed byte ranges. */
-internal fun progressiveMovingParentEligible(clock: ArchiveStartupClock, startUs: Long, endUs: Long): Boolean {
+internal fun progressiveMovingParentEligible(clock: ArchiveStartupClock, startUs: Long, endUs: Long,
+                                             preparedLate: Boolean = false): Boolean {
     if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
         clock.positionMs < 0L || clock.rendererReadUs < 0L || endUs <= startUs ||
         startUs !in clock.queuedParentsUs) return false
     val remainingUs = startUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
     val floor = app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
-    return remainingUs > ArchiveCameraChange.queueLeadUs(clock.speed) &&
+    return remainingUs > ArchiveCameraChange.indexedLeadUs(clock.speed, preparedLate) &&
         ArchiveCameraChange.unread(startUs, clock.rendererReadUs) &&
         (clock.programmeBufferMs ?: 0L) >= (endUs - startUs) / 1_000L + 2 * floor
 }
@@ -80,6 +81,7 @@ internal data class ArchiveStartupClock(
     val queuedParentsUs: List<Long> = emptyList(),
     val programmeFrameRate: Double? = null,
     val coldLocalStart: Boolean = false,
+    val pendingParentDeadlineMs: Long = 0L,
 )
 
 /** The starting fragment's tail may not cover Media3's buffer floor. */

@@ -17,6 +17,8 @@ internal interface ProgressiveReadObserver {
     fun read(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long)
     fun decline()
     fun beforeRead() {}
+    fun acceptsTail():Boolean = false
+    fun tail(bytes:ByteArray) {}
 }
 
 /** An opt-in clear, finite replay producer using the existing decoder's exact
@@ -43,6 +45,8 @@ internal class ProgressiveNetworkCapture(
 ):AutoCloseable {
     private val buffers=arrayOfNulls<ByteArray>(inits.size)
     private val exactExtents=BooleanArray(inits.size)
+    private val tails=arrayOfNulls<ByteArray>(inits.size)
+    private val phone by lazy { !app.grandvisor.isTvDevice(context) }
     private var firstUnitProbeAttempted=false
     @Volatile private var deliveryOrdinal=0
     @Volatile private var diagnosticFaultScope:app.grandvisor.PlanSProgressiveFault.Scope?=null
@@ -275,6 +279,18 @@ internal class ProgressiveNetworkCapture(
         }
     }
     internal inner class Feed(private val index:Int):ProgressiveReadObserver {
+        override fun acceptsTail():Boolean = synchronized(this@ProgressiveNetworkCapture) {
+            !retired && trial==null && deliverySink!=null && !deliveryRejected && exactExtents[index] &&
+                arrived.get(index)<(buffers[index]?.size ?: 0) && isCurrent() && phone
+        }
+        override fun tail(bytes:ByteArray) = synchronized(this@ProgressiveNetworkCapture) {
+            if (bytes.size in 8..4096 && acceptsTail() && tails[index]==null) {
+                tails[index]=bytes.copyOf()
+                // Another lane may still be opening. Its registration drains
+                // the prefix first, then applies this lane's proof.
+                if (handle>0L && submitted[index]>=committed[index]) attest(index)
+            }
+        }
         override fun beforeRead(){
             val scope=diagnosticFaultScope?:return
             val run=app.grandvisor.PlanSProgressiveDiagnostics.forTrial(trial?.id ?: return)?:return
@@ -363,6 +379,20 @@ internal class ProgressiveNetworkCapture(
         }catch(error:RuntimeException){reject("PREFIX_APPEND_RUNTIME_FAILURE");Log.i("PitwallPlanR","PLAN_R_STREAM_DECLINED type=${error.javaClass.simpleName}")}
         catch(error:LinkageError){reject("PREFIX_APPEND_LIBRARY_UNAVAILABLE")}
     }
+    private fun attest(i:Int) {
+        val bytes=tails[i] ?: return
+        tails[i]=null
+        val ok=try { NativeProgressiveDownload.attestTail(handle,i,bytes)==1 }
+            catch (_:LinkageError) { false }
+            finally { bytes.fill(0) }
+        if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
+            "A7_SUFFIX sequence=$sequence lane=$i verified=$ok pictures=$latestPictures")
+        if (ok) {
+            attemptedPictures=-1
+            publishAvailable()
+        }
+    }
+
     private fun drain(i:Int){
         // Registration catches up each feed once. Every subsequent callback
         // advances only its own committed prefix while holding the same lock.
@@ -398,6 +428,8 @@ internal class ProgressiveNetworkCapture(
                     }
                 }
             }
+            if (submitted[i]==committed[i] && tails[i]!=null) attest(i)
+            if (retired) return
             publishAvailable()
             if (retired) return
         }
@@ -462,6 +494,8 @@ internal class ProgressiveNetworkCapture(
         }catch(error:RuntimeException){Log.w("PitwallPlanR","PLAN_R_STREAM_RETIRE_FAILED")}
         catch(error:LinkageError){Log.w("PitwallPlanR","PLAN_R_STREAM_RETIRE_FAILED")}
         finally{
+            tails.forEach { it?.fill(0) }
+            tails.fill(null)
             buffers.fill(null)
             deliverySink=null
             deliveryCapacity=null

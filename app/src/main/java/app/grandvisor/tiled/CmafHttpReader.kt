@@ -161,13 +161,17 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                 factory.create(speculative, optionalReceipt, recoveryPriority, programmeSegmentGroup, playbackReadCancelled)
             else -> factory.createDataSource()
         }
+        var suffix:java.util.concurrent.Future<*>?=null
+        val earlyIndex=validateClearFraming && !speculative && protectedPrefix==null &&
+            !validateContainerFraming && progressive!=null && planRTrial==null
+        var indexStarted=false
         var primary:Throwable?=null
         try {
             // Protected CMAF may use the same top-level extent validator.
             // Range experiments and progressive native clear rewriting stay
             // restricted to the explicitly clear, verified source path above.
             val validateFraming=validateClearFraming||validateContainerFraming
-            val framing=if(validateFraming&&app.grandvisor.PlanRProduction.earlyInspection)CmafStreamingFraming(limit)else null
+            val framing=if(validateFraming&&(earlyIndex||app.grandvisor.PlanRProduction.earlyInspection))CmafStreamingFraming(limit)else null
             fun verifyDeferred(bytes:ByteArray,count:Int){
                 if(!validateFraming||framing!=null)return
                 try{
@@ -264,6 +268,13 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         observe(exact,readAt,count)
                         progressive?.read(exact,readAt,count,arrivedAt)
                         readAt += count
+                        if (earlyIndex && !indexStarted && progressive!=null) {
+                            val end=framing?.declaredTerminalMdatExtent
+                            if (end!=null && end>readAt) {
+                                indexStarted=true
+                                suffix=PlanRRangeReader.requestSuffix(factory,spec,source,exact.size,end,progressive)
+                            }
+                        }
                         offerProtected(exact,readAt)
                     }
                     finishFraming()
@@ -409,6 +420,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             primary=failure
             throw failure
         }finally {
+            suffix?.cancel(true)
             var cleanupFailure:Throwable?=null
             fun cleanup(step:()->Unit){
                 try{step()}catch(failure:Throwable){

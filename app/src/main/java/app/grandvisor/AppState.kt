@@ -7787,7 +7787,8 @@ class AppState(
                     val ranked = choices.filter { it in recent }.ifEmpty {
                         choices.filter { it.racingNumber?.toString() in favourites }
                     }
-                    if (ranked.isNotEmpty()) {
+                    // The first visible drivers also qualify when there are no favourites.
+                    if (!preparePhonePool(sheet, (ranked + choices).distinct()) && ranked.isNotEmpty()) {
                         preferredPickerIndex = preferredPickerIndex.mod(ranked.size)
                         val hint = ranked[preferredPickerIndex++]
                         if (settings.predictCameras && ranked.size > 1)
@@ -8035,8 +8036,11 @@ class AppState(
         var capture: Any? = null
         var installed = false
         var draftReleased = false
+        val pooled get() = !needsSpareCell && previewHeights.isNotEmpty() && anticipated
+        fun covers(selected: List<Channel>) = if (pooled) A7PreviewPool.covers(drafts.map { it.channel },selected)
+            else selected == drafts.map { it.channel }
         fun matches(current: FeedPicker) = sheet === current && current.removing.isEmpty() &&
-            current.selected.toList() == drafts.map { it.channel }
+            covers(current.selected.toList())
         fun wanted(current: FeedPicker) = matches(current) ||
             anticipated && current === sheet && current.selected.isEmpty() && current.removing.isEmpty()
         fun owns(hidden: List<RemovedAtlasFeed>) = hidden.size == drafts.size &&
@@ -8045,6 +8049,91 @@ class AppState(
     private val cameraPreparationBudget = CameraPreparationBudget()
     private var pickerLane: PickerLane? = null
     private var pickerAdmission: Job? = null
+    private var previewInspection: Job? = null
+
+    private fun preparePhonePool(sheet: FeedPicker, ranked: List<Channel>): Boolean {
+        val content=sheet.contentId
+        fun skip(reason: String): Boolean {
+            if (DiagnosticLogs.recording && !isTv) android.util.Log.i("PitwallPlanT",
+                "A7_POOL stage=SKIP reason=$reason level=${cameraRecovery.level} health=${cameraRecovery.reason} " +
+                    "visible=${tiles.size} decoders=$observedActiveVideoDecoders bufferMs=${benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration}")
+            return false
+        }
+        if (isTv || sheet.live || pickerLowRam || controlledPlaybackExperiment || !settings.previewCameras ||
+            cameraRecovery.level != CameraLevel.MOVING || !settings.nativeRustStitching || !PlanRProduction.prefetch ||
+            pickerLane != null || previewInspection?.isActive==true || !ownsWarmRequest(sheet) ||
+            !planA22SelectionSettled || !api.hasMultiview || !DefaultNetworkEpoch.snapshot().known) return skip("ROUTE_OR_POLICY")
+        val owner=runningClearProgramme(content) ?: return skip("PROGRAMME")
+        val archive=owner.archiveSceneSession?.takeIf { it.adaptiveVideoEligible } ?: return skip("ATLAS")
+        val codec=owner.activeVideoDecoderName ?: return false
+        val epoch=hudClockEpoch
+        val offer=sessions[content] ?: return false
+        val principal=api
+        val token=principal.ascendon ?: return false
+        val permission=principal.entitlement ?: return false
+        val network=DefaultNetworkEpoch.snapshot()
+        val now=System.nanoTime()
+        val cap=A7PreviewPool.slots(roomForFeeds,tiles.size,owner.player.totalBufferedDuration,
+            owner.sceneCodecCorrelation.sustained(now,tiles.size), owner.sceneCodecCorrelation.underPressure(now) ||
+                owner.buffering || owner.recoveringProgramme || avcRetentionUnderPressure ||
+                !owner.programmeAudioReady(mutedAll) || playbackThermalStatus !in 0..2)
+        if (cap==0 || observedActiveVideoDecoders!=1 || archive.sourceLabels.size!=tiles.size) return skip("HEADROOM_OR_HIDDEN")
+        val entries=ranked.distinctBy { it.racingNumber }.mapNotNull { channel ->
+            if (channel.racingNumber==null || isPlaying(content,channel)) return@mapNotNull null
+            val stream=runCatching { offer.channelStream(channel,content) }.getOrNull() ?: return@mapNotNull null
+            if (stream.licenseUrl!=null || ManifestProtocol.fromUrl(stream.url)!=ManifestProtocol.HLS ||
+                !stream.url.startsWith("https://") || settings.hasQualityOverride(stream.profileLabel) ||
+                settings.videoQualityForFeed(stream.profileLabel)!=VideoQuality.AUTO) return@mapNotNull null
+            channel to stream
+        }.take(cap)
+        if (entries.isEmpty() || sheet.selected.any { driver -> entries.none { it.first==driver } }) return skip("NO_AUTO_OFFER")
+        val position=castFramePositionMs
+        val selected=sheet.selected.toList()
+        val cache=finiteArchiveMetadataReuse.scope(userAgent,token,permission)
+        val factory=MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent,
+            mapOf("ascendontoken" to token,"entitlementtoken" to permission)))
+        fun current() = hudClockEpoch==epoch && api===principal && api.ascendon==token &&
+            api.entitlement==permission && api.hasMultiview && sessions[content]===offer &&
+            network==DefaultNetworkEpoch.snapshot() && owner.archiveSceneSession===archive &&
+            settings.previewCameras && cameraRecovery.level==CameraLevel.MOVING &&
+            sheet.selected.toList()==selected && sheet.removing.isEmpty() && ownsWarmRequest(sheet) &&
+            !owner.recoveringProgramme && !owner.buffering && runningClearProgramme(content)===owner
+        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+            "A7_POOL stage=INSPECT slots=$cap drivers=${entries.map { it.first.racingNumber }} director=${picker!==sheet}")
+        previewInspection=scope.launch {
+            val parent=coroutineContext[Job] ?: return@launch
+            val ready=ArrayList<A7PreviewPool.Offer>()
+            val workers=entries.map { (channel,stream) ->
+                launch {
+                    val hit=A7PreviewPool.inspect(channel,stream,position,cache,factory,archive,codec) {
+                        parent.isActive && network==DefaultNetworkEpoch.snapshot() && !owner.recoveringProgramme
+                    }
+                    if (hit!=null && current()) ready.add(hit)
+                }
+            }
+            // A slow sibling must never hold the first usable driver for a whole GOP.
+            kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                while (workers.any { it.isActive } && current() &&
+                    (ready.isEmpty() || selected.any { driver -> ready.none { it.channel==driver } }))
+                    kotlinx.coroutines.delay(16L)
+                if (ready.isNotEmpty() && workers.any { it.isActive }) kotlinx.coroutines.delay(80L)
+            }
+            workers.forEach { it.cancel() }
+            if (!current() || pickerLane!=null) return@launch
+            previewInspection=null
+            val group=ready.sortedBy { ranked.indexOf(it.channel) }
+            if (group.isEmpty() || selected.any { driver -> group.none { it.channel==driver } }) {
+                if (picker===sheet) pickerPressIntent(sheet,entries.first().first,true)
+                else {
+                    warmPickedMetadata(sheet,priority=selected.firstOrNull())
+                    if (pickerMetadataWarm!=null) prepareSelectedOnboard(sheet) else cancelDirectorCoverageWarm()
+                }
+                return@launch
+            }
+            prepareSelectedOnboard(sheet,group.first().channel,group)
+        }
+        return true
+    }
 
     private fun settlePickerLane(lane: PickerLane) {
         if (!lane.draftReleased) {
@@ -8059,6 +8148,8 @@ class AppState(
     }
 
     private fun dropPickerLane() {
+        previewInspection?.cancel()
+        previewInspection=null
         pickerAdmission?.cancel()
         pickerAdmission = null
         val lane = pickerLane ?: return
@@ -8107,9 +8198,11 @@ class AppState(
         return true
     }
 
-    private fun prepareSelectedOnboard(sheet: FeedPicker, anticipated: Channel? = null) {
+    private fun prepareSelectedOnboard(sheet: FeedPicker, anticipated: Channel? = null,
+                                        pool: List<A7PreviewPool.Offer> = emptyList()) {
         val choice = if (anticipated == null) sheet.choiceNs ?: return else System.nanoTime()
-        val channels = if (anticipated == null) sheet.selected.toList() else listOf(anticipated)
+        val pooled = pool.isNotEmpty()
+        val channels = if (pooled) pool.map { it.channel } else if (anticipated == null) sheet.selected.toList() else listOf(anticipated)
         if (channels.isEmpty() || channels.any { it.racingNumber == null }) return
         val content = sheet.contentId
         val owner = runningClearProgramme(content) ?: return
@@ -8120,18 +8213,21 @@ class AppState(
         val output = owner.preparedArchiveOutputEpoch() ?: return
         val offer = sessions[content] ?: return
         val incoming = runCatching { channels.map { offer.channelStream(it, content) } }.getOrNull() ?: return
-        val warm = pickerMetadataWarm?.takeIf { it.channel in channels && it.contentId == content } ?: return
+        val warm = pickerMetadataWarm?.takeIf { it.channel in channels && it.contentId == content }
+        if (!pooled && warm==null || pooled && (isTv || !settings.previewCameras || incoming!=pool.map { it.stream })) return
         val director = directorCoverageWarm?.takeIf { it.sheet === sheet }
-        val needsSpareCell = anticipated != null || director != null || isTv || channels.size > 1
+        val needsSpareCell = !pooled && (anticipated != null || director != null || isTv || channels.size > 1)
         // A forecast may queue metadata or a resident parent. Avoid a hidden
         // format change for an unconfirmed event on a full grid.
         if (needsSpareCell && archive.standbyGrid?.filler.isNullOrEmpty()) return
         val now = System.nanoTime()
-        val limit = cameraPreparationBudget.limit(owner, output, now, isTv, constrainedTv,
+        val limit = if (pooled) A7PreviewPool.slots(roomForFeeds,tiles.size,owner.player.totalBufferedDuration,
+            owner.sceneCodecCorrelation.sustained(now,tiles.size),owner.sceneCodecCorrelation.underPressure(now))
+        else cameraPreparationBudget.limit(owner, output, now, isTv, constrainedTv,
             owner.sceneCodecCorrelation.sustained(now,tiles.size),
             owner.sceneCodecCorrelation.underPressure(now) || isTv && tvHudPacing.late(now),
             tiles.size, archive.standbyGrid?.filler?.size ?: 0, roomForFeeds)
-        if (channels.size > limit || anticipated != null &&
+        if (channels.size > limit || !pooled && anticipated != null &&
             (archive.standbyGrid?.filler.isNullOrEmpty() || !owner.sceneCodecCorrelation.sustained(now,tiles.size))) return
         val principal = api
         val token = principal.ascendon ?: return
@@ -8172,12 +8268,17 @@ class AppState(
             PlanRProduction.allowsPreparedPicker(trial) && owner.archiveVideoGraph === graph &&
             owner.preparedArchiveOutputEpoch() == output && runningClearProgramme(content) === owner &&
             host === protectedCompositionHost && host.audible && owner.programmeAudioReady(mutedAll) &&
-            settings.commentary == commentary &&
+            settings.commentary == commentary && (!pooled || settings.previewCameras &&
+                settings.cameraLevel==CameraLevel.MOVING && pool.all {
+                    !settings.hasQualityOverride(it.stream.profileLabel) &&
+                        settings.videoQualityForFeed(it.stream.profileLabel)==VideoQuality.AUTO
+                }) &&
             settings.nativeRustStitching && !settings.compactClearAtlasTrial &&
             labels.map(settings::videoQualityForFeed) == qualities && labels.filter(settings::hasQualityOverride) == pinned
         fun requested() = wanted() &&
             (anticipated == null && sheet.choiceNs == choice && sheet.selected.toList() == channels ||
-                anticipated != null && sheet.selected.isEmpty() && pickerMetadataWarm === warm) &&
+                pooled && (sheet.selected.isEmpty() || A7PreviewPool.covers(channels,sheet.selected.toList())) ||
+                !pooled && anticipated != null && sheet.selected.isEmpty() && pickerMetadataWarm === warm) &&
             sheet.removing.isEmpty() && tiles.map { it.id to it.feed } == current && clearSceneBinding === binding &&
             owner.archiveSceneSession === archive && planA22SelectionSettled && authorized() &&
             !owner.buffering && !owner.recoveringProgramme && !qualityRestartPending &&
@@ -8192,7 +8293,11 @@ class AppState(
                 else app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(sample)
             } ?: return@launch
             if (!requested() || pickerLane != null || !canRetainFiniteHost(content, streams)) return@launch
-            val bytes = qualities.sumOf { PickerWarmSelectionPolicy.videoLimit(it.targetHeight.takeIf { h -> h > 0 } ?: 1080).toLong() }
+            val bytes = qualities.indices.sumOf { i ->
+                val height = pool.getOrNull(i - previous.size)?.height
+                    ?: qualities[i].targetHeight.takeIf { it > 0 } ?: 1080
+                PickerWarmSelectionPolicy.videoLimit(height).toLong()
+            }
             val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(bytes, bytes) ?: return@launch
             val budget = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(charge, memory) ?: return@launch
             pickerAdmission = null
@@ -8209,7 +8314,8 @@ class AppState(
                     throw failure
                 }
                 // Only a preflighted AUTO camera can use a temporary rendition.
-                val preview = warm.progress.preflightHeight?.takeIf {
+                val preview = if (pooled) pool.associate { it.stream.profileLabel to it.height }
+                else checkNotNull(warm).progress.preflightHeight?.takeIf {
                     pickerMetadataWarm === warm && warm.network == network && warm.receipt.isCurrent() &&
                         settings.videoQualityForFeed(warm.label) == VideoQuality.AUTO && warm.label !in pinned &&
                         archive.standbyGrid?.filler?.isNotEmpty() == true
@@ -8218,7 +8324,7 @@ class AppState(
                     ::authorized, preview, anticipated != null, needsSpareCell)
                 lane = attempt
                 if (drafts.any { !it.feed.isDescriptorOnly } || !requested()) return@launch
-                val promoted = promotePickerMetadata(sheet, System.nanoTime(), anticipated)
+                val promoted = !pooled && promotePickerMetadata(sheet, System.nanoTime(), anticipated)
                 cancelPickerWarmup(keepPromoted = promoted, keepDirectorRequest = director != null)
                 pickerLane = attempt
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
@@ -8402,7 +8508,7 @@ class AppState(
         // existing pick/transfer alone, even if two fingers press at once.
         if (sheet.selected.isEmpty() && pickerWarmupCandidate != null && pickerWarmupCandidate != channel)
             cancelPickerWarmup()
-        if (pickerLane?.let { it.anticipated && it.drafts.first().channel == channel } == true) return
+        if (pickerLane?.let { it.anticipated && it.drafts.any { draft -> draft.channel==channel } } == true) return
         if (sheet.selected.isNotEmpty() || pickerWarmupCandidate != null || promotedPickerWarm != null ||
             channel !in sheet.channels.orEmpty() || isPlaying(sheet.contentId, channel) ||
             pickedCount(sheet) >= (if (layoutMode == LayoutMode.TILE_TEST) 2 else feedSelectionLimit) ||
@@ -9615,6 +9721,9 @@ class AppState(
                     .put("choiceToMotionMs",if (verified && delay.isFinite() && delay >= 0)
                         delay+activation+motion else JSONObject.NULL)
             }
+            val a7 = A7PhoneEvidence.summarize(it)
+            summary.put("a7",a7)
+            it.put("a7",a7)
             summary.put("a6",a6)
             it.put("a6",a6)
             selectionReports.record(it)
@@ -10306,6 +10415,12 @@ class AppState(
             if (restored.any { it.previewHeight != null }) {
                 val selected = tiles.map { it.id to it.feed }
                 val began = System.nanoTime()
+                val previews=restored.mapNotNull { item ->
+                    item.previewHeight?.let { height -> item.offer.profileLabel to height }
+                }.toMap()
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                    "A7_POOL stage=REVEAL requested=${previews.size} hidden=${hidden.size} " +
+                        "drivers=${restored.map { it.channel.racingNumber }} heights=${previews.values} decoders=$observedActiveVideoDecoders")
                 // Let the first moving layout reach the current output, then make a
                 // normal AUTO cut. A newer selection or seek owns its own quality.
                 val clock = hudClockEpoch
@@ -10316,12 +10431,16 @@ class AppState(
                         if (clearProjection !== projection || selected != tiles.map { it.id to it.feed } ||
                             hudClockEpoch != clock || epoch == null || host.feed.preparedArchiveOutputEpoch() != epoch ||
                             castingActive || castPlaybackHandedOff || qualityRestartPending || picker != null) return@launch
+                        if (previews.keys.any { settings.hasQualityOverride(it) ||
+                                settings.videoQualityForFeed(it)!=VideoQuality.AUTO }) return@launch
                         if (stableClearScene?.first === binding.atlas && planA22SelectionSettled &&
                             !host.feed.recoveringProgramme && !host.feed.buffering &&
+                            host.feed.programmeAudioReady(mutedAll) && observedActiveVideoDecoders==1 &&
                             host.feed.player.totalBufferedDuration >= 4_000L) {
                             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                                 "A6_PREVIEW_UPGRADE generation=${binding.atlas.generation} requestedAtNs=$began")
-                            startArchiveSingleDecoderComposition(contentId,preserveProgrammeOnSelection = true)
+                            startArchiveSingleDecoderComposition(contentId,preserveProgrammeOnSelection = true,
+                                upgradePreviews=previews)
                             return@launch
                         }
                     }
@@ -10408,7 +10527,7 @@ class AppState(
         predictedShot = null
         cameraPreparationBudget.clear()
         if (keepInstalledPicker) return
-        if (pickerLane != null || pickerMetadataWarm != null || pickerAdmission != null ||
+        if (pickerLane != null || previewInspection != null || pickerMetadataWarm != null || pickerAdmission != null ||
             directorCoverageWarm != null || focusWarmJob != null)
             cancelPickerWarmup(keepPromoted = true)
     }
@@ -11225,6 +11344,7 @@ class AppState(
         directorAdmission: DirectorCameraAdmission? = null,
         onSelectionInstalled: (() -> Unit)? = null,
         standby: PickerLane? = null,
+        upgradePreviews: Map<String,Int> = emptyMap(),
     ) {
         cancelQualityRestart()
         if (castPlaybackHandedOff) {
@@ -11325,7 +11445,8 @@ class AppState(
                 return
             }
         }
-        if (standby != null && (!preserveProgramme || runningGraph?.adaptiveVideoEligible != true)) return
+        if ((standby != null || upgradePreviews.isNotEmpty()) &&
+            (!preserveProgramme || runningGraph?.adaptiveVideoEligible != true)) return
         fun leaveProgrammePlaying(reason: String) {
             if (standby != null) return
             recordPlaybackActionError("ARCHIVE_SELECTION_RESTART_REQUIRED",reason)
@@ -11806,7 +11927,8 @@ class AppState(
                         "inputPacedRenders=${host.feed.cameraReadAheadDeferrals} " +
                         "guardedBurstRenders=${host.feed.cameraGuardedBursts}")
                 if (player.isPlaying && host.feed.archiveSceneSession === previousScene) {
-                    host.feed.anticipateArchiveEdit()
+                    host.feed.anticipateArchiveEdit(pendingCamera = !isTv && !castingActive &&
+                        !externalDisplayActive && !pickerLowRam && cameraRecovery.level==CameraLevel.MOVING)
                     optionalPause = previousScene.deferOptionalForCameraChange(player.totalBufferedDuration)
                 }
             }
@@ -11848,7 +11970,13 @@ class AppState(
                             preserveProgramme && previousVideoGraph?.adaptiveVideoEligible == true && retainedClearOutput
                         val pinned = desired.keys.filterTo(mutableSetOf(), settings::hasQualityOverride)
                         val exactQualityTrial = PlanRBenchmarkRequest.running && planA26MixedMain != null && selected.size <= 2
-                        val previewHeights = standby?.previewHeights.orEmpty()
+                        val fixedExisting = previousScene?.actualSourceDimensions.orEmpty()
+                            .filterKeys { it in desired && it !in upgradePreviews }.mapValues { it.value.second }
+                        val previewHeights = when {
+                            standby?.pooled==true -> fixedExisting + standby.previewHeights
+                            upgradePreviews.isNotEmpty() -> fixedExisting
+                            else -> standby?.previewHeights.orEmpty()
+                        }
                         val exactLocalHeights = if (local)
                             desired.filter { (label, height) -> height > 0 && (label in pinned || exactQualityTrial) } + previewHeights
                         else emptyMap()
@@ -11956,6 +12084,10 @@ class AppState(
                                             queuedCutsUs = queue?.cuts.orEmpty(),
                                             queuedParentsUs = queue?.parents.orEmpty(),
                                             rendererReadUs = previousVideoGraph?.rendererReadUs ?: -1L,
+                                            pendingParentDeadlineMs = previousVideoGraph?.lateEditUntilMs?.takeIf {
+                                                !isTv && !host.feed.recoveringProgramme && !host.feed.buffering &&
+                                                    programmeClockFeed.player.totalBufferedDuration >= PickerPredecode.MIN_BUFFER_MS
+                                            } ?: 0L,
                                             recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
                                             programmeFrameRate = previousScene?.frameRate,
                                             incumbentLabels = incumbentLabels,
@@ -12137,7 +12269,11 @@ class AppState(
                                                     app.grandvisor.tiled.ArchiveStartupClock(position, speed, host.feed.player.isPlaying,
                                                         upcomingCameraChange = true, programmeBufferMs = host.feed.player.totalBufferedDuration,
                                                         rendererReadUs = readThrough, queuedParentsUs = previousVideoGraph.queuedParentsUs),
-                                                    boundary.startUs, boundary.endUs))) {
+                                                    boundary.startUs, boundary.endUs,
+                                                    preparedLate=boundary.lateProgressive && !isTv &&
+                                                        previousVideoGraph.lateEditUntilMs > android.os.SystemClock.elapsedRealtime() &&
+                                                        !host.feed.recoveringProgramme && !host.feed.buffering &&
+                                                        host.feed.player.totalBufferedDuration >= PickerPredecode.MIN_BUFFER_MS))) {
                                             missReason = "PROGRESSIVE_PARENT_PROOF_LOST"
                                             cameraBlock = CameraBlock.LEASE
                                             return@arm
@@ -12156,6 +12292,11 @@ class AppState(
                                             cameraBlock = CameraBlock.QUEUE
                                             return@arm
                                         }
+                                        if (upgradePreviews.isNotEmpty() && (!boundary.adaptive ||
+                                                !host.feed.adaptiveDecoderFits(session) || upgradePreviews.any { (label,old) ->
+                                                    (session.actualSourceDimensions[label]?.second ?: 0) < old ||
+                                                        settings.hasQualityOverride(label)
+                                                })) throw IOException("Preview upgrade unavailable")
                                         if (standby != null && (!boundary.adaptive || previousScene == null ||
                                                 previousScene.sourceLabels.any {
                                                     session.actualSourceDimensions[it] != previousScene.actualSourceDimensions[it]
@@ -12165,7 +12306,11 @@ class AppState(
                                             val spare = session.standbyGrid?.let { grid?.admits(it) } == true
                                             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                                                 "A6_GRID cameras=${standby.drafts.size} filler=${grid?.filler?.size} reused=$spare preview=${standby.previewHeights.size}")
-                                            if (!spare && (standby.needsSpareCell || standby.previewHeights.isNotEmpty()))
+                                            // A preflighted phone pool may resize within the configured
+                                            // codec envelope. It may never acquire a replacement decoder.
+                                            if (standby.pooled && !host.feed.adaptiveDecoderFits(session))
+                                                throw IOException("Preview exceeds active decoder capacity")
+                                            if (!spare && !standby.pooled && (standby.needsSpareCell || standby.previewHeights.isNotEmpty()))
                                                 throw IOException("Optional camera cannot fit the occupied grid")
                                             if (standby.previewHeights.any { (label,h) -> session.actualSourceDimensions[label]?.second != h })
                                                 throw IOException("Preview rendition changed")
@@ -12204,6 +12349,12 @@ class AppState(
                                             }
                                             actionTrace?.switchTiming?.armed(boundary.group, boundary.startUs,
                                                 boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr, previousVideoGraph.rendererReadUs, boundary.pinnedParent)
+                                            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                                "A7_CUT group=${boundary.group} cutUs=${boundary.startUs} " +
+                                                "remainingUs=${boundary.startUs-position*1000L} readUs=$readThrough " +
+                                                "progressive=${boundary.progressiveEpoch!=null} late=${boundary.lateProgressive} " +
+                                                "guarded=${host.feed.lateCameraRenders} pooled=${standby?.pooled==true} " +
+                                                "decoders=$observedActiveVideoDecoders audioUnderruns=${host.feed.observedAudioUnderruns}")
                                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_ARMED")
                                             val budget = app.grandvisor.tiled.ArchiveCameraChange.SubmissionBudget(
                                                 android.os.SystemClock.elapsedRealtime(), deadline)
@@ -12485,6 +12636,11 @@ class AppState(
                             }
                             actionTrace?.publishedCameraQueue()
                             val atlas=checkNotNull(host.feed.installedArchiveAtlas)
+                            if (upgradePreviews.isNotEmpty() && DiagnosticLogs.recording) {
+                                val installed=upgradePreviews.map { (label,_) -> session.actualSourceDimensions[label]?.second }
+                                android.util.Log.i("PitwallPlanT","A7_UPGRADE previous=${upgradePreviews.values} installed=$installed " +
+                                    "decoders=$observedActiveVideoDecoders audioUnderruns=${host.feed.observedAudioUnderruns}")
+                            }
                             val visible=if (standby != null || expansion?.mask?.changed==true) tiles.toList() else selected
                             val hidden=selected.filter { standby?.drafts?.contains(it) == true || expansion?.mask?.isHidden(it.id)==true }
                                 .map { RemovedAtlasFeed(it.id,it.channel,it.feed.sourceStream, standby?.clock, standby?.authorized,
@@ -12806,6 +12962,11 @@ class AppState(
                 if (rolledBack == null &&
                     (!compositionDiagnosticOwner.isOwner(diagnosticGeneration) || playbackWork.capture !== capture)) {
                     android.util.Log.i("GrandVisorSingleDecoder", "F1_COMPOSITION_IGNORED_OBSOLETE_ERROR path=CLEAR class=${error.javaClass.simpleName}")
+                    return@launchCapture
+                }
+                if (upgradePreviews.isNotEmpty() && !transferred && !clearHandoff.requiresRecovery) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                        "A7_UPGRADE result=RETAIN_PREVIEW reason=${error.javaClass.simpleName}")
                     return@launchCapture
                 }
                 if (standby != null && !transferred && !clearHandoff.requiresRecovery) {
@@ -18049,7 +18210,7 @@ class AppState(
         // verified cameras can claim this cut without another timer.
         val residentBatch = channels.all { it in preparedCameras }
         val advancing = pickerLane?.let { lane ->
-            lane.drafts.map { it.channel } == channels && observePickerMotion(lane)
+            lane.covers(channels) && observePickerMotion(lane)
         } == true
         val dwelling = !layoutOnly && !advancing && !residentBatch &&
             utc - directorPendingSinceUtc < policy.dwellMs
@@ -18239,7 +18400,11 @@ class AppState(
         val remaining = if (castPlaybackHandedOff) durationMs - castFramePositionMs
             else player.duration.takeIf { it > 0 }?.minus(player.currentPosition) ?: return 0L
         if (remaining <= 0L || displayed <= 0) return 0L
-        return minOf(PickerWarmSelectionPolicy.PICKER_BUDGET_MS, remaining,
+        val lead=if (!isTv && !isLive && !castPlaybackHandedOff && settings.previewCameras &&
+            cameraRecovery.level==CameraLevel.MOVING)
+            A7PreviewPool.horizonMs(programme.feed.archiveSceneSession?.recentCameraReadMs() ?: 0L)
+        else PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+        return minOf(lead, remaining,
             if (castPlaybackHandedOff) remaining else player.totalBufferedDuration).coerceAtLeast(0)
     }
 
@@ -18287,7 +18452,7 @@ class AppState(
             predictedShot === shot && hudClockEpoch == epoch && programme in tiles && programme.feed === owner &&
                 network == DefaultNetworkEpoch.snapshot() && settings.directorMode == DirectorMode.AUTO &&
                 shot.view in settings.directorViews && mapTimeMs()?.let { it-shot.utc in
-                    -PickerWarmSelectionPolicy.PICKER_BUDGET_MS..PickerPredecode.HOLD_MS } == true
+                    -A7PreviewPool.MAX_LEAD_MS..PickerPredecode.HOLD_MS } == true
         }
     }
 
@@ -18518,6 +18683,7 @@ class AppState(
         directorCoverageWarm = DirectorCoverageWarm(shot, draft, android.os.SystemClock.elapsedRealtime(), current)
         pickerWarmupAttempts = 0
         notePickerChoice(draft, System.nanoTime())
+        if (preparePhonePool(draft,channels)) return
         warmPickedMetadata(draft, priority = first)
         if (pickerMetadataWarm == null) cancelDirectorCoverageWarm()
         else prepareSelectedOnboard(draft)
@@ -18530,8 +18696,8 @@ class AppState(
         val warm = directorCoverageWarm ?: return null
         val lane = pickerLane ?: return null
         if (picker != null || !warm.shot.sameEvent(shot) || !lane.matches(warm.sheet) ||
-            channels != lane.drafts.map { it.channel } ||
-            lane.drafts.any { request.offers[it.channel] != it.feed.sourceStream } ||
+            !lane.covers(channels) ||
+            lane.drafts.any { it.channel in channels && request.offers[it.channel] != it.feed.sourceStream } ||
             settings.directorMode != DirectorMode.AUTO || shot.view !in settings.directorViews ||
             !warm.isCurrent() || !request.isCurrent()) return null
         pickerMotionReady()

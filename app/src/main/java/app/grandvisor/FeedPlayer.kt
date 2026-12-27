@@ -595,7 +595,7 @@ class FeedPlayer(
     private val programmeRecovery = ProgrammeRecovery()
     internal val recoveringProgramme get() = programmeRecovery.active(android.os.SystemClock.elapsedRealtime())
 
-    internal fun anticipateArchiveEdit(provedCutUs: Long? = null) {
+    internal fun anticipateArchiveEdit(provedCutUs: Long? = null, pendingCamera: Boolean = false) {
         if (recoveringProgramme) return
         val graph = archiveVodSession ?: return
         val active = playerOrNull ?: return
@@ -608,10 +608,14 @@ class FeedPlayer(
             CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L
             else -> now + 1200L
         }
+        if (pendingCamera && !CameraPacing.comparing && active.totalBufferedDuration >= PickerPredecode.MIN_BUFFER_MS &&
+            activeVideoDecoderCount==1 && !sceneCodecCorrelation.underPressure(System.nanoTime()))
+            graph.lateEditUntilMs=graph.editReadAheadUntilMs
         if (provedCutUs != null && !CameraPacing.comparing && graph.editReadAheadUntilMs > now)
             graph.protectedPickerCut = HevcArchiveVodSession.ProtectedPickerCut(provedCutUs, graph.editReadAheadUntilMs)
     }
 
+    internal val lateCameraRenders get() = archiveRenderer.readAhead.lateRenders
     internal val cameraGuardedBursts get() = archiveRenderer.readAhead.guardedBursts
     internal val cameraReadAheadDeferrals get() = archiveRenderer.readAhead.deferredRenders
 
@@ -2015,6 +2019,7 @@ class FeedPlayer(
                 programmeRecovery.underrun(now)
                 archiveForwardBuffers.endCameraEdit()
                 graph.editReadAheadUntilMs = 0L
+                graph.lateEditUntilMs = 0L
                 // Protect programme demand independently of the picker pause lease.
                 val reserve = playerOrNull?.totalBufferedDuration ?: 0L
                 graph.protectProgramme(now)

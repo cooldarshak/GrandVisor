@@ -118,6 +118,7 @@ internal class SelectionPresentationTrace(
     }
 
     private var firstMovingNs: Long? = null
+    private var confirmedMovingNs: Long? = null
     private var firstMovingEpoch: Long? = null
     private var firstMovingPtsUs: Long? = null
     private var firstMovingAtlasGeneration: Long? = null
@@ -336,6 +337,7 @@ internal class SelectionPresentationTrace(
         } else if (identity.ptsUs > candidatePtsUs && firstMovingNs == null) {
             actionStages.end(PlanAActionTrace.Stage.EGL_MOTION_CONFIRMATION,PlanAActionTrace.End.COMPLETE)
             firstMovingNs = candidateNs
+            confirmedMovingNs = nowNs
             firstMovingEpoch = candidateEpoch
             firstMovingPtsUs = candidatePtsUs
             firstMovingAtlasGeneration = atlas.generation
@@ -431,6 +433,7 @@ internal class SelectionPresentationTrace(
                     .put("sources",org.json.JSONArray(requested.toList()))
             } ?: JSONObject.NULL)
             .put("firstMovingRequestedAtlasEglMs", fromTap(firstMovingNs))
+            .put("confirmedMovingRequestedAtlasEglMs", fromTap(confirmedMovingNs))
             .put("firstMatchingLayoutMs", fromTap(firstLayoutNs))
             .put("frameEvidenceScope",when(textureEvidence) {
                 true -> "TEXTURE_VIEW_SWAP_SUBMISSION"

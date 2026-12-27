@@ -352,9 +352,43 @@ pub(crate) struct FragmentLayout {
     /// Not an assertion that the HTTP response has reached EOF.
     #[cfg_attr(not(any(target_os="android",test)),allow(dead_code))]
     pub terminal_mdat:bool,
+    pub mdat_end:usize,
 }
 
 impl FragmentLayout {
+    // A separately received suffix can attest framing only. It contributes
+    // no samples or timestamps and never substitutes for the final parse.
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn check_tail(&self, total: usize, tail: &[u8]) -> Result<(), Error> {
+        if self.terminal_mdat || !(8..=4096).contains(&tail.len())
+            || self.mdat_end.checked_add(tail.len()) != Some(total) {
+            return Err(Error::Extent);
+        }
+        let mut seen_type = false;
+        let mut seen_index = false;
+        for view in Boxes::root(tail)? {
+            let view = view?;
+            match &view.kind {
+                b"styp" if !seen_type && !seen_index && view.payload.len() >= 8
+                    && view.payload.len().is_multiple_of(4) => seen_type = true,
+                b"sidx" if !seen_index && view.payload.len() >= 24 => {
+                    let base = match view.payload[0] {
+                        0 => 24,
+                        1 => 32,
+                        _ => return Err(Error::Unsupported),
+                    };
+                    let count = view.payload.get(base-2..base).ok_or(Error::Extent)?;
+                    if base + 12 * usize::from(u16::from_be_bytes([count[0],count[1]])) != view.payload.len()
+                        || view.payload[8..12] == [0;4] { return Err(Error::Metadata); }
+                    seen_index = true;
+                }
+                _ => return Err(Error::Unsupported),
+            }
+        }
+        if !seen_index { return Err(Error::Metadata); }
+        Ok(())
+    }
+
     pub(crate) fn validate_complete_suffix(&self, bytes: &[u8], track: TrackContext) -> Result<(), Error> {
         let complete = Fragment::parse_with_context(bytes, track)?;
         if complete.decode_time != self.decode_time || complete.samples.len() != self.samples.len() {
@@ -512,7 +546,7 @@ fn prefix_layout_bounded(bytes:&[u8],total:usize,track:TrackContext,limit:usize)
             let (traf, _) = fragment_movie(moof)?;
             let (defaults, decode_time, trun) = fragment_fields(traf,track)?;
             let samples=parse_trun_mapped(trun,moof.offset,payload_at,end,decode_time,defaults,Ok)?;
-            return Ok(Some(FragmentLayout{decode_time,samples,terminal_mdat:end==total}));
+            return Ok(Some(FragmentLayout{decode_time,samples,terminal_mdat:end==total,mdat_end:end}));
         }
         match &kind{
             b"moof" if moof.is_none()=>(),
@@ -755,6 +789,29 @@ mod tests {
         let layout=composed_prefix_layout(&data[..header],data.len(),init.fragment_context()).unwrap().unwrap();
         assert_eq!(layout.samples[0].range,header..data.len());
         assert!(clear_cmaf::split_parent_headers(&init_bytes,&data[..header],data.len(),42).is_some());
+    }
+
+    #[test]
+    fn early_suffix_requires_exact_extent_and_clear_index() {
+        let init_bytes=initialization();
+        let init=Initialization::parse(&init_bytes).unwrap();
+        let data=fragment(90_000);
+        let mut tail=b"\0\0\0\x10stypmsdh\0\0\0\0\0\0\0\x20sidx".to_vec();
+        tail.extend_from_slice(&[0;24]);
+        tail[35]=1;
+        let total=data.len()+tail.len();
+        let layout=prefix_layout(&data[..data.len()-1], total, init.fragment_context()).unwrap().unwrap();
+        assert!(layout.check_tail(total,&tail).is_ok());
+        assert!(layout.check_tail(total+1,&tail).is_err());
+        assert!(layout.check_tail(total,&tail[1..]).is_err());
+        let last=tail.len()-1;
+        tail[last]=1;
+        assert!(layout.check_tail(total,&tail).is_err());
+        tail[last]=0;
+        for kind in [b"moof",b"pssh",b"senc",b"uuid",b"mdat"] {
+            tail[20..24].copy_from_slice(kind);
+            assert!(layout.check_tail(total,&tail).is_err());
+        }
     }
 
     #[test]

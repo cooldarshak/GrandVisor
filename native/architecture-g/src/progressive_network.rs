@@ -73,6 +73,9 @@ impl NetworkProgressive {
         self.stream.push_with(feed,count,fill)?;
         Ok(self.stream.pictures_prepared())
     }
+    pub(crate) fn attest_tail(&mut self, feed:usize, tail:Vec<u8>)->Result<(),Error>{
+        self.stream.attest_tail(feed,tail)
+    }
     pub(crate) fn prove_first_independent_unit(&self,max_bytes:usize)->Result<usize,Error>{
         let mut unit=self.stream.first_independent_unit(max_bytes)?;
         let len=unit.len();

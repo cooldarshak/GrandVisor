@@ -1,0 +1,63 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.F1DashFeedCapture
+import app.grandvisor.tiled.F1HlsFeedCapture
+import app.grandvisor.tiled.FiniteArchiveMetadataReuse
+import app.grandvisor.tiled.HevcArchiveVodSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** A hint only. A candidate must still pass the full mixed atlas, decoder
+ * capacity, generation, cut, track and presentation checks in the player. */
+internal object A7PreviewPool {
+    const val MAX = 4
+    const val MAX_LEAD_MS = 5_000L
+
+    fun slots(room: Int, visible: Int, reserveMs: Long, stable: Boolean, pressure: Boolean): Int {
+        if (!stable || pressure || visible < 1 || reserveMs < PickerPredecode.MIN_BUFFER_MS) return 0
+        val limit = if (reserveMs >= 2 * PickerPredecode.MIN_BUFFER_MS) MAX else 2
+        return minOf(limit, room, app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS-visible)
+            .coerceAtLeast(0)
+    }
+
+    fun horizonMs(recentReadMs: Long): Long =
+        (PickerWarmSelectionPolicy.PICKER_BUDGET_MS + recentReadMs.coerceIn(500L, MAX_LEAD_MS / 2))
+            .coerceAtMost(MAX_LEAD_MS)
+
+    fun <T> covers(pool: List<T>, selected: List<T>): Boolean =
+        selected.isNotEmpty() && selected.distinct().size == selected.size && pool.containsAll(selected)
+
+    data class Offer(val channel: Channel, val stream: PlayInfo, val height: Int)
+
+    suspend fun inspect(channel: Channel, stream: PlayInfo, position: Long,
+                        cache: FiniteArchiveMetadataReuse.Scope, factory: MediaOriginRecovery.Factory,
+                        archive: HevcArchiveVodSession, codec: String,
+                        valid: () -> Boolean): Offer? = withContext(Dispatchers.IO) {
+        val url=stream.authorizedHlsCandidateUrl ?: stream.url
+        for (height in listOf(270,360,540)) {
+            if (!valid()) break
+            val (scope,receipt)=cache.withWarmReceipt()
+            val capture=F1HlsFeedCapture(factory,finiteReuse=scope,speculativeMetadata=true)
+            var check="NO_OFFER"
+            try {
+                fun current() = valid() && receipt.isCurrent()
+                capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height,
+                    stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,height,
+                    inspectRendition={ report,fps ->
+                        check=archive.previewPreflight(report,height,fps,codec,::current)
+                        check=="PREFLIGHT"
+                    },stillCurrent=::current)
+                if (check=="PREFLIGHT" && current()) return@withContext Offer(channel,stream,height)
+            } catch (cancel: CancellationException) { throw cancel }
+              catch (_: Exception) { check="UNAVAILABLE" }
+            finally {
+                capture.reset()
+                receipt.retireReads()
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                    "A7_RENDITION driver=${channel.racingNumber} height=$height result=$check")
+            }
+        }
+        null
+    }
+}

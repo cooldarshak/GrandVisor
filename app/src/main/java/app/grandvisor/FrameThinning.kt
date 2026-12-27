@@ -182,7 +182,8 @@ private class ThinningVideoRenderer(
                     ?.takeIf { it < Long.MAX_VALUE - offset }?.plus(offset)
             } else null
             archive.readAhead.begin(positionUs, elapsedRealtimeUs, untilMs, probe || cutUs != null,
-                readingPositionUs, cutUs)
+                readingPositionUs, cutUs, allowLate = graph != null &&
+                    graph.lateEditUntilMs > elapsedRealtimeUs/1000L && !probe && !CameraPacing.comparing)
         }
         super.render(positionUs, elapsedRealtimeUs)
         // BaseRenderer includes the stream offset in its high-water mark.
@@ -316,6 +317,7 @@ private class ThinningVideoRenderer(
         archive?.current?.invoke()?.apply {
             rendererReadUs = -1L
             editReadAheadUntilMs = 0L
+            lateEditUntilMs = 0L
         }
         archive?.rendererReset()
         super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)

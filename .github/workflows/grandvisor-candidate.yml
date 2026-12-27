@@ -33,7 +33,7 @@ jobs:
       mode: ${{ inputs.startup_profile_mode }}
 
   candidate-native:
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
+    if: (github.ref == 'refs/heads/rustnativev2' || github.ref == 'refs/heads/rustnativev3') && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -124,7 +124,7 @@ jobs:
 
   candidate:
     needs: [candidate-native]
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
+    if: (github.ref == 'refs/heads/rustnativev2' || github.ref == 'refs/heads/rustnativev3') && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -181,7 +181,7 @@ jobs:
           mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
           ./gradlew --daemon :app:testDebugUnitTest \
             --tests '*LiveDashSegmentWindowTest' --tests '*VideoSceneTest' --tests '*ParallelCameraPreparationTest' --tests '*CameraPreparationBudgetTest' --tests '*CameraRecoveryTest' --tests '*StandbyGridTest' --tests '*CastMotionReceiptTest' \
-            --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*SceneCodecTimestampCorrelationTest' \
+            --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*A7PhoneTest' --tests '*PlanRRangeReaderTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' --tests '*TvPlaybackResponsivenessTest' \
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' --tests '*TrackMapControlsTest' --tests 'app.grandvisor.LayoutsTest' --tests '*BakedCastCodecFramingTest' \
@@ -728,7 +728,7 @@ jobs:
           if-no-files-found: error
 
   a4-emulator:
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.startup_profile_only
+    if: (github.ref == 'refs/heads/rustnativev2' || github.ref == 'refs/heads/rustnativev3') && inputs.device_farm == 'disabled' && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:

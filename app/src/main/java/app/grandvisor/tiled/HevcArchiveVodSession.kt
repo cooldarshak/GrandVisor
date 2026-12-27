@@ -184,7 +184,9 @@ internal class HevcArchiveVodSession(
         if (speed != 1f || group.startUs !in parents || readUs < 0L ||
             !ArchiveCameraChange.unread(group.startUs, readUs)) return null
         val result = ArchiveVideoSplice.Spec(next, number, group.startUs, group.startUs + group.durationUs,
-            retained, adaptive = true, progressiveEpoch = next.productionEpoch)
+            retained, adaptive = true, progressiveEpoch = next.productionEpoch,
+            lateProgressive = group.startUs-positionUs <= ArchiveCameraChange.queueLeadUs(speed) &&
+                lateEditUntilMs > android.os.SystemClock.elapsedRealtime())
         return result.takeIf {
             ArchiveCameraChange.canArmAt(it, positionUs / 1000L, speed) && next.hasPreparedProgressiveCut(it, positionUs)
         }
@@ -1169,6 +1171,7 @@ internal class HevcArchiveVodSession(
         // confirmation still cross to Main for a fresh playback clock.
         var firstObservation = true
         var probeStartedNs = 0L
+        var progressiveProbe = -1
         val prepared = ArchiveCameraChange.prepare(
             next = { minimumGroup ->
                 if (firstObservation) firstObservation = false else currentClock = observeClock()
@@ -1182,6 +1185,9 @@ internal class HevcArchiveVodSession(
                 cameraDemand.get()?.let { old ->
                     cameraDemand.compareAndSet(old, currentClock to System.nanoTime())
                 }
+                // This session is still the candidate. Only the incumbent renderer
+                // can issue a deadline. Never grant extra time to a new cold read.
+                lateEditUntilMs = currentClock.pendingParentDeadlineMs
                 val ordinary = nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup,
                     currentClock.queuedCutsUs, currentClock.rendererReadUs, currentClock.queuedParentsUs)
                 val earlier = if (progressiveAdaptiveDelivery && localProgressiveEnabled)
@@ -1190,7 +1196,9 @@ internal class HevcArchiveVodSession(
                         .firstNotNullOfOrNull { number ->
                             val group = groups[number]
                             val end = group.startUs + group.durationUs
-                            if (!progressiveMovingParentEligible(currentClock, group.startUs, end)) null
+                            val pending = number == progressiveProbe &&
+                                lateEditUntilMs > android.os.SystemClock.elapsedRealtime()
+                            if (!progressiveMovingParentEligible(currentClock, group.startUs, end, pending)) null
                             else if (usesProgressiveParentResource(number))
                                 progressiveParentCut(this, number, ArchiveTimelineSearch.msToUs(currentClock.positionMs),
                                     clock.speed, currentClock.rendererReadUs, currentClock.queuedParentsUs, emptySet())
@@ -1209,6 +1217,7 @@ internal class HevcArchiveVodSession(
                     fragmentNetworkScope() != null &&
                     progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) &&
                     !localCameraInputs(spec.group)
+                progressiveProbe = if (progressiveMoving) spec.group else -1
                 runInterruptible(Dispatchers.IO) { prepareProbe(sample.positionMs, sample, spec.group, progressiveMoving) }
                 tryRetainCachedHandoffAt((spec.startUs + 999L) / 1000L)
             },
@@ -1661,6 +1670,7 @@ internal class HevcArchiveVodSession(
     internal val queuedCutsUs get() = currentQueue().cuts
     @Volatile internal var rendererReadUs = -1L
     @Volatile internal var editReadAheadUntilMs = 0L
+    @Volatile internal var lateEditUntilMs = 0L
     internal data class ProtectedPickerCut(val positionUs: Long, val expiresMs: Long)
     @Volatile internal var protectedPickerCut: ProtectedPickerCut? = null
     internal fun unreadCuts(): List<Long> {

@@ -21,12 +21,20 @@ internal class ArchiveCameraReadAhead {
     private var deferredThisRender = false
     private var previousRenderUs = -1L
     private var protectedThroughUs = -1L
+    private var late = false
+    private var heldCut = -1L
+    private var releaseAt = -1L
+    @Volatile var lateRenders = 0L
+        private set
     @Volatile var guardedBursts = 0L
         private set
     @Volatile var deferredRenders = 0L
         private set
 
     fun reset() {
+        late=false
+        heldCut=-1L
+        releaseAt=-1L
         lastOutputUs = -1L
         positionUs = -1L
         queuedUs = -1L
@@ -40,7 +48,7 @@ internal class ArchiveCameraReadAhead {
     fun output(nowUs: Long) { lastOutputUs = nowUs }
 
     fun begin(position: Long, nowUs: Long, requestedUntilMs: Long, active: Boolean, readUs: Long,
-              cutUs: Long? = null) {
+              cutUs: Long? = null, allowLate: Boolean = false) {
         // A codec can dequeue several inputs between two application callbacks.
         // A subsequent render must not renew the original protection deadline.
         val continued = deferredThisRender && cutUs != null && cutUs == guardedCutUs &&
@@ -57,12 +65,36 @@ internal class ArchiveCameraReadAhead {
         positionUs = position
         queuedUs = readUs
         guardedCutUs = cutUs ?: Long.MAX_VALUE
+        late = enabled && allowLate && cutUs != null
+        if (!late && heldCut >= 0) releaseAt=-1L
     }
 
     fun queued(timeUs: Long) { if (timeUs > queuedUs) queuedUs = timeUs }
 
     fun deferInput(): Boolean {
         if (!enabled) return false
+        // Keep the one still-replaceable entry unread, never the whole GOP.
+        // The real chunk loader needs 225 ms to arm. Its watermark must stay
+        // >60 ms behind that entry. Do not copy the lab's raw-codec 40 ms
+        // limit into the production chunk loader or renew the wall deadline.
+        if (late && guardedCutUs - queuedUs in (ArchiveCameraChange.UNREAD_MARGIN_US+1L)..100_000L &&
+            guardedCutUs-positionUs in (ArchiveCameraChange.PINNED_IDR_LEAD_US+1L)..400_000L &&
+            queuedUs-positionUs >= 145_000L) {
+            if (heldCut != guardedCutUs) {
+                heldCut=guardedCutUs
+                releaseAt=previousRenderUs+minOf(150_000L,guardedCutUs-positionUs-ArchiveCameraChange.PINNED_IDR_LEAD_US)
+            }
+            if (previousRenderUs < releaseAt) {
+                if (!deferredThisRender) {
+                    lateRenders++
+                    deferredRenders++
+                    deferredThisRender=true
+                    CameraPacing.recordDeferral()
+                }
+                return true
+            }
+            return false
+        }
         // Preserve a near cut over several fast render callbacks for at most
         // one 50 Hz frame in both clocks. Keep the 300 ms nominal reserve
         // and the existing 280 ms hard floor. Never extend the probe arms.

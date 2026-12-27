@@ -98,3 +98,55 @@ Use twelve selections per cell on each of three emulators. This is a cause-isola
 Keep a full-response control. On the host, send a generated 270p fragment over a delayed local connection, use the native prefix validation and continuation checks, verify the full parent and compare all decoded pixels. Test a paced host decoder with 300, 600 and 1,100 ms until the next entry. The host has no audio or display.
 
 For Android, repeat the same generated packet transport with early and full admission. Require data arrival logs for every request, one video decoder and an advancing main picture and audio head. Record first nine pictures available, last byte, entry frame, first and second presented pictures and continuity. Test nominal 300, 600, 620, 640 and 1,100 ms leads. This deliberately oversamples the expected crossover point. It cannot estimate real-world coverage. A recorded motion before the last byte proves only that this fixture can start without a full response. The live service, protected streams, receivers and physical hardware remain separate decisions.
+
+## Authorized phone follow-up on rustnativev3
+
+The separate follow-up requested after the two exported Qualcomm runs exercises
+ordinary signed-in playback in the signed candidate. It does not reopen the
+two-day generated-media screen or authorize a release. No sign-in information
+or replay URLs go to Actions. Use an entitled, local, clear HEVC replay on a
+phone. Keep the existing Media3 player, audible programme and Rust composite.
+AVC stays on its existing route. Protected streams and receivers require their
+own tests. TV qualification is deferred.
+
+1. Inspect up to two likely onboards at 12 s buffered or four at 24 s, within
+   the remaining camera, memory and decoder limits. Require sustained healthy
+   output. Prefer compatible 270p, then 360p or 540p, only for Auto quality.
+2. Reveal only selected, authorized cameras on advancing frames of the current
+   masked picture. A stale grant, seek, changed output or unready picture loses
+   the instant path. Count the regular switch in its own readiness class.
+3. Use a bounded private replay lookahead based on observed read time for
+   Smart Director. Confirm the event at the displayed clock before cutting.
+4. For an eligible clear fragment with a known extent, try a bounded suffix
+   range against the same HTTPS resource with a strong entity validator.
+   Compare arriving bytes and still verify the complete fragment. If the
+   index cannot be verified early, wait for the regular response.
+5. Keep an imminent replaceable entry unread for up to 150 ms while an edit
+   is pending. Retain 145 ms of queued media and require more than 225 ms to
+   the entry, more than 60 ms beyond the renderer read position, an advancing
+   programme and a fresh prepared resource. Recovery cancels the extra time.
+6. After a stable reveal, request an Auto upgrade on a compatible one-decoder
+   cut. Preserve other visible heights and keep the preview when unavailable.
+
+### Run on the phone
+
+Enable diagnostic logs and select Single decoder, Auto quality, Moving cameras,
+Anticipate Smart Director cameras and Small previews in Auto quality. Disable
+Smart Director during the manual comparison. Start with only F1 Live at 1×
+with sound and let the replay stabilize for 20 seconds. Open Feeds, wait about
+two seconds and add one of the first two drivers. After the picture settles,
+add a different driver farther down the list immediately. Repeat with distinct
+drivers across different positions. Then enable Smart Director and play through
+a battle and overlapping stops. Keep the programme audible. Export every rotated
+file for the session from Download/Pitwall.
+
+Inspect A7_POOL, A7_RENDITION, A7_SUFFIX, A7_CUT and A7_UPGRADE alongside
+SELECTION_RESULT_SUMMARY. Group moving, preparing, compressed-only and
+unexpected additions separately by the recorded readiness. A tap does not
+establish a cold selection. Measure the Apply handler through the second
+distinct matching EGL submission. Director measurements start at the selection
+trace. Preserve failures and unconfirmed motion in the denominator. Report
+strictly under 700 ms separately from continuity. Require one surviving video
+decoder, steady programme ownership, audible output, zero underruns or sink
+errors and no video gap above 100 ms. Missing evidence is inconclusive.
+An EGL submission is not a physical display or speaker measurement.
