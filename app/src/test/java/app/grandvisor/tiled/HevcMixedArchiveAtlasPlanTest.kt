@@ -157,4 +157,15 @@ class HevcMixedArchiveAtlasPlanTest {
         assertNull(HevcMixedArchiveAtlasPlan.choose(listOf(first, first), maximumHeight = 0))
         assertNull(HevcMixedArchiveAtlasPlan.choose(emptyList()))
     }
+    @Test fun previewRequiresRealCodedGeometryAndMatchingTiming() {
+        assertEquals(listOf(270,360), OnboardPreview.candidates(540,listOf(360,270,270,540)))
+        assertEquals(emptyList<Int>(), OnboardPreview.candidates(270,listOf(270)))
+        val base = source("feed_aligned.hevc")
+        fun check(src: HevcMixedArchiveAtlasPlan.Source, rate: Double) =
+            OnboardPreview.preflight(listOf(base),src,270,rate,50.0,{_,_->true},{true})
+        assertEquals("DISPLAY",check(base,50.0))
+        val advertised = base.copy(sps=base.sps.copy(displayWidth=480,displayHeight=270))
+        assertEquals("RATE",check(advertised,30.0))
+        assertEquals("FORMAT",check(advertised.copy(sps=advertised.sps.copy(bitDepthLuma=12)),50.0))
+    }
 }

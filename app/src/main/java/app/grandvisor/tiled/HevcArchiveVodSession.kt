@@ -696,6 +696,16 @@ internal class HevcArchiveVodSession(
     // descriptors, searched the uniform atlas and reconstructed all tile cells.
     // Keep the immutable geometry once; each fragment still independently
     // validates its HEVC initialization, sync picture and sample timing.
+    internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
+                                  codec: String, current: () -> Boolean): String {
+        val candidate = OnboardPreview.source(report) ?: return "INITIALIZATION"
+        if (closed || !adaptiveVideoEligible || reservedAtlasSlots != null || !current()) return "EXPIRED"
+        return OnboardPreview.preflight(sourceTiles, candidate, height, fps.toDouble(), frameRate,
+            { w,h -> w <= maximumOutputWidth &&
+                HevcArchiveDecoderCapability.supportsExactClearAtlas(codec,w,h,frameRate,sourceTiles.first().sps) },
+            { !closed && current() })
+    }
+
     private val sourceTiles by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         validatedInitializations.mapIndexed { index, report ->
             val cfg = requireNotNull(report.tracks.single { it.handler == "vide" }.hevcConfiguration)

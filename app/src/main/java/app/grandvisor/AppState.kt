@@ -8649,6 +8649,11 @@ class AppState(
         val pause = if (upcoming != null && reserveMs >= 6500L)
             owner.archiveSceneSession?.deferOptionalForCameraChange(reserveMs,2500L) else null
         val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
+        val previewBase = owner.archiveSceneSession?.takeIf { pending != null && !metadataOnly &&
+            !constrainedTv && reserveMs >= PickerPredecode.MIN_BUFFER_MS && it.adaptiveVideoEligible &&
+            stream.licenseUrl == null && settings.videoQualityForFeed(stream.profileLabel) == VideoQuality.AUTO &&
+            !settings.hasQualityOverride(stream.profileLabel) && owner.programmeAudioReady(mutedAll) }
+        val previewCodec = owner.activeVideoDecoderName
         val outcomeReceipt = java.util.concurrent.atomic.AtomicReference(PickerWarmOutcome.PENDING)
         val job = scope.launch(kotlinx.coroutines.Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
             pickerWarmupLane.withLock {
@@ -8912,6 +8917,37 @@ class AppState(
                                 }
                             } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
                             catch (error:Exception) { result("ADDITIONAL_DECLINED type=${error.javaClass.simpleName}") }
+                        }
+                        // A deliberate hover can validate a smaller offer after the chosen
+                        // rendition. Never recycle the foreground receipt for a different init.
+                        if (previewBase != null && previewCodec != null && warmed == true && currentOffer() &&
+                            promotedPickerEpoch.get() != epoch && upcoming != null) {
+                            kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                                for (size in progress.previewCandidates) {
+                                    fun active() = currentOffer() && promotedPickerEpoch.get() != epoch &&
+                                        MediaOriginRecovery.programmeReads.get() == 0 && !owner.recoveringProgramme
+                                    if (!active()) break
+                                    val (scopeForSize, receiptForSize) = metadataScope.withWarmReceipt()
+                                    val probe = app.grandvisor.tiled.F1HlsFeedCapture(factory,
+                                        finiteReuse = scopeForSize, speculativeMetadata = true)
+                                    try {
+                                        var reason = "NO_TIMED_OFFER"
+                                        probe.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,size,
+                                            stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,size,
+                                            inspectRendition = { report, fps ->
+                                                reason = previewBase.previewPreflight(report,size,fps,previewCodec,::active)
+                                                reason == "PREFLIGHT"
+                                            }, stillCurrent = ::active)
+                                        result("PREVIEW height=$size check=$reason")
+                                        if (reason == "PREFLIGHT" && active()) {
+                                            progress.preflightHeight = size
+                                            break
+                                        }
+                                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                                    catch (e: Exception) { result("PREVIEW height=$size check=UNAVAILABLE") }
+                                    finally { probe.reset(); receiptForSize.retireReads() }
+                                }
+                            }
                         }
                         val outcome = when(warmed) { true -> PickerWarmOutcome.STORED; false -> PickerWarmOutcome.DECLINED; null -> PickerWarmOutcome.TIMEOUT }
                         outcomeReceipt.set(outcome)

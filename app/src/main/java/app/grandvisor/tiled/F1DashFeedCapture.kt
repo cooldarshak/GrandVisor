@@ -213,6 +213,11 @@ internal class F1DashFeedCapture(
                                             report.errors.joinToString("; ").take(180)
                                     )
                                 }
+                                HevcArchiveTrace.emit("DASH_INIT") {
+                                    val format = item.representation.format
+                                    "feed=${item.feed.label.hashCode()} period=${item.periodIndex} height=${format.height} " +
+                                        "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
+                                }
                                 ProtectedHevcLiveComposition.recordCmafResponse(
                                     group, item.feed.label, bytes, report
                                 )
@@ -331,6 +336,11 @@ internal class F1DashFeedCapture(
                                         "${item.feed.label}: invalid archive CMAF initialization: " +
                                             report.errors.joinToString("; ").take(180)
                                     )
+                                }
+                                HevcArchiveTrace.emit("DASH_INIT") {
+                                    val format = item.representation.format
+                                    "feed=${item.feed.label.hashCode()} period=${item.periodIndex} height=${format.height} " +
+                                        "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
                                 }
                                 ProtectedHevcLiveComposition.recordCmafResponse(
                                     group, item.feed.label, bytes, report

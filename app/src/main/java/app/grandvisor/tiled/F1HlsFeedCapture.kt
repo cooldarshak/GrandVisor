@@ -233,6 +233,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                  val queueBoundaryMs: Long = positionMs)
 
     class WarmProgress {
+        @Volatile var previewCandidates: List<Int> = emptyList()
+        @Volatile var preflightHeight: Int? = null
         private val edits = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
         fun selectionChanged() { edits.trySend(Unit) }
         fun promoted() { edits.close() }
@@ -257,6 +259,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     suspend fun warmMetadata(feed: F1DashFeedCapture.Feed, positionMs: Long, height: Int,
                              upcoming: PickerMediaWindow? = null, progress: WarmProgress? = null,
                              refreshWindow: (suspend (PickerMediaWindow) -> PickerMediaWindow?)? = null,
+                             inspectRendition: ((CmafBoxInspector.Report, Float) -> Boolean)? = null,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
         // A later camera may adopt its own metadata while this camera's
@@ -271,6 +274,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         if (!admitted()) return@withContext false
         val offer = candidates.filter { it.format == null || it.format.height == height }
             .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
+        if (progress != null) progress.previewCandidates = OnboardPreview.candidates(height,
+            offer.master?.variants?.map { it.format.height }.orEmpty())
         progress?.matched()
         val playlist = PickerReadCancellation.read { loadMedia(offer) }
         coroutineContext.ensureActive()
@@ -286,6 +291,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         coroutineContext.ensureActive()
         if (!admitted() || init.report.tracks.none { it.handler == "vide" && it.hevcConfiguration != null } ||
             init.report.tracks.any { it.encrypted }) return@withContext false
+        if (inspectRendition != null && (!playlist.hasProgramDateTime ||
+                !inspectRendition(init.report, offer.format?.frameRate ?: -1f))) return@withContext false
         val stored = publishFiniteMetadata(warmup = true)
         if (progress != null && !stored && init.cacheHit && offer.master != null) {
             val network = metadataScope()
@@ -2181,7 +2188,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val report = CmafBoxInspector.inspect(bytes)
             HevcArchiveTrace.emit("HLS_INIT") {
                 "feed=${offer.feed.label.hashCode()} readId=${response?.diagnosticReadId} " +
-                    "cached=${hit != null} bytes=${bytes.size} ${HevcArchiveTrace.initialization(report)}"
+                    "height=${offer.format?.height} fps=${offer.format?.frameRate} cached=${hit != null} bytes=${bytes.size} ${HevcArchiveTrace.initialization(report)}"
             }
             if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
             hit?.confirmValidated(metadataScope())
