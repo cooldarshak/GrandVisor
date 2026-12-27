@@ -20,12 +20,31 @@ Reproduce the geometry report with `python3 scripts/a401_standby.py <text logs f
 
 The median observed secondary fragment rate was about 1.65 Mbit/s. At that rate, 22 feeds would consume another 36.4 Mbit/s or 16.4 GB/hour. Four 90-second laps would take 1.64 GB compressed. Even retaining one 5.76-second fragment per camera uses about 26 MB, before active playback, rewind, working copies or the next fragments. Hidden feeds also consume entitlement and processing resources. Lower 270p and 360p variants appeared in the manifests. Only actual initialization, tile, quality, synchronization and device checks can admit them.
 
+## A surprise tap on any driver
+
+The strongest option would be a provider-authorized preview track containing synchronized moving thumbnails for the grid. If available and compatible, include that track in the same decoder picture as the programme. Reveal the driver's moving crop on selection, then replace the preview at the same timestamp with the selected quality at the first safe cut. Count preview motion and final quality separately. Reject a stale, still or unsynchronized preview. There is no evidence of such a track in run 141.
+
+For a client-built version, first probe a permitted small rendition of a single candidate. Seventeen feed identifiers advertised both 270p and 360p. Valid clear HEVC initialization reports in run 141 covered 13 identifiers at 540p and ten at 1080p only. Check the actual coded tile edges and reference restrictions before using any smaller stream. The current mixed archive planner accepts at most ten sources including the programme. A promise of 22 simultaneous choices would require different delivery or packing, sufficient decoder capacity and provider permission. Keep the prediction path for ordinary sessions.
+
+This design takes the shared bandwidth and synchronization principle from [Tiledmedia's single-player explanation](https://www.tiledmedia.com/news/everything-about-multiview). That publication describes fetching visible streams at display-appropriate resolutions. It does not document F1's internal camera preparation policy. The hidden camera and preview proposals are GrandVisor design choices.
+
 ## What already runs
 
 - `AppState.prepareSelectedOnboard` admits one newly selected driver or one eligible Smart Director candidate during its existing decision window. It requires an authorized, playing local clear replay, sufficient programme reserve, a supported adaptive graph and a memory reservation. Other cases retain the established path.
 - `PickerPredecode`, `ArchiveVideoSplice` and `SceneAtlasFrameFence` move preparation and the guarded decoder change before Apply. The incoming descriptor owns no new player. The layout masks the incoming camera. Later presentation timestamps distinguish an advancing camera from a single submitted picture.
 - Apply joins outstanding work or reveals a verified installed camera. An abandoned camera stays masked, including after the loader has claimed a cut. Revalidate the offer and playback owner before display. Release unused work within the bounded retention policy.
 - The timeline starts on selection. Report every eligible attempt, early Apply, missed preparations, selection-to-motion and Apply-to-motion separately. No artificial delay belongs in the picker or the benchmark denominator.
+
+### Benchmark 146 • The wait moves earlier
+
+[Candidate 146](https://github.com/cooldarshak/GrandVisor/actions/runs/52052300885) tested the reader and renderer with pre-encoded local 320 × 96 HEVC/AAC clips at 25 fps. Each change opens the next 1.92-second fragment. Each prepared trial waits for verified background motion before Apply. Immediate trials apply at selection. The measurement ends on a later advancing submission after the visible layout is submitted. The trial deliberately includes the wait for the next fragment in selection-to-motion.
+
+| API 31 emulator | Prepared Apply p50 / p95 | Within 100 ms | Immediate Apply p50 / p95 | Within 100 ms | All selections to motion p50 / p95 |
+| --- | --- | --- | --- | --- | --- |
+| [Phone](https://github.com/cooldarshak/GrandVisor/actions/runs/52052300885/job/160945985564) | 116 / 173 ms | 4 of 20 | 2,030 / 2,077 ms | 0 of 4 | 2,022 / 2,127 ms |
+| [TV](https://github.com/cooldarshak/GrandVisor/actions/runs/52052300885/job/160945985991) | 119 / 144 ms | 5 of 20 | 1,950 / 1,981 ms | 0 of 4 | 2,009 / 2,061 ms |
+
+Each run recorded one video decoder, no release during playback, one advancing audio start and zero reported underruns, rebuffers or position discontinuities. A separate FFmpeg comparison found identical decoded programme and audio across 49 alternating fragments with different onboard content. These checks exclude F1 delivery, production packing, physical main-frame gaps, speaker output, secure playback and remote receivers. The emulator directly exercises the components and bypasses real-device eligibility. The 20 prepared trials are imposed test conditions and cannot estimate how often a real camera will be ready. Immediate Apply missed 100 ms in all eight attempts. A4-01 stays open.
 
 ## Next implementation, in order
 

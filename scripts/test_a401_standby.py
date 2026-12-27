@@ -37,6 +37,14 @@ class StandbyTest(unittest.TestCase):
         self.assertEqual(1, len(summary["sameGroupAlternatives"]))
         self.assertEqual({"480x270":1}, summary["advertisedHevcFeedCounts"])
 
+    def test_advertised_variants_are_distinct_from_observed_clear_initializations(self):
+        init = "HLS_INIT feed=10 entry=hvc1 size=960x540 errors=0 protected=false hvcC=1,0"
+        rows = self.example() + [init, init, init.replace("errors=0", "errors=1").replace("10", "12"),
+                                 init.replace("false", "true").replace("10", "13")]
+        report = self.analyze(rows)
+        self.assertEqual({"480x270": 1}, report["advertisedHevcFeedCounts"])
+        self.assertEqual({"960x540": 1}, report["observedClearInitFeedCounts"])
+
     def test_never_match_unsafe_or_unverified_replacements(self):
         for old,new in (("group=4","group=5"), ("protected=false","protected=true"),
                         ("baseDts=1","baseDts=2"), ("gridMatches=true","gridMatches=false"),

@@ -18,6 +18,7 @@ def analyze(paths):
     groups = collections.defaultdict(dict)
     conflicts = set()
     renditions = collections.defaultdict(set)
+    initializations = collections.defaultdict(set)
     rates = {}
     incomplete = 0
     for path in paths:
@@ -27,7 +28,7 @@ def analyze(paths):
                 if not found:
                     continue
                 evt, _, text = tail.partition(" ")
-                if evt not in ("HLS_MASTER", "TILE_MAP", "TILE_PAYLOAD", "SOURCE_FRAGMENT"):
+                if evt not in ("HLS_MASTER", "HLS_INIT", "TILE_MAP", "TILE_PAYLOAD", "SOURCE_FRAGMENT"):
                     continue
                 d = dict(t.split("=", 1) for t in text.split() if "=" in t)
                 try:
@@ -38,6 +39,13 @@ def analyze(paths):
                                 size = _numbers(fields[0], "x")
                                 if len(size) == 2 and min(size) > 0:
                                     renditions[size].add(int(d["feed"]))
+                        continue
+                    if evt == "HLS_INIT":
+                        if (d.get("entry") in ("hev1", "hvc1") and d.get("protected") == "false"
+                                and d.get("errors") == "0" and d.get("hvcC")):
+                            size = _numbers(d["size"], "x")
+                            if len(size) == 2 and min(size) > 0:
+                                initializations[size].add(int(d["feed"]))
                         continue
                     key = tuple(int(d[k]) for k in ("atlas", "epoch", "group"))
                     if evt == "TILE_MAP":
@@ -120,6 +128,7 @@ def analyze(paths):
                 paddingBytes=fillers, totalTileBytes=total, sameGroupAlternatives=matches,
                 secondaryFragments=len(rates), medianSecondaryMbps=statistics.median(rates.values()) if rates else None,
                 advertisedHevcFeedCounts={f"{w}x{h}":len(v) for (w,h),v in sorted(renditions.items())},
+                observedClearInitFeedCounts={f"{w}x{h}":len(v) for (w,h),v in sorted(initializations.items())},
                 conflictingGroups=len(conflicts), incomplete=incomplete)
 
 
