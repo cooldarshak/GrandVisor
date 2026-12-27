@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' version '9.1.1' }
+android {
+    namespace 'app.grandvisor.a7'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'app.grandvisor.a7'
+        minSdk 31
+        targetSdk 36
+        versionCode 1
+        versionName 'screen'
+    }
+    sourceSets.main.assets.srcDir 'generated/assets'
+    sourceSets.main.jniLibs.srcDir 'generated/jni'
+}
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+}

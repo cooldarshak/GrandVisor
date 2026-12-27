@@ -1,0 +1,86 @@
+name: A7 isolated feasibility screen
+on:
+  push:
+    branches: [rustnativev3]
+    paths:
+      - 'experiments/a7/**'
+      - '.github/workflows/grandvisor-a7.yml'
+permissions:
+  contents: read
+concurrency:
+  group: a7-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { profile: phone31, arch: x86_64, target: default, model: pixel_4, ram: 2048M, order: ABC }
+          - { profile: tv31-lowram, arch: x86, target: android-tv, model: tv_1080p, ram: 2048M, order: BCA }
+          - { profile: tv31-standard, arch: x86, target: android-tv, model: tv_1080p, ram: 3072M, order: CAB }
+    env:
+      ORDER: ${{ matrix.order }}
+      ABI: ${{ matrix.arch }}
+    steps:
+      - name: Reserve the full timeout before the A7 hard stop
+        run: test "$(( $(date -u +%s) + 1500 ))" -lt "$(date -ud '2026-12-29 11:33:23' +%s)"
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Build the lab only
+        run: |
+          set -euo pipefail
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          if ! command -v ffmpeg; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          sdkmanager --list > "$RUNNER_TEMP/platforms"
+          if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/platforms"; then
+            sdkmanager "platforms;android-37.0"
+          else
+            sdkmanager "platforms;android-37"
+          fi
+          cd experiments/a7
+          triple=x86_64-linux-android
+          if [ "$ABI" = x86 ]; then triple=i686-linux-android; fi
+          rustup target add "$triple"
+          rustc --test schedule.rs -o "$RUNNER_TEMP/schedule-test"
+          "$RUNNER_TEMP/schedule-test"
+          mkdir -p "generated/jni/$ABI"
+          rustc --target "$triple" --crate-type cdylib -O schedule.rs -o "generated/jni/$ABI/libschedule.so" \
+            -C linker="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${triple}31-clang"
+          python3 fixture.py | tee hashes.txt
+          ../../gradlew -p . assembleDebug --console plain
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.target }}
+          profile: ${{ matrix.model }}
+          cores: 2
+          ram-size: ${{ matrix.ram }}
+          heap-size: 256M
+          disable-animations: true
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: bash experiments/a7/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: A7-${{ matrix.profile }}
+          retention-days: 7
+          path: |
+            a7.log
+            experiments/a7/hashes.txt

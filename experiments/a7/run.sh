@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+adb install -r experiments/a7/build/outputs/apk/debug/*-debug.apk
+adb logcat -c
+adb shell am start -W -n app.grandvisor.a7/.Screen --es order "$ORDER"
+for (( i=0; i<420; i++ )); do
+    adb logcat -d -v brief A7:I AndroidRuntime:E '*:S' > a7.log
+    if grep -qE 'FINISHED|FATAL EXCEPTION' a7.log; then break; fi
+    sleep 2
+done
+cat a7.log
+grep -q 'FINISHED' a7.log
+if grep -q "FAIL " a7.log; then exit 1; fi
+test "$(grep -c 'ROW arm=' a7.log)" -eq 120
