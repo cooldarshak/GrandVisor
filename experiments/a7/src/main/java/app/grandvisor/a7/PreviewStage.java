@@ -33,12 +33,12 @@ final class PreviewStage {
 
     PreviewStage(int pool) {
         count=pool;
-        columns=pool==25 ? 6:4;
-        rows=pool==25 ? 5:3;
+        columns=pool==22 ? 7:pool==25 ? 6:4;
+        rows=pool==22 ? 6:pool==25 ? 5:3;
         x=new int[pool+1]; y=new int[pool+1];
         int slot=1;
         for(int j=0;j<rows;j++) for(int i=0;i<columns;i++) {
-            if(j<2 && (i<2 || pool<=4)) continue;
+            if(pool==22 ? j<4 && i<4 : j<2 && (i<2 || pool<=4)) continue;
             if(slot<=pool) { x[slot]=i; y[slot++]=j; }
         }
         check(slot==pool+1,"pool dimensions");
@@ -97,7 +97,7 @@ final class PreviewStage {
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         image=new SurfaceTexture(texture);
-        image.setDefaultBufferSize(480*columns,270*rows);
+        image.setDefaultBufferSize((count==22?512:480)*columns,(count==22?320:270)*rows);
         input=new Surface(image);
     }
     void listen(SurfaceTexture.OnFrameAvailableListener listener,android.os.Handler thread) {
@@ -105,8 +105,10 @@ final class PreviewStage {
     }
     void draw(int col,int top,int size,int left,int bottom,int width,int height) {
         glViewport(left,bottom,width,height);
-        glUniform4f(region,(float)col/columns,1f-(float)(top+size)/rows,
-                (float)size/columns,(float)size/rows);
+        // Kvazaar inputs use a 512x320 coding grid. Never expose its padded edges.
+        float w=count==22 ? size*480f/512:size;
+        float h=count==22 ? size*270f/320:size;
+        glUniform4f(region,(float)col/columns,1f-(top+h)/rows,w/columns,h/rows);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
     int word(int left,int width) {
@@ -129,12 +131,13 @@ final class PreviewStage {
         glUniformMatrix4fv(matrix,1,false,transform,0);
         glClear(GL_COLOR_BUFFER_BIT);
         // Probe all resident slots in one readback, even offscreen. Erase probes before display.
-        draw(0,0,2,0,0,16,1);
+        draw(0,0,count==22?4:2,0,0,16,1);
         for(int i=1;i<=count;i++) draw(x[i],y[i],1,16*i,0,16,1);
         if(count<=4) draw(2,0,2,16*(count+1),0,16,1);
         read(0);
         stamp=(word(0,16)>>6)&127;
-        check(stamp<96 && word(0,16)==pattern(0,stamp,true),"invalid programme barcode "+word(0,16));
+        int expectedMain=pattern(0,stamp,true) | (count==22?16384:0);
+        check(stamp<96 && word(0,16)==expectedMain,"invalid programme barcode "+word(0,16));
         active=0;
         for(int i=1;i<=count;i++) {
             int mark=word(i*16,16);
@@ -155,7 +158,7 @@ final class PreviewStage {
                 visible|=1<<(i-1);
             check(visible==active,"picker marker");
         }
-        draw(0,0,2,0,160,320,180);
+        draw(0,0,count==22?4:2,0,160,320,180);
         boolean show=choice>0 && (active & (1<<(choice-1)))!=0;
         if(show) {
             if(hd==choice) draw(2,0,2,320,160,320,180);
@@ -164,7 +167,7 @@ final class PreviewStage {
         read(250);
         main=word(0,320);
         promoted=word(320,320);
-        check(main==pattern(0,stamp,true),"missing main");
+        check(main==expectedMain,"missing main");
         check(promoted==(show?pattern(choice,stamp,hd==choice):0),"wrong promotion");
         check(glGetError()==GL_NO_ERROR && EGL14.eglSwapBuffers(display,window),"GL presentation");
     }

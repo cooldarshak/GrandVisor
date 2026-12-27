@@ -34,7 +34,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
     static long us() { return System.nanoTime()/1000; }
     static void log(String s) { Log.i("A7P",s); }
     final Handler ui=new Handler(Looper.getMainLooper());
-    final String[] cases={"fresh","picker","director","pool8","pool25"};
+    final String[] cases={"fresh","picker","director","pool8","pool25","pool22"};
     SurfaceHolder holder;
     int index;
     boolean tv, low;
@@ -146,7 +146,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 }
             };
             player=new ExoPlayer.Builder(PreviewScreen.this,factory)
-                .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(1000,2000,150,150).build())
+                .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(1000,2000,0,0).build())
                 .build();
             player.addAnalyticsListener(this);
             player.addListener(new Player.Listener() {
@@ -167,9 +167,11 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         }
         void poll() {
             if(ended.get()) return;
-            source.clock=player.getCurrentPosition()*1000;
+            // Reserve during buffering only. Count the whole interval, including recovery.
+            boolean buffering=player.getPlaybackState()==Player.STATE_BUFFERING;
+            source.clock=player.getCurrentPosition()*1000+(buffering?600_000:0);
             if(us()-started>90_000_000 || (lastVideo==0 ? us()-started>10_000_000:us()-lastVideo>5_000_000)) {
-                finish(new IllegalStateException("watchdog position="+source.clock+" queued="+source.submitted));
+                finish(new IllegalStateException("watchdog position="+source.clock+" queued="+source.submitted+" state="+player.getPlaybackState()+" head="+head));
             } else ui.postDelayed(this::poll,10);
         }
         @Override public void onVideoDecoderInitialized(EventTime e,String name,long t,long d) {

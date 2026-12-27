@@ -36,6 +36,7 @@ final class PreviewSource implements Extractor {
     volatile int submitted=-1, cut=-1;
     volatile String next="main";
     private String current;
+    private long audioPts;
     PreviewSource() {
         // 960 mono samples per picture, integral cycles. Media3 owns and clocks both tracks.
         for(int i=0;i<960;i++) {
@@ -86,7 +87,18 @@ final class PreviewSource implements Extractor {
         if(stopped || Thread.currentThread().isInterrupted()) return RESULT_END_OF_INPUT;
         int n=submitted+1;
         long pts=n*STEP;
-        if(pts>clock+300000) { SystemClock.sleep(2); return RESULT_CONTINUE; }
+        // AudioTrack can consume the entire short video horizon before the
+        // player has started its clock. Prime and refill audio independently.
+        long at=clock;
+        if(audioPts<=at+1_000_000) {
+            audio.sampleData(new ParsableByteArray(sound),sound.length);
+            audio.sampleMetadata(audioPts,C.BUFFER_FLAG_KEY_FRAME,sound.length,0,null);
+            audioPts+=STEP;
+        }
+        if(pts>Math.max(600_000,at+300_000)) {
+            if(audioPts>at+1_000_000) SystemClock.sleep(2);
+            return RESULT_CONTINUE;
+        }
         input.skipFully(1);
         if(n%GOP==0) {
             String wanted=next;
@@ -95,8 +107,6 @@ final class PreviewSource implements Extractor {
         byte[] packet=clips.get(current)[n%GOP];
         video.sampleData(new ParsableByteArray(packet),packet.length);
         video.sampleMetadata(pts,n%GOP==0?C.BUFFER_FLAG_KEY_FRAME:0,packet.length,0,null);
-        audio.sampleData(new ParsableByteArray(sound),sound.length);
-        audio.sampleMetadata(pts,C.BUFFER_FLAG_KEY_FRAME,sound.length,0,null);
         bytes+=packet.length;
         submitted=n;
         return RESULT_CONTINUE;

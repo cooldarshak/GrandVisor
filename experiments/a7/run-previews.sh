@@ -16,8 +16,8 @@ for ((i=0; i<260; i++)); do
 done
 cat a7.log
 grep -q FINISHED a7.log
-test "$(grep -c 'BEGIN mode=' a7.log)" -eq 5
-test "$(grep -c 'END mode=' a7.log)" -eq 5
+test "$(grep -c 'BEGIN mode=' a7.log)" -eq 6
+test "$(grep -c 'END mode=' a7.log)" -eq 6
 if grep -q 'FAIL ' a7.log; then exit 1; fi
-test "$(grep -c 'ROW mode=' a7.log)" -eq 59
+test "$(grep -c 'ROW mode=' a7.log)" -eq 81
 test "$(grep -c 'UPGRADE mode=' a7.log)" -eq 8
