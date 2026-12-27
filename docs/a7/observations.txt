@@ -1,0 +1,495 @@
+phone31 BEGIN arm=A gop=96
+phone31 START arm=A gop=96 firstUs=283228 head=14872
+phone31 ROW arm=A gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=12 cut=96 decisionUs=703131 firstUs=993262 motionUs=1012586 gapUs=120418 headDelta=47804 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=13 cut=288 decisionUs=732146 firstUs=1030963 motionUs=1067726 gapUs=60762 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=3 cam=1 phase=14 planned=14 frame=398 ahead=14 cut=480 decisionUs=1350766 firstUs=1633379 motionUs=1662504 gapUs=67045 headDelta=79673 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=13 cut=672 decisionUs=743592 firstUs=1044666 motionUs=1058912 gapUs=52635 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=5 cam=2 phase=19 planned=18 frame=787 ahead=13 cut=864 decisionUs=1227947 firstUs=1540388 motionUs=1562052 gapUs=60487 headDelta=75424 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=13 cut=1056 decisionUs=1417825 firstUs=1719432 motionUs=1729359 gapUs=65244 headDelta=82860 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=7 cam=1 phase=0 planned=0 frame=1248 ahead=13 cut=1344 decisionUs=1647950 firstUs=1929361 motionUs=1953950 gapUs=58874 headDelta=94546 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=14 cut=1536 decisionUs=249031 firstUs=532025 motionUs=555987 gapUs=50213 headDelta=26558 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=A gop=96 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=507 gapUs=120418 underruns=0 rust=0 refills=0 reserveUs=0
+phone31 BEGIN arm=B gop=96
+phone31 START arm=B gop=96 firstUs=149238 head=7436
+phone31 ROW arm=B gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=6 cut=96 decisionUs=817481 firstUs=982540 motionUs=1001714 gapUs=67672 headDelta=48866 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=2 cam=2 phase=46 planned=45 frame=238 ahead=7 cut=288 decisionUs=852337 firstUs=998230 motionUs=1023365 gapUs=62379 headDelta=48866 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=3 cam=1 phase=14 planned=14 frame=398 ahead=7 cut=480 decisionUs=1464792 firstUs=1634988 motionUs=1662631 gapUs=55381 headDelta=79674 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=7 cut=672 decisionUs=880696 firstUs=1033096 motionUs=1064043 gapUs=48334 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=5 cam=2 phase=18 planned=18 frame=786 ahead=8 cut=864 decisionUs=1379952 firstUs=1533803 motionUs=1567850 gapUs=61179 headDelta=75424 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=6 cam=2 phase=12 planned=11 frame=972 ahead=6 cut=1056 decisionUs=1513917 firstUs=1686761 motionUs=1711783 gapUs=54217 headDelta=81798 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=7 cam=1 phase=1 planned=0 frame=1249 ahead=6 cut=1344 decisionUs=1749274 firstUs=1914530 motionUs=1943796 gapUs=62517 headDelta=93483 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=6 cut=1536 decisionUs=395762 firstUs=562857 motionUs=604414 gapUs=46782 headDelta=28683 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 END arm=B gop=96 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=3 discontinuities=0 wrong=0 dropped=4 skipped=492 gapUs=114909 underruns=0 rust=1545 refills=3 reserveUs=180000
+phone31 BEGIN arm=C gop=96
+phone31 START arm=C gop=96 firstUs=164267 head=7436
+phone31 ROW arm=C gop=96 trial=1 cam=1 phase=49 planned=47 frame=49 ahead=0 cut=96 decisionUs=935961 firstUs=964379 motionUs=1000549 gapUs=43908 headDelta=47804 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=0 cut=288 decisionUs=1007502 firstUs=1024681 motionUs=1066604 gapUs=46942 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=3 cam=1 phase=15 planned=14 frame=399 ahead=0 cut=480 decisionUs=1605075 firstUs=1616342 motionUs=1638659 gapUs=57598 headDelta=78611 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=0 cut=672 decisionUs=1032087 firstUs=1069298 motionUs=1096051 gapUs=45914 headDelta=53116 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=5 cam=2 phase=18 planned=18 frame=786 ahead=1 cut=864 decisionUs=1535509 firstUs=1585316 motionUs=1612237 gapUs=55660 headDelta=77549 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=0 cut=1056 decisionUs=1702183 firstUs=1724231 motionUs=1746259 gapUs=48025 headDelta=83922 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=7 cam=1 phase=0 planned=0 frame=1248 ahead=1 cut=1344 decisionUs=1898901 firstUs=1937969 motionUs=1966456 gapUs=48008 headDelta=94546 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=0 cut=1536 decisionUs=534163 firstUs=550820 motionUs=591486 gapUs=47390 headDelta=28682 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=C gop=96 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=577 gapUs=120879 underruns=0 rust=1540 refills=0 reserveUs=0
+phone31 BEGIN arm=A gop=48
+phone31 START arm=A gop=48 firstUs=148464 head=6373
+phone31 ROW arm=A gop=48 trial=1 cam=2 phase=4 planned=3 frame=52 ahead=13 cut=96 decisionUs=575826 firstUs=867627 motionUs=936420 gapUs=80583 headDelta=44617 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=2 cam=2 phase=12 planned=12 frame=156 ahead=13 cut=192 decisionUs=457765 firstUs=747314 motionUs=765646 gapUs=63484 headDelta=37181 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=14 cut=336 decisionUs=907777 firstUs=1207359 motionUs=1242114 gapUs=52127 headDelta=60552 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=4 cam=1 phase=38 planned=37 frame=422 ahead=13 cut=480 decisionUs=878760 firstUs=1152013 motionUs=1183622 gapUs=70255 headDelta=57365 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=5 cam=1 phase=35 planned=34 frame=563 ahead=14 cut=624 decisionUs=923282 firstUs=1220166 motionUs=1247297 gapUs=61993 headDelta=60552 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=6 cam=2 phase=26 planned=26 frame=698 ahead=13 cut=720 decisionUs=143262 firstUs=465663 motionUs=486712 gapUs=59302 headDelta=23370 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=7 cam=2 phase=43 planned=43 frame=811 ahead=14 cut=864 decisionUs=762256 firstUs=1047590 motionUs=1062930 gapUs=58446 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=48 trial=8 cam=1 phase=34 planned=34 frame=946 ahead=13 cut=960 decisionUs=2804 firstUs=287921 motionUs=325090 gapUs=41065 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=A gop=48 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=321 gapUs=119021 underruns=0 rust=0 refills=0 reserveUs=0
+phone31 BEGIN arm=B gop=48
+phone31 START arm=B gop=48 firstUs=155121 head=7436
+phone31 ROW arm=B gop=48 trial=1 cam=2 phase=3 planned=3 frame=51 ahead=7 cut=96 decisionUs=734929 firstUs=888787 motionUs=920552 gapUs=63437 headDelta=43555 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=2 cam=2 phase=12 planned=12 frame=156 ahead=7 cut=192 decisionUs=574108 firstUs=716468 motionUs=755009 gapUs=56579 headDelta=36118 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=7 cut=288 decisionUs=89977 firstUs=254874 motionUs=270158 gapUs=39176 headDelta=12747 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=4 cam=1 phase=38 planned=37 frame=374 ahead=7 cut=384 decisionUs=26646 firstUs=209268 motionUs=262693 gapUs=53425 headDelta=12747 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=5 cam=1 phase=34 planned=34 frame=466 ahead=7 cut=480 decisionUs=114181 firstUs=273310 motionUs=297607 gapUs=56457 headDelta=13811 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=6 cam=2 phase=27 planned=26 frame=555 ahead=7 cut=576 decisionUs=263835 firstUs=419411 motionUs=447696 gapUs=62474 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=7 cam=2 phase=43 planned=43 frame=667 ahead=6 cut=720 decisionUs=927844 firstUs=1076497 motionUs=1099463 gapUs=55645 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=48 trial=8 cam=1 phase=34 planned=34 frame=802 ahead=6 cut=816 decisionUs=134262 firstUs=296818 motionUs=337870 gapUs=41052 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 END arm=B gop=48 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=2 discontinuities=0 wrong=0 dropped=6 skipped=266 gapUs=83927 underruns=0 rust=826 refills=3 reserveUs=180000
+phone31 BEGIN arm=C gop=48
+phone31 START arm=C gop=48 firstUs=144466 head=7436
+phone31 ROW arm=C gop=48 trial=1 cam=2 phase=4 planned=3 frame=52 ahead=0 cut=96 decisionUs=847237 firstUs=860811 motionUs=904689 gapUs=46919 headDelta=43555 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=2 cam=2 phase=13 planned=12 frame=157 ahead=1 cut=192 decisionUs=682766 firstUs=723911 motionUs=750063 gapUs=46367 headDelta=36119 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=3 cam=2 phase=37 planned=36 frame=277 ahead=0 cut=288 decisionUs=210644 firstUs=229554 motionUs=253437 gapUs=45432 headDelta=12747 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=4 cam=1 phase=37 planned=37 frame=373 ahead=1 cut=384 decisionUs=188955 firstUs=213790 motionUs=248281 gapUs=46091 headDelta=11686 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=5 cam=1 phase=35 planned=34 frame=467 ahead=0 cut=480 decisionUs=229336 firstUs=238033 motionUs=267046 gapUs=61119 headDelta=12747 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=6 cam=2 phase=26 planned=26 frame=554 ahead=0 cut=576 decisionUs=429569 firstUs=438108 motionUs=483420 gapUs=51768 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=7 cam=2 phase=43 planned=43 frame=667 ahead=0 cut=672 decisionUs=97996 firstUs=128973 motionUs=161064 gapUs=36075 headDelta=8498 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=48 trial=8 cam=1 phase=34 planned=34 frame=754 ahead=0 cut=768 decisionUs=269255 firstUs=298107 motionUs=327546 gapUs=42656 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=C gop=48 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=291 gapUs=75535 underruns=0 rust=772 refills=0 reserveUs=0
+phone31 BEGIN arm=A gop=24
+phone31 START arm=A gop=24 firstUs=135764 head=6373
+phone31 ROW arm=A gop=24 trial=1 cam=2 phase=10 planned=8 frame=34 ahead=11 cut=48 decisionUs=3039 firstUs=326197 motionUs=361215 gapUs=100642 headDelta=19121 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=13 cut=120 decisionUs=178257 firstUs=472858 motionUs=490911 gapUs=46942 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=14 cut=192 decisionUs=246461 firstUs=562100 motionUs=591106 gapUs=44462 headDelta=28683 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=4 cam=1 phase=20 planned=20 frame=236 ahead=14 cut=264 decisionUs=262555 firstUs=563910 motionUs=586575 gapUs=49049 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=5 cam=2 phase=8 planned=8 frame=296 ahead=15 cut=312 decisionUs=25141 firstUs=324183 motionUs=349694 gapUs=62132 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=6 cam=2 phase=14 planned=14 frame=350 ahead=14 cut=384 decisionUs=369577 firstUs=672922 motionUs=704028 gapUs=40723 headDelta=32931 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=7 cam=1 phase=16 planned=16 frame=424 ahead=13 cut=456 decisionUs=352005 firstUs=656333 motionUs=689281 gapUs=50688 headDelta=32932 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=24 trial=8 cam=1 phase=15 planned=15 frame=495 ahead=13 cut=528 decisionUs=397780 firstUs=665849 motionUs=688574 gapUs=61971 headDelta=31870 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=A gop=24 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=178 gapUs=105160 underruns=0 rust=0 refills=0 reserveUs=0
+phone31 BEGIN arm=B gop=24
+phone31 START arm=B gop=24 firstUs=159466 head=7436
+phone31 ROW arm=B gop=24 trial=1 cam=2 phase=10 planned=8 frame=34 ahead=9 cut=48 decisionUs=66929 firstUs=294972 motionUs=351905 gapUs=63988 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=10 cut=120 decisionUs=224257 firstUs=446331 motionUs=462926 gapUs=54084 headDelta=22309 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=10 cut=192 decisionUs=324910 firstUs=545864 motionUs=578622 gapUs=39583 headDelta=27621 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=4 cam=1 phase=20 planned=20 frame=236 ahead=9 cut=264 decisionUs=345221 firstUs=568606 motionUs=600002 gapUs=45440 headDelta=28683 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=5 cam=2 phase=8 planned=8 frame=296 ahead=10 cut=312 decisionUs=125983 firstUs=326383 motionUs=352474 gapUs=50251 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=6 cam=2 phase=14 planned=14 frame=350 ahead=9 cut=360 decisionUs=304 firstUs=191236 motionUs=214916 gapUs=36079 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=7 cam=1 phase=17 planned=16 frame=401 ahead=9 cut=432 decisionUs=402911 firstUs=650918 motionUs=668377 gapUs=49272 headDelta=31869 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=24 trial=8 cam=1 phase=15 planned=15 frame=471 ahead=10 cut=504 decisionUs=423562 firstUs=677920 motionUs=693651 gapUs=55695 headDelta=32932 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 END arm=B gop=24 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=3 discontinuities=0 wrong=0 dropped=9 skipped=172 gapUs=123219 underruns=0 rust=517 refills=4 reserveUs=240000
+phone31 BEGIN arm=C gop=24
+phone31 START arm=C gop=24 firstUs=133737 head=6373
+phone31 ROW arm=C gop=24 trial=1 cam=2 phase=8 planned=8 frame=32 ahead=1 cut=48 decisionUs=281164 firstUs=300043 motionUs=326988 gapUs=37229 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=0 cut=120 decisionUs=440872 firstUs=471985 motionUs=504180 gapUs=46840 headDelta=24434 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=1 cut=168 decisionUs=43348 firstUs=66550 motionUs=103843 gapUs=37293 headDelta=4249 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=4 cam=1 phase=20 planned=20 frame=212 ahead=0 cut=216 decisionUs=74980 firstUs=113121 motionUs=136912 gapUs=47892 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=5 cam=2 phase=8 planned=8 frame=248 ahead=1 cut=264 decisionUs=285366 firstUs=306931 motionUs=337047 gapUs=38472 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=6 cam=2 phase=14 planned=14 frame=302 ahead=1 cut=312 decisionUs=176875 firstUs=196126 motionUs=233496 gapUs=45015 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=7 cam=1 phase=16 planned=16 frame=352 ahead=1 cut=360 decisionUs=125690 firstUs=149296 motionUs=165007 gapUs=48137 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=24 trial=8 cam=1 phase=15 planned=15 frame=399 ahead=0 cut=408 decisionUs=165354 firstUs=198827 motionUs=247469 gapUs=48642 headDelta=11685 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=C gop=24 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=156 gapUs=136629 underruns=0 rust=412 refills=0 reserveUs=0
+phone31 BEGIN arm=A gop=10
+phone31 START arm=A gop=10 firstUs=154418 head=7436
+phone31 ROW arm=A gop=10 trial=1 cam=2 phase=6 planned=4 frame=36 ahead=14 cut=60 decisionUs=180248 firstUs=541919 motionUs=577735 gapUs=94164 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=2 cam=2 phase=9 planned=9 frame=89 ahead=14 cut=110 decisionUs=114244 firstUs=404959 motionUs=426350 gapUs=52012 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=3 cam=2 phase=9 planned=9 frame=139 ahead=14 cut=160 decisionUs=114186 firstUs=411002 motionUs=433951 gapUs=48214 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=4 cam=1 phase=0 planned=0 frame=190 ahead=13 cut=210 decisionUs=113384 firstUs=417033 motionUs=441831 gapUs=42342 headDelta=21247 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=5 cam=2 phase=3 planned=1 frame=243 ahead=12 cut=260 decisionUs=70022 firstUs=369153 motionUs=383405 gapUs=52267 headDelta=19121 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=6 cam=2 phase=1 planned=1 frame=291 ahead=14 cut=310 decisionUs=97608 firstUs=377545 motionUs=406894 gapUs=47970 headDelta=19121 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=7 cam=2 phase=7 planned=7 frame=337 ahead=14 cut=360 decisionUs=188980 firstUs=456087 motionUs=496038 gapUs=67035 headDelta=24433 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=10 trial=8 cam=2 phase=5 planned=5 frame=385 ahead=13 cut=400 decisionUs=21518 firstUs=324857 motionUs=355484 gapUs=46762 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=A gop=10 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=144 gapUs=102582 underruns=0 rust=0 refills=0 reserveUs=0
+phone31 BEGIN arm=B gop=10
+phone31 START arm=B gop=10 firstUs=148580 head=7436
+phone31 ROW arm=B gop=10 trial=1 cam=2 phase=4 planned=4 frame=34 ahead=4 cut=40 decisionUs=729 firstUs=98625 motionUs=145853 gapUs=47228 headDelta=7437 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+phone31 ROW arm=B gop=10 trial=2 cam=2 phase=9 planned=9 frame=59 ahead=4 cut=70 decisionUs=98742 firstUs=198087 motionUs=233205 gapUs=42868 headDelta=11685 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+phone31 ROW arm=B gop=10 trial=3 cam=2 phase=1 planned=9 frame=91 ahead=4 cut=100 decisionUs=97202 firstUs=201851 motionUs=224125 gapUs=50832 headDelta=10624 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+phone31 ROW arm=B gop=10 trial=4 cam=1 phase=1 planned=0 frame=121 ahead=5 cut=130 decisionUs=62600 firstUs=193096 motionUs=245350 gapUs=72519 headDelta=11685 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=10 trial=5 cam=2 phase=1 planned=1 frame=161 ahead=6 cut=170 decisionUs=38471 firstUs=188671 motionUs=220818 gapUs=61348 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=10 trial=6 cam=2 phase=1 planned=1 frame=191 ahead=6 cut=200 decisionUs=31103 firstUs=186520 motionUs=209851 gapUs=46594 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=10 trial=7 cam=2 phase=7 planned=7 frame=217 ahead=8 cut=230 decisionUs=91304 firstUs=261670 motionUs=280247 gapUs=47108 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 ROW arm=B gop=10 trial=8 cam=2 phase=5 planned=5 frame=245 ahead=7 cut=260 decisionUs=148145 firstUs=334986 motionUs=354378 gapUs=54134 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+phone31 END arm=B gop=10 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=3 discontinuities=0 wrong=0 dropped=12 skipped=99 gapUs=169919 underruns=0 rust=270 refills=3 reserveUs=180000
+phone31 BEGIN arm=C gop=10
+phone31 START arm=C gop=10 firstUs=143767 head=6373
+phone31 ROW arm=C gop=10 trial=1 cam=2 phase=4 planned=4 frame=24 ahead=0 cut=30 decisionUs=116906 firstUs=145189 motionUs=180789 gapUs=35600 headDelta=8499 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=2 cam=2 phase=9 planned=9 frame=49 ahead=0 cut=50 decisionUs=10045 firstUs=46907 motionUs=80128 gapUs=46937 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=3 cam=2 phase=9 planned=9 frame=69 ahead=0 cut=70 decisionUs=129 firstUs=34890 motionUs=60152 gapUs=34945 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=4 cam=1 phase=0 planned=0 frame=90 ahead=1 cut=100 decisionUs=175417 firstUs=209244 motionUs=236091 gapUs=37081 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=5 cam=2 phase=2 planned=1 frame=122 ahead=0 cut=130 decisionUs=144383 firstUs=158664 motionUs=201444 gapUs=42780 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=6 cam=2 phase=1 planned=1 frame=151 ahead=0 cut=160 decisionUs=163587 firstUs=199706 motionUs=232816 gapUs=48664 headDelta=11686 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=7 cam=2 phase=7 planned=7 frame=177 ahead=0 cut=180 decisionUs=31522 firstUs=43558 motionUs=71137 gapUs=43586 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=10 trial=8 cam=2 phase=5 planned=5 frame=195 ahead=1 cut=200 decisionUs=80481 firstUs=119640 motionUs=147017 gapUs=53949 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=C gop=10 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=80 gapUs=62724 underruns=0 rust=204 refills=0 reserveUs=0
+phone31 BEGIN arm=A gop=4
+phone31 START arm=A gop=4 firstUs=153684 head=7436
+phone31 ROW arm=A gop=4 trial=1 cam=1 phase=0 planned=1 frame=28 ahead=13 cut=44 decisionUs=61074 firstUs=396616 motionUs=468998 gapUs=88623 headDelta=22309 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=2 cam=1 phase=3 planned=3 frame=71 ahead=13 cut=88 decisionUs=58635 firstUs=354586 motionUs=386214 gapUs=63099 headDelta=18060 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=3 cam=1 phase=3 planned=3 frame=107 ahead=13 cut=124 decisionUs=68919 firstUs=349929 motionUs=388656 gapUs=44464 headDelta=19122 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=4 cam=1 phase=3 planned=2 frame=147 ahead=13 cut=164 decisionUs=65333 firstUs=359656 motionUs=374810 gapUs=46321 headDelta=18059 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=5 cam=2 phase=1 planned=1 frame=185 ahead=14 cut=200 decisionUs=669 firstUs=303340 motionUs=333383 gapUs=42906 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=6 cam=2 phase=3 planned=2 frame=227 ahead=13 cut=244 decisionUs=68738 firstUs=355602 motionUs=384928 gapUs=38487 headDelta=19122 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=7 cam=2 phase=3 planned=3 frame=263 ahead=14 cut=280 decisionUs=58203 firstUs=344119 motionUs=372050 gapUs=53661 headDelta=18059 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=A gop=4 trial=8 cam=2 phase=3 planned=3 frame=303 ahead=12 cut=316 decisionUs=2771 firstUs=269186 motionUs=289034 gapUs=39983 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=A gop=4 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=116 gapUs=143648 underruns=0 rust=0 refills=0 reserveUs=0
+phone31 BEGIN arm=B gop=4
+phone31 START arm=B gop=4 firstUs=149316 head=7436
+phone31 ROW arm=B gop=4 trial=1 cam=1 phase=2 planned=1 frame=30 ahead=11 cut=44 decisionUs=41316 firstUs=318331 motionUs=336034 gapUs=100298 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=2 cam=1 phase=0 planned=3 frame=68 ahead=9 cut=80 decisionUs=17587 firstUs=269338 motionUs=302370 gapUs=50679 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=3 cam=1 phase=0 planned=3 frame=104 ahead=9 cut=116 decisionUs=12694 firstUs=253267 motionUs=271606 gapUs=32920 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=4 cam=1 phase=2 planned=2 frame=138 ahead=10 cut=152 decisionUs=58978 firstUs=284201 motionUs=304358 gapUs=47421 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=5 cam=2 phase=1 planned=1 frame=169 ahead=9 cut=180 decisionUs=961 firstUs=220542 motionUs=235590 gapUs=46043 headDelta=11685 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=6 cam=2 phase=3 planned=2 frame=203 ahead=9 cut=216 decisionUs=42921 firstUs=270464 motionUs=309932 gapUs=39468 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=7 cam=2 phase=0 planned=3 frame=236 ahead=10 cut=248 decisionUs=30525 firstUs=234462 motionUs=260680 gapUs=51333 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 ROW arm=B gop=4 trial=8 cam=2 phase=3 planned=3 frame=267 ahead=11 cut=280 decisionUs=53349 firstUs=277143 motionUs=307514 gapUs=45374 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=240000
+phone31 END arm=B gop=4 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=4 discontinuities=0 wrong=0 dropped=6 skipped=108 gapUs=227789 underruns=0 rust=293 refills=4 reserveUs=240000
+phone31 BEGIN arm=C gop=4
+phone31 START arm=C gop=4 firstUs=135228 head=6373
+phone31 ROW arm=C gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=0 cut=28 decisionUs=47426 firstUs=73235 motionUs=123546 gapUs=50311 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=2 cam=1 phase=0 planned=3 frame=36 ahead=0 cut=40 decisionUs=82591 firstUs=107405 motionUs=138691 gapUs=51463 headDelta=6373 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=3 cam=1 phase=0 planned=3 frame=48 ahead=0 cut=52 decisionUs=75684 firstUs=95926 motionUs=127885 gapUs=44380 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=4 cam=1 phase=2 planned=2 frame=62 ahead=0 cut=64 decisionUs=34478 firstUs=67147 motionUs=100093 gapUs=34580 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=5 cam=2 phase=2 planned=1 frame=78 ahead=0 cut=80 decisionUs=22982 firstUs=50140 motionUs=83222 gapUs=34164 headDelta=4250 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=6 cam=2 phase=2 planned=2 frame=90 ahead=0 cut=92 decisionUs=35944 firstUs=60859 motionUs=106340 gapUs=45481 headDelta=5311 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=7 cam=2 phase=3 planned=3 frame=103 ahead=0 cut=104 decisionUs=5041 firstUs=33354 motionUs=61024 gapUs=33383 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 ROW arm=C gop=4 trial=8 cam=2 phase=3 planned=3 frame=111 ahead=0 cut=112 decisionUs=48 firstUs=42392 motionUs=74001 gapUs=42420 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+phone31 END arm=C gop=4 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=52 gapUs=74893 underruns=0 rust=116 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=B gop=96
+tv31-lowram START arm=B gop=96 firstUs=559309 head=26557
+tv31-lowram ROW arm=B gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=13 cut=96 decisionUs=684043 firstUs=974017 motionUs=1008039 gapUs=55246 headDelta=48866 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=13 cut=288 decisionUs=725551 firstUs=1045718 motionUs=1075093 gapUs=65856 headDelta=52054 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=3 cam=1 phase=15 planned=14 frame=399 ahead=14 cut=480 decisionUs=1344832 firstUs=1635150 motionUs=1681967 gapUs=75661 headDelta=80736 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=13 cut=672 decisionUs=769929 firstUs=1043179 motionUs=1097849 gapUs=64497 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=5 cam=2 phase=19 planned=18 frame=787 ahead=13 cut=864 decisionUs=1267660 firstUs=1539172 motionUs=1590459 gapUs=51287 headDelta=76487 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=14 cut=1056 decisionUs=1404248 firstUs=1698815 motionUs=1718679 gapUs=51422 headDelta=82861 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=7 cam=1 phase=1 planned=0 frame=1249 ahead=14 cut=1344 decisionUs=1641498 firstUs=1929116 motionUs=1958054 gapUs=67266 headDelta=94546 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram ROW arm=B gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=14 cut=1536 decisionUs=242688 firstUs=534035 motionUs=563139 gapUs=54987 headDelta=26557 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=310000
+tv31-lowram END arm=B gop=96 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=5 discontinuities=0 wrong=0 dropped=7 skipped=596 gapUs=165876 underruns=0 rust=1552 refills=6 reserveUs=310000
+tv31-lowram BEGIN arm=C gop=96
+tv31-lowram START arm=C gop=96 firstUs=252106 head=11685
+tv31-lowram ROW arm=C gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=1 cut=96 decisionUs=950287 firstUs=991022 motionUs=1019036 gapUs=82813 headDelta=48866 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=1 cut=288 decisionUs=995228 firstUs=1031719 motionUs=1059011 gapUs=52035 headDelta=49929 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=3 cam=1 phase=15 planned=14 frame=399 ahead=0 cut=480 decisionUs=1592507 firstUs=1620702 motionUs=1660306 gapUs=107220 headDelta=79674 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=0 cut=672 decisionUs=1011479 firstUs=1030297 motionUs=1063627 gapUs=40936 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=5 cam=2 phase=18 planned=18 frame=786 ahead=1 cut=864 decisionUs=1523396 firstUs=1535785 motionUs=1570606 gapUs=62112 headDelta=75424 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=6 cam=2 phase=12 planned=11 frame=972 ahead=0 cut=1056 decisionUs=1675776 firstUs=1686477 motionUs=1714451 gapUs=59916 headDelta=81798 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=7 cam=1 phase=0 planned=0 frame=1248 ahead=0 cut=1344 decisionUs=1923894 firstUs=1953282 motionUs=1981524 gapUs=53330 headDelta=95608 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=0 cut=1536 decisionUs=538905 firstUs=559865 motionUs=585865 gapUs=41155 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=C gop=96 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=497 gapUs=120587 underruns=0 rust=1540 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=A gop=96
+tv31-lowram START arm=A gop=96 firstUs=132947 head=5311
+tv31-lowram ROW arm=A gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=14 cut=96 decisionUs=677390 firstUs=972883 motionUs=1000195 gapUs=59715 headDelta=47804 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=14 cut=288 decisionUs=717063 firstUs=1026187 motionUs=1044831 gapUs=47310 headDelta=49928 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=3 cam=1 phase=15 planned=14 frame=399 ahead=13 cut=480 decisionUs=1332570 firstUs=1608483 motionUs=1648252 gapUs=62188 headDelta=79674 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=13 cut=672 decisionUs=762846 firstUs=1064896 motionUs=1084336 gapUs=53210 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=5 cam=2 phase=18 planned=18 frame=786 ahead=14 cut=864 decisionUs=1267908 firstUs=1555647 motionUs=1580916 gapUs=54780 headDelta=75424 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=14 cut=1056 decisionUs=1394702 firstUs=1686134 motionUs=1714765 gapUs=51912 headDelta=82860 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=7 cam=1 phase=0 planned=0 frame=1248 ahead=14 cut=1344 decisionUs=1616511 firstUs=1921222 motionUs=1936807 gapUs=56748 headDelta=92421 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=13 cut=1536 decisionUs=266555 firstUs=564058 motionUs=602317 gapUs=58116 headDelta=28683 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=A gop=96 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=362 gapUs=70818 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=B gop=48
+tv31-lowram START arm=B gop=48 firstUs=158004 head=7436
+tv31-lowram ROW arm=B gop=48 trial=1 cam=2 phase=3 planned=3 frame=51 ahead=7 cut=96 decisionUs=718631 firstUs=904136 motionUs=914282 gapUs=49397 headDelta=44617 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=2 cam=2 phase=12 planned=12 frame=156 ahead=8 cut=192 decisionUs=541426 firstUs=730921 motionUs=772270 gapUs=47567 headDelta=36119 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=7 cut=288 decisionUs=66521 firstUs=228460 motionUs=252651 gapUs=43138 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=4 cam=1 phase=38 planned=37 frame=374 ahead=7 cut=384 decisionUs=46018 firstUs=215568 motionUs=260008 gapUs=44440 headDelta=12747 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=5 cam=1 phase=34 planned=34 frame=466 ahead=7 cut=480 decisionUs=112660 firstUs=251490 motionUs=305264 gapUs=53774 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=6 cam=2 phase=26 planned=26 frame=554 ahead=6 cut=576 decisionUs=307077 firstUs=468198 motionUs=498629 gapUs=45991 headDelta=24433 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=7 cam=2 phase=43 planned=43 frame=667 ahead=7 cut=720 decisionUs=902027 firstUs=1059100 motionUs=1087527 gapUs=53323 headDelta=53115 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram ROW arm=B gop=48 trial=8 cam=1 phase=36 planned=34 frame=804 ahead=6 cut=816 decisionUs=103561 firstUs=271809 motionUs=300468 gapUs=45850 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-lowram END arm=B gop=48 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=1 discontinuities=0 wrong=0 dropped=3 skipped=213 gapUs=117255 underruns=0 rust=826 refills=3 reserveUs=180000
+tv31-lowram BEGIN arm=C gop=48
+tv31-lowram START arm=C gop=48 firstUs=103242 head=4249
+tv31-lowram ROW arm=C gop=48 trial=1 cam=2 phase=4 planned=3 frame=52 ahead=0 cut=96 decisionUs=859840 firstUs=885721 motionUs=919257 gapUs=47562 headDelta=44617 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=2 cam=2 phase=12 planned=12 frame=156 ahead=0 cut=192 decisionUs=689603 firstUs=729498 motionUs=758582 gapUs=49394 headDelta=37181 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=0 cut=288 decisionUs=225035 firstUs=233020 motionUs=256292 gapUs=40138 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=4 cam=1 phase=37 planned=37 frame=373 ahead=0 cut=384 decisionUs=211994 firstUs=240522 motionUs=271999 gapUs=31477 headDelta=12747 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=5 cam=1 phase=34 planned=34 frame=466 ahead=0 cut=480 decisionUs=251330 firstUs=268087 motionUs=296067 gapUs=47381 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=6 cam=2 phase=26 planned=26 frame=554 ahead=1 cut=576 decisionUs=414094 firstUs=435983 motionUs=457743 gapUs=59200 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=7 cam=2 phase=43 planned=43 frame=667 ahead=0 cut=672 decisionUs=99712 firstUs=123853 motionUs=147644 gapUs=40517 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=48 trial=8 cam=1 phase=34 planned=34 frame=754 ahead=0 cut=768 decisionUs=268404 firstUs=289344 motionUs=310294 gapUs=59598 headDelta=14873 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=C gop=48 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=209 gapUs=74222 underruns=0 rust=770 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=A gop=48
+tv31-lowram START arm=A gop=48 firstUs=160861 head=7436
+tv31-lowram ROW arm=A gop=48 trial=1 cam=2 phase=3 planned=3 frame=51 ahead=14 cut=96 decisionUs=612333 firstUs=896229 motionUs=912163 gapUs=46587 headDelta=43555 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=2 cam=2 phase=13 planned=12 frame=157 ahead=13 cut=192 decisionUs=421304 firstUs=715170 motionUs=738838 gapUs=40198 headDelta=35056 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=13 cut=336 decisionUs=902244 firstUs=1188928 motionUs=1215195 gapUs=52824 headDelta=57365 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=4 cam=1 phase=37 planned=37 frame=421 ahead=13 cut=480 decisionUs=897241 firstUs=1197718 motionUs=1226594 gapUs=56971 headDelta=58427 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=5 cam=1 phase=34 planned=34 frame=562 ahead=14 cut=624 decisionUs=955140 firstUs=1266364 motionUs=1286218 gapUs=47621 headDelta=61614 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=6 cam=2 phase=27 planned=26 frame=699 ahead=13 cut=720 decisionUs=125435 firstUs=405033 motionUs=434048 gapUs=35337 headDelta=20184 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=7 cam=2 phase=43 planned=43 frame=811 ahead=14 cut=864 decisionUs=779760 firstUs=1081633 motionUs=1105428 gapUs=44243 headDelta=52054 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=48 trial=8 cam=1 phase=34 planned=34 frame=946 ahead=13 cut=960 decisionUs=1632 firstUs=284451 motionUs=304211 gapUs=40517 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=A gop=48 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=245 gapUs=132311 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=B gop=24
+tv31-lowram START arm=B gop=24 firstUs=197967 head=8498
+tv31-lowram ROW arm=B gop=24 trial=1 cam=2 phase=8 planned=8 frame=32 ahead=7 cut=48 decisionUs=238390 firstUs=335440 motionUs=347480 gapUs=42984 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=4 cut=120 decisionUs=351810 firstUs=441947 motionUs=472378 gapUs=32108 headDelta=22309 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=4 cut=192 decisionUs=423143 firstUs=542615 motionUs=560270 gapUs=49129 headDelta=26558 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=4 cam=1 phase=20 planned=20 frame=236 ahead=5 cut=264 decisionUs=441389 firstUs=546793 motionUs=587220 gapUs=50751 headDelta=27621 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=5 cam=2 phase=9 planned=8 frame=297 ahead=4 cut=312 decisionUs=194114 firstUs=319141 motionUs=337626 gapUs=33207 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=6 cam=2 phase=14 planned=14 frame=350 ahead=4 cut=360 decisionUs=128395 firstUs=203325 motionUs=228180 gapUs=36916 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=7 cam=1 phase=16 planned=16 frame=400 ahead=5 cut=408 decisionUs=58301 firstUs=157415 motionUs=186293 gapUs=42851 headDelta=8498 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=24 trial=8 cam=1 phase=15 planned=15 frame=447 ahead=5 cut=456 decisionUs=65983 firstUs=173694 motionUs=200981 gapUs=30123 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram END arm=B gop=24 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=2 discontinuities=0 wrong=0 dropped=2 skipped=115 gapUs=83594 underruns=0 rust=462 refills=2 reserveUs=120000
+tv31-lowram BEGIN arm=C gop=24
+tv31-lowram START arm=C gop=24 firstUs=134688 head=6373
+tv31-lowram ROW arm=C gop=24 trial=1 cam=2 phase=8 planned=8 frame=32 ahead=1 cut=48 decisionUs=289674 firstUs=310242 motionUs=333234 gapUs=33190 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=1 cut=120 decisionUs=452628 firstUs=473972 motionUs=501088 gapUs=55181 headDelta=24433 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=0 cut=168 decisionUs=60561 firstUs=93363 motionUs=117628 gapUs=33200 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=4 cam=1 phase=21 planned=20 frame=213 ahead=0 cut=216 decisionUs=50964 firstUs=73805 motionUs=98518 gapUs=30291 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=5 cam=2 phase=8 planned=8 frame=248 ahead=0 cut=264 decisionUs=303129 firstUs=339301 motionUs=356849 gapUs=65522 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=6 cam=2 phase=14 planned=14 frame=302 ahead=1 cut=312 decisionUs=174255 firstUs=185162 motionUs=217320 gapUs=32158 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=7 cam=1 phase=16 planned=16 frame=352 ahead=0 cut=360 decisionUs=136599 firstUs=157042 motionUs=184943 gapUs=33440 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=24 trial=8 cam=1 phase=15 planned=15 frame=399 ahead=0 cut=408 decisionUs=154776 firstUs=178934 motionUs=208107 gapUs=33990 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=C gop=24 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=116 gapUs=96025 underruns=0 rust=411 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=A gop=24
+tv31-lowram START arm=A gop=24 firstUs=82383 head=3186
+tv31-lowram ROW arm=A gop=24 trial=1 cam=2 phase=9 planned=8 frame=33 ahead=13 cut=48 decisionUs=30902 firstUs=318258 motionUs=361502 gapUs=51264 headDelta=18059 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=14 cut=120 decisionUs=171331 firstUs=449939 motionUs=484049 gapUs=42652 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=13 cut=192 decisionUs=248897 firstUs=528698 motionUs=559784 gapUs=51925 headDelta=27621 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=4 cam=1 phase=20 planned=20 frame=236 ahead=13 cut=264 decisionUs=277839 firstUs=578951 motionUs=605311 gapUs=51837 headDelta=28682 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=5 cam=2 phase=8 planned=8 frame=296 ahead=13 cut=312 decisionUs=19105 firstUs=330374 motionUs=361949 gapUs=56250 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=6 cam=2 phase=14 planned=14 frame=350 ahead=14 cut=384 decisionUs=408314 firstUs=689204 motionUs=709712 gapUs=57593 headDelta=35056 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=7 cam=1 phase=17 planned=16 frame=425 ahead=13 cut=456 decisionUs=336026 firstUs=633343 motionUs=655875 gapUs=58829 headDelta=31869 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=24 trial=8 cam=1 phase=16 planned=15 frame=496 ahead=13 cut=528 decisionUs=344819 firstUs=662887 motionUs=714454 gapUs=55678 headDelta=33994 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=A gop=24 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=140 gapUs=91425 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=B gop=10
+tv31-lowram START arm=B gop=10 firstUs=145739 head=6373
+tv31-lowram ROW arm=B gop=10 trial=1 cam=2 phase=4 planned=4 frame=24 ahead=2 cut=30 decisionUs=93465 firstUs=150235 motionUs=177187 gapUs=43060 headDelta=8499 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=2 cam=2 phase=9 planned=9 frame=59 ahead=3 cut=70 decisionUs=128081 firstUs=233918 motionUs=274370 gapUs=43672 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=3 cam=2 phase=0 planned=9 frame=90 ahead=4 cut=100 decisionUs=101847 firstUs=202970 motionUs=240965 gapUs=37995 headDelta=11686 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=4 cam=1 phase=0 planned=0 frame=120 ahead=4 cut=130 decisionUs=102184 firstUs=190700 motionUs=232921 gapUs=42221 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=5 cam=2 phase=1 planned=1 frame=151 ahead=5 cut=160 decisionUs=75490 firstUs=161898 motionUs=200076 gapUs=38178 headDelta=9560 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=6 cam=2 phase=1 planned=1 frame=181 ahead=4 cut=190 decisionUs=83717 firstUs=172818 motionUs=216428 gapUs=45449 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=7 cam=2 phase=7 planned=7 frame=207 ahead=4 cut=220 decisionUs=169079 firstUs=249384 motionUs=281960 gapUs=35703 headDelta=14873 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=10 trial=8 cam=2 phase=5 planned=5 frame=235 ahead=3 cut=240 decisionUs=21667 firstUs=114061 motionUs=148130 gapUs=50786 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram END arm=B gop=10 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=2 discontinuities=0 wrong=0 dropped=2 skipped=62 gapUs=63561 underruns=0 rust=247 refills=2 reserveUs=120000
+tv31-lowram BEGIN arm=C gop=10
+tv31-lowram START arm=C gop=10 firstUs=130579 head=6373
+tv31-lowram ROW arm=C gop=10 trial=1 cam=2 phase=4 planned=4 frame=24 ahead=0 cut=30 decisionUs=117499 firstUs=135159 motionUs=169556 gapUs=34397 headDelta=8499 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=2 cam=2 phase=9 planned=9 frame=49 ahead=0 cut=50 decisionUs=692 firstUs=26886 motionUs=47700 gapUs=26917 headDelta=1062 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=3 cam=2 phase=9 planned=9 frame=69 ahead=0 cut=70 decisionUs=13522 firstUs=22431 motionUs=50121 gapUs=27690 headDelta=2125 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=4 cam=1 phase=1 planned=0 frame=91 ahead=0 cut=100 decisionUs=163416 firstUs=177586 motionUs=199806 gapUs=39544 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=5 cam=2 phase=1 planned=1 frame=121 ahead=0 cut=130 decisionUs=165412 firstUs=183320 motionUs=210407 gapUs=32373 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=6 cam=2 phase=2 planned=1 frame=152 ahead=0 cut=160 decisionUs=138108 firstUs=153521 motionUs=184583 gapUs=38114 headDelta=8499 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=7 cam=2 phase=7 planned=7 frame=177 ahead=0 cut=180 decisionUs=29276 firstUs=63010 motionUs=95131 gapUs=33833 headDelta=5311 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=10 trial=8 cam=2 phase=5 planned=5 frame=195 ahead=0 cut=200 decisionUs=68298 firstUs=82878 motionUs=118991 gapUs=36113 headDelta=5311 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=C gop=10 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=62 gapUs=104535 underruns=0 rust=203 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=A gop=10
+tv31-lowram START arm=A gop=10 firstUs=97703 head=4249
+tv31-lowram ROW arm=A gop=10 trial=1 cam=2 phase=4 planned=4 frame=24 ahead=14 cut=40 decisionUs=31083 firstUs=319878 motionUs=353339 gapUs=35942 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=2 cam=2 phase=9 planned=9 frame=69 ahead=13 cut=90 decisionUs=134951 firstUs=453208 motionUs=481959 gapUs=43957 headDelta=22308 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=3 cam=2 phase=0 planned=9 frame=120 ahead=13 cut=140 decisionUs=115279 firstUs=411890 motionUs=448979 gapUs=54107 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=4 cam=1 phase=0 planned=0 frame=170 ahead=14 cut=190 decisionUs=108363 firstUs=399510 motionUs=434998 gapUs=39051 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=5 cam=2 phase=1 planned=1 frame=221 ahead=14 cut=240 decisionUs=81301 firstUs=387937 motionUs=419753 gapUs=41263 headDelta=20184 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=6 cam=2 phase=1 planned=1 frame=271 ahead=14 cut=290 decisionUs=78635 firstUs=360518 motionUs=399924 gapUs=39406 headDelta=19121 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=7 cam=2 phase=8 planned=7 frame=318 ahead=13 cut=340 decisionUs=156340 firstUs=452395 motionUs=484535 gapUs=51400 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=10 trial=8 cam=2 phase=5 planned=5 frame=365 ahead=13 cut=380 decisionUs=12216 firstUs=288731 motionUs=331298 gapUs=47457 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=A gop=10 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=1 discontinuities=0 wrong=0 dropped=8 skipped=102 gapUs=91504 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=B gop=4
+tv31-lowram START arm=B gop=4 firstUs=98406 head=4249
+tv31-lowram ROW arm=B gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=4 cut=32 decisionUs=22733 firstUs=136609 motionUs=163173 gapUs=32895 headDelta=8499 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=2 cam=1 phase=3 planned=3 frame=47 ahead=5 cut=56 decisionUs=67218 firstUs=185135 motionUs=209134 gapUs=32078 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=3 cam=1 phase=3 planned=3 frame=67 ahead=5 cut=76 decisionUs=68813 firstUs=180521 motionUs=199745 gapUs=31229 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=4 cam=1 phase=2 planned=2 frame=90 ahead=4 cut=96 decisionUs=34671 firstUs=142647 motionUs=159904 gapUs=51766 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=5 cam=2 phase=1 planned=1 frame=109 ahead=4 cut=116 decisionUs=54749 firstUs=156368 motionUs=193878 gapUs=50474 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=6 cam=2 phase=2 planned=2 frame=130 ahead=4 cut=136 decisionUs=23892 firstUs=145596 motionUs=178135 gapUs=39087 headDelta=8499 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=7 cam=2 phase=3 planned=3 frame=151 ahead=5 cut=160 decisionUs=82714 firstUs=163751 motionUs=199258 gapUs=51795 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram ROW arm=B gop=4 trial=8 cam=2 phase=3 planned=3 frame=171 ahead=4 cut=176 decisionUs=6547 firstUs=115288 motionUs=130317 gapUs=35123 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-lowram END arm=B gop=4 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=50 gapUs=116181 underruns=0 rust=183 refills=2 reserveUs=120000
+tv31-lowram BEGIN arm=C gop=4
+tv31-lowram START arm=C gop=4 firstUs=111806 head=5311
+tv31-lowram ROW arm=C gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=0 cut=28 decisionUs=45231 firstUs=54397 motionUs=80830 gapUs=30418 headDelta=4249 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=2 cam=1 phase=0 planned=3 frame=36 ahead=0 cut=40 decisionUs=73713 firstUs=96401 motionUs=120043 gapUs=33781 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=3 cam=1 phase=3 planned=3 frame=47 ahead=0 cut=48 decisionUs=2110 firstUs=30116 motionUs=45929 gapUs=30154 headDelta=2124 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=4 cam=1 phase=2 planned=2 frame=58 ahead=1 cut=60 decisionUs=12914 firstUs=27930 motionUs=54252 gapUs=27961 headDelta=2124 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=5 cam=2 phase=1 planned=1 frame=69 ahead=1 cut=72 decisionUs=55032 firstUs=81152 motionUs=105921 gapUs=49730 headDelta=4249 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=6 cam=2 phase=2 planned=2 frame=82 ahead=0 cut=84 decisionUs=39008 firstUs=58953 motionUs=84376 gapUs=40297 headDelta=4250 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=7 cam=2 phase=3 planned=3 frame=91 ahead=1 cut=96 decisionUs=68343 firstUs=87109 motionUs=110272 gapUs=33288 headDelta=4249 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=C gop=4 trial=8 cam=2 phase=3 planned=3 frame=103 ahead=1 cut=108 decisionUs=54273 firstUs=65677 motionUs=99754 gapUs=35427 headDelta=5311 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=C gop=4 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=33 gapUs=63589 underruns=0 rust=111 refills=0 reserveUs=0
+tv31-lowram BEGIN arm=A gop=4
+tv31-lowram START arm=A gop=4 firstUs=80404 head=4249
+tv31-lowram ROW arm=A gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=14 cut=40 decisionUs=546 firstUs=284540 motionUs=307475 gapUs=53776 headDelta=14873 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=2 cam=1 phase=3 planned=3 frame=59 ahead=14 cut=76 decisionUs=56258 firstUs=324402 motionUs=354069 gapUs=39836 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=3 cam=1 phase=3 planned=3 frame=95 ahead=14 cut=112 decisionUs=64569 firstUs=321386 motionUs=341696 gapUs=36416 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=4 cam=1 phase=2 planned=2 frame=134 ahead=14 cut=152 decisionUs=52218 firstUs=344504 motionUs=366578 gapUs=53561 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=5 cam=2 phase=1 planned=1 frame=173 ahead=13 cut=188 decisionUs=1109 firstUs=282302 motionUs=323871 gapUs=41569 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=6 cam=2 phase=3 planned=2 frame=211 ahead=13 cut=228 decisionUs=54420 firstUs=345384 motionUs=382999 gapUs=41915 headDelta=18059 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=7 cam=2 phase=0 planned=3 frame=252 ahead=13 cut=268 decisionUs=35747 firstUs=320685 motionUs=349826 gapUs=37921 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram ROW arm=A gop=4 trial=8 cam=2 phase=0 planned=3 frame=288 ahead=13 cut=304 decisionUs=30223 firstUs=334206 motionUs=358329 gapUs=44097 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-lowram END arm=A gop=4 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=2 discontinuities=0 wrong=0 dropped=3 skipped=77 gapUs=146152 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-standard BEGIN arm=C gop=96
+tv31-standard START arm=C gop=96 firstUs=280973 head=15934
+tv31-standard ROW arm=C gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=1 cut=96 decisionUs=954850 firstUs=968483 motionUs=1004921 gapUs=60660 headDelta=47804 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=1 cut=288 decisionUs=1002390 firstUs=1038790 motionUs=1056010 gapUs=68048 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=3 cam=1 phase=15 planned=14 frame=399 ahead=0 cut=480 decisionUs=1609843 firstUs=1625934 motionUs=1661493 gapUs=54452 headDelta=79673 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=4 cam=2 phase=45 planned=44 frame=621 ahead=0 cut=672 decisionUs=1006032 firstUs=1040986 motionUs=1070465 gapUs=48927 headDelta=50991 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=5 cam=2 phase=18 planned=18 frame=786 ahead=0 cut=864 decisionUs=1538496 firstUs=1555616 motionUs=1573390 gapUs=49242 headDelta=75425 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=1 cut=1056 decisionUs=1691250 firstUs=1710720 motionUs=1753852 gapUs=58800 headDelta=83923 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=7 cam=1 phase=1 planned=0 frame=1249 ahead=0 cut=1344 decisionUs=1887647 firstUs=1902510 motionUs=1926240 gapUs=63122 headDelta=92421 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=0 cut=1536 decisionUs=534503 firstUs=553642 motionUs=605540 gapUs=51898 headDelta=29744 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=C gop=96 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=515 gapUs=126265 underruns=0 rust=1541 refills=0 reserveUs=0
+tv31-standard BEGIN arm=A gop=96
+tv31-standard START arm=A gop=96 firstUs=164104 head=8498
+tv31-standard ROW arm=A gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=13 cut=96 decisionUs=696324 firstUs=969705 motionUs=1029571 gapUs=59866 headDelta=48866 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=2 cam=2 phase=45 planned=45 frame=237 ahead=13 cut=288 decisionUs=728950 firstUs=1040135 motionUs=1074806 gapUs=43131 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=3 cam=1 phase=14 planned=14 frame=398 ahead=14 cut=480 decisionUs=1388612 firstUs=1632559 motionUs=1675780 gapUs=48847 headDelta=80736 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=14 cut=672 decisionUs=759052 firstUs=1022799 motionUs=1075066 gapUs=65497 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=5 cam=2 phase=19 planned=18 frame=787 ahead=13 cut=864 decisionUs=1279490 firstUs=1568660 motionUs=1598680 gapUs=60142 headDelta=76486 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=13 cut=1056 decisionUs=1412450 firstUs=1725275 motionUs=1753899 gapUs=51708 headDelta=84985 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=7 cam=1 phase=2 planned=0 frame=1250 ahead=12 cut=1344 decisionUs=1606669 firstUs=1896849 motionUs=1956241 gapUs=59392 headDelta=93483 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=96 trial=8 cam=1 phase=70 planned=69 frame=1510 ahead=13 cut=1536 decisionUs=235843 firstUs=514888 motionUs=579174 gapUs=64286 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=A gop=96 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=472 gapUs=135386 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-standard BEGIN arm=B gop=96
+tv31-standard START arm=B gop=96 firstUs=96662 head=4249
+tv31-standard ROW arm=B gop=96 trial=1 cam=1 phase=47 planned=47 frame=47 ahead=4 cut=96 decisionUs=879822 firstUs=988510 motionUs=1011805 gapUs=61299 headDelta=48867 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=96 trial=2 cam=2 phase=46 planned=45 frame=238 ahead=3 cut=288 decisionUs=913274 firstUs=1012328 motionUs=1050911 gapUs=50882 headDelta=49929 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=96 trial=3 cam=1 phase=15 planned=14 frame=399 ahead=4 cut=480 decisionUs=1490141 firstUs=1642476 motionUs=1663006 gapUs=81036 headDelta=79673 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=96 trial=4 cam=2 phase=44 planned=44 frame=620 ahead=8 cut=672 decisionUs=900119 firstUs=1052343 motionUs=1093520 gapUs=61940 headDelta=53116 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=96 trial=5 cam=2 phase=18 planned=18 frame=786 ahead=8 cut=864 decisionUs=1385398 firstUs=1537513 motionUs=1581742 gapUs=67302 headDelta=75424 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=96 trial=6 cam=2 phase=11 planned=11 frame=971 ahead=7 cut=1056 decisionUs=1536142 firstUs=1712487 motionUs=1734199 gapUs=67061 headDelta=82860 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=96 trial=7 cam=1 phase=1 planned=0 frame=1249 ahead=7 cut=1344 decisionUs=1739918 firstUs=1903210 motionUs=1942569 gapUs=59786 headDelta=93484 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=96 trial=8 cam=1 phase=69 planned=69 frame=1509 ahead=6 cut=1536 decisionUs=399302 firstUs=550392 motionUs=576986 gapUs=64598 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard END arm=B gop=96 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=499 gapUs=134415 underruns=0 rust=1545 refills=3 reserveUs=180000
+tv31-standard BEGIN arm=C gop=48
+tv31-standard START arm=C gop=48 firstUs=129404 head=6373
+tv31-standard ROW arm=C gop=48 trial=1 cam=2 phase=3 planned=3 frame=51 ahead=1 cut=96 decisionUs=854113 firstUs=885363 motionUs=912632 gapUs=44663 headDelta=43555 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=2 cam=2 phase=12 planned=12 frame=156 ahead=1 cut=192 decisionUs=676267 firstUs=695561 motionUs=736730 gapUs=49093 headDelta=35056 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=1 cut=288 decisionUs=224435 firstUs=253644 motionUs=281688 gapUs=43714 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=4 cam=1 phase=38 planned=37 frame=374 ahead=0 cut=384 decisionUs=191075 firstUs=230478 motionUs=265415 gapUs=51308 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=5 cam=1 phase=34 planned=34 frame=466 ahead=0 cut=480 decisionUs=239641 firstUs=251130 motionUs=294982 gapUs=48060 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=6 cam=2 phase=26 planned=26 frame=554 ahead=0 cut=576 decisionUs=421287 firstUs=441409 motionUs=469068 gapUs=46909 headDelta=22309 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=7 cam=2 phase=45 planned=43 frame=669 ahead=0 cut=672 decisionUs=53520 firstUs=75810 motionUs=107153 gapUs=43575 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=48 trial=8 cam=1 phase=34 planned=34 frame=754 ahead=0 cut=768 decisionUs=267077 firstUs=285998 motionUs=314480 gapUs=50048 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=C gop=48 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=292 gapUs=130885 underruns=0 rust=771 refills=0 reserveUs=0
+tv31-standard BEGIN arm=A gop=48
+tv31-standard START arm=A gop=48 firstUs=200463 head=9560
+tv31-standard ROW arm=A gop=48 trial=1 cam=2 phase=3 planned=3 frame=51 ahead=13 cut=96 decisionUs=633194 firstUs=899663 motionUs=929263 gapUs=63579 headDelta=44617 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=2 cam=2 phase=13 planned=12 frame=157 ahead=13 cut=192 decisionUs=406732 firstUs=702132 motionUs=723716 gapUs=52578 headDelta=35056 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=3 cam=2 phase=37 planned=36 frame=277 ahead=13 cut=336 decisionUs=927205 firstUs=1191284 motionUs=1213814 gapUs=59743 headDelta=58428 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=4 cam=1 phase=37 planned=37 frame=421 ahead=13 cut=480 decisionUs=905969 firstUs=1173622 motionUs=1208093 gapUs=58296 headDelta=57365 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=5 cam=1 phase=34 planned=34 frame=562 ahead=14 cut=624 decisionUs=966258 firstUs=1248378 motionUs=1277781 gapUs=54393 headDelta=61614 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=6 cam=2 phase=26 planned=26 frame=698 ahead=14 cut=720 decisionUs=153691 firstUs=439570 motionUs=475544 gapUs=58942 headDelta=23370 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=7 cam=2 phase=44 planned=43 frame=812 ahead=13 cut=864 decisionUs=761230 firstUs=1053215 motionUs=1067963 gapUs=64793 headDelta=52053 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=48 trial=8 cam=1 phase=35 planned=34 frame=947 ahead=14 cut=1008 decisionUs=932891 firstUs=1259723 motionUs=1279611 gapUs=78227 headDelta=61614 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=A gop=48 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=316 gapUs=78227 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-standard BEGIN arm=B gop=48
+tv31-standard START arm=B gop=48 firstUs=157608 head=7436
+tv31-standard ROW arm=B gop=48 trial=1 cam=2 phase=3 planned=3 frame=51 ahead=5 cut=96 decisionUs=782485 firstUs=907961 motionUs=926086 gapUs=54599 headDelta=44617 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=2 cam=2 phase=13 planned=12 frame=157 ahead=7 cut=192 decisionUs=541995 firstUs=718689 motionUs=743792 gapUs=58861 headDelta=36119 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=3 cam=2 phase=36 planned=36 frame=276 ahead=8 cut=288 decisionUs=66882 firstUs=246019 motionUs=272485 gapUs=64169 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=4 cam=1 phase=37 planned=37 frame=373 ahead=7 cut=384 decisionUs=62670 firstUs=233757 motionUs=265754 gapUs=50780 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=5 cam=1 phase=35 planned=34 frame=467 ahead=7 cut=480 decisionUs=98076 firstUs=274085 motionUs=308618 gapUs=48798 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=6 cam=2 phase=26 planned=26 frame=554 ahead=6 cut=576 decisionUs=292808 firstUs=462848 motionUs=499078 gapUs=54928 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=7 cam=2 phase=43 planned=43 frame=667 ahead=6 cut=720 decisionUs=911136 firstUs=1082434 motionUs=1123311 gapUs=46678 headDelta=54178 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=48 trial=8 cam=1 phase=35 planned=34 frame=803 ahead=7 cut=816 decisionUs=102644 firstUs=271070 motionUs=293922 gapUs=41874 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard END arm=B gop=48 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=3 discontinuities=0 wrong=0 dropped=1 skipped=257 gapUs=68793 underruns=0 rust=826 refills=3 reserveUs=180000
+tv31-standard BEGIN arm=C gop=24
+tv31-standard START arm=C gop=24 firstUs=119473 head=5311
+tv31-standard ROW arm=C gop=24 trial=1 cam=2 phase=9 planned=8 frame=33 ahead=1 cut=48 decisionUs=273431 firstUs=307201 motionUs=335112 gapUs=38898 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=2 cam=1 phase=2 planned=1 frame=98 ahead=0 cut=120 decisionUs=421830 firstUs=456787 motionUs=484897 gapUs=50211 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=0 cut=168 decisionUs=56555 firstUs=66750 motionUs=86086 gapUs=41770 headDelta=4249 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=4 cam=1 phase=20 planned=20 frame=212 ahead=1 cut=216 decisionUs=60474 firstUs=88845 motionUs=115220 gapUs=41349 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=5 cam=2 phase=8 planned=8 frame=248 ahead=0 cut=264 decisionUs=311607 firstUs=333268 motionUs=364809 gapUs=46238 headDelta=18060 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=6 cam=2 phase=14 planned=14 frame=302 ahead=2 cut=312 decisionUs=180424 firstUs=212681 motionUs=244525 gapUs=37435 headDelta=11685 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=7 cam=1 phase=16 planned=16 frame=352 ahead=0 cut=360 decisionUs=147051 firstUs=174488 motionUs=201981 gapUs=48306 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=24 trial=8 cam=1 phase=15 planned=15 frame=399 ahead=0 cut=408 decisionUs=156748 firstUs=179883 motionUs=209412 gapUs=43354 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=C gop=24 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=145 gapUs=101989 underruns=0 rust=411 refills=0 reserveUs=0
+tv31-standard BEGIN arm=A gop=24
+tv31-standard START arm=A gop=24 firstUs=163453 head=7436
+tv31-standard ROW arm=A gop=24 trial=1 cam=2 phase=8 planned=8 frame=32 ahead=15 cut=48 decisionUs=835 firstUs=309779 motionUs=340147 gapUs=42367 headDelta=15934 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=13 cut=120 decisionUs=174813 firstUs=461619 motionUs=496916 gapUs=54807 headDelta=24433 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=3 cam=2 phase=22 planned=21 frame=166 ahead=13 cut=192 decisionUs=238897 firstUs=534982 motionUs=566147 gapUs=46303 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=4 cam=1 phase=20 planned=20 frame=236 ahead=13 cut=264 decisionUs=274397 firstUs=575194 motionUs=589533 gapUs=50504 headDelta=28682 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=5 cam=2 phase=8 planned=8 frame=296 ahead=13 cut=312 decisionUs=34210 firstUs=343746 motionUs=380780 gapUs=59840 headDelta=19121 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=6 cam=2 phase=14 planned=14 frame=350 ahead=14 cut=384 decisionUs=377506 firstUs=671000 motionUs=688149 gapUs=51269 headDelta=33994 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=7 cam=1 phase=16 planned=16 frame=424 ahead=14 cut=456 decisionUs=358184 firstUs=633042 motionUs=674514 gapUs=43023 headDelta=32932 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=24 trial=8 cam=1 phase=15 planned=15 frame=495 ahead=13 cut=528 decisionUs=358390 firstUs=687165 motionUs=701215 gapUs=40024 headDelta=33994 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=A gop=24 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=165 gapUs=134085 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-standard BEGIN arm=B gop=24
+tv31-standard START arm=B gop=24 firstUs=102047 head=4249
+tv31-standard ROW arm=B gop=24 trial=1 cam=2 phase=9 planned=8 frame=33 ahead=7 cut=48 decisionUs=132948 firstUs=305531 motionUs=323653 gapUs=49699 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=2 cam=1 phase=1 planned=1 frame=97 ahead=6 cut=120 decisionUs=285185 firstUs=453384 motionUs=490888 gapUs=42156 headDelta=23371 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=3 cam=2 phase=21 planned=21 frame=165 ahead=7 cut=192 decisionUs=396603 firstUs=560242 motionUs=604385 gapUs=49727 headDelta=28682 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=4 cam=1 phase=20 planned=20 frame=236 ahead=7 cut=264 decisionUs=403606 firstUs=558927 motionUs=576490 gapUs=66507 headDelta=27620 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=5 cam=2 phase=9 planned=8 frame=297 ahead=6 cut=312 decisionUs=126174 firstUs=318046 motionUs=347195 gapUs=47876 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=6 cam=2 phase=15 planned=14 frame=351 ahead=6 cut=360 decisionUs=20753 firstUs=183190 motionUs=224804 gapUs=53104 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=7 cam=1 phase=16 planned=16 frame=400 ahead=7 cut=408 decisionUs=336 firstUs=161851 motionUs=193469 gapUs=33833 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=24 trial=8 cam=1 phase=16 planned=15 frame=448 ahead=7 cut=456 decisionUs=1396 firstUs=146573 motionUs=214931 gapUs=68358 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard END arm=B gop=24 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=1 discontinuities=0 wrong=0 dropped=5 skipped=148 gapUs=181041 underruns=0 rust=466 refills=3 reserveUs=180000
+tv31-standard BEGIN arm=C gop=10
+tv31-standard START arm=C gop=10 firstUs=179220 head=8498
+tv31-standard ROW arm=C gop=10 trial=1 cam=2 phase=4 planned=4 frame=24 ahead=1 cut=30 decisionUs=99428 firstUs=106529 motionUs=139804 gapUs=45099 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=2 cam=2 phase=9 planned=9 frame=49 ahead=0 cut=50 decisionUs=8157 firstUs=24839 motionUs=54801 gapUs=29962 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=3 cam=2 phase=9 planned=9 frame=69 ahead=1 cut=80 decisionUs=186536 firstUs=198129 motionUs=224361 gapUs=40734 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=4 cam=1 phase=0 planned=0 frame=100 ahead=0 cut=110 decisionUs=184841 firstUs=208139 motionUs=218022 gapUs=46934 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=5 cam=2 phase=1 planned=1 frame=131 ahead=1 cut=140 decisionUs=149829 firstUs=178969 motionUs=211894 gapUs=40882 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=6 cam=2 phase=2 planned=1 frame=162 ahead=0 cut=170 decisionUs=141487 firstUs=185721 motionUs=218325 gapUs=46076 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=7 cam=2 phase=9 planned=7 frame=189 ahead=0 cut=190 decisionUs=1611 firstUs=24091 motionUs=52753 gapUs=28662 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=10 trial=8 cam=2 phase=5 planned=5 frame=205 ahead=0 cut=210 decisionUs=79022 firstUs=89340 motionUs=121334 gapUs=37524 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=C gop=10 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=79 gapUs=53396 underruns=0 rust=212 refills=0 reserveUs=0
+tv31-standard BEGIN arm=A gop=10
+tv31-standard START arm=A gop=10 firstUs=208180 head=9560
+tv31-standard ROW arm=A gop=10 trial=1 cam=2 phase=6 planned=4 frame=26 ahead=12 cut=40 decisionUs=887 firstUs=317981 motionUs=339006 gapUs=46504 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=2 cam=2 phase=9 planned=9 frame=69 ahead=14 cut=90 decisionUs=114265 firstUs=409133 motionUs=427568 gapUs=57653 headDelta=20184 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=3 cam=2 phase=9 planned=9 frame=119 ahead=13 cut=140 decisionUs=139758 firstUs=435175 motionUs=498455 gapUs=63280 headDelta=24433 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=4 cam=1 phase=0 planned=0 frame=170 ahead=14 cut=190 decisionUs=118542 firstUs=419383 motionUs=465824 gapUs=46441 headDelta=21247 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=5 cam=2 phase=1 planned=1 frame=221 ahead=13 cut=240 decisionUs=84698 firstUs=382824 motionUs=455202 gapUs=72378 headDelta=22309 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=6 cam=2 phase=1 planned=1 frame=271 ahead=13 cut=290 decisionUs=89074 firstUs=395811 motionUs=439133 gapUs=45366 headDelta=21246 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=7 cam=2 phase=8 planned=7 frame=318 ahead=13 cut=340 decisionUs=151659 firstUs=441269 motionUs=470205 gapUs=61270 headDelta=22309 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=10 trial=8 cam=2 phase=5 planned=5 frame=365 ahead=13 cut=380 decisionUs=11904 firstUs=324961 motionUs=356027 gapUs=40825 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=A gop=10 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=126 gapUs=83362 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-standard BEGIN arm=B gop=10
+tv31-standard START arm=B gop=10 firstUs=88996 head=4249
+tv31-standard ROW arm=B gop=10 trial=1 cam=2 phase=4 planned=4 frame=24 ahead=4 cut=30 decisionUs=25082 firstUs=135578 motionUs=155583 gapUs=36451 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=10 trial=2 cam=2 phase=9 planned=9 frame=49 ahead=3 cut=60 decisionUs=149621 firstUs=226087 motionUs=277064 gapUs=50977 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=10 trial=3 cam=2 phase=9 planned=9 frame=79 ahead=4 cut=90 decisionUs=146517 firstUs=242543 motionUs=262113 gapUs=60806 headDelta=12748 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=10 trial=4 cam=1 phase=0 planned=0 frame=110 ahead=4 cut=120 decisionUs=110202 firstUs=179743 motionUs=221619 gapUs=41876 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=10 trial=5 cam=2 phase=2 planned=1 frame=142 ahead=4 cut=150 decisionUs=57825 firstUs=156984 motionUs=191583 gapUs=44784 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=10 trial=6 cam=2 phase=1 planned=1 frame=171 ahead=8 cut=180 decisionUs=30085 firstUs=172214 motionUs=199121 gapUs=34957 headDelta=9560 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=10 trial=7 cam=2 phase=7 planned=7 frame=197 ahead=7 cut=210 decisionUs=83022 firstUs=247490 motionUs=285770 gapUs=46644 headDelta=13810 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard ROW arm=B gop=10 trial=8 cam=2 phase=5 planned=5 frame=225 ahead=7 cut=240 decisionUs=137743 firstUs=291491 motionUs=321014 gapUs=38946 headDelta=14872 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=180000
+tv31-standard END arm=B gop=10 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=1 discontinuities=0 wrong=0 dropped=4 skipped=77 gapUs=127416 underruns=0 rust=249 refills=3 reserveUs=180000
+tv31-standard BEGIN arm=C gop=4
+tv31-standard START arm=C gop=4 firstUs=131783 head=5311
+tv31-standard ROW arm=C gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=1 cut=28 decisionUs=34770 firstUs=74914 motionUs=104750 gapUs=40615 headDelta=4250 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=2 cam=1 phase=3 planned=3 frame=39 ahead=0 cut=40 decisionUs=8176 firstUs=29314 motionUs=57058 gapUs=29377 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=3 cam=1 phase=3 planned=3 frame=47 ahead=0 cut=48 decisionUs=4018 firstUs=29806 motionUs=59023 gapUs=29909 headDelta=2124 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=4 cam=1 phase=2 planned=2 frame=58 ahead=0 cut=60 decisionUs=34760 firstUs=52149 motionUs=85435 gapUs=52184 headDelta=4250 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=5 cam=2 phase=1 planned=1 frame=69 ahead=1 cut=72 decisionUs=43952 firstUs=62597 motionUs=80630 gapUs=32891 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=6 cam=2 phase=2 planned=2 frame=82 ahead=1 cut=84 decisionUs=17613 firstUs=29954 motionUs=65001 gapUs=35047 headDelta=3187 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=7 cam=2 phase=3 planned=3 frame=91 ahead=1 cut=96 decisionUs=71038 firstUs=84176 motionUs=112579 gapUs=34090 headDelta=5312 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=C gop=4 trial=8 cam=2 phase=0 planned=3 frame=104 ahead=0 cut=108 decisionUs=48578 firstUs=67202 motionUs=104193 gapUs=37840 headDelta=5311 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=C gop=4 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=0 discontinuities=0 wrong=0 dropped=0 skipped=39 gapUs=88274 underruns=0 rust=111 refills=0 reserveUs=0
+tv31-standard BEGIN arm=A gop=4
+tv31-standard START arm=A gop=4 firstUs=95580 head=4249
+tv31-standard ROW arm=A gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=14 cut=40 decisionUs=1745 firstUs=302029 motionUs=328885 gapUs=45120 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=2 cam=1 phase=3 planned=3 frame=59 ahead=14 cut=76 decisionUs=63084 firstUs=358521 motionUs=395061 gapUs=61030 headDelta=19121 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=3 cam=1 phase=3 planned=3 frame=95 ahead=14 cut=112 decisionUs=29213 firstUs=354148 motionUs=383198 gapUs=57222 headDelta=18059 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=4 cam=1 phase=2 planned=2 frame=138 ahead=13 cut=152 decisionUs=1601 firstUs=309304 motionUs=329328 gapUs=35130 headDelta=15935 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=5 cam=2 phase=2 planned=1 frame=174 ahead=13 cut=188 decisionUs=442 firstUs=294045 motionUs=311175 gapUs=57776 headDelta=14873 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=6 cam=2 phase=3 planned=2 frame=211 ahead=14 cut=228 decisionUs=41676 firstUs=355982 motionUs=388856 gapUs=47798 headDelta=18059 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=7 cam=2 phase=0 planned=3 frame=252 ahead=14 cut=268 decisionUs=23756 firstUs=320006 motionUs=362748 gapUs=44222 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard ROW arm=A gop=4 trial=8 cam=2 phase=3 planned=3 frame=295 ahead=15 cut=312 decisionUs=64405 firstUs=330479 motionUs=360204 gapUs=63770 headDelta=16997 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=0
+tv31-standard END arm=A gop=4 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=1 discontinuities=0 wrong=0 dropped=2 skipped=100 gapUs=78185 underruns=0 rust=0 refills=0 reserveUs=0
+tv31-standard BEGIN arm=B gop=4
+tv31-standard START arm=B gop=4 firstUs=139457 head=6373
+tv31-standard ROW arm=B gop=4 trial=1 cam=1 phase=1 planned=1 frame=25 ahead=1 cut=28 decisionUs=7101 firstUs=83333 motionUs=132669 gapUs=49336 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=2 cam=1 phase=0 planned=3 frame=40 ahead=4 cut=48 decisionUs=77389 firstUs=167524 motionUs=201660 gapUs=45649 headDelta=9561 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=3 cam=1 phase=3 planned=3 frame=63 ahead=4 cut=68 decisionUs=1635 firstUs=103398 motionUs=129140 gapUs=60612 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=4 cam=1 phase=2 planned=2 frame=82 ahead=5 cut=88 decisionUs=7315 firstUs=126133 motionUs=149155 gapUs=34822 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=5 cam=2 phase=2 planned=1 frame=102 ahead=4 cut=108 decisionUs=28953 firstUs=131680 motionUs=160571 gapUs=56504 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=6 cam=2 phase=2 planned=2 frame=122 ahead=4 cut=128 decisionUs=36154 firstUs=121303 motionUs=154765 gapUs=48996 headDelta=7436 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=7 cam=2 phase=0 planned=3 frame=144 ahead=4 cut=152 decisionUs=60719 firstUs=201778 motionUs=230991 gapUs=40854 headDelta=10623 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard ROW arm=B gop=4 trial=8 cam=2 phase=3 planned=3 frame=163 ahead=4 cut=168 decisionUs=743 firstUs=102734 motionUs=128893 gapUs=67467 headDelta=6374 underruns=0 decoders=1 releases=0 wrong=0 reserveUs=120000
+tv31-standard END arm=B gop=4 n=8 codec=OMX.google.hevc.decoder decoders=1 releases=0 stalls=2 discontinuities=0 wrong=0 dropped=0 skipped=63 gapUs=104796 underruns=0 rust=175 refills=2 reserveUs=120000
