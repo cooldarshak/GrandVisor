@@ -1,0 +1,101 @@
+BEGIN mode=fresh slots=4 total=8
+START mode=fresh mainUs=759743 bothUs=759743 codec=c2.android.hevc.decoder
+ROW mode=fresh trial=1 cam=1 frame=45 phase=45 ready=0 resident=false ahead=15 cut=96 firstUs=1064340 motionUs=1126984 gapUs=134918 headDelta=54178 headGapUs=149940 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=2 cam=4 frame=203 phase=11 ready=0 resident=false ahead=15 cut=288 firstUs=1721766 motionUs=1779032 gapUs=126504 headDelta=86048 headGapUs=126504 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=3 cam=3 frame=444 phase=60 ready=0 resident=false ahead=15 cut=480 firstUs=747731 motionUs=811207 gapUs=85950 headDelta=39306 headGapUs=85950 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=4 cam=2 frame=607 phase=31 ready=0 resident=false ahead=15 cut=672 firstUs=1305264 motionUs=1329491 gapUs=105049 headDelta=63738 headGapUs=105049 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=5 cam=1 frame=860 phase=92 ready=0 resident=false ahead=15 cut=960 firstUs=1997931 motionUs=2030474 gapUs=81213 headDelta=97733 headGapUs=81213 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=6 cam=4 frame=1108 phase=52 ready=0 resident=false ahead=16 cut=1152 firstUs=892958 motionUs=923086 gapUs=76879 headDelta=44617 headGapUs=76879 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=7 cam=3 frame=1263 phase=15 ready=0 resident=false ahead=15 cut=1344 firstUs=1636437 motionUs=1663465 gapUs=74170 headDelta=79674 headGapUs=91855 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=fresh trial=8 cam=2 frame=1513 phase=73 ready=0 resident=false ahead=17 cut=1536 firstUs=498842 motionUs=531918 gapUs=82296 headDelta=25496 headGapUs=82296 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+END mode=fresh n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 tracks=1 stalls=0 jumps=0 drops=700 skipped=769 gapUs=134918 headGapUs=149940 underruns=0 errors=0 bytes=1017003 durationUs=31615012 cpuMs=17689 pssKiB=47708
+BEGIN mode=picker slots=4 total=8
+START mode=picker mainUs=345181 bothUs=345181 codec=c2.android.hevc.decoder
+OPEN mode=picker frame=27
+READY mode=picker moving=4 openUs=1314399 fromStartUs=2246973
+ROW mode=picker trial=1 cam=1 frame=118 phase=22 ready=4 resident=true ahead=16 cut=96 firstUs=22458 motionUs=48611 gapUs=26153 headDelta=2124 headGapUs=26153 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=1770128 budget=0 cue=none
+UPGRADE mode=picker trial=1 cam=1 firstUs=1481874 motionUs=1514613 gapUs=88109 underruns=0
+ROW mode=picker trial=2 cam=4 frame=208 phase=16 ready=4 resident=true ahead=16 cut=192 firstUs=76335 motionUs=93593 gapUs=76362 headDelta=4249 headGapUs=76362 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=3617867 budget=0 cue=none
+UPGRADE mode=picker trial=2 cam=4 firstUs=1614866 motionUs=1686247 gapUs=101580 underruns=0
+ROW mode=picker trial=3 cam=3 frame=308 phase=20 ready=4 resident=true ahead=15 cut=288 firstUs=45517 motionUs=59637 gapUs=45534 headDelta=3187 headGapUs=45534 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=5578797 budget=0 cue=none
+UPGRADE mode=picker trial=3 cam=3 firstUs=1507249 motionUs=1575078 gapUs=136290 underruns=0
+ROW mode=picker trial=4 cam=2 frame=400 phase=16 ready=4 resident=true ahead=16 cut=384 firstUs=50405 motionUs=83636 gapUs=50427 headDelta=4250 headGapUs=50427 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=7453210 budget=0 cue=none
+UPGRADE mode=picker trial=4 cam=2 firstUs=1598697 motionUs=1642635 gapUs=89902 underruns=0
+ROW mode=picker trial=5 cam=1 frame=498 phase=18 ready=4 resident=true ahead=16 cut=480 firstUs=32718 motionUs=58676 gapUs=32732 headDelta=2125 headGapUs=32732 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=9375277 budget=0 cue=none
+UPGRADE mode=picker trial=5 cam=1 firstUs=1552366 motionUs=1586776 gapUs=103101 underruns=0
+ROW mode=picker trial=6 cam=4 frame=590 phase=14 ready=4 resident=true ahead=16 cut=576 firstUs=42245 motionUs=66411 gapUs=42265 headDelta=3186 headGapUs=65010 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=11220203 budget=0 cue=none
+UPGRADE mode=picker trial=6 cam=4 firstUs=1662452 motionUs=1728881 gapUs=91256 underruns=0
+ROW mode=picker trial=7 cam=3 frame=690 phase=18 ready=4 resident=true ahead=15 cut=672 firstUs=36002 motionUs=61266 gapUs=36018 headDelta=3187 headGapUs=36018 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=13211526 budget=0 cue=none
+UPGRADE mode=picker trial=7 cam=3 firstUs=1552964 motionUs=1577366 gapUs=83336 underruns=0
+ROW mode=picker trial=8 cam=2 frame=787 phase=19 ready=4 resident=true ahead=15 cut=768 firstUs=32285 motionUs=62863 gapUs=32312 headDelta=2124 headGapUs=32312 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=15149942 budget=0 cue=none
+UPGRADE mode=picker trial=8 cam=2 firstUs=1613877 motionUs=1639614 gapUs=87722 underruns=0
+END mode=picker n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 tracks=1 stalls=0 jumps=0 drops=400 skipped=455 gapUs=177601 headGapUs=177601 underruns=0 errors=0 bytes=2268878 durationUs=17937906 cpuMs=9639 pssKiB=52250
+BEGIN mode=director slots=4 total=10
+START mode=director mainUs=400813 bothUs=400813 codec=c2.android.hevc.decoder
+HINT mode=director event=BATTLE budget=0 leadMs=2600 slot=1 availableMiB=1103
+ROW mode=director trial=1 cam=1 frame=154 phase=58 ready=0 resident=false ahead=14 cut=192 firstUs=773763 motionUs=818753 gapUs=76658 headDelta=39306 headGapUs=76658 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=3332690 budget=0 cue=BATTLE
+HINT mode=director event=PIT_ENTRY budget=0 leadMs=2600 slot=1 availableMiB=1102
+ROW mode=director trial=2 cam=1 frame=420 phase=36 ready=0 resident=false ahead=15 cut=480 firstUs=1324056 motionUs=1399749 gapUs=129915 headDelta=66925 headGapUs=129915 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=3984911 budget=0 cue=PIT_ENTRY
+HINT mode=director event=PIT_EXIT budget=0 leadMs=2600 slot=4 availableMiB=1101
+ROW mode=director trial=3 cam=4 frame=706 phase=34 ready=0 resident=false ahead=16 cut=768 firstUs=1280025 motionUs=1295523 gapUs=109244 headDelta=62676 headGapUs=109244 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=3931694 budget=0 cue=PIT_EXIT
+HINT mode=director event=RESTART budget=0 leadMs=2600 slot=1 availableMiB=1094
+ROW mode=director trial=4 cam=1 frame=996 phase=36 ready=0 resident=false ahead=15 cut=1056 firstUs=1214760 motionUs=1241238 gapUs=80060 headDelta=59490 headGapUs=98482 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=3848991 budget=0 cue=RESTART
+HINT mode=director event=INCIDENT budget=1 leadMs=2600 slot=1 availableMiB=1093
+ROW mode=director trial=5 cam=1 frame=1288 phase=40 ready=1 resident=true ahead=16 cut=1248 firstUs=18224 motionUs=44515 gapUs=26291 headDelta=2125 headGapUs=26291 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=2737346 budget=1 cue=INCIDENT
+HINT mode=director event=BATTLE budget=0 leadMs=450 slot=4 availableMiB=1093
+ROW mode=director trial=6 cam=4 frame=1366 phase=22 ready=0 resident=false ahead=15 cut=1440 firstUs=1493599 motionUs=1546027 gapUs=97962 headDelta=74362 headGapUs=131190 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=1961378 budget=0 cue=BATTLE
+HINT mode=director event=PIT_ENTRY budget=1 leadMs=450 slot=1 availableMiB=1093
+ROW mode=director trial=7 cam=1 frame=1567 phase=31 ready=0 resident=false ahead=15 cut=1632 firstUs=1351832 motionUs=1376592 gapUs=83132 headDelta=66926 headGapUs=83132 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=1885770 budget=1 cue=PIT_ENTRY
+HINT mode=director event=PIT_EXIT budget=0 leadMs=450 slot=1 availableMiB=1102
+ROW mode=director trial=8 cam=1 frame=1753 phase=25 ready=0 resident=false ahead=16 cut=1824 firstUs=1400674 motionUs=1443992 gapUs=82827 headDelta=70112 headGapUs=82827 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=1914203 budget=0 cue=PIT_EXIT
+HINT mode=director event=RESTART budget=1 leadMs=450 slot=4 availableMiB=1102
+ROW mode=director trial=9 cam=4 frame=1943 phase=23 ready=0 resident=false ahead=16 cut=2016 firstUs=1482850 motionUs=1514929 gapUs=72837 headDelta=72237 headGapUs=72837 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=1960480 budget=1 cue=RESTART
+HINT mode=director event=INCIDENT budget=1 leadMs=450 slot=1 availableMiB=1103
+ROW mode=director trial=10 cam=1 frame=2136 phase=24 ready=0 resident=false ahead=15 cut=2208 firstUs=1432668 motionUs=1461263 gapUs=80000 headDelta=70113 headGapUs=80000 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=1904131 budget=1 cue=INCIDENT
+END mode=director n=10 codec=c2.android.hevc.decoder decoders=1 releases=0 tracks=1 stalls=0 jumps=0 drops=950 skipped=1021 gapUs=129915 headGapUs=131190 underruns=0 errors=0 bytes=1439696 durationUs=44886076 cpuMs=24546 pssKiB=49519
+BEGIN mode=pool8 slots=8 total=8
+START mode=pool8 mainUs=445442 bothUs=445442 codec=c2.android.hevc.decoder
+READY mode=pool8 moving=8 fromStartUs=534671
+ROW mode=pool8 trial=1 cam=5 frame=41 phase=41 ready=8 resident=true ahead=15 cut=0 firstUs=28663 motionUs=56301 gapUs=28679 headDelta=3187 headGapUs=28679 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=2 cam=2 frame=58 phase=58 ready=8 resident=true ahead=14 cut=0 firstUs=31001 motionUs=65062 gapUs=34061 headDelta=3187 headGapUs=34061 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=3 cam=7 frame=80 phase=80 ready=8 resident=true ahead=15 cut=0 firstUs=20308 motionUs=41553 gapUs=21245 headDelta=1062 headGapUs=41568 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=4 cam=4 frame=100 phase=4 ready=8 resident=true ahead=14 cut=0 firstUs=44576 motionUs=58093 gapUs=44589 headDelta=2125 headGapUs=44589 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=5 cam=8 frame=122 phase=26 ready=8 resident=true ahead=15 cut=0 firstUs=42485 motionUs=67063 gapUs=42517 headDelta=3187 headGapUs=42517 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=6 cam=6 frame=145 phase=49 ready=8 resident=true ahead=15 cut=0 firstUs=24863 motionUs=44547 gapUs=24882 headDelta=2124 headGapUs=24882 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=7 cam=1 frame=162 phase=66 ready=8 resident=true ahead=15 cut=0 firstUs=32862 motionUs=82210 gapUs=49348 headDelta=3187 headGapUs=49348 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool8 trial=8 cam=3 frame=184 phase=88 ready=8 resident=true ahead=16 cut=0 firstUs=79807 motionUs=116373 gapUs=79833 headDelta=5312 headGapUs=79833 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=50 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+END mode=pool8 n=8 codec=c2.android.hevc.decoder decoders=1 releases=0 tracks=1 stalls=0 jumps=0 drops=100 skipped=119 gapUs=131438 headGapUs=131438 underruns=0 errors=0 bytes=1150281 durationUs=4607535 cpuMs=2450 pssKiB=50991
+BEGIN mode=pool25 slots=25 total=25
+START mode=pool25 mainUs=604927 bothUs=604927 codec=c2.android.hevc.decoder
+READY mode=pool25 moving=25 fromStartUs=620469
+ROW mode=pool25 trial=1 cam=10 frame=39 phase=39 ready=25 resident=true ahead=51 cut=0 firstUs=120133 motionUs=216979 gapUs=120153 headDelta=9561 headGapUs=120153 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=2 cam=18 frame=97 phase=1 ready=25 resident=true ahead=22 cut=0 firstUs=123380 motionUs=256753 gapUs=133373 headDelta=12748 headGapUs=133373 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=3 cam=3 frame=129 phase=33 ready=25 resident=true ahead=37 cut=0 firstUs=100760 motionUs=214155 gapUs=113395 headDelta=9561 headGapUs=113395 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=4 cam=1 frame=192 phase=0 ready=25 resident=true ahead=19 cut=0 firstUs=117062 motionUs=227929 gapUs=117084 headDelta=10624 headGapUs=117084 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=5 cam=17 frame=220 phase=28 ready=25 resident=true ahead=30 cut=0 firstUs=136453 motionUs=251858 gapUs=136466 headDelta=12748 headGapUs=136466 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=6 cam=20 frame=244 phase=52 ready=25 resident=true ahead=40 cut=0 firstUs=101936 motionUs=204455 gapUs=102519 headDelta=9561 headGapUs=102519 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=7 cam=25 frame=288 phase=0 ready=25 resident=true ahead=18 cut=0 firstUs=125719 motionUs=219188 gapUs=125736 headDelta=10623 headGapUs=125736 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=8 cam=4 frame=312 phase=24 ready=25 resident=true ahead=31 cut=0 firstUs=122492 motionUs=228402 gapUs=122505 headDelta=10623 headGapUs=122505 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=9 cam=6 frame=341 phase=53 ready=25 resident=true ahead=42 cut=0 firstUs=107901 motionUs=239253 gapUs=131352 headDelta=10623 headGapUs=131352 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=10 cam=22 frame=405 phase=21 ready=25 resident=true ahead=26 cut=0 firstUs=131025 motionUs=234670 gapUs=131042 headDelta=11686 headGapUs=131042 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=11 cam=24 frame=429 phase=45 ready=25 resident=true ahead=36 cut=0 firstUs=108617 motionUs=219175 gapUs=110558 headDelta=10623 headGapUs=110558 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=12 cam=15 frame=480 phase=0 ready=25 resident=true ahead=19 cut=0 firstUs=96558 motionUs=229036 gapUs=132478 headDelta=10623 headGapUs=132478 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=13 cam=9 frame=512 phase=32 ready=25 resident=true ahead=32 cut=0 firstUs=96917 motionUs=201013 gapUs=104096 headDelta=9560 headGapUs=104096 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=14 cam=8 frame=536 phase=56 ready=25 resident=true ahead=41 cut=0 firstUs=103951 motionUs=211549 gapUs=107598 headDelta=9561 headGapUs=107598 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=15 cam=11 frame=600 phase=24 ready=25 resident=true ahead=28 cut=0 firstUs=113494 motionUs=224464 gapUs=113522 headDelta=10623 headGapUs=113522 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=16 cam=16 frame=624 phase=48 ready=25 resident=true ahead=38 cut=0 firstUs=127993 motionUs=225935 gapUs=128015 headDelta=9561 headGapUs=128015 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=17 cam=2 frame=672 phase=0 ready=25 resident=true ahead=18 cut=0 firstUs=118485 motionUs=215441 gapUs=118499 headDelta=10623 headGapUs=118499 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=18 cam=19 frame=703 phase=31 ready=25 resident=true ahead=32 cut=0 firstUs=105818 motionUs=211227 gapUs=105847 headDelta=10624 headGapUs=105847 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=19 cam=12 frame=733 phase=61 ready=25 resident=true ahead=46 cut=0 firstUs=98360 motionUs=230042 gapUs=131682 headDelta=10623 headGapUs=131682 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=78 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=20 cam=13 frame=789 phase=21 ready=25 resident=true ahead=30 cut=0 firstUs=126952 motionUs=221797 gapUs=126968 headDelta=10623 headGapUs=126968 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=21 cam=23 frame=813 phase=45 ready=25 resident=true ahead=40 cut=0 firstUs=112315 motionUs=238225 gapUs=125910 headDelta=11685 headGapUs=125910 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=22 cam=7 frame=864 phase=0 ready=25 resident=true ahead=18 cut=0 firstUs=107110 motionUs=229722 gapUs=122612 headDelta=11686 headGapUs=122612 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=23 cam=5 frame=890 phase=26 ready=25 resident=true ahead=32 cut=0 firstUs=126659 motionUs=238644 gapUs=126681 headDelta=11686 headGapUs=126681 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=24 cam=21 frame=926 phase=62 ready=25 resident=true ahead=47 cut=0 firstUs=83055 motionUs=202451 gapUs=119396 headDelta=9561 headGapUs=119396 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=79 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+ROW mode=pool25 trial=25 cam=14 frame=984 phase=24 ready=25 resident=true ahead=28 cut=0 firstUs=129832 motionUs=213597 gapUs=129861 headDelta=10623 headGapUs=129861 underruns=0 decoders=1 releases=0 tracks=1 stalls=0 drops=0 jumps=0 errors=0 fromOpenUs=-1 budget=0 cue=none
+END mode=pool25 n=25 codec=c2.android.hevc.decoder decoders=1 releases=0 tracks=1 stalls=0 jumps=0 drops=791 skipped=828 gapUs=146563 headGapUs=146563 underruns=0 errors=0 bytes=17614455 durationUs=20982059 cpuMs=7060 pssKiB=50001
+BEGIN mode=pool22 slots=22 total=22
+START mode=pool22 mainUs=493880 bothUs=493880 codec=c2.android.hevc.decoder
+READY mode=pool22 moving=22 fromStartUs=679869
+FAIL mode=pool22 trial=1
+END mode=pool22 n=0 codec=c2.android.hevc.decoder decoders=1 releases=0 tracks=1 stalls=0 jumps=0 drops=81 skipped=19 gapUs=185989 headGapUs=185989 underruns=0 errors=0 bytes=1141414 durationUs=2501692 cpuMs=995 pssKiB=52503

@@ -1,5 +1,7 @@
 # A7 results · Keep Media3
 
+[Follow-up on 270p previews, direct promotion and all-driver decoding](GRANDVISOR_A7_PREVIEW_RESULTS.md)
+
 **Stop the replacement experiment.** At the 1,920 ms spacing observed in the supplied HEVC replays, all 72 surprise selections missed 100 ms. All 72 entered at the very next independent picture after the observed choice frame. Moving the selection logic into Rust or bypassing the Media3 renderer did not create an earlier picture. The fastest confirmed result at this spacing was 556.0 ms.
 
 [Plan](GRANDVISOR_PLAN_A7.md) · [Completed run](https://github.com/cooldarshak/GrandVisor/actions/runs/52105334624) · [Lab revision](https://github.com/cooldarshak/GrandVisor/tree/6a24884f59bf78565655fdd3c661413a24377bb0/experiments/a7) · [360 request rows](a7/requests.csv) · [Cell and request logs](a7/observations.txt) · [Input hashes](a7/fixtures.csv)
