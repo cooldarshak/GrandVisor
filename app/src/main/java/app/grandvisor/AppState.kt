@@ -8701,6 +8701,114 @@ class AppState(
 
     private var lastPoolSkip: String? = null
     private var lastPoolSkipMs = 0L
+    // This runs from the regular recovery tick, including while an A7 random
+    // check is waiting for its phase. It has no access to the random order or
+    // picker draft. Neither the benchmark nor Apply waits for a worker.
+    private val idleHeaderWorkers = ParallelCameraPreparation<String>()
+    private val idleHeaders = CameraHeaderSweep()
+
+    private fun maintainCameraHeaders(now: Long, stable: Boolean, reserve: Long) {
+        if (!stable || settings.cameraLevel == CameraLevel.OFF || picker != null || testingPreviewCapacity ||
+            cameraPublication != null || !planA22SelectionSettled || archiveCompositionStarting || busy ||
+            browsing || arranging || benchmarkSeekPending || speedHeld || playbackSpeed != 1f || castBusy ||
+            !settings.nativeRustStitching || settings.decoderMode != DecoderMode.SINGLE || !api.hasMultiview ||
+            PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running || !PlanRProduction.prefetch ||
+            !PlanRProduction.reuse || archiveWorkThermalStatus !in 0..2 || thermal >= 4 || reserve < 6_000L ||
+            pickerLowRam || roomForFeeds <= 0 || isTv && !tvHudPacing.canStartCamera(System.nanoTime())) {
+            idleHeaderWorkers.clear()
+            return
+        }
+        val limit = if (isTv || reserve < 9_000L) 1 else 2
+        if (!idleHeaders.due(now) || MediaOriginRecovery.programmeReads.get() != 0 ||
+            MediaOriginRecovery.preparationReads.get() >= limit || !idleHeaderWorkers.hasRoom(limit, now)) return
+        val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return
+        val content = programme.contentId
+        val session = sessions[content] ?: return
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val epoch = hudClockEpoch
+        val available = channelsFor(programme).filter { it.racingNumber != null && !isPlaying(content,it) }
+            .distinctBy { it.racingNumber }
+        // Secure/live streams use published descriptors on their owning route
+        // only. Do not retain a manifest or init from a protected stream.
+        if (isLive || castPlaybackHandedOff || protectedRollingSceneActive) {
+            if (isLive && livePreparedCurrent == null && settings.directorMode == DirectorMode.AUTO &&
+                livePreparation?.isActive != true && available.isNotEmpty()) {
+                val target = priorityDrivers()
+                val ranked = available.filter { it.racingNumber.toString() in target }
+                if (ranked.isNotEmpty()) {
+                    idleHeaders.defer(now, 5_000L)
+                    preparePublishedWindows(programme,ranked.take(limit),epoch)
+                }
+            }
+            return
+        }
+        val owner = runningClearProgramme(content,allowDirectorOutput=true) ?: return
+        val graph = owner.archiveVideoGraph?.takeIf { it.adaptiveVideoEligible && it.pickerPreparationEligible } ?: return
+        if (owner.activeVideoDecoderCount != 1 || observedActiveVideoDecoders != 1 ||
+            (castingActive || externalDisplayActive) && !confirmedClearCameraOutput(content)) return
+        val principal = api
+        val token = principal.ascendon ?: return
+        val entitlement = principal.entitlement ?: return
+        val permission = playOfferEpoch.ticket()
+        val agent = userAgent
+        val dataScope = PlanRMediaTransport.metadataCacheScope() ?: return
+        val cache = finiteArchiveMetadataReuse.scope(agent,token,entitlement)
+        if (!cache.snapshotsEnabled()) return
+        val tv = isTv
+        val count = tiles.size + 1
+        val draft = FeedPicker(content,"Camera information")
+        val position = owner.player.currentPosition
+        val networkManager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val candidates = idleHeaders.next(now,content,network.generation,available,tv,limit)
+        for (channel in candidates) {
+            val stream = runCatching { session.channelStream(channel,content) }.getOrNull() ?: continue
+            val label = stream.profileLabel
+            val url = stream.authorizedHlsCandidateUrl ?: stream.url
+            if (stream.licenseUrl != null || stream.profileGroup != owner.sourceStream.profileGroup ||
+                label in owner.archiveSceneSession?.sourceLabels.orEmpty() ||
+                ManifestProtocol.fromUrl(url) != ManifestProtocol.HLS || Uri.parse(url).scheme != "https") continue
+            val height = pickerMetadataHeight(draft,label,count)
+            val small = graph.reservedAtlasSlots == null && canWarmSmall(label)
+            val driver = channel.racingNumber
+            idleHeaderWorkers.submit(scope,label,now,limit,{ failure ->
+                if (DiagnosticLogs.recording) android.util.Log.d("PitwallPlanT",
+                    "A7_HEADERS driver=$driver result=DECLINED type=${failure.javaClass.simpleName}")
+            }) {
+                val (warm, receipt) = cache.withIdleHeaders(tv)
+                val started = android.os.SystemClock.elapsedRealtime()
+                try {
+                    val feed = F1DashFeedCapture.Feed(label,url,height,stream.hlsAlternatives?.forSource(stream,url).orEmpty())
+                    val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val job = coroutineContext[Job] ?: return@withContext "RETIRED"
+                        if (networkManager?.isActiveNetworkMetered != false ||
+                            !PlanSProgressiveNetwork.observe(context).matchesValidatedEpoch(network)) return@withContext "NETWORK"
+                        val sample = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context)
+                        if (sample == null || sample.lowRam || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(sample))
+                            return@withContext "MEMORY"
+                        val factory = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(agent,
+                            mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION)
+                        val capture = app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,speculativeMetadata=true)
+                        try {
+                            val stored = capture.warmMetadata(feed,position,height,sharedCamera=true,smallOnboard=small) {
+                                job.isActive && receipt.isCurrent() && network == DefaultNetworkEpoch.snapshot() &&
+                                    dataScope == PlanRMediaTransport.metadataCacheScope() && playOfferEpoch.owns(permission) &&
+                                    principal === api && principal.ascendon == token && principal.entitlement == entitlement &&
+                                    principal.hasMultiview && epoch == hudClockEpoch && auth == AuthState.SIGNED_IN &&
+                                    MediaOriginRecovery.programmeReads.get() == 0 && !owner.recoveringProgramme &&
+                                    archiveWorkThermalStatus in 0..2 && thermal < 4
+                            }
+                            if (stored) "STORED" else "NO_NEW_ENTRY"
+                        } finally { capture.reset() }
+                    }
+                    if (outcome == "NETWORK" || outcome == "MEMORY") idleHeaders.defer(now,10_000L)
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                        "A7_HEADERS driver=$driver result=$outcome ceiling=$height small=$small video=false " +
+                            "elapsedMs=${android.os.SystemClock.elapsedRealtime()-started} tv=$tv")
+                } finally { receipt.retireReads() }
+            }
+        }
+    }
+
     private fun maintainPersistentPreviews(nowMs: Long) {
         val trial = capacityTrial
         if (trial != null && (!trial.sampled || trial.measuring ||
@@ -10643,6 +10751,8 @@ class AppState(
             var under1000 = 0
             var committed=0
             var earlyConfirmed=0
+            var recoveredUnder1000=0
+            val trialGraph = owner.archiveVideoGraph.takeIf { catchUp }
             var sampleFaults = cameraEvidence.faults
             val scene=owner.sceneCodecCorrelation
             var before=planA31SelectionEndpoints()
@@ -10692,22 +10802,25 @@ class AppState(
                     "scope=PREPARATION_THROUGH_RESULT callbacks=$span")
                 val qualified=ms!=null && ms<700 && spanOk && evidence.optBoolean("continuityObserved") &&
                     category==if (trial=="unexpected") "FRESH_NETWORK" else "MOVING"
+                val freshUnder1000 = trial=="unexpected" && category=="FRESH_NETWORK" &&
+                    ms != null && ms < 1000 && spanOk && evidence.optBoolean("continuityObserved")
                 if (catchUp) {
                     val request=owner.archiveVideoGraph?.catchUpRequest
                     val used=request?.savedUs?.let { it>0 }==true
                     if (used) committed++
                     val earlier=used && request!=null && request.swapUs in 0 until request.cutUs
                     if (earlier && seen && spanOk && evidence.optBoolean("continuityObserved")) earlyConfirmed++
+                    if (earlier && freshUnder1000) recoveredUnder1000++
                     logCameraSpan("A7_CATCH_RESULT id=$lastId stage=${request?.outcome ?: "NORMAL_CUT"} committed=$used " +
                         "earlySwap=$earlier reserve=${request?.maxReady} skipped=${request?.maskCount} category=$category " +
-                        "ms=$ms steady=$spanOk under700=$qualified screen=${if(isTv) "TV" else "PHONE"} senderOnly=$castingActive")
+                        "ms=$ms steady=$spanOk under700=$qualified freshUnder1000=$freshUnder1000 screen=${if(isTv) "TV" else "PHONE"} senderOnly=$castingActive")
                 }
                 if (trial=="unexpected" && ms != null) {
                     confirmed++
                     if (category=="FRESH_NETWORK") {
                         provenFresh++
                         if (qualified) under700++
-                        if (spanOk && evidence.optBoolean("continuityObserved") && ms < 1000) under1000++
+                        if (freshUnder1000) under1000++
                     }
                 }
                 android.util.Log.i("PitwallPlanT","A7_PHONE_RESULT trial=$trial id=$lastId driver=${channel.racingNumber} " +
@@ -10736,6 +10849,7 @@ class AppState(
                     if(!waitFor(12_000){ settled() && owner.player.totalBufferedDuration>=4_000L })
                         return@launch status("No steady programme reserve. No changes made.")
                     owner.previousKeyframeTrial=true
+                    trialGraph?.trialPacingUntilMs=android.os.SystemClock.elapsedRealtime()+90_000L
                     logCameraSpan("A7_CATCH_TEST enabled=true senderOnly=$castingActive roster=${unexpected.size}")
                 } else {
                     if (!waitFor(12_000) { settled() && cameraRecovery.level==CameraLevel.MOVING && phoneSlots(owner,System.nanoTime())>0 })
@@ -10801,6 +10915,7 @@ class AppState(
                         return@launch status("Unexpected pick $attempted unconfirmed. Check logs.")
                 }
                 status(results.joinToString(" · ") + " · Fresh under 700 ms with continuity $under700/$attempted attempts" +
+                    " · Under 1 s $under1000/$attempted" +
                     if(catchUp) " · Recovered $earlyConfirmed · Committed $committed" else "")
                 message = "Camera test finished. See the results in advanced diagnostics."
             } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
@@ -10808,8 +10923,9 @@ class AppState(
             finally {
                 if(catchUp) {
                     owner.previousKeyframeTrial=false
+                    trialGraph?.trialPacingUntilMs=0L
                     owner.archiveVideoGraph?.catchUpRequest=null
-                    logCameraSpan("A7_CATCH_SUMMARY attempts=$attempted committed=$committed earlier=$earlyConfirmed fresh=$provenFresh under700=$under700")
+                    logCameraSpan("A7_CATCH_SUMMARY attempts=$attempted committed=$committed earlier=$earlyConfirmed fresh=$provenFresh under700=$under700 under1000=$under1000 recoveredUnder1000=$recoveredUnder1000")
                 }
                 logCameraSpan("A7_TRIALS planned=${unexpected.size} attempted=$attempted confirmed=$confirmed " +
                     "fresh=$provenFresh under700Continuous=$under700 under1000Continuous=$under1000")
@@ -11130,10 +11246,18 @@ class AppState(
             graph.incomingSupply(target, requests, dataScope, handlerNs, warm?.receipt)?.mapIndexed { index, state ->
                 val (label, request) = entries[index]
                 val resident = app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT
-                if (state != resident && canWarmSmall(label) && listOf(270,360).any { rung ->
-                    rung < request.second && graph.incomingSupply(target, mapOf(label to (request.first to rung)),
-                        dataScope, handlerNs, null)?.singleOrNull() == resident
-                }) resident else state
+                if (state == resident || !canWarmSmall(label) || graph.reservedAtlasSlots != null) state
+                else {
+                    // Match the first advertised camera rung. Metadata alone
+                    // still requires a measured post-Apply VIDEO transfer.
+                    val low = listOf(270,360).filter { it < request.second }.mapNotNull { rung ->
+                        graph.incomingSupply(target,mapOf(label to (request.first to rung)),
+                            dataScope,handlerNs,null)?.singleOrNull()
+                    }
+                    if (resident in low) resident else low.firstOrNull {
+                        it != app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.UNKNOWN
+                    } ?: state
+                }
             }
         }
         val installed = installedAtlasFor(owner)?.takeIf { isInstalledClearSceneOwner(owner, it) }
@@ -11828,6 +11952,7 @@ class AppState(
     }
 
     private fun withdrawCameraWork(keepInstalledPicker: Boolean = false) {
+        idleHeaderWorkers.clear()
         clearPublishedPreparation()
         parallelCameras.clear()
         cameraPreparationBudget.clear()
@@ -11973,6 +12098,7 @@ class AppState(
             livePreparedCurrent?.invoke() != true)) clearPublishedPreparation()
         if (next != was && DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
             "A6_RECOVERY from=$was to=$next reason=${cameraRecovery.reason} reserveMs=$reserve constrained=$constrainedTv")
+        maintainCameraHeaders(now,!previewFault && pressure == null && next >= CameraLevel.METADATA,reserve)
         if (previewFault || (pressure != null && pressure != "INPUT") || archiveWorkThermalStatus !in 0..2 ||
             !settings.previewCameras || settings.cameraLevel != CameraLevel.MOVING)
             revokePersistentPreviews()
@@ -13554,6 +13680,7 @@ class AppState(
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = queue?.cuts.orEmpty(),
                                             queuedParentsUs = queue?.parents.orEmpty(),
+                                            previousKeyframeTrial = host.feed.previousKeyframeTrial && DiagnosticLogs.recording,
                                             rendererReadUs = previousVideoGraph?.rendererReadUs ?: -1L,
                                             pendingParentDeadlineMs = previousVideoGraph?.lateEditUntilMs?.takeIf {
                                                 !isTv && !host.feed.recoveringProgramme && !host.feed.buffering &&

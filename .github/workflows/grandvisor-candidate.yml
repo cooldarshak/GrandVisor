@@ -180,7 +180,7 @@ jobs:
           export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/a401-decoded"
           mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
           ./gradlew --daemon :app:testDebugUnitTest \
-            --tests '*PreviousKeyframeTest' \
+            --tests '*PreviousKeyframeTest' --tests '*HevcCatchUpProofTest' --tests '*CameraHeaderSweepTest' \
             --tests '*LiveDashSegmentWindowTest' --tests '*VideoSceneTest' --tests '*ParallelCameraPreparationTest' --tests '*CameraPreparationBudgetTest' --tests '*CameraRecoveryTest' --tests '*StandbyGridTest' --tests '*CastMotionReceiptTest' \
             --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*A7PhoneTest' --tests '*MovingCameraPoolTest' --tests '*CameraCapacityTrialTest' --tests '*CastSceneTransitionPolicyTest' --tests '*PlanRRangeReaderTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \

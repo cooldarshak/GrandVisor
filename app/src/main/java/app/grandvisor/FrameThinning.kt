@@ -166,7 +166,10 @@ private class ThinningVideoRenderer(
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val graph = archive?.current?.invoke()
         if (archive != null) {
-            val untilMs = graph?.editReadAheadUntilMs ?: 0L
+            // Bound codec input lead while measuring catch-up. The usual recent-output,
+            // clock-progress and 300 ms reserve checks still gate every deferral.
+            val trialUntil = graph?.trialPacingUntilMs ?: 0L
+            val untilMs = maxOf(graph?.editReadAheadUntilMs ?: 0L, trialUntil)
             val active = graph != null && untilMs > elapsedRealtimeUs / 1000L &&
                 !archive.terminal && playbackSpeed == 1f &&
                 state == androidx.media3.exoplayer.Renderer.STATE_STARTED
@@ -179,7 +182,8 @@ private class ThinningVideoRenderer(
                 advancing= !archive.terminal && playbackSpeed==1f &&
                     state==androidx.media3.exoplayer.Renderer.STATE_STARTED
             }
-            val probe = active && CameraPacing.enabled
+            val probe = active && (CameraPacing.enabled ||
+                trialUntil > elapsedRealtimeUs / 1000L && !CameraPacing.comparing)
             val offset = streamOffsetUs
             val cutUs = if (active && !probe && !CameraPacing.comparing &&
                 offset != androidx.media3.common.C.TIME_UNSET && offset >= 0 && graph != null) {

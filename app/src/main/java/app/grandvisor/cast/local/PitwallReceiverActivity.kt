@@ -1023,6 +1023,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                     replacement.optLong("originMs", -1L)
                 } else null
+                fun schedulingLeadMs(incumbent: ExoPlayer) = incumbent.videoFormat?.frameRate
+                    ?.takeIf { it.isFinite() && it > 0f }?.let { kotlin.math.ceil(1_000.0 / it).toLong() } ?: 40L
                 fun alignedCut(timeline: PreparedReplayTimeline, positionMs: Long, wholeProgramme: Int? = null): ReceiverReplayWindow.AlignedCut? {
                     val incumbent = priorPlayer?.takeIf { it === player && playbackId() == continuationId } ?: return null
                     if (incumbent.currentTimeline.isEmpty) return null
@@ -1037,12 +1039,17 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val windowMs = if (automaticCamera && wholeProgramme != null)
                         ReceiverReplayWindow.automaticCutWindowMs(incumbent.totalBufferedDuration)
                     else REPLACEMENT_NEAR_CUT_MS
+                    if (windowMs <= 0L) return null
+                    // A fresh trace can veto an already consumed boundary during
+                    // preparation. queueReplayCut rechecks it on both loopers.
+                    val consumedUs = if (wholeProgramme == null) 0L else {
+                        val leadUs = schedulingLeadMs(incumbent) * 1_000L
+                        val pcmUs = receiverProgrammeTrace?.cutPcmLeadUs(System.nanoTime(), windowMs * 1_000_000L)
+                        leadUs + (pcmUs ?: 0L)
+                    }
                     return ReceiverReplayWindow.nextAlignedNativeCut(manifest, oldOriginUs,
                         timeline.manifest, newOriginUs, positionMs, activeWindow.positionInFirstPeriodUs,
-                        timeline.startUs, windowMs)?.takeIf { cut ->
-                        wholeProgramme == null || ReceiverReplayWindow.programmeEdgesMatch(manifest, oldOriginUs,
-                            timeline.manifest, newOriginUs, cut, wholeProgramme)
-                    }
+                        timeline.startUs, windowMs, wholeProgramme, consumedUs)
                 }
                 fun automaticProgrammeReady(): Boolean {
                     if (!automaticCamera) return true
@@ -1105,6 +1112,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (initialTimeline.position(replayOrigin, requestedMs) != null &&
                         programme != null && preflightFactory != null && priorPlayer.playerError == null &&
                         priorPlayer.playbackState == Player.STATE_READY && (!priorPlayer.playWhenReady ||
+                            // Automatic staging is limited to the duration already buffered
+                            // above the rebuffer floor. Only exact complete cuts are fetched.
+                            automaticCamera && ReceiverReplayWindow.automaticCutWindowMs(priorPlayer.totalBufferedDuration) > 0L ||
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
                         val cache = ReceiverReplayStartup()
                         val moving = !candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f
@@ -1289,8 +1299,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (queuedCut != null && cache != null && continuation != null && !authorizationStarted &&
                         finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
                         automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme)) {
-                        val leadMs = priorPlayer.videoFormat?.frameRate?.takeIf { it.isFinite() && it > 0f }
-                            ?.let { kotlin.math.ceil(1_000.0 / it).toLong() } ?: 40L
+                        val leadMs = schedulingLeadMs(priorPlayer)
                         val waitMs = queuedCut.programmePositionMs - requested.positionMs - leadMs
                         if (waitMs > 0L && !cache.coversCut(reusableTimeline.manifest, replayOrigin, queuedCut.programmePositionMs, programme)) {
                             // Keep playing while the existing LAN warmup finishes. Never wait through the cut.

@@ -95,6 +95,16 @@ internal object A7PhoneEvidence {
             .put("audibleAtEnd", end?.opt("audible") ?: JSONObject.NULL)
             .put("category",category(report))
             .also { result ->
+                val freshNetwork = result.optString("category") == "FRESH_NETWORK"
+                val missing = report.optJSONObject("switchTiming")?.optJSONObject("verifiedReadinessAtActivation")
+                    ?.optJSONArray("incomingSupply")?.optString(0)
+                result.put("freshMetadataAtApply", if (!freshNetwork) "UNQUALIFIED" else when (missing) {
+                    "MASTER" -> "COLD_MASTER"
+                    "PLAYLIST" -> "MASTER_CACHED"
+                    "INIT" -> "PLAYLIST_CACHED"
+                    "VIDEO" -> "METADATA_ONLY"
+                    else -> "UNQUALIFIED"
+                })
                 val continuous = steadyProgramme(report,result) &&
                     report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0
                 val fresh = continuous && result.optString("category") == "FRESH_NETWORK"

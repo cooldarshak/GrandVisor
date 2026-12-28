@@ -37,7 +37,8 @@ internal class FiniteArchiveMetadataReuse(
                                      val storedAtNs: Long = System.nanoTime())
     data class PlaylistHit(val value:HlsPlaylist,val raw:ByteArray?,val expiresAtMs:Long,val rawScope:Any?)
     /** Opaque single-warm owner, independent of job completion. */
-    class WarmReceipt internal constructor(internal val owner: FiniteArchiveMetadataReuse, internal val epoch: Long) {
+    class WarmReceipt internal constructor(internal val owner: FiniteArchiveMetadataReuse, internal val epoch: Long,
+                                           internal val headerLimit: Int = 0) {
         companion object { private val ids=java.util.concurrent.atomic.AtomicLong() }
         internal val id=ids.incrementAndGet()
         @Volatile internal var masterRead = PickerMasterRead()
@@ -292,6 +293,28 @@ internal class FiniteArchiveMetadataReuse(
     }
     private val playlists=LinkedHashMap<PlaylistKey,PlaylistEntry>(16,.75f,true)
     private val inits=LinkedHashMap<InitKey,InitEntry>(8,.75f,true)
+    // Offscreen metadata has a separate, smaller-priority lifetime. It may
+    // never evict programme/selected entries in the Rust-owned playback LRU.
+    // Only validated finite parsed objects and clear init bytes, no raw HTTP
+    // response, fragment, DRM material, player or offer is retained here.
+    private val idleLists = linkedMapOf<PlaylistKey,PlaylistEntry>()
+    private val idleInits = linkedMapOf<InitKey,InitEntry>()
+    private val idleMemoryOwner = Any()
+    private var idleExpiry = Long.MAX_VALUE
+    private fun accountIdle() {
+        idleExpiry = minOf(idleLists.values.minOfOrNull { it.expires } ?: Long.MAX_VALUE,
+            idleInits.values.minOfOrNull { it.expires } ?: Long.MAX_VALUE)
+        memoryLedger.record(idleMemoryOwner,app.grandvisor.MediaMemoryAccounting.Kind.ARCHIVE_CACHE,
+            idleInits.values.sumOf { it.bytes.size.toLong() })
+    }
+    private fun pruneIdle(now:Long = Long.MAX_VALUE) {
+        if (idleLists.isEmpty() && idleInits.isEmpty()) return
+        idleLists.entries.removeAll { it.value.expires <= now }
+        idleInits.entries.removeAll { (_, entry) ->
+            if (entry.expires > now) false else { entry.bytes.retire(); true }
+        }
+        accountIdle()
+    }
     private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
                                      var undoUntil:Long = 0L, val programme:Boolean = false,
@@ -606,6 +629,7 @@ internal class FiniteArchiveMetadataReuse(
 
     /** Explicit diagnostic stale-input case. Preserve consumed/ordinary entries, media tickets and playback epochs. */
     @Synchronized fun discardUnusedPickerWarmups() {
+        pruneIdle()
         if(ownedMutation({it.discardOwned()},::unusedWarm))return
         val lists=playlists.entries.iterator()
         while(lists.hasNext()){
@@ -721,6 +745,7 @@ internal class FiniteArchiveMetadataReuse(
     private var auth:ByteArray?=null
     @Volatile private var generation=0L
     private fun clearLocked(){
+        pruneIdle()
         generation++
         programmeProofs.clear()
         metadataFlights.retire()
@@ -763,6 +788,7 @@ internal class FiniteArchiveMetadataReuse(
     @Synchronized fun constrainMedia(constrained:Boolean){
         if(constrained==!mediaAllowed)return
         mediaAllowed=!constrained
+        if (constrained) pruneIdle()
         if(constrained){
             clearFragmentsLocked()
             if(retireNativeMetadataLocked())count(Lookup.NATIVE_METADATA_PAYLOAD_FALLBACK)
@@ -805,7 +831,7 @@ internal class FiniteArchiveMetadataReuse(
             if (active.expires <= now || active.networkScope != network) return false
             var parent = false
             var variant = false
-            for ((key, entry) in owner.playlists) {
+            for ((key, entry) in owner.playlists.asSequence() + owner.idleLists.asSequence()) {
                 if (key.verifiedBody != null || entry.rawScope != network || entry.expires <= now) continue
                 if (key.master == null && entry.value === master) parent = true
                 if (key.master === master && entry.value === media) variant = true
@@ -822,7 +848,7 @@ internal class FiniteArchiveMetadataReuse(
                 !snapshotsEnabled() || startUs <= 0 || durationUs <= 0) return null
             val now = owner.nowMs()
             fun playlist(uri: String, master: HlsMultivariantPlaylist?) =
-                owner.playlists.entries.firstOrNull { (key, entry) ->
+                (owner.playlists.asSequence() + owner.idleLists.asSequence()).firstOrNull { (key, entry) ->
                     key.verifiedBody == null && key.uri == uri && key.master === master &&
                         entry.rawScope == network && entry.expires > now && entry.storedAtNs <= beforeNs
                 }?.value?.value
@@ -982,6 +1008,11 @@ internal class FiniteArchiveMetadataReuse(
             }
         }
 
+        internal fun withIdleHeaders(tv:Boolean): Pair<Scope, WarmReceipt> {
+            val receipt = WarmReceipt(owner, epoch, if (tv) 5 else 22)
+            return Scope(owner, epoch, warmReceipt = receipt) to receipt
+        }
+        internal val headersOnly get() = (warmReceipt?.headerLimit ?: 0) > 0
         fun withWarmReceipt(): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -1005,7 +1036,7 @@ internal class FiniteArchiveMetadataReuse(
         fun verifiedParse(key:PlaylistKey, bytes:ByteArray, network:Any):HlsPlaylist? =
             owner.verifiedParse(epoch,key,bytes,network)
         fun rememberParse(key:PlaylistKey, value:HlsPlaylist, bytes:ByteArray, network:Any):Boolean =
-            owner.rememberPlaylist(epoch,key,value,MAX_TTL,false,bytes,network,null,null,parseOnly=true)
+            !headersOnly && owner.rememberPlaylist(epoch,key,value,MAX_TTL,false,bytes,network,null,null,parseOnly=true)
         // A non-promoting hint for parallel media lookup. This cannot replace
         // the normal init read and full byte validation on the playback worker.
         fun scopedInitDigest(key:InitKey,network:Any):String? = synchronized(owner) {
@@ -1342,7 +1373,8 @@ internal class FiniteArchiveMetadataReuse(
         val prunedAt=prune()
         val entry=selectIndexed(1,key,networkScope,requireNetworkScope,speculative,prunedAt){
             playlists[key]?.takeIf { it.expires>prunedAt && (!requireNetworkScope || (networkScope != null && it.rawScope == networkScope)) }
-        }
+        } ?: idleLists[key]?.takeIf { requireNetworkScope && networkScope != null &&
+            it.rawScope == networkScope && it.expires > prunedAt }
         val raw = if (includeRaw) entry?.raw?.let(::copyPayload) else null
         if (entry == null || nowMs() >= entry.expires) {
             raw?.fill(0)
@@ -1376,7 +1408,8 @@ internal class FiniteArchiveMetadataReuse(
         val scoped = requireNetworkScope || (replaySnapshots && currentInitEntry(key)?.networkScope != null)
         val entry=selectIndexed(2,key,if (scoped) network else null,scoped,speculative,prunedAt){inits[key]?.takeIf{
             it.expires>prunedAt && (!scoped || (network != null && it.networkScope == network))
-        }}
+        }} ?: idleInits[key]?.takeIf { scoped && network != null &&
+            it.networkScope == network && it.expires > prunedAt }
         if (entry == null) count(Lookup.INIT_MISS)
         return entry
     }
@@ -1399,7 +1432,7 @@ internal class FiniteArchiveMetadataReuse(
     // LinkedHashMap.get would silently refresh stale receipts or slow proof
     // jobs and diverge from the independent Rust index's observed LRU.
     private fun currentInitEntry(key:InitKey):InitEntry? =
-        inits.entries.firstOrNull { it.key==key }?.value
+        inits.entries.firstOrNull { it.key==key }?.value ?: idleInits[key]
     @Synchronized private fun initializationHit(epoch:Long,key:InitKey,speculative:Boolean,
             networkScope:Any?,expectedReceipt:WarmReceipt?,requireNetworkScope:Boolean=false,
             maxCopyBytes:Int=Int.MAX_VALUE):InitHit?{
@@ -1605,6 +1638,7 @@ internal class FiniteArchiveMetadataReuse(
     // Run on the cleanup dispatcher. Do not invalidate a foreground transfer,
     // the current programme, a camera reservation or any protected rewind.
     @Synchronized internal fun withdrawUnusedOptional(): Long {
+        pruneIdle()
         val now = nowMs()
         val at = retentionCursor(now)
         var dropped = 0L
@@ -1921,6 +1955,7 @@ internal class FiniteArchiveMetadataReuse(
         adoptOrdinaryIndex()
         if(nativeMetadataBytes>0L&&indexMode()!=IndexMode.CANDIDATE)retireNativeMetadataLocked()
         val now=nowMs()
+        if (now >= idleExpiry) pruneIdle(now)
         val expired=fragments.entries.iterator()
         var changed=false
         while(expired.hasNext()){
@@ -1993,6 +2028,16 @@ internal class FiniteArchiveMetadataReuse(
         if(epoch!=generation||expires<=now)return false
         val weight = clearPlaylistWeight(value) ?: return false
         prune()
+        val limit = receipt?.headerLimit ?: 0
+        if (limit > 0) {
+            if (!replaySnapshots || !mediaAllowed || !warmup || parseOnly || rawScope == null ||
+                value is HlsMediaPlaylist && value.protectionSchemes != null ||
+                key in playlists || key in idleLists || idleLists.size >= 2*limit ||
+                idleLists.values.sumOf { it.weight } + weight > limit*1_600) return false
+            idleLists[key] = PlaylistEntry(value,expires,weight,rawScope=rawScope,unusedWarmup=true)
+            accountIdle()
+            return true
+        }
         // Account for the replaced body only under pressure. Looking it up with
         // get() would promote the old key even when a parse-only write fails.
         val safeRaw = raw?.takeIf { rawScope != null && it.size in 1..512*1024 }?.let { bytes ->
@@ -2042,6 +2087,15 @@ internal class FiniteArchiveMetadataReuse(
         val expires = metadataExpiry(now, ttl, expiresAtMs)
         if(expires<=now)return false
         val digest = if (replaySnapshots && networkScope != null) ClearMediaDigest.digest(bytes) else null
+        val limit = receipt?.headerLimit ?: 0
+        if (limit > 0) {
+            if (!mediaAllowed || !warmup || digest == null || key in inits || key in idleInits ||
+                idleInits.size >= limit || nowMs() >= expires) return false
+            idleInits[key] = InitEntry(HeapPayload(bytes.copyOf()),expires,true,
+                networkScope=networkScope,scopedDigest=digest)
+            accountIdle()
+            return true
+        }
         val payload=storePayload(bytes)
         if (nowMs() >= expires) {
             payload.retire()

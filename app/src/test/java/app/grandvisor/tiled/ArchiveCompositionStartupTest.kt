@@ -8,6 +8,68 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun ordinaryCameraEditsKeepInnerCutsOnlyWithTimeToCompleteTheParent() {
+        val parent = 2_113_920_000L
+        val clock = ArchiveStartupClock(2_112_627L, 1f, true, upcomingCameraChange = true,
+            queuedCutsUs = listOf(parent + 1_920_000L, parent + 3_840_000L),
+            queuedParentsUs = listOf(parent), recentReadMs = 518L,
+            programmeBufferMs = 51_794L, incumbentLabels = setOf("main"))
+        fun full(sample: ArchiveStartupClock, labels: List<String> = listOf("main","new")) =
+            preferIndexedCameraParent(sample, parent, parent+5_760_000L, labels)
+        assertTrue(full(clock))
+        assertFalse(full(clock.copy(positionMs = 2_113_300L)))
+        assertFalse(full(clock.copy(recentReadMs = 0L)))
+        assertFalse(full(clock.copy(recentReadMs = 1_200L)))
+        assertFalse(full(clock.copy(queuedCutsUs = listOf(parent, parent+5_760_000L))))
+        assertFalse(full(clock.copy(programmeBufferMs = 4_000L)))
+        assertFalse(full(clock, listOf("main","new","more")))
+    }
+
+    @Test fun build167DoesNotLoseBothInnerCutsOfTheAlbonParentBeforeGasly() {
+        val start = 2_113_920_000L
+        val end = start + 5_760_000L
+        val clock = ArchiveStartupClock(2_112_004L, 1f, true, upcomingCameraChange = true,
+            programmeBufferMs = 51_794L, rendererReadUs = 2_112_604_000L, queuedParentsUs = listOf(start))
+        assertTrue(progressiveMovingParentEligible(clock, start, end))
+        assertFalse(progressiveMovingParentEligible(clock.copy(previousKeyframeTrial = true), start, end))
+        val position = 2_114_409_000L
+        val cuts = listOf(start + 1_920_000L, start + 3_840_000L)
+        fun candidate(read: Long, queued: List<Long> = cuts) =
+            ArchiveCameraChange.indexedCut(queued, null, position, start, end, 1f, false, read)
+        assertNull(candidate(position, emptyList()))
+        assertEquals(5_271_000L, end - position)
+        assertEquals(1_431_000L, requireNotNull(candidate(position + 300_000L)) - position)
+        assertEquals(cuts.last(), candidate(cuts.first()))
+        assertNull(candidate(cuts.last()))
+    }
+
+    @Test fun incomingPriorReadRequiresResidentIncumbentsAndHealthyProgramme() {
+        val cut = 2_113_920_000L
+        val clock = ArchiveStartupClock(2_112_004L, 1f, true, upcomingCameraChange = true,
+            queuedParentsUs = listOf(cut), rendererReadUs = 2_112_304_000L,
+            programmeFrameRate = 50.0, programmeBufferMs = 51_794L,
+            incumbentLabels = setOf("main", "a"), previousKeyframeTrial = true)
+        fun lane(sample: ArchiveStartupClock = clock, hits: Set<Int> = setOf(0, 2),
+                 height: Int = 270, heat: Int = 0, reads: Int = 0) =
+            priorCameraLane(sample, cut, listOf("main", "new", "a"), listOf(1080, height, 270),
+                hits, heat, reads)
+        assertEquals(1, lane())
+        assertNull(lane(clock.copy(previousKeyframeTrial = false)))
+        assertNull(lane(clock.copy(queuedParentsUs = emptyList())))
+        assertNull(lane(clock.copy(advancing = false)))
+        assertNull(lane(clock.copy(incumbentLabels = setOf("main"))))
+        assertNull(lane(clock.copy(programmeBufferMs = 11_999)))
+        assertNull(lane(clock.copy(programmeFrameRate = 30.0)))
+        assertNull(lane(clock.copy(rendererReadUs = cut - 200_000)))
+        assertNull(lane(clock.copy(positionMs = cut / 1000 - 200)))
+        assertNull(lane(clock.copy(positionMs = cut / 1000 - 5271)))
+        assertNull(lane(hits = setOf(0)))
+        assertNull(lane(hits = setOf(2)))
+        assertNull(lane(height = 540))
+        assertNull(lane(heat = 3))
+        assertNull(lane(reads = 1))
+    }
+
     @Test fun refusalInsideReleaseCallbackStillAllowsUnpublishedCameraRollback() = runBlocking<Unit> {
         val boundary = ClearHandoffBoundary()
         val startup = ArchiveCompositionStartup()

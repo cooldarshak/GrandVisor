@@ -166,6 +166,66 @@ class ReceiverReplayWindowTest {
         assertFalse(ReceiverReplayWindow.programmeEdgesMatch(aligned, origin, manifest(), origin, queued, 0))
     }
 
+    @Test fun firstVideoOnlyEdgeDoesNotHideTheFirstSafeProgrammeCut() {
+        val origin = 10_000_000L
+        val relay = burstManifest(audioMs = 1_000)
+        fun cut(maxWait: Long, programme: Int? = 0, consumedUs: Long = 0L) =
+            ReceiverReplayWindow.nextAlignedNativeCut(relay, origin, relay, origin, 13_400L,
+                3_000_000L, 3_000_000L, maxWait, programme, consumedUs)?.programmePositionMs
+        assertEquals(13_500L, cut(600L, programme = null))
+        assertEquals(14_000L, cut(ReceiverReplayWindow.automaticCutWindowMs(2_600L)))
+        assertNull(cut(ReceiverReplayWindow.automaticCutWindowMs(2_599L)))
+        assertNull(cut(1_920L, programme = 1))
+        // Once the TV has written that audio, prepare only the next complete A/V boundary.
+        assertEquals(15_000L, cut(1_920L, consumedUs = 600_000L))
+        assertNull(cut(1_920L, consumedUs = 1_600_000L))
+    }
+
+    @Test fun aLaterCutRequiresTheSameProgrammeBoundaryInBothManifests() {
+        val incoming = burstManifest(audioMs = 500)
+        val installed = burstManifest(audioMs = 1_000)
+        val origin = 10_000_000L
+        val first = ReceiverReplayWindow.nextAlignedNativeCut(installed, origin, incoming, origin,
+            13_400L, 3_000_000L, 3_000_000L, 1_920L, 0)
+        assertEquals(14_000L, first?.programmePositionMs)
+        assertNull(ReceiverReplayWindow.nextAlignedNativeCut(installed, origin, incoming, origin + 1,
+            13_400L, 3_000_000L, 3_000_000L, 1_920L, 0))
+    }
+
+    @Test fun aLaterProgrammeCutCannotBridgeAMissingVideoSegment() {
+        val gap = burstManifest(1_000, true)
+        val full = burstManifest(1_000)
+        val origin = 10_000_000L
+        for ((old, next) in listOf(gap to full, full to gap)) {
+            assertNull(ReceiverReplayWindow.nextAlignedNativeCut(old, origin, next, origin,
+                13_400L, 3_000_000L, 3_000_000L, 1_920L, 0))
+        }
+    }
+
+    private fun burstManifest(audioMs: Int, gap: Boolean = false) = DashManifestParser().parse(
+        Uri.parse("https://example.test/manifest.mpd"),
+        """
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT1S">
+          <Period start="PT0S">
+            <AdaptationSet contentType="video" mimeType="video/mp4" codecs="hvc1.1.6.L123.B0">
+              <Representation id="atlas" width="1280" height="720" bandwidth="3000000">
+                <SegmentTemplate timescale="1000" initialization="v.mp4" media="v-${'$'}Time${'$'}.m4s">
+                  <SegmentTimeline><S t="3000" d="500"/><S t="${if (gap) 4_000 else 3_500}" d="500" r="3"/></SegmentTimeline>
+                </SegmentTemplate>
+              </Representation>
+            </AdaptationSet>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2">
+              <Representation id="pitwall-audio-0" bandwidth="128000" audioSamplingRate="48000">
+                <SegmentTemplate timescale="1000" initialization="a.mp4" media="a-${'$'}Time${'$'}.m4s">
+                  <SegmentTimeline><S t="3000" d="$audioMs" r="${3000 / audioMs - 1}"/></SegmentTimeline>
+                </SegmentTemplate>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """.trimIndent().byteInputStream(),
+    )
+
     @Test fun pairedMotionBudgetRequiresHeadroomAndAllowsNoFlushOrRecreation() {
         val mib = 1_048_576L
         val healthy = NativeStitchingDeviceBudget.Headroom(false, false, 256*mib, 32*mib, 72*mib)

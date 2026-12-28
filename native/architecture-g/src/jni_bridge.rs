@@ -2813,9 +2813,8 @@ pub extern "system" fn Java_app_grandvisor_tiled_HevcCatchUpProof_nativePlan(
         }
         let config = env.convert_byte_array(&init).ok()?;
         let mut fragment = env.convert_byte_array(&source).ok()?;
-        let plan = crate::clear_atlas::catch_up::plan(&fragment, tick, &config);
+        let words = crate::clear_atlas::catch_up::inspect(&mut fragment, tick, &config);
         fragment.fill(0);
-        let words = plan.ok()?;
         let out = env.new_int_array(words.len() as jint).ok()?;
         env.set_int_array_region(&out, 0, &words).ok()?;
         Some(out.into_raw())

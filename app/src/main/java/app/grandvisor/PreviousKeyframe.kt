@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A single diagnostic edit. Only clear composed video reaches this loader.
- * Retain the normal read at cutUs. Never fetch a second parent for recovery. */
+ * Retain the normal read at cutUs. Use only retained bytes here. Never block the Media3 loader on a network read. */
 internal class CatchUpRequest(
     val source: HevcArchiveVodSession, val group:Int, val cutUs:Long,
     val commit:(Long)->Boolean,
@@ -31,6 +31,10 @@ internal class CatchUpRequest(
             "A7_CATCH_UP stage=$stage group=$group cutUs=$cutUs maxDecoded=$maxReady $details")
     }
 
+    fun unavailable() {
+        if (started.compareAndSet(false,true)) record("PREVIOUS_PARENT_UNAVAILABLE")
+    }
+
     fun prepare(pieces:List<ArchiveGop>,lease:ArchiveFragmentLease) {
         if (!started.compareAndSet(false,true)) return
         val previous = pieces.singleOrNull { it.endUs==cutUs }
@@ -44,11 +48,12 @@ internal class CatchUpRequest(
             val init=source.initialization()
             // Ask Rust to mark disposable pictures over the maximum hidden
             // prefix. The actual reveal can only shorten that prefix.
-            val samples=HevcCatchUpProof.samples(fragment,95,init) ?: return record("RUST_REJECT")
+            val proof=HevcCatchUpProof.inspect(fragment,95,init)
+            val samples=proof.samples ?: return record("RUST_REJECT",proof.reason)
             val sets=HevcClearCmafGridComposer.extractParameterSets(init,samples.first().nalLengthSize)
-            val result=RecoveryPictures.build(previous.startUs,fragment,samples,sets)
+            val result=RecoveryPictures.build(previous.startUs,proof.media,samples,sets)
                 ?: return record("INVALID_PRELUDE")
-            record("PREPARED","bytes=${fragment.size} proofUs=${(System.nanoTime()-now)/1000} disposable=${samples.count{!it.keep}}")
+            record("PREPARED","bytes=${fragment.size} proofUs=${(System.nanoTime()-now)/1000} disposable=${samples.count{!it.keep}} ${proof.reason}")
             plan=result
         } catch (e:Exception) {
             record("PREPARE_DECLINED","cause=${e.javaClass.simpleName}")

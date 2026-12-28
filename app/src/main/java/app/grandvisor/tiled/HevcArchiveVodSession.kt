@@ -1179,8 +1179,28 @@ internal class HevcArchiveVodSession(
             sourceInitDigests[i],segment.relativeStartTimeUs,segment.durationUs,discontinuity)
     }
 
+    // Request just the incoming lane of the preceding parent, in parallel
+    // with the regular edit. Never use the incumbent composition as new media.
+    private fun priorWindow(clock: ArchiveStartupClock, number: Int):
+            Pair<Int, F1HlsFeedCapture.PickerMediaWindow>? {
+        val next = groups.getOrNull(number) ?: return null
+        val prev = groups.getOrNull(number - 1) ?: return null
+        val playlist = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
+        if (!playlist.hasProgramDateTime || prev.partIndex != null || next.partIndex != null ||
+            prev.startUs + prev.durationUs != next.startUs || prev.durationUs < 1_920_000L ||
+            clockLabel !in clock.incumbentLabels) return null
+        val network = fragmentNetworkScope() ?: return null
+        val keys = cameraKeys(number - 1) ?: return null
+        val hits = finiteReuse?.prioritizeCamera(keys, reuseBudget(), network) ?: return null
+        val lane = priorCameraLane(clock, next.startUs, sourceLabels, sourceInputs.map { it.format?.height },
+            hits, observedHeat, app.grandvisor.MediaOriginRecovery.programmeReads.get()) ?: return null
+        return lane to F1HlsFeedCapture.PickerMediaWindow(prev.startUs / 1000L,
+            playlist.startTimeUs + prev.startUs, prev.durationUs)
+    }
+
     /** The initial format proof must obey the same admissible window as the later handoff. */
-    internal suspend fun prepareMovingCamera(clock: ArchiveStartupClock, observeClock: suspend () -> ArchiveStartupClock) {
+    internal suspend fun prepareMovingCamera(clock: ArchiveStartupClock, observeClock: suspend () -> ArchiveStartupClock,
+        overlapPrior: (Int, F1HlsFeedCapture.PickerMediaWindow) -> Unit = { _, _ -> }) {
         require(clock.upcomingCameraChange && adaptiveVideoEligible)
         finiteReuse?.noteCameraEdit()
         var currentClock = clock
@@ -1190,6 +1210,7 @@ internal class HevcArchiveVodSession(
         var firstObservation = true
         var probeStartedNs = 0L
         var progressiveProbe = -1
+        var lookbackGroup = -1
         val prepared = ArchiveCameraChange.prepare(
             next = { minimumGroup ->
                 if (firstObservation) firstObservation = false else currentClock = observeClock()
@@ -1208,7 +1229,7 @@ internal class HevcArchiveVodSession(
                 lateEditUntilMs = currentClock.pendingParentDeadlineMs
                 val ordinary = nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup,
                     currentClock.queuedCutsUs, currentClock.rendererReadUs, currentClock.queuedParentsUs)
-                val earlier = if (progressiveAdaptiveDelivery && localProgressiveEnabled)
+                val earlier = if (!currentClock.previousKeyframeTrial && progressiveAdaptiveDelivery && localProgressiveEnabled)
                     currentClock.queuedParentsUs.asSequence().map(::segmentAt).distinct().sorted()
                         .filter { it >= minimumGroup && groups[it].startUs in currentClock.queuedParentsUs }
                         .firstNotNullOfOrNull { number ->
@@ -1232,10 +1253,13 @@ internal class HevcArchiveVodSession(
                 val sample = currentClock
                 val group = groups[spec.group]
                 val progressiveBlock = when {
+                    sample.previousKeyframeTrial -> "INDEXED_TRIAL"
                     !progressiveAdaptiveDelivery || !localProgressiveEnabled -> "ROUTE"
                     fragmentNetworkScope() == null -> "NETWORK_SCOPE"
                     !progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) -> "PARENT_OR_RENDERER_FENCE"
                     localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
+                    preferIndexedCameraParent(sample, group.startUs, group.startUs + group.durationUs,
+                        sourceLabels) -> "RETAIN_INNER_CUTS"
                     else -> null
                 }
                 val progressiveMoving = progressiveBlock == null
@@ -1244,6 +1268,15 @@ internal class HevcArchiveVodSession(
                         "positionMs=${sample.positionMs} rendererReadUs=${sample.rendererReadUs} " +
                         "parentStartUs=${group.startUs} candidateStartUs=${spec.startUs}")
                 progressiveProbe = if (progressiveMoving) spec.group else -1
+                if (sample.previousKeyframeTrial && lookbackGroup < 0 && spec.startUs == group.startUs) {
+                    val prior = priorWindow(sample, spec.group)
+                    if (prior != null) {
+                        lookbackGroup = spec.group - 1
+                        overlapPrior(prior.first, prior.second)
+                    }
+                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "A7_PRIOR group=${spec.group-1} stage=${if (prior == null) "INELIGIBLE" else "REQUESTED"}")
+                }
                 runInterruptible(Dispatchers.IO) { prepareProbe(sample.positionMs, sample, spec.group, progressiveMoving) }
                 tryRetainCachedHandoffAt((spec.startUs + 999L) / 1000L)
             },
@@ -1323,6 +1356,32 @@ internal class HevcArchiveVodSession(
         }
         if (prepared == null) throw IOException("No independent camera group could be prepared in time")
         preparedMovingCameraGroup = prepared.group
+        if (lookbackGroup >= 0 && lookbackGroup == prepared.group - 1 &&
+            prepared.startUs == groups[prepared.group].startUs && currentClock.previousKeyframeTrial) {
+            // The next parent is pinned. Never join a late network flight.
+            // prepareHandoffAt treats targets before preparedMovingCameraGroup
+            // as reuse-only and may not evict the verified fallback.
+            val prior = groups[lookbackGroup]
+            val slackMs = prepared.startUs / 1000L - currentClock.positionMs
+            val started = System.nanoTime()
+            val result = when {
+                slackMs < 550L || currentClock.rendererReadUs >= prepared.startUs - 300_000L ||
+                    !currentClock.advancing || (currentClock.programmeBufferMs ?: 0L) < 12_000L ||
+                    app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0 -> "DEADLINE"
+                !localCameraInputs(lookbackGroup) -> "MISS"
+                else -> try {
+                    kotlinx.coroutines.withTimeoutOrNull(85L) {
+                        runInterruptible(Dispatchers.IO) {
+                            prepareHandoffAt((prior.startUs + 999L) / 1000L, cameraClock = currentClock)
+                        }
+                        "INDEXED"
+                    } ?: "TIMEOUT"
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (failed: Exception) { "DECLINED_${failed.javaClass.simpleName}" }
+            }
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs elapsedUs=${(System.nanoTime()-started)/1000}")
+        }
     }
 
     // A moving cut changes the media group only. Keep the immutable
@@ -1683,6 +1742,7 @@ internal class HevcArchiveVodSession(
     }
 
     @Volatile internal var catchUpRequest: app.grandvisor.CatchUpRequest? = null
+    @Volatile internal var trialPacingUntilMs = 0L
 
     internal fun nextPickerMediaWindow(positionMs: Long, speed: Float): F1HlsFeedCapture.PickerMediaWindow? {
         // Warm the parent actually targeted by nextSplice. A queued internal
@@ -4006,7 +4066,7 @@ $segments
                     if (trial.cutUs==source.groups[number].startUs && number>0) {
                         source.cachedProbeSegment(number-1)?.use { previous ->
                             trial.prepare(source.pieces(number-1,previous),previous)
-                        } ?: trial.record("PREVIOUS_PARENT_EVICTED")
+                        } ?: trial.unavailable()
                     } else trial.prepare(indexed,body)
                 }
             }

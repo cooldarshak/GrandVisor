@@ -36,12 +36,12 @@ internal class CatchUpCodecAdapter(
         var first=false
     }
 
-    // Dequeue only already decoded, immediately available pictures. Media3 always
-    // gets its oldest output on this same call. Never wait to accumulate a reserve.
-    override fun dequeueOutputBufferIndex(bufferInfo:MediaCodec.BufferInfo):Int {
-        val request=window.request
-        val bridge=active
-        if (request?.plan!=null && bridge==null && request.savedUs==0L && barrier==0 &&
+    // Poll immediately available output only. Media3 may still own the last
+    // dequeued frame when it asks for more input. Count newly available frames
+    // then too, always preserving output order and format/EOS barriers.
+    private fun sampleReserve(request:CatchUpRequest?) {
+        if (request?.plan!=null && active==null && request.savedUs==0L && barrier==0 &&
+            (ready.peekLast()?.info?.flags ?: 0) and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0 &&
             window.advancing && window.offsetUs>=0 && request.swapUs<0 &&
             window.rendererUs-window.offsetUs < request.cutUs-RecoveryPictures.MIN_GAIN_US) {
             while (ready.size<12) {
@@ -55,8 +55,13 @@ internal class CatchUpCodecAdapter(
                 if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0)break
             }
             request.maxReady=maxOf(request.maxReady,ready.size)
-            if(ready.size<=RecoveryPictures.MIN_FRAMES) request.outcome="RESERVE_SHORT"
+            if(ready.size<RecoveryPictures.MIN_FRAMES) request.outcome="RESERVE_SHORT"
         }
+    }
+
+    override fun dequeueOutputBufferIndex(bufferInfo:MediaCodec.BufferInfo):Int {
+        val bridge=active
+        sampleReserve(window.request)
         ready.pollFirst()?.let {
             val o=it.info
             bufferInfo.set(o.offset,o.size,o.presentationTimeUs,o.flags)
@@ -99,14 +104,25 @@ internal class CatchUpCodecAdapter(
         val reveal=base+n*RecoveryPictures.STEP
         val lead=reveal-window.rendererUs
         if(request.cutUs+shift-reveal<RecoveryPictures.MIN_GAIN_US)return null
+        sampleReserve(request)
+        if (barrier!=0) {
+            request.outcome="FORMAT_BARRIER"
+            return null
+        }
         if(ready.size<RecoveryPictures.MIN_FRAMES || ready.any { it.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0 }){
             request.outcome="RESERVE_SHORT"
             return null
         }
         var pts=ready.first.info.presentationTimeUs
-        if(pts<window.rendererUs || pts>=reveal)return null
+        if(pts<window.rendererUs || pts>=reveal) {
+            request.outcome="RESERVE_POSITION"
+            return null
+        }
         for(o in ready) {
-            if(o.info.presentationTimeUs!=pts || pts>=reveal)return null
+            if(o.info.presentationTimeUs!=pts || pts>=reveal) {
+                request.outcome="RESERVE_GAP"
+                return null
+            }
             pts+=RecoveryPictures.STEP
         }
         if(checked!==request) {

@@ -10,6 +10,8 @@ import org.json.JSONObject
 /** Starting coordinates for a frozen, explicit relay manifest with one period. */
 @OptIn(UnstableApi::class)
 internal object ReceiverReplayWindow {
+    // Keep the UI-thread scan bounded even if a relay offers unusually short parts.
+    private const val MAX_CUT_PROBES = 16
     private const val REPLAY_LIMIT_MS = 604_800_000L
 
     // Search no more than one observed F1 group. The actual boundary always
@@ -26,7 +28,7 @@ internal object ReceiverReplayWindow {
     /** Queued periods use an exact whole-audio boundary and keep the installed track identity. */
     fun programmeEdgesMatch(incumbent: DashManifest, incumbentOriginUs: Long,
                             candidate: DashManifest, candidateOriginUs: Long,
-                            cut: AlignedCut, programme: Int): Boolean {
+                            cut: AlignedCut, programme: Int, positionUs: Long? = null): Boolean {
         fun track(manifest: DashManifest) = manifest.getPeriod(0).adaptationSets.asSequence()
             .filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { it.representations.asSequence() }
             .singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
@@ -37,10 +39,8 @@ internal object ReceiverReplayWindow {
         val oldIndex = oldTrack.index?.takeIf { it.isExplicit } ?: return false
         val oldCutUs = cut.programmeTimeUs - incumbentOriginUs
         val oldDuration = incumbent.getPeriodDurationUs(0)
-        if (oldCutUs <= 0L || oldIndex.getSegmentCount(oldDuration) <= 0 ||
-            !oldIndex.covers(oldCutUs - 1L, oldDuration)) return false
-        val oldSegment = oldIndex.getSegmentNum(oldCutUs - 1L, oldDuration)
-        return Math.addExact(oldIndex.getTimeUs(oldSegment), oldIndex.getDurationUs(oldSegment, oldDuration)) == oldCutUs &&
+        val fromUs = positionUs?.minus(incumbentOriginUs) ?: (oldCutUs - 1L)
+        return oldIndex.endsAt(fromUs, oldCutUs, oldDuration) &&
             programmeStartsAt(candidate, candidateOriginUs, cut, programme)
     }
 
@@ -73,8 +73,9 @@ internal object ReceiverReplayWindow {
     fun nextAlignedNativeCut(
         incumbent: DashManifest, incumbentOriginUs: Long, candidate: DashManifest, candidateOriginUs: Long,
         positionMs: Long, incumbentWindowStartUs: Long, candidateWindowStartUs: Long, maxWaitMs: Long,
+        wholeProgramme: Int? = null, consumedUs: Long = 0L,
     ): AlignedCut? {
-        if (positionMs !in 0L..REPLAY_LIMIT_MS ||
+        if (positionMs !in 0L..REPLAY_LIMIT_MS || consumedUs < 0L ||
             incumbentWindowStartUs < 0L || candidateWindowStartUs < 0L ||
             incumbentOriginUs !in 0L..REPLAY_LIMIT_MS * 1_000L || candidateOriginUs !in 0L..REPLAY_LIMIT_MS * 1_000L)
             return null
@@ -83,21 +84,34 @@ internal object ReceiverReplayWindow {
         val candidateVideo = videoIndex(candidate) ?: return null
         val candidateDuration = candidate.getPeriodDurationUs(0)
         if (!candidateVideo.covers(candidatePositionUs, candidateDuration)) return null
-        val next = candidateVideo.getSegmentNum(candidatePositionUs, candidateDuration) + 1L
-        if (next - candidateVideo.firstSegmentNum !in 0L until candidateVideo.getSegmentCount(candidateDuration)) return null
-        val candidateCutUs = candidateVideo.getTimeUs(next)
-        val boundaryUs = Math.addExact(candidateCutUs, candidateOriginUs)
         val incumbentVideo = videoIndex(incumbent) ?: return null
         val incumbentDuration = incumbent.getPeriodDurationUs(0)
-        val incumbentCut = boundaryUs - incumbentOriginUs
-        if (incumbentCut <= incumbentWindowStartUs || candidateCutUs < candidateWindowStartUs ||
-            !incumbentVideo.covers(incumbentCut - 1L, incumbentDuration)) return null
-        val previous = incumbentVideo.getSegmentNum(incumbentCut - 1L, incumbentDuration)
-        val previousEnd = Math.addExact(incumbentVideo.getTimeUs(previous),
-            incumbentVideo.getDurationUs(previous, incumbentDuration))
-        val cut = AlignedCut(boundaryUs, incumbentCut - incumbentWindowStartUs, incumbentCut, candidateCutUs - candidateWindowStartUs)
-        return cut.takeIf { previousEnd == incumbentCut && it.programmePositionMs - positionMs in 1L..maxWaitMs &&
-            startPositionMs(candidate, candidateOriginUs / 1_000L, it.programmePositionMs, candidateWindowStartUs) != null }
+        val count = candidateVideo.getSegmentCount(candidateDuration)
+        var segment = candidateVideo.getSegmentNum(candidatePositionUs, candidateDuration)
+        // A relay can expose several video edges per programme-audio segment.
+        // A video-only edge or PCM already submitted to AudioTrack must not
+        // hide the first complete, still writable A/V cut in the same window.
+        val probes = if (wholeProgramme == null) 1 else MAX_CUT_PROBES
+        for (attempt in 0 until probes) {
+            if (segment - candidateVideo.firstSegmentNum !in 0L until (count - 1L)) return null
+            val end = Math.addExact(candidateVideo.getTimeUs(segment),
+                candidateVideo.getDurationUs(segment, candidateDuration))
+            val candidateCutUs = candidateVideo.getTimeUs(++segment)
+            if (end != candidateCutUs) return null
+            val boundaryUs = Math.addExact(candidateCutUs, candidateOriginUs)
+            val incumbentCut = boundaryUs - incumbentOriginUs
+            val cut = AlignedCut(boundaryUs, incumbentCut - incumbentWindowStartUs, incumbentCut,
+                candidateCutUs - candidateWindowStartUs)
+            if (cut.programmePositionMs - positionMs !in 1L..maxWaitMs) return null
+            if (boundaryUs - positionUs <= consumedUs || candidateCutUs < candidateWindowStartUs ||
+                incumbentCut <= incumbentWindowStartUs) continue
+            if (!incumbentVideo.endsAt(positionUs - incumbentOriginUs, incumbentCut, incumbentDuration)) continue
+            if (wholeProgramme != null && !programmeEdgesMatch(incumbent, incumbentOriginUs,
+                    candidate, candidateOriginUs, cut, wholeProgramme, positionUs)) continue
+            if (startPositionMs(candidate, candidateOriginUs / 1_000L, cut.programmePositionMs,
+                    candidateWindowStartUs) != null) return cut
+        }
+        return null
     }
 
     fun startPositionMs(manifest: DashManifest, originMs: Long, targetMs: Long,
@@ -134,6 +148,23 @@ internal object ReceiverReplayWindow {
                 ?.representations?.singleOrNull()?.index?.takeIf {
                     it.isExplicit && it.getSegmentCount(manifest.getPeriodDurationUs(0)) > 0
                 }
+
+    /** Walking past an unusable cut must never bridge a gap in either incumbent track. */
+    private fun DashSegmentIndex.endsAt(fromUs: Long, cutUs: Long, periodUs: Long): Boolean {
+        if (fromUs < 0L || cutUs <= fromUs || getSegmentCount(periodUs) <= 0L ||
+            !covers(cutUs - 1L, periodUs)) return false
+        var segment = getSegmentNum(cutUs - 1L, periodUs)
+        var endUs = cutUs
+        repeat(MAX_CUT_PROBES) {
+            if (segment < firstSegmentNum) return false
+            val start = getTimeUs(segment)
+            if (start >= endUs || Math.addExact(start, getDurationUs(segment, periodUs)) != endUs) return false
+            if (start <= fromUs) return true
+            endUs = start
+            segment--
+        }
+        return false
+    }
 
     private fun DashSegmentIndex.covers(positionUs: Long, periodDurationUs: Long): Boolean {
         if (positionUs < 0L) return false

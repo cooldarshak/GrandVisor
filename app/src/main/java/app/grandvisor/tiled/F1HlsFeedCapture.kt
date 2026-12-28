@@ -270,6 +270,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                              smallOnboard: Boolean = false,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
+        require(!finiteReuse.headersOnly || upcoming == null)
         // A later camera may adopt its own metadata while this camera's
         // fragment is still arriving. Only this lane's promotion may stop it.
         val masterRead = finiteReuse.pickerMaster
@@ -283,7 +284,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val small = if (sharedCamera && smallOnboard) initialCameraOffer(candidates, 0, height) else null
         val offer = small ?: candidates.filter { it.format == null || it.format.height == height }
             .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
-        if (sharedCamera && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+        if (sharedCamera && !finiteReuse.headersOnly && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
             "A7_COMPRESSED ceiling=$height chosen=${offer.format?.height} preview=${small != null}")
         if (progress != null) progress.previewCandidates = OnboardPreview.candidates(height,
             offer.master?.variants?.map { it.format.height }.orEmpty())
@@ -852,7 +853,25 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val probePosition=observedClock?.positionMs?:positionMs
                     val probeStartedMs = android.os.SystemClock.elapsedRealtime()
                     if (observedClock?.upcomingCameraChange == true && preparedSession.adaptiveVideoEligible) {
-                        preparedSession.prepareMovingCamera(observedClock, startupClock)
+                        preparedSession.prepareMovingCamera(observedClock, startupClock) { lane, target ->
+                            val exact = LoadedVod(selected[lane], playlists[lane], inits[lane])
+                            val digest = ClearCompositionCertificates.digest(inits[lane].bytes)
+                            earlyReads.add(overlapOwner.launch {
+                                try {
+                                    val task = coroutineContext[kotlinx.coroutines.Job]
+                                    runInterruptible(Dispatchers.IO) {
+                                        readEarlyCamera(exact, target, lane, digest, admitted = {
+                                            task?.isActive == true && app.grandvisor.DiagnosticLogs.recording &&
+                                                app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
+                                        })
+                                    }
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (failure: Exception) {
+                                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                        "A7_PRIOR stage=DECLINED cause=${failure.javaClass.simpleName}")
+                                }
+                            })
+                        }
                     } else runInterruptible(Dispatchers.IO) { preparedSession.prepare(probePosition,observedClock) }
                     earlyReads.forEach { it.cancel() }
                     val probeReadyMs = android.os.SystemClock.elapsedRealtime()

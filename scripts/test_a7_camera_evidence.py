@@ -54,6 +54,23 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(out["groups"]["verifiedNetwork"]["firstUnreadAtOrAfter700"],2)
         self.assertIsNone(out["observedSessionFlags"])
 
+    def test_prepared_metadata_and_normal_cuts_do_not_count_as_recovery(self):
+        def pick(stage, category="FRESH_NETWORK"):
+            return "SELECTION_RESULT " + json.dumps({
+                "outcome": "MOVING_REQUESTED_ATLAS",
+                "switchTiming": {"atIntent":{"incomingCount":1, "incomingAlreadyInstalled":0},
+                                 "verifiedReadinessAtActivation":{"incomingSupply":[stage]}},
+                "a7":{"category":category,"confirmedMs":840,"continuityObserved":True}})
+        out = report([pick("MASTER"), pick("VIDEO"), pick("VIDEO","PREPARED"),
+                      "A7_PRIOR group=366 stage=INDEXED slackMs=790",
+                      "A7_CATCH_SUMMARY attempts=2 committed=1 earlier=0 fresh=2 under700=0 "
+                      "under1000=2 recoveredUnder1000=0"])
+        self.assertEqual(out["groups"]["networkMissingMaster"]["attempts"], 1)
+        self.assertEqual(out["groups"]["networkMissingVideo"]["attempts"], 1)
+        self.assertEqual(out["previousKeyframe"]["under1000"], 2)
+        self.assertEqual(out["previousKeyframe"]["recoveredUnder1000"], 0)
+        self.assertEqual(out["priorStages"], {"INDEXED": 1})
+
     def test_session_counters_are_cumulative_and_keep_unknowns(self):
         out = report(["A7_SESSION reason=SAMPLE betweenDrops=1"]*2 +
                      ["A7_TRIALS planned=4 attempted=3 confirmed=2 fresh=1 under700Continuous=0 under1000Continuous=1"])

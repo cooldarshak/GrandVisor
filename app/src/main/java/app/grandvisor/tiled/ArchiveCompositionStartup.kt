@@ -21,7 +21,9 @@ internal fun archiveStartupCanRestoreCameras(outputReady: Boolean, programmeRead
  * the complete parent's independently indexed byte ranges. */
 internal fun progressiveMovingParentEligible(clock: ArchiveStartupClock, startUs: Long, endUs: Long,
                                              preparedLate: Boolean = false): Boolean {
-    if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
+    // A whole progressive resource hides its inner entry points from the
+    // next edit and has no inspectable previous GOP for the current edit.
+    if (clock.previousKeyframeTrial || !clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
         clock.positionMs < 0L || clock.rendererReadUs < 0L || endUs <= startUs ||
         startUs !in clock.queuedParentsUs) return false
     val remainingUs = startUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
@@ -82,7 +84,42 @@ internal data class ArchiveStartupClock(
     val programmeFrameRate: Double? = null,
     val coldLocalStart: Boolean = false,
     val pendingParentDeadlineMs: Long = 0L,
+    val previousKeyframeTrial: Boolean = false,
 )
+
+/** A complete resource preserves the next edit's inner cuts. For regular
+ * edits choose it only if the single new lane and programme have a measured
+ * transfer window, with separate margins for transfer variance and arming.
+ * The actual proof and renderer fence stay authoritative. */
+internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long, endUs: Long,
+                                      labels: List<String>): Boolean {
+    if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
+        clock.positionMs < 0 || clock.recentReadMs !in 1..4_000 ||
+        (clock.programmeBufferMs ?: 0L) < 12_000L || startUs !in clock.queuedParentsUs ||
+        clock.incumbentLabels.isEmpty() || labels.size != clock.incumbentLabels.size + 1 ||
+        !labels.containsAll(clock.incumbentLabels) ||
+        clock.queuedCutsUs.none { it > startUs && it < endUs }) return false
+    val runwayMs = startUs / 1000L - clock.positionMs
+    val transferMs = maxOf(700L, (clock.recentReadMs * 5L + 3) / 4)
+    return runwayMs >= transferMs + 100L + ArchiveCameraChange.QUEUE_LEAD_MS
+}
+
+/** One optional 270p read may overlap the already chosen successor. Every
+ * incumbent must be resident. No programme re-fetch and no speculative
+ * reads of an entire grid. This is permission to prepare, never to render. */
+internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: List<String>,
+                             heights: List<Int?>, resident: Set<Int>, heat: Int, programmeReads: Int): Int? {
+    if (!clock.previousKeyframeTrial || !clock.upcomingCameraChange || !clock.advancing ||
+        clock.speed != 1f || clock.programmeFrameRate != 50.0 || clock.positionMs < 0 ||
+        clock.rendererReadUs < 0 || cutUs !in clock.queuedParentsUs ||
+        (clock.programmeBufferMs ?: 0) < 12_000L || heat !in 0..2 || programmeReads != 0 ||
+        clock.incumbentLabels.isEmpty() || labels.size != heights.size ||
+        labels.size != clock.incumbentLabels.size + 1 || !labels.containsAll(clock.incumbentLabels)) return null
+    val deadline = cutUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
+    if (deadline !in 600_000L..2_520_000L || cutUs - clock.rendererReadUs < 300_000L) return null
+    val incoming = labels.indices.singleOrNull { labels[it] !in clock.incumbentLabels } ?: return null
+    return incoming.takeIf { heights[it] == 270 && labels.indices.all { i -> i == incoming || i in resident } }
+}
 
 /** The starting fragment's tail may not cover Media3's buffer floor. */
 internal fun archiveColdStartupSuccessor(current: Int, last: Int, remainingUs: Long, speed: Float): Int? {

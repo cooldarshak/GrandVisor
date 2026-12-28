@@ -36,20 +36,118 @@ fn media_range(fragment: &[u8]) -> Result<std::ops::Range<usize>, Error> {
     Ok(range)
 }
 
-/// Width of the NAL length field followed by (offset, length, presentation
-/// tick, keep) in decode order. Offsets refer to the original fragment, never
-/// to a rewritten payload. A failure declines the entire optional fast path.
+/// Failures describe only structure and timing, never media or source data.
+struct Evidence {
+    stage: &'static str,
+    sample: i32,
+    tile: i32,
+    pts: i32,
+    nal_type: i32,
+    value: i64,
+    expected: i64,
+}
+impl Evidence {
+    fn new() -> Self {
+        Self {
+            stage: "INIT",
+            sample: -1,
+            tile: -1,
+            pts: -1,
+            nal_type: -1,
+            value: -1,
+            expected: -1,
+        }
+    }
+    fn at(&mut self, stage: &'static str) {
+        self.stage = stage;
+        self.value = -1;
+        self.expected = -1;
+    }
+    fn check(&mut self, stage: &'static str, value: i64, expected: i64) {
+        self.stage = stage;
+        self.value = value;
+        self.expected = expected;
+    }
+    fn failed(&self, error: Error) -> Vec<i32> {
+        let reason = format!(
+            "proof={} error={error:?} sample={} tile={} ptsTick={} nal={} value={} expected={}",
+            self.stage, self.sample, self.tile, self.pts, self.nal_type, self.value, self.expected
+        );
+        std::iter::once(-1)
+            .chain(reason.bytes().map(i32::from))
+            .collect()
+    }
+}
+
+/// The strict entry point always rejects an IDR that discards prior output.
+#[cfg(test)]
 pub(crate) fn plan(fragment: &[u8], reveal: usize, init: &[u8]) -> Result<Vec<i32>, Error> {
+    verify(fragment, reveal, init, None, &mut Evidence::new())
+}
+
+/// Operates on the JNI-owned scratch copy only. A reset may be normalised
+/// solely on a proven closed clear IDR, with identical signalling across all
+/// slices. 0x40 is the second RBSP bit following first_slice_segment_in_pic.
+/// No change to payload length, CABAC, prediction state or parameter sets.
+/// A second strict parse must reproduce the identical decode plan. Return
+/// only the positions of the one-bit edits, never a second full-size buffer.
+pub(crate) fn inspect(fragment: &mut [u8], reveal: usize, init: &[u8]) -> Vec<i32> {
+    let mut proof = Evidence::new();
+    let mut patches = Vec::new();
+    let original = match verify(fragment, reveal, init, Some(&mut patches), &mut proof) {
+        Ok(plan) => plan,
+        Err(error) => return proof.failed(error),
+    };
+    if patches.is_empty() {
+        return original;
+    }
+    for &at in &patches {
+        fragment[at] &= !0x40;
+    }
+    let verified = verify(fragment, reveal, init, None, &mut proof);
+    for &at in &patches {
+        fragment[at] |= 0x40;
+    }
+    match verified {
+        Err(error) => proof.failed(error),
+        Ok(mask) if mask == original => {
+            let mut result = Vec::with_capacity(2 + patches.len() + mask.len());
+            result.extend([0, patches.len() as i32]);
+            result.extend(patches.into_iter().map(|at| at as i32));
+            result.extend(mask);
+            result
+        }
+        Ok(_) => {
+            proof.at("IDR_RECHECK");
+            proof.failed(Error::Metadata)
+        }
+    }
+}
+
+/// Width of the NAL length field followed by (offset, length, presentation
+/// tick, keep) in decode order. All offsets refer to the original fragment.
+fn verify(
+    fragment: &[u8],
+    reveal: usize,
+    init: &[u8],
+    mut patches: Option<&mut Vec<usize>>,
+    proof: &mut Evidence,
+) -> Result<Vec<i32>, Error> {
+    *proof = Evidence::new();
     let init = Initialization::parse(init)?;
+    proof.at("BOXES");
     let range = media_range(fragment)?;
     let offset = range.start;
     let bytes = &fragment[range];
+    proof.at("TRUN");
     let layout = composed_prefix_layout(bytes, bytes.len(), init.fragment_context())?
         .ok_or(Error::Extent)?;
     let n = layout.samples.len();
+    proof.check("GOP_LENGTH", n as i64, reveal as i64 + 1);
     if !(2..=MAX_PICTURES).contains(&n) || reveal >= n || !layout.terminal_mdat {
         return Err(Error::Limit);
     }
+    proof.at("ARCHIVE_GOP_HEADER");
     let sequence = u32::from_be_bytes(bytes.get(20..24).ok_or(Error::Extent)?.try_into().unwrap());
     let header = extent_header(init.track_id, sequence, layout.decode_time, &layout.samples)
         .ok_or(Error::Metadata)?;
@@ -58,10 +156,13 @@ pub(crate) fn plan(fragment: &[u8], reveal: usize, init: &[u8]) -> Result<Vec<i3
     }
     let cfg = init.configuration;
     let width = cfg.nal_length_size();
+    proof.check("LENGTH_WIDTH", width as i64, 4);
     if !(3..=4).contains(&width) {
         return Err(Error::Unsupported);
     }
+    proof.at("PARAMETER_SETS");
     let params = Parameters::parse(cfg.parameter_sets())?;
+    proof.at("TILE_GRID");
     let tiles = tile_locations(&params)?;
     if tiles.is_empty() || tiles.len() * n > MAX_SEGMENT_SLICES || params.prefix.dependent_slices {
         return Err(Error::Limit);
@@ -72,82 +173,151 @@ pub(crate) fn plan(fragment: &[u8], reveal: usize, init: &[u8]) -> Result<Vec<i3
     let mut result = Vec::with_capacity(1 + 4 * n);
     result.push(width as i32);
     for (index, sample) in layout.samples.iter().enumerate() {
+        proof.sample = index as i32;
+        proof.tile = -1;
+        proof.nal_type = -1;
+        proof.pts = -1;
+        let step = i64::from(sample.duration);
+        proof.check("FRAME_DURATION", step, i64::from(init.timescale) / 50);
+        if step * 50 != i64::from(init.timescale) {
+            return Err(Error::Timing);
+        }
+        proof.at("PRESENTATION_GRID");
         let elapsed = sample
             .presentation_time
             .checked_sub(layout.decode_time)
             .ok_or(Error::Timing)?;
-        let step = i64::from(sample.duration);
-        if step * 50 != i64::from(init.timescale) || elapsed < 0 || elapsed % step != 0 {
+        if elapsed < 0 || elapsed % step != 0 {
             return Err(Error::Timing);
         }
         let tick = usize::try_from(elapsed / step).map_err(|_| Error::Timing)?;
         let first = index == 0;
-        if tick >= n || seen[tick] || first != (tick == 0) || first != (sample.flags & 0x10000 == 0)
-        {
+        if tick >= n || seen[tick] || first != (tick == 0) {
+            return Err(Error::Timing);
+        }
+        proof.pts = tick as i32;
+        proof.check(
+            "SYNC_FLAG",
+            i64::from(sample.flags & 0x10000 == 0),
+            i64::from(first),
+        );
+        if first != (sample.flags & 0x10000 == 0) {
             return Err(Error::Timing);
         }
         seen[tick] = true;
+        proof.at("NAL_EXTENT");
         let mut units = NalUnits::new(&bytes[sample.range.clone()], width)?;
         let mut anchor: Option<crate::hevc_slice::Slice<'_>> = None;
+        let mut cursor = offset + sample.range.start;
         for (position, tile) in tiles.iter().enumerate() {
+            proof.tile = position as i32;
+            proof.nal_type = -1;
+            proof.check("TILE_NAL", position as i64, tiles.len() as i64);
             let (nal, hdr) = units.next().ok_or(Error::Nal)??;
-            if hdr.layer_id != 0
-                || hdr.temporal_id_plus_one != 1
-                || !(if first {
-                    matches!(hdr.unit_type, 19 | 20)
-                } else {
-                    matches!(hdr.unit_type, 0 | 1)
-                })
-            {
+            proof.nal_type = hdr.unit_type as i32;
+            proof.check("LAYER", hdr.layer_id as i64, 0);
+            if hdr.layer_id != 0 {
                 return Err(Error::Unsupported);
             }
+            proof.check("TEMPORAL_ID", hdr.temporal_id_plus_one as i64 - 1, 0);
+            if hdr.temporal_id_plus_one != 1 {
+                return Err(Error::Unsupported);
+            }
+            proof.at("NAL_TYPE");
+            if !(if first {
+                matches!(hdr.unit_type, 19 | 20)
+            } else {
+                matches!(hdr.unit_type, 0 | 1)
+            }) {
+                return Err(Error::Unsupported);
+            }
+            proof.at("SLICE_HEADER");
             let slice = params.read_slice(nal)?;
-            // A reset that discards prior output could destroy the incumbent
-            // programme reserve even if the replacement GOP is self-contained.
-            if slice.prefix.no_output_of_prior
-                || slice.prefix.first != (position == 0)
-                || slice.prefix.address != tile.address
-                || slice.entry_points != 0
-            {
+            proof.check(
+                "TILE_ADDRESS",
+                slice.prefix.address as i64,
+                tile.address as i64,
+            );
+            if slice.prefix.first != (position == 0) || slice.prefix.address != tile.address {
                 return Err(Error::Nal);
             }
+            proof.check("ENTRY_POINTS", slice.entry_points as i64, 0);
+            if slice.entry_points != 0 {
+                return Err(Error::Unsupported);
+            }
             if let Some(head) = &anchor {
-                if head.prefix.picture != slice.prefix.picture
-                    || head.references != slice.references
-                    || head.prediction != slice.prediction
-                {
+                proof.at("TILE_PICTURE");
+                if head.prefix.picture != slice.prefix.picture {
                     return Err(Error::Metadata);
                 }
-            } else {
+                proof.at("TILE_IDR_PRIOR");
+                if head.prefix.no_output_of_prior != slice.prefix.no_output_of_prior {
+                    return Err(Error::Metadata);
+                }
+                proof.at("TILE_RPS");
+                if head.references != slice.references {
+                    return Err(Error::Metadata);
+                }
+                proof.at("TILE_PREDICTION");
+                if head.prediction != slice.prediction {
+                    return Err(Error::Metadata);
+                }
+            }
+            if slice.prefix.no_output_of_prior {
+                proof.at("IDR_PRIOR_OUTPUT");
+                let edits = patches.as_deref_mut().ok_or(Error::Nal)?;
+                // Do not introduce a zero RBSP byte that could change emulation
+                // prevention. No CRA/BLA, dependent slices or mixed-layer IDRs.
+                if !first || nal.len() < 3 || nal[2] & 0x40 == 0 || nal[2] & !0x40 == 0 {
+                    return Err(Error::Nal);
+                }
+                edits.push(cursor + width + 2);
+            }
+            cursor += width + nal.len();
+            if anchor.is_none() {
                 anchor = Some(slice);
             }
         }
+        proof.at("EXTRA_NAL");
         if units.next().is_some() {
             return Err(Error::Nal);
         }
+        proof.tile = -1;
+        proof.at("PICTURE_HEADER");
         let slice = anchor.ok_or(Error::Nal)?;
         let picture = slice.prefix.picture.ok_or(Error::Metadata)?;
-        let order = tracker.advance(picture, params.prefix.poc_lsb_bits, first)?;
-        if order.poc != tick as i64
-            || picture.output_flag == Some(false)
-            || (first && picture.slice_type != 2)
-            || slice.references.long_term_trace().next().is_some()
-        {
+        if picture.output_flag == Some(false) || (first && picture.slice_type != 2) {
             return Err(Error::Unsupported);
         }
-        // Prove every signalled short-term predecessor, including any
-        // references with a later display time, has already been decoded.
-        for (delta, _) in slice.references.short_term_trace() {
-            let id = usize::try_from(order.poc + i64::from(delta)).map_err(|_| Error::Metadata)?;
+        proof.at("POC");
+        let order = tracker.advance(picture, params.prefix.poc_lsb_bits, first)?;
+        proof.check("POC_PTS", order.poc, tick as i64);
+        if order.poc != tick as i64 {
+            return Err(Error::Timing);
+        }
+        proof.at("LONG_TERM_RPS");
+        if slice.references.long_term_trace().next().is_some() {
+            return Err(Error::Unsupported);
+        }
+        // A signalled short-term predecessor, including any reference with
+        // a later display time, must already have been decoded as a reference.
+        for (delta, used) in slice.references.short_term_trace() {
+            let poc = order.poc + i64::from(delta);
+            proof.check(
+                if used { "RPS_CURRENT" } else { "RPS_FOLLOWING" },
+                poc,
+                order.poc,
+            );
+            let id = usize::try_from(poc).map_err(|_| Error::Metadata)?;
             if id >= n || !reference[id] {
                 return Err(Error::Metadata);
             }
         }
-        let disposable = picture.nal_type == 0;
-        if disposable && ((sample.flags >> 22) & 3) == 1 {
-            return Err(Error::Metadata);
-        }
-        reference[tick] = !disposable;
+        // Conservative container flags never grant permission to skip a
+        // picture. If they conflict with TRAIL_N, decode that picture too.
+        let dependency = (sample.flags >> 22) & 3;
+        let disposable = picture.nal_type == 0 && matches!(dependency, 0 | 2);
+        reference[tick] = picture.nal_type != 0;
         result.extend([
             (offset + sample.range.start) as i32,
             sample.range.len() as i32,
@@ -323,5 +493,98 @@ mod tests {
         assert!(second < first + words[2] as usize);
         bad[second + 5] ^= 3;
         assert!(plan(&bad, 6, init).is_err());
+    }
+
+    fn rejection(reason: &[i32]) -> String {
+        assert_eq!(reason[0], -1);
+        String::from_utf8(reason[1..].iter().map(|v| *v as u8).collect()).unwrap()
+    }
+
+    #[test]
+    fn conflicting_dependency_evidence_cannot_drop_real_references() {
+        let (init, mut fragment) = fixture(4);
+        let original = plan(&fragment, 5, &init).unwrap();
+        // PTS 1 precedes the reveal, but the container asks to retain it.
+        assert_eq!(original[12], 0);
+        fragment[92 + 2 * 16 + 9] |= 0x40;
+        let retained = inspect(&mut fragment, 5, &init);
+        assert_eq!(retained[12], 1);
+        // Corrupting the TRAIL_R used by that picture must still decline.
+        fragment[original[5] as usize + 4] ^= 2;
+        let failure = rejection(&inspect(&mut fragment, 5, &init));
+        assert!(failure.contains("proof=RPS_CURRENT"), "{failure}");
+        assert!(failure.contains("sample=2"), "{failure}");
+    }
+
+    #[test]
+    fn repair_only_the_private_copy_of_a_complete_indexed_eight_tile_gop() {
+        use crate::clear_atlas::{Atlas, Cell, Grid};
+        for width in [3, 4] {
+            let (input, fragment) = fixture(width);
+            let config = Initialization::parse(&input).unwrap().configuration;
+            let prefix = Parameters::parse(config.parameter_sets()).unwrap().prefix;
+            let grid = Grid {
+                width: 256,
+                height: 512,
+                columns: &[prefix.width_in_ctbs; 2],
+                rows: &[prefix.height_in_ctbs; 4],
+                cells: &[0, 0, 0, 0, 1, 2, 3, 3].map(|feed| Cell { feed, tile: 0 }),
+                frame_rate: (50, 1),
+            };
+            let atlas =
+                Atlas::new_with_picture_options(&[input.as_slice(); 4], grid, 1, false, true)
+                    .unwrap();
+            let init = atlas.initialization();
+            let mut part = vec![0u8; 8192];
+            let size = atlas
+                .write_fragment(&[fragment.as_slice(); 4], 369, &mut part)
+                .unwrap();
+            part.truncate(size);
+            let mut media = [
+                b"\0\0\0\x0csidx1234".as_slice(),
+                &part,
+                b"\0\0\0\x0cprft1234",
+            ]
+            .concat();
+            let original = media.clone();
+            let control = plan(&original, 7, init).unwrap();
+            let mut offset = control[1] as usize;
+            for i in 0..8 {
+                let length = media[offset..offset + width]
+                    .iter()
+                    .fold(0usize, |v, &b| v * 256 + usize::from(b));
+                media[offset + width + 2] |= 0x40;
+                if i == 0 {
+                    let mixed = rejection(&inspect(&mut media, 7, init));
+                    assert!(
+                        mixed.contains("proof=TILE_IDR_PRIOR") && mixed.contains("tile=1"),
+                        "{mixed}"
+                    );
+                }
+                offset += width + length;
+            }
+            let incoming = media.clone();
+            assert_eq!(plan(&media, 7, init), Err(Error::Nal));
+            let repair = inspect(&mut media, 7, init);
+            assert_eq!(media, incoming);
+            assert_eq!(&repair[..2], &[0, 8]);
+            assert_eq!(&repair[10..], &control);
+            let mut copy = media.clone();
+            for &position in &repair[2..10] {
+                copy[position as usize] &= !0x40;
+            }
+            assert_eq!(copy, original);
+            assert_eq!(plan(&copy, 7, init).unwrap(), control);
+            // Fail even after finding a patchable first IDR if later input
+            // is malformed. No partial patch may escape the native proof.
+            media[control[9] as usize + width + 1] ^= 3;
+            let before = media.clone();
+            let bad = rejection(&inspect(&mut media, 7, init));
+            assert!(
+                bad.contains("proof=TEMPORAL_ID") && bad.contains("sample=2"),
+                "{bad}"
+            );
+            assert_eq!(media, before);
+        }
     }
 }

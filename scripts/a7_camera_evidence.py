@@ -188,6 +188,8 @@ def report(source):
     groups = defaultdict(list)
     counts = Counter()
     trials = Counter()
+    catch_up = Counter()
+    prior = Counter()
     capacity = []
     blocked = Counter()
     flags = set()
@@ -211,6 +213,17 @@ def report(source):
                 if "drivers" in fields:
                     fields["drivers"] = [d for d in fields["drivers"].split(",") if d.isdigit()]
                 capacity.append(fields)
+        if "A7_PRIOR group=" in line:
+            stage = re.search(r"\bstage=([A-Z_]+)", line)
+            prior[stage[1] if stage and stage[1] in {
+                "REQUESTED", "INELIGIBLE", "MISS", "DEADLINE", "INDEXED", "TIMEOUT"
+            } else "OTHER"] += 1
+        if "A7_CATCH_SUMMARY attempts=" in line:
+            fields = dict(re.findall(r"(\w+)=(\d+)", line))
+            for key in ("attempts", "committed", "earlier", "fresh", "under700",
+                        "under1000", "recoveredUnder1000"):
+                if key in fields:
+                    catch_up[key] += int(fields[key])
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -245,6 +258,12 @@ def report(source):
                 groups["absent"].append(entry)
                 if a7.get("category") == "FRESH_NETWORK":
                     groups["verifiedNetwork"].append(entry)
+                    # Older exports have no metadata summary. Use only the recorded
+                    # Apply-time observation, never infer a hit from a short read.
+                    missing = (timing.get("verifiedReadinessAtActivation") or {}).get("incomingSupply")
+                    stage = missing[0] if isinstance(missing, list) and len(missing) == 1 else None
+                    if stage in ("MASTER", "PLAYLIST", "INIT", "VIDEO"):
+                        groups["networkMissing" + stage.title()].append(entry)
             else:
                 counts["unknownMembership"] += 1
             origin = (result.get("input") or {}).get("source") or ""
@@ -257,6 +276,7 @@ def report(source):
         except (ValueError, AttributeError, TypeError):
             counts["malformed"] += 1
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
+            "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,
             "directorCoverage": director.summary(),
             "movingAtDetection": director.ready_summary(),
             "capacityRuns": capacity or None, "capacityBlocked": dict(blocked) or None,
