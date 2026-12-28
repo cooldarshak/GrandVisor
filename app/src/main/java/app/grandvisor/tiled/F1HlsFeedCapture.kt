@@ -589,7 +589,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     }
                     offersReady.accumulateAndGet(android.os.SystemClock.elapsedRealtime(), ::maxOf)
                     val media = if (independent) {
-                        val initial = if (requested == null && feed.label in quickOnboards && feed.label !in incumbentLabels)
+                        val initial = if (requested == null && feed.label in quickOnboards)
                             initialCameraOffer(ladder,minimumHeight,ceiling)
                         else null
                         val selected = initial ?: chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
@@ -637,7 +637,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
-                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - incumbentLabels - exactHeights.keys, runningFrameRate)
+                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots

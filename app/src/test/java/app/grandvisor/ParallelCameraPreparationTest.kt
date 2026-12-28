@@ -33,7 +33,7 @@ class ParallelCameraPreparationTest {
         } finally { pool.clear() }
     }
 
-    @Test fun secondCameraWinsWhenResidentAndBothShareOnlyOneEventsCut() {
+    @Test fun readyEventsShareSpareSlotsAndColdPairsStayTogether() {
         val shot = DirectorShot(DirectorView.BATTLE_PAIR,listOf("43","77"),100)
         val second = DirectorShot(DirectorView.PIT_EXIT,listOf("10","5"),101)
         val candidates = listOf(shot to shot.drivers,second to second.drivers)
@@ -41,10 +41,13 @@ class ParallelCameraPreparationTest {
             directorCameraBatch(candidates,slots,true,have::contains,installed::contains)
         assertEquals(listOf(shot to listOf("77")),group(2,setOf("77")))
         assertEquals(listOf(second to listOf("5")),group(2,setOf("5")))
-        assertEquals(listOf(shot to shot.drivers),group(4,setOf("43","77","5")))
+        assertEquals(listOf(shot to shot.drivers,second to listOf("5")),group(4,setOf("43","77","5")))
+        assertEquals(listOf(shot to shot.drivers),group(2,setOf("43","77","5")))
         assertEquals(listOf(shot to listOf("43")),group(1,setOf("43","77")))
         assertEquals(listOf(second to listOf("10")),group(2,setOf("77"),setOf("10")))
-        assertEquals(listOf(shot to listOf("43")),group(2,emptySet()))
+        assertEquals(listOf(shot to shot.drivers),group(2,emptySet()))
+        assertEquals(candidates,group(4,emptySet()))
+        assertEquals(listOf(shot to listOf("43")),group(1,emptySet()))
     }
 
     @Test fun recheckRetainsExactParentOrOneSuccessorOnly() {

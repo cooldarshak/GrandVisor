@@ -29,7 +29,7 @@ internal fun SmartDirectorOptions(app: AppState) {
     if (mode == DirectorMode.SHADOW) {
         Text("Records decisions for diagnostics.", style = Type.footnote)
     } else {
-        Text("Automatically opens available onboards when the playback route supports camera changes.",
+        Text("Shows both drivers in a fight and follows simultaneous pit stops as camera space allows. Your main feed keeps playing.",
             style = Type.footnote)
         SmartDirectorCoverageStatus(app)
         SmartDirectorPitStatus(app)

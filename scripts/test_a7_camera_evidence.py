@@ -26,3 +26,45 @@ class CameraEvidenceTest(unittest.TestCase):
                      ["A7_TRIALS planned=4 attempted=3 confirmed=2 fresh=1 under700Continuous=0 under1000Continuous=1"])
         self.assertEqual(out["observedSessionFlags"],["betweenDrops","missingFields"])
         self.assertEqual(out["phoneCheck"]["attempted"],3)
+
+    def test_simultaneous_pairs_require_a_joint_receipt_for_each_full_set(self):
+        rows = [
+            "DIRECTOR_VIEW_DETECTED view=BATTLE_PAIR drivers=4,81 epoch=3 eventUtc=100",
+            "DIRECTOR_VIEW_DETECTED view=BATTLE_PAIR drivers=4,16 epoch=3 eventUtc=100",
+            "DIRECTOR_CAMERA_SUBMITTED view=BATTLE_PAIR driver=4 epoch=3 eventUtc=100",
+            "DIRECTOR_CAMERA_SUBMITTED view=BATTLE_PAIR driver=16 epoch=3 eventUtc=100",
+            "DIRECTOR_VIEW_SUBMITTED view=BATTLE_PAIR drivers=81,4 epoch=3 eventUtc=100",
+            "DIRECTOR_VIEW_SUBMITTED view=BATTLE_PAIR drivers=4,16 epoch=4 eventUtc=100",
+            "DIRECTOR_VIEW_DETECTED view=OVERTAKES drivers=16 epoch=4 eventUtc=100",
+            "DIRECTOR_VIEW_SUBMITTED view=OVERTAKES drivers=16 epoch=4 eventUtc=100",
+        ]
+        views = report(rows + rows)["directorCoverage"]["views"]
+        self.assertEqual(views["BATTLE_PAIR"], dict(detected=2, submittedTogether=1, individualOnly=1))
+        self.assertEqual(views["OVERTAKES"], dict(detected=1, missingOpponent=1))
+
+    def test_exit_hold_and_retries_do_not_count_as_new_visits(self):
+        rows = [
+            "DIRECTOR_PIT_REQUEST driver=14 epoch=1 enteredUtc=20",
+            "DIRECTOR_PIT_REQUEST driver=14 epoch=1 enteredUtc=20",
+            "DIRECTOR_PIT_SUBMITTED driver=14 epoch=1 enteredUtc=20",
+            "DIRECTOR_PIT_SUBMITTED driver=14 epoch=1 enteredUtc=20",
+            "DIRECTOR_PIT_REQUEST driver=14 epoch=1 enteredUtc=50",
+            "DIRECTOR_PIT_FIELD epoch=1 count=6 drivers=14,4,81,16,10,12",
+            "DIRECTOR_RELEASE view=PIT_STOPS driver=14 epoch=1 submittedMs=null",
+            "DIRECTOR_RELEASE view=PIT_STOPS driver=14 epoch=1 submittedMs=1999",
+            "DIRECTOR_RELEASE view=PIT_STOPS driver=16 epoch=1 submittedMs=2000",
+        ]
+        d = report(rows)["directorCoverage"]
+        self.assertEqual((d["pitRequests"],d["requestedVisits"],d["visitsWithSubmission"]),(3,2,1))
+        self.assertEqual((d["duplicatePitSubmissions"],d["peakReportedPitField"]),(1,6))
+        self.assertEqual((d["releasedCameraSamples"],d["submittedUnderTwoSeconds"]),(2,1))
+        self.assertIsNone(report(rows[:3])["directorCoverage"]["submittedUnderTwoSeconds"])
+
+    def test_missing_result_keeps_raw_preflight_evidence_without_inventing_motion(self):
+        rows = ["12605 12605 I PitwallPlanT: SELECTION_BEGIN id=120 origin=DIRECTOR_PIT_OPEN",
+                "12605 12605 I PitwallPlanT: SELECTION_ERROR id=120 stage=PREFLIGHT cause=Unavailable",
+                "22222 22222 I PitwallPlanT: SELECTION_ERROR id=120 stage=PREFLIGHT cause=Unavailable"]
+        out = report(rows + rows)
+        self.assertEqual(out["directorCoverage"]["rawPitPreflightErrors"],1)
+        self.assertEqual(out["directorCoverage"]["rawPreflightErrors"],1)
+        self.assertEqual(out["groups"],{})

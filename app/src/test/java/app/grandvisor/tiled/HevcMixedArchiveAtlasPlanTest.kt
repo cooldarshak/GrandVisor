@@ -168,4 +168,34 @@ class HevcMixedArchiveAtlasPlanTest {
         assertEquals("RATE",check(advertised,30.0))
         assertEquals("FORMAT",check(advertised.copy(sps=advertised.sps.copy(bitDepthLuma=12)),50.0))
     }
+
+    @Test fun fullProgrammeWithOneToNineSmallOnboardsFitsObservedTilePartitions() {
+        // Replay the logged 3x3 and 1x1 coded grids and chroma crops with
+        // compatible fixture coding tools. This is geometry evidence only.
+        val seed = source("feed_aligned.hevc")
+        fun picture(n: Int, visibleWidth: Int, visibleHeight: Int): HevcMixedArchiveAtlasPlan.Source {
+            val cellW = 640
+            val cellH = 384
+            val ctb = 32
+            val sps = seed.sps.copy(width=n*cellW,height=n*cellH,ctbSize=ctb,log2CtbSize=5,
+                picWidthInCtbs=n*cellW/ctb,picHeightInCtbs=n*cellH/ctb,
+                conformanceWindowLeft=0,conformanceWindowTop=0,
+                conformanceWindowRight=(n*cellW-visibleWidth)/2,conformanceWindowBottom=(n*cellH-visibleHeight)/2,
+                displayWidth=visibleWidth,displayHeight=visibleHeight)
+            val pps = seed.pps.copy(tilesEnabled=true,uniformTileSpacing=true,loopFilterAcrossTiles=false,numTileColumns=n,numTileRows=n,
+                tileColumnWidthsInCtbs=List(n) { cellW/ctb },tileRowHeightsInCtbs=List(n) { cellH/ctb },
+                explicitColumnWidthsMinus1=emptyList(),explicitRowHeightsMinus1=emptyList())
+            return seed.copy(sps=sps,pps=pps)
+        }
+        val programme = picture(3,1920,1080)
+        val onboard = picture(1,480,270)
+        assertNull(HevcMixedArchiveAtlasPlan.choose(List(4) { programme }))
+        for (count in 1..9) {
+            val sources = listOf(programme) + List(count) { onboard }
+            val result = requireNotNull(HevcMixedArchiveAtlasPlan.choose(sources)) { "Missing layout for $count cameras" }
+            assertEquals(sources.indices.toSet(),result.cells.map { it.feedIndex }.toSet())
+            assertEquals(1920,result.sourceRects.first().width)
+            assertTrue(result.sourceRects.drop(1).all { it.width==480 && it.height==270 })
+        }
+    }
 }

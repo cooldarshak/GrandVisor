@@ -48,11 +48,10 @@ internal enum class DirectorReason(val title: String, val score: Int) {
     INCIDENT("Car stopped on track", 100),
     OVERTAKE("Confirmed overtake", 80),
     PIT_STOP("Entered the pits", 65),
-    FASTEST_LAP("Fastest lap", 50),
     BATTLE("Close battle", 30),
 }
 
-internal data class DirectorMoment(val driver: String, val utc: Long, val reason: DirectorReason)
+internal data class DirectorMoment(val driver: String, val utc: Long, val reason: DirectorReason, val opponent: String? = null)
 
 /** One bounded decision window on the verified programme clock. */
 internal class SmartDirector {
@@ -135,21 +134,16 @@ internal fun directorTimingMoments(history: DriverLaps, driver: String, afterUtc
             val at = history.snapshotTimeline[index]
             val before = history.states[index - 1]
             val current = history.states[index]
-            if (!before.stopped && current.stopped && !current.retired && !current.inPit)
+            if (!before.stopped && !before.retired && !before.inPit && (current.stopped || current.retired) && !current.inPit)
                 add(DirectorMoment(driver, at, DirectorReason.INCIDENT))
             if (!before.inPit && current.inPit && !current.retired)
                 add(DirectorMoment(driver, at, DirectorReason.PIT_STOP))
-            val lap = current.lastLap
-            if (!current.inPit && !current.stopped && !current.retired && lap?.pace == Pace.PURPLE &&
-                TowerTimedLapPolicy.plausible(lap) && before.lastLap?.time != lap.time) {
-                add(DirectorMoment(driver, at, DirectorReason.FASTEST_LAP))
-            }
         }
     }
 }
 
 internal fun directorOvertakeMoments(events: List<OvertakeEvent>): List<DirectorMoment> = events.map {
-    DirectorMoment(it.driver, it.utc, if (it.kind == OvertakeKind.CONFIRMED) DirectorReason.OVERTAKE else DirectorReason.BATTLE)
+    DirectorMoment(it.driver, it.utc, if (it.kind == OvertakeKind.CONFIRMED) DirectorReason.OVERTAKE else DirectorReason.BATTLE, it.opponent)
 }
 
 internal enum class DirectorAndroidOutput(val supportsClearComposition: Boolean) {

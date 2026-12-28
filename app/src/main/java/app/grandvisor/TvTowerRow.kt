@@ -502,7 +502,9 @@ internal class TowerSpriteCache(private val density: Density, private val direct
     private var eviction=0L
     private var bytes = 0L
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val widthCache = TowerTextWidthCache()
+    // Share the same bounded working set as the Compose panel. At a
+    // full grid, 96 widths evicted the first rows before the next frame.
+    private val widthCache = TowerTextWidthCache(capacity = 512)
     private val textCache = TowerVisibleTextCache(showPitInLast=showPitInLast)
     private var stripeWidth = 0
     private var stripeHeight = 0

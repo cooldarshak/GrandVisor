@@ -47,7 +47,109 @@ def cohort(rows):
                 unknownFirstUnread=sum(not ms(w) for _, _, w in rows))
 
 
+class DirectorCoverage:
+    """Count distinct playback events and verified sets of submitted windows.
+
+    Individual pictures never prove simultaneous display. Match complete sets
+    in one VIEW_SUBMITTED receipt, even for overlapping pairs at the same tick.
+    """
+    event = re.compile(r"\bDIRECTOR_(VIEW_DETECTED|VIEW_SUBMITTED|CAMERA_SUBMITTED|"
+                       r"PIT_REQUEST|PIT_SUBMITTED|PIT_FIELD|RELEASE)\b")
+    owner = re.compile(r"\b(\d+)\s+\d+\s+I\s+GrandVisorDirector:")
+    paired = {"BATTLE_PAIR", "CLOSE_BATTLES", "OVERTAKES", "PIT_EXIT", "RESTART"}
+
+    def __init__(self):
+        self.detected = set()
+        self.submitted = set()
+        self.cameras = defaultdict(set)
+        self.requested = Counter()
+        self.pits = Counter()
+        self.held = []
+        self.fields = []
+        self.open_actions = {}
+        self.preflight = set()
+
+    def observe(self, line):
+        # The summary can be lost at log rotation. A raw rejection is
+        # independent evidence. Keep it separate from the cohort counts.
+        if "SELECTION_BEGIN " in line or "SELECTION_ERROR " in line:
+            match = re.search(r"\b(\d+)\s+\d+\s+\w\s+PitwallPlanT:\s+SELECTION_(BEGIN|ERROR) id=(\d+)\s", line)
+            if not match:
+                return
+            key = match[1], match[3]
+            if match[2] == "BEGIN":
+                origin = re.search(r"\borigin=(DIRECTOR_[A-Z_]+)\b", line)
+                self.open_actions[key] = origin[1] if origin else None
+            elif self.open_actions.get(key) and "stage=PREFLIGHT " in line:
+                self.preflight.add(key)
+            return
+        marker = self.event.search(line)
+        if not marker:
+            return
+        kind = marker[1]
+        fields = dict(re.findall(r"\b(\w+)=([A-Z_0-9,]+)\b", line[marker.end():]))
+        owner = self.owner.search(line)
+        epoch = fields.get("epoch")
+        if not epoch:
+            return
+        scope = (owner[1] if owner else None, epoch)
+        driver = fields.get("driver")
+        if kind == "PIT_FIELD":
+            if fields.get("count", "").isdigit():
+                self.fields.append(int(fields["count"]))
+        elif kind == "RELEASE":
+            duration = fields.get("submittedMs", "")
+            if duration.isdigit():
+                self.held.append(int(duration))
+        elif kind.startswith("PIT_"):
+            if driver and fields.get("enteredUtc"):
+                ledger = self.requested if kind == "PIT_REQUEST" else self.pits
+                ledger[scope, driver, fields["enteredUtc"]] += 1
+        elif fields.get("view") and fields.get("eventUtc"):
+            key = (scope, fields["view"], fields["eventUtc"])
+            drivers = frozenset(s for s in fields.get("drivers", "").split(",") if s.isdigit())
+            if kind == "CAMERA_SUBMITTED" and driver:
+                self.cameras[key, drivers].add(driver)
+            elif drivers:
+                ledger = self.detected if kind == "VIEW_DETECTED" else self.submitted
+                ledger.add((key, drivers))
+
+    def summary(self):
+        by_view = defaultdict(Counter)
+        for key, drivers in self.detected:
+            view = key[1]
+            row = by_view[view]
+            row["detected"] += 1
+            # Older logs only give one camera ID here. A shared driver can
+            # supply partial evidence, never proof of a complete pair.
+            if view in self.paired and len(drivers) < 2:
+                row["missingOpponent"] += 1
+            elif (key, drivers) in self.submitted:
+                row["submittedTogether"] += 1
+            elif drivers.intersection(self.cameras.get((key, drivers), ())) or (
+                    drivers.intersection(self.cameras.get((key, frozenset()), ()))):
+                row["individualOnly"] += 1
+            else:
+                row["noSubmissionEvidence"] += 1
+        if not (by_view or self.requested or self.pits or self.fields or self.held or self.preflight):
+            return None
+        return {
+            "views": {k: dict(v) for k, v in sorted(by_view.items())},
+            "rawPreflightErrors": len(self.preflight),
+            "rawPitPreflightErrors": sum(self.open_actions[key] == "DIRECTOR_PIT_OPEN" for key in self.preflight),
+            "pitRequests": sum(self.requested.values()),
+            "requestedVisits": len(self.requested),
+            "visitsWithSubmission": len(self.requested.keys() & self.pits.keys()),
+            "duplicatePitSubmissions": sum(self.pits.values()) - len(self.pits),
+            "peakReportedPitField": max(self.fields, default=None),
+            "releasedCameraSamples": len(self.held),
+            "submittedUnderTwoSeconds": sum(t < 2000 for t in self.held) if self.held else None,
+            "scope": "SUBMITTED_WINDOWS_ONLY"
+        }
+
+
 def report(source):
+    director = DirectorCoverage()
     groups = defaultdict(list)
     counts = Counter()
     trials = Counter()
@@ -57,6 +159,9 @@ def report(source):
                    "unknown", "bufferingSamples", "decoderMismatchSamples", "notPlayingSamples",
                    "inaudibleSamples")
     for line in source:
+        if "GrandVisorDirector:" in line or line.startswith("DIRECTOR_") or (
+                "SELECTION_BEGIN " in line or "SELECTION_ERROR " in line):
+            director.observe(line)
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -103,6 +208,7 @@ def report(source):
         except (ValueError, AttributeError, TypeError):
             counts["malformed"] += 1
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
+            "directorCoverage": director.summary(),
             "otherRecords": dict(counts), "phoneCheck": dict(trials) or None,
             "observedSessionFlags": sorted(flags) if counts["sessionSamples"] else None}
 

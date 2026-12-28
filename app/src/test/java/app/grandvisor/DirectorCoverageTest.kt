@@ -10,9 +10,9 @@ import org.junit.Test
 class DirectorCoverageTest {
     private val outline = floatArrayOf(0f, 0f, 100f, 0f, 100f, 100f, 0f, 100f)
     private val racers = mapOf("4" to DriverInfo("4", "NOR", 0), "16" to DriverInfo("16", "LEC", 0))
-    private fun row(rank: Int, inPit: Boolean = false, stopped: Boolean = false) =
+    private fun row(rank: Int, inPit: Boolean = false, stopped: Boolean = false, retired: Boolean = false) =
         DriverLaps.Snapshot(rank, emptyList(), emptyList(), SectorCell("1:34.123", Pace.GREEN),
-            null, inPit, null, null, stopped = stopped)
+            null, inPit, null, null, stopped = stopped, retired = retired)
 
     private fun laps(vararg rows: Pair<Long, DriverLaps.Snapshot>) =
         DriverLaps(rows.map { it.first }.toLongArray(), rows.map { it.second }, LongArray(0),
@@ -49,13 +49,13 @@ class DirectorCoverageTest {
         val presentation = DirectorShotPresentation()
         assertFalse(presentation.keepAfterEvent(9_000))
         presentation.installed(9_000)
-        assertTrue(presentation.keepAfterEvent(9_499))
-        assertFalse(presentation.keepAfterEvent(9_500))
+        assertTrue(presentation.keepAfterEvent(10_999))
+        assertFalse(presentation.keepAfterEvent(11_000))
 
         assertTrue(presentation.submitted(9_200))
         assertFalse(presentation.submitted(10_000))
-        assertTrue(presentation.keepAfterEvent(13_199))
-        assertFalse(presentation.keepAfterEvent(13_200))
+        assertTrue(presentation.keepAfterEvent(19_199))
+        assertFalse(presentation.keepAfterEvent(19_200))
         assertTrue(DirectorView.OVERTAKES.allowsDirectorViewingHold)
         assertFalse(DirectorView.RESTART.allowsDirectorViewingHold)
     }
@@ -118,7 +118,7 @@ class DirectorCoverageTest {
         val ranked = listOf(a, b, c)
         assertEquals(listOf(a, c.first to listOf("16")),
             directorCameraBatch(ranked, 2, true) { it != "18" })
-        assertEquals(listOf(a), directorCameraBatch(ranked, 3, true) { false })
+        assertEquals(listOf(a, b, c.first to listOf("16")), directorCameraBatch(ranked, 3, true) { false })
         assertEquals(listOf(a), directorCameraBatch(ranked, 3, false) { true })
         assertEquals(emptyList<Pair<DirectorShot, List<String>>>(), directorCameraBatch(ranked, 0, true) { true })
     }
@@ -212,18 +212,99 @@ class DirectorCoverageTest {
         val director = DirectorCoverage()
         val enabled = setOf(DirectorView.QUALIFYING)
         assertTrue(director.sample(source, 1_950, null, emptyList(), enabled).isEmpty())
-        assertEquals(listOf("4"), director.sample(source, 2_100, null, emptyList(), enabled).single().drivers)
+        assertEquals(listOf("4","16"), director.sample(source, 2_100, null, emptyList(), enabled).single().drivers)
         assertTrue(director.sample(source, 3_000, null, emptyList(), enabled).isEmpty())
     }
 
     @Test fun individualToggleAndSeekDropPriorCoverage() {
         val source = timing(mapOf("4" to laps(1_000L to row(1))))
         val director = DirectorCoverage()
-        val lap = DirectorMoment("4", 2_000, DirectorReason.FASTEST_LAP)
-        val enabled = setOf(DirectorView.FASTEST_LAPS)
-        assertEquals(DirectorView.FASTEST_LAPS, director.sample(source, 2_100, null, listOf(lap), enabled).single().view)
+        val battle = DirectorMoment("4", 2_000, DirectorReason.BATTLE,"16")
+        val enabled = setOf(DirectorView.CLOSE_BATTLES)
+        assertEquals(DirectorView.CLOSE_BATTLES, director.sample(source, 2_100, null, listOf(battle), enabled).single().view)
         assertTrue(director.sample(source, 2_200, null, emptyList(), emptySet()).isEmpty())
-        director.sample(source, 2_300, null, listOf(lap), enabled)
+        director.sample(source, 2_300, null, listOf(battle), enabled)
         assertTrue(director.sample(source, 1_999, null, emptyList(), enabled).isEmpty())
+    }
+
+    @Test fun predictionAndConfirmedPassBothCarryTheOpponentIntoTheCameraBatch() {
+        val source = timing(emptyMap())
+        for (kind in OvertakeKind.entries) {
+            val events = directorOvertakeMoments(listOf(OvertakeEvent(kind, "16", "4", 2_000)))
+            val shots = DirectorCoverage().sample(source, 2_050, null, events, DirectorView.entries.toSet())
+            assertEquals(listOf("16","4"), shots.single().drivers)
+            val offers = directorCameraCandidates(shots, emptySet(), 2, true) { it }
+            assertEquals(listOf("16","4"), directorCameraBatch(offers,2,true) { false }.single().second)
+            assertEquals(listOf("4"), directorCameraCandidates(shots, setOf("16"),1,true) { it }.single().second)
+        }
+    }
+
+    @Test fun simultaneousBattlesSurviveAChangeOfLeadAndEndAfterSeparation() {
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.BATTLE_PAIR,DirectorView.OVERTAKES)
+        val t = timing(emptyMap())
+        fun frame(time: Long, gap: Int, reverse: Boolean = false): OvertakeFrame {
+            val ids = if (reverse) listOf("16","4","14","10") else listOf("4","16","14","10")
+            return OvertakeFrame(time,ids.mapIndexed { i,id ->
+                OvertakeCar(id,i+1,5.9-i/2*0.1-i%2*0.008,if(i%2==1)gap else null,time,true)
+            },OvertakeCondition.CLEAR)
+        }
+        director.sample(t,2_000,frame(2_000,910),emptyList(),enabled)
+        val both = director.sample(t,3_050,frame(3_050,600),emptyList(),enabled)
+        assertEquals(setOf(listOf("16","4"),listOf("10","14")),both.map { it.drivers }.toSet())
+        val confirmed = listOf(DirectorMoment("16",3_100,DirectorReason.OVERTAKE,"4"))
+        director.sample(t,3_100,frame(3_100,200,true),confirmed,enabled)
+        for (time in 4_000L..20_000L step 1_000L) {
+            val active = director.sample(t,time,frame(time,300,true),emptyList(),enabled)
+            assertTrue(active.any { it.view == DirectorView.OVERTAKES })
+            assertTrue(both.all { initial -> active.any(initial::sameEvent) })
+        }
+        for(time in 21_000L..23_000L step 1_000L)
+            director.sample(t,time,frame(time,3000,true),emptyList(),enabled)
+        assertTrue(director.sample(t,23_001,null,emptyList(),enabled).isEmpty())
+    }
+
+    @Test fun sixPitsAndTwoOverlappingPairsCanShareNineOnboards() {
+        val pits = (1..6).map { DirectorPitVisit(it.toString(), 1_000L + it) }
+        val chosen = directorPitBatch(pits,emptySet(),emptySet(),emptySet(),9)
+        assertEquals(pits,chosen)
+        assertEquals(pits.take(1),directorPitBatch(pits,emptySet(),emptySet(),emptySet(),1))
+        assertEquals(pits.takeLast(2),directorPitBatch(pits,setOf("5","6"),setOf("4"),emptySet(),9))
+        val shots = listOf(DirectorShot(DirectorView.OVERTAKES,listOf("7","8"),1_002L),
+            DirectorShot(DirectorView.BATTLE_PAIR,listOf("8","9"),1_003L))
+        val pending = pits.mapTo(hashSetOf()) { it.driver }
+        assertEquals(3,directorEventSlots(9,emptySet(),shots,pending))
+        assertEquals(4,directorEventSlots(9,emptySet(),shots,pending-"1"+"7"))
+        val urgent = DirectorShot(DirectorView.INCIDENT,listOf("14","16"),2_000L)
+        assertEquals(2,directorEventSlots(5,emptySet(),listOf(urgent),pending))
+        val missing = directorCameraCandidates(shots,chosen.map { it.driver }.toSet(),3,true) { it }
+        val batch = directorCameraBatch(missing,3,true) { false }
+        assertEquals(listOf("7","8","9"),batch.flatMap { it.second })
+        assertEquals(listOf("7","8"),directorCameraBatch(missing,2,true) { false }.flatMap { it.second })
+    }
+
+    @Test fun incidentCorrelatesLaterYellowAndNamedCarsWithoutTreatingTurnAsOpponent() {
+        val director = DirectorCoverage()
+        val t = timing(mapOf("14" to laps(1_000L to row(1), 2_000L to row(1,stopped=true,retired=true))),
+            TrackFlags(listOf(SectorFlag(3_000,1,2)),emptyList()),tracks = mapOf("14" to position(30f)))
+        val enabled = setOf(DirectorView.INCIDENT)
+        val event = directorTimingMoments(t.laps.getValue("14"),"14",1_000,2_100)
+        assertEquals(DirectorReason.INCIDENT,event.single().reason)
+        assertTrue(director.sample(t,2_100,null,event,enabled).isEmpty())
+        assertEquals(listOf("14"),director.sample(t,3_050,null,emptyList(),enabled).single().drivers)
+        val cars = directorControlEvent(JSONObject().put("Message",
+            "INCIDENT BETWEEN CARS 4 (NOR) AND 16 (LEC) AT TURN 7"),3_200)!!
+        assertEquals(listOf("16"),cars.others)
+        val named = timing(emptyMap()).apply { directorControl = listOf(cars) }
+        assertEquals(listOf("4","16"),DirectorCoverage().sample(named,3_250,null,emptyList(),enabled).single().drivers)
+        for(time in 4_000L..24_000L step 1_000L) director.sample(t,time,null,emptyList(),enabled)
+        assertTrue(director.sample(t,24_001,null,emptyList(),enabled).isEmpty())
+    }
+
+    @Test fun onlyTemporarySilentOnboardsGiveUpDecoderSpace() {
+        val desired = mapOf("main" to 1080,"audio" to 1080,"manual" to 1080,"pinned" to 1080,
+            "a" to 1080,"b" to 270,"c" to 0)
+        assertEquals(mapOf("a" to 540,"b" to 270,"c" to 540),
+            directorRenditions(desired,desired.keys-"manual",setOf("pinned"),"main","audio"))
     }
 }

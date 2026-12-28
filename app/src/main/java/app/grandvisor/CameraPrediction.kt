@@ -40,7 +40,7 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
             if (entrants.isNotEmpty()) candidates.add(DirectorShot(DirectorView.PIT_STOPS,
                 entrants.map { it.driver }, entrants.first().enteredUtc))
         }
-        // Event deltas (fastest laps, passes) are emitted only once. Keep
+        // Event deltas (passes and stops) are emitted only once. Keep
         // an unexpired hint between batches, never across a seek or switch.
         candidates.addAll(upcoming.filter { it.view != DirectorView.PIT_STOPS })
         last = through
@@ -49,7 +49,7 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
             // Reserve the first preparation lane for an imminent pit visit.
             // Visible Director decisions continue to use the event priorities.
             .sortedWith(compareByDescending<DirectorShot> { it.view == DirectorView.PIT_STOPS }
-                .thenByDescending { it.view.priority }).take(4)
+                .thenByDescending { it.view.priority }).take(app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS - 1)
         return upcoming.firstOrNull()
     }
 }

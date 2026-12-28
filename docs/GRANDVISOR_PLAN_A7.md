@@ -216,6 +216,8 @@ Only the synthetic emulator test reads back Android test pixels. The signed
 workflow independently decodes the capture fixture using FFmpeg and checks
 all 50 pictures from each crop against the two original HEVC tracks.
 
+For automatic Director edits, prefer a compatible small onboard during the event. Preserve the programme, manual feeds, audio owner and explicit pins. Check `DIRECTOR_RENDITIONS` for actual heights and `DIRECTOR_RELEASE` for the duration since camera and joint submission. A Director-triggered cut without verified network ownership stays outside the fresh manual cohort.
+
 Run `python3 scripts/a7_camera_evidence.py path/to/full-session.zip` locally.
 Give the analyzer each rotation once. Groups overlap. The installed and
 absent groups measure membership before the edit. Only verifiedNetwork

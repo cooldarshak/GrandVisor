@@ -13,7 +13,7 @@ internal class ArchiveExpansion<T:Any>(
 ) {
     private val hidden = mutableSetOf<Int>()
     val changed get() = hidden.isNotEmpty()
-    private val eligible = ordered.size in 2..8 &&
+    private val eligible = ordered.size in 2..app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS &&
         (if (retiring) incumbent.size == ordered.size else incumbent.size in 2 until ordered.size) &&
         programme in incumbent && ordered.map { it.first }.toSet().let { it.size==ordered.size && it.containsAll(incumbent) }
 

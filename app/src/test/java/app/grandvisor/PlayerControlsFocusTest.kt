@@ -89,6 +89,7 @@ class PlayerControlsFocusTest {
                 assertFalse(owner.settings.activeOvertakeOptions.enabled)
             }
             DirectorView.entries.forEach { rule.onNodeWithText(it.title).assertExists() }
+            rule.onNodeWithText("Fastest laps").assertDoesNotExist()
             battlePair.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             rule.runOnIdle {
                 assertEquals(initialDirectorViews - DirectorView.BATTLE_PAIR +

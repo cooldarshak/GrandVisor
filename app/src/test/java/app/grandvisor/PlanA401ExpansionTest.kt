@@ -62,4 +62,15 @@ class PlanA401ExpansionTest {
         assertTrue(retirement.matches(pair.take(1)))
         assertFalse(retirement.matches(pair))
     }
+
+    @Test fun wideDirectorEditCanHideAnIncumbentButNeverTheProgrammeOrAnIncomingTile() {
+        for (total in 9..10) {
+            val ordered = (1..total).map { it to Any() }
+            val pending = ArchiveExpansion(ordered,(1..6).toSet(),1)
+            assertFalse(pending.hide(ordered,listOf(1)))
+            assertFalse(pending.hide(ordered,listOf(total)))
+            assertTrue(pending.hide(ordered,listOf(2,4)))
+            assertTrue(pending.matches(ordered.filterNot { it.first == 2 || it.first == 4 }))
+        }
+    }
 }

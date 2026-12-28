@@ -336,11 +336,12 @@ fun Modifier.tvFocusRing(): Modifier = composed {
     val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
     val observed = if (visualRole == null) this else bakedVisual(
         visualRole,listOf(showFocus && focused,focusColor),read={listOf(showFocus && focused)})
-    observed
-        .onFocusChanged { focused = it.isFocused }
-        .drawWithContent {
+    // Touch-only playback needs no extra draw pass per tower row.
+    // Keep the focus observer so a newly attached remote can take over.
+    val tracked = observed.onFocusChanged { focused = it.isFocused }
+    if (!showFocus) tracked else tracked.drawWithContent {
             drawContent()
-            if (showFocus && focused) {
+            if (focused) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
                     focusColor,

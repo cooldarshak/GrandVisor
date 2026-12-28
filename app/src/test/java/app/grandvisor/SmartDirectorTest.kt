@@ -175,7 +175,7 @@ class SmartDirectorTest {
         assertEquals(incident, director.suggest(1, 32_100, emptyList(), drivers))
     }
 
-    @Test fun classifiesPitStopAndFastestLapOnlyAtTheirObservedSnapshot() {
+    @Test fun pitEntryOpensACameraButPurpleLapDoesNot() {
         val fastest = SectorCell("1:34.123", Pace.PURPLE)
         fun snapshot(inPit: Boolean, lap: SectorCell?) = DriverLaps.Snapshot(
             1, emptyList(), emptyList(), lap, null, inPit, null, null,
@@ -187,10 +187,9 @@ class SmartDirectorTest {
         assertEquals(listOf(DirectorMoment("4", 2_000, DirectorReason.PIT_STOP)),
             directorTimingMoments(history, "4", 1_000, 2_000))
         assertEquals(emptyList<DirectorMoment>(), directorTimingMoments(history, "4", 2_000, 2_100))
-        assertEquals(listOf(DirectorMoment("4", 3_000, DirectorReason.FASTEST_LAP)),
+        assertEquals(emptyList<DirectorMoment>(),
             directorTimingMoments(history, "4", 2_900, 3_000))
-        assertEquals(listOf(DirectorMoment("4", 2_000, DirectorReason.PIT_STOP),
-            DirectorMoment("4", 3_000, DirectorReason.FASTEST_LAP)),
+        assertEquals(listOf(DirectorMoment("4", 2_000, DirectorReason.PIT_STOP)),
             directorTimingMoments(history, "4", 1_000, 3_000))
         assertEquals(emptyList<DirectorMoment>(), directorTimingMoments(history, "4", 3_000, 2_000))
     }
