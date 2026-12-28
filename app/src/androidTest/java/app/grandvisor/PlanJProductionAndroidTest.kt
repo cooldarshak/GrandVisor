@@ -350,7 +350,7 @@ class PlanJProductionAndroidTest {
                 a.installOfflineHudProof(offlineHudTiming(),8_000L,640f,400f,withTower=false)
                 val v=ComposeView(activity).apply{setContent{AppTheme{
                     Box(Modifier.fillMaxSize()){
-                        ViewerLayers(a,640f,400f,Modifier,0f,0f,0f,0f,0,0,emptyList(),false,false,null,false)
+                        ViewerLayers(a,640f,400f,Modifier,0f,0f,0,0,emptyList(),false,false,null,false)
                     }
                 }}}
                 view=v

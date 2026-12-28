@@ -289,7 +289,7 @@ class BakedCastCaptureAndroidTest {
                     setContent {
                         if(production){AppTheme { CompositionLocalProvider(LocalHudProofFlagAlpha provides flagAlpha,LocalHudProofTileFocus provides focusProof,LocalHudProofTilePainter provides painterProof){
                             Box(Modifier.fillMaxSize()){
-                                ViewerLayers(checkNotNull(app),640f,400f,Modifier,0f,0f,0f,0f,0,0,
+                                ViewerLayers(checkNotNull(app),640f,400f,Modifier,0f,0f,0,0,
                                     emptyList(),false,true,overlay,true,ownership)
                                 // A focus sink outside the captured scene avoids
                                 // root clearFocus automatically refocusing a child.

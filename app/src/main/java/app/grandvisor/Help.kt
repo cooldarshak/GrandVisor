@@ -65,13 +65,9 @@ private val RAIL_HELP = listOf(
  * The explanation overlay: the viewer dims and each control gets a label where it actually is,
  * so the hidden gestures (tap, double-tap, hold) are shown on the feeds themselves. Opened from
  * the ? in the top bar, and once by itself the first time a stream plays. Tap anywhere to close.
- *
- * [feedScale] is how far the feeds are shrunk under the controls; feed labels follow the feeds'
- * real positions (their own layout, scaled the same way), since a shrinking layer doesn't report
- * new bounds.
  */
 @Composable
-fun HelpOverlay(app: AppState, width: Float, height: Float, feedScale: () -> Float, compact: Boolean) {
+fun HelpOverlay(app: AppState, width: Float, height: Float, compact: Boolean) {
     AnimatedVisibility(
         app.helpOpen,
         enter = fadeIn(tween(Motion.SCREEN_MS, easing = EaseOut)),
@@ -130,8 +126,7 @@ fun HelpOverlay(app: AppState, width: Float, height: Float, feedScale: () -> Flo
             val belowBar = if (bar.isEmpty()) 0f else barTop + gap + row * bar.size + gap
 
             // Where the feeds really are on screen.
-            val scale = feedScale()
-            val feeds = app.tiles.map { t -> t to onScreen(Rect(t.x, t.y, t.x + t.w, t.y + t.h), width, height, scale) }
+            val feeds = app.tiles.map { t -> t to Rect(t.x, t.y, t.x + t.w, t.y + t.h) }
                 .filter { (_, r) -> r.left < width && r.right > 0f }
             val radio = anchors["radio"]?.takeIf { app.radioOpen }
             // Big and small feeds only mean something on the big screen in main + strip.
@@ -221,14 +216,6 @@ private fun Entry(term: String, meaning: String) {
         Text(meaning, style = Type.body.copy(color = Color.White.copy(alpha = 0.82f)), modifier = Modifier.weight(1f, fill = false))
     }
 }
-
-/** Where a feed's box lands once the feed layer is shrunk toward the bottom centre by [scale]. */
-internal fun onScreen(r: Rect, width: Float, height: Float, scale: Float) = Rect(
-    width / 2 + (r.left - width / 2) * scale,
-    height + (r.top - height) * scale,
-    width / 2 + (r.right - width / 2) * scale,
-    height + (r.bottom - height) * scale,
-)
 
 @Composable
 private fun Title(text: String) {

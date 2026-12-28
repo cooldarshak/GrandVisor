@@ -921,6 +921,19 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("LocalReduceMotion provides reducedMotion", design)
         self.assertIn('implementation("androidx.compose.material3:material3:1.5.0")', dependencies)
 
+    def test_playback_controls_never_resize_the_media_or_map(self):
+        viewer = contents("app/src/main/java/app/grandvisor/Viewer.kt")
+        screen = viewer.split("fun ViewerScreen(app: AppState)", 1)[1].split("val controllerOnly =", 1)[0]
+        self.assertIn("onTap = { app.toggleChrome() }", screen)
+        self.assertIn("val videoTransform = voteSheetTransform(fixedVideoGeometry, sheetSide, sheetShift)", screen)
+        self.assertNotIn("chromeVisible", screen)
+        self.assertIn("app.voteSheetOpen && narrow", screen)
+        self.assertIn("app.voteSheetOpen && !narrow", screen)
+        layers = viewer.split("internal fun ViewerLayers(", 1)[1].split("fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(", 1)[0]
+        self.assertRegex(layers, r"\.then\(videoTransform\)\s*\.mapGestures\(")
+        self.assertNotIn("liftState", viewer)
+        self.assertNotIn("feedScale", layers)
+
     def test_player_browser_and_remote_path_apply_reduce_motion(self):
         activity = contents("app/src/main/java/app/grandvisor/MainActivity.kt")
         viewer = contents("app/src/main/java/app/grandvisor/Viewer.kt")

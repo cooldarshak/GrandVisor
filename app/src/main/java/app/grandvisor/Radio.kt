@@ -73,13 +73,10 @@ private val PANEL_MIN_HEIGHT = HEADER_HEIGHT + ROW_HEIGHT + 4.dp
 /** Edges this close to another edge (the screen's, a feed's, the hinge) pull onto it, as feeds do. */
 private val SNAP = 12.dp
 
-/**
- * The edges the panel's edges pull toward: the screen's, the feeds' (where they are on screen,
- * shrunk under the controls by [feedScale]) and the hinge in laptop mode.
- */
-private fun snapLines(app: AppState, width: Float, height: Float, feedScale: Float): Pair<List<Float>, List<Float>> {
+/** Snap to the actual feed and screen edges, plus the hinge in laptop mode. */
+private fun snapLines(app: AppState, width: Float, height: Float): Pair<List<Float>, List<Float>> {
     val feeds = app.tiles.map { t ->
-        onScreen(androidx.compose.ui.geometry.Rect(t.x, t.y, t.x + t.w, t.y + t.h), width, height, feedScale)
+        androidx.compose.ui.geometry.Rect(t.x, t.y, t.x + t.w, t.y + t.h)
     }.filter { it.left < width && it.right > 0f }
     val xs = listOf(0f, width) + feeds.flatMap { listOf(it.left, it.right) }
     val ys = listOf(0f, height) + feeds.flatMap { listOf(it.top, it.bottom) } +
@@ -110,7 +107,7 @@ private const val FRESH_MS = 3_000L
  * Snap on (Layout), its edges pull onto the screen's, the feeds' and the hinge, as the feeds do.
  */
 @Composable
-fun RadioPanel(app: AppState, timing: SessionTiming, width: Float, height: Float, feedScale: Float) {
+fun RadioPanel(app: AppState, timing: SessionTiming, width: Float, height: Float) {
     // Twice a second is plenty for a list.
     var now by remember(timing.radioBase) { mutableLongStateOf(0L) }
     val sharedClock = LocalHudMediaClock.current
@@ -154,7 +151,7 @@ fun RadioPanel(app: AppState, timing: SessionTiming, width: Float, height: Float
     val dockWidth = dock?.let { with(density) { it.w.toDp() } }
     val dockHeight = dock?.let { with(density) { it.h.toDp() } }
     FloatingPanel(app, if (dock != null) app.radioDockSpot else app.radioSpot, "Team radio",
-        "Hide team radio", app::toggleRadio, width, height, feedScale, Modifier.helpAnchor(app, "radio"),
+        "Hide team radio", app::toggleRadio, width, height, Modifier.helpAnchor(app, "radio"),
         maxWidth = dockWidth ?: PANEL_MAX_WIDTH, maxHeight = dockHeight ?: floatingMaxHeight,
         minWidth = dockWidth ?: PANEL_MIN_WIDTH, minHeight = dockHeight ?: PANEL_MIN_HEIGHT,
         initialHeight = dockHeight ?: PANEL_MAX_HEIGHT, bounds = dock, locked = dock != null,
@@ -271,7 +268,6 @@ internal fun FloatingPanel(
     onClose: () -> Unit,
     width: Float,
     height: Float,
-    feedScale: Float,
     modifier: Modifier = Modifier,
     /** Its size until it's resized by hand. */
     maxWidth: androidx.compose.ui.unit.Dp = PANEL_MAX_WIDTH,
@@ -384,7 +380,7 @@ internal fun FloatingPanel(
                 Modifier
                     .fillMaxWidth()
                     .then(
-                        if (locked) Modifier else Modifier.pointerInput(width, height, feedScale, bounds) {
+                        if (locked) Modifier else Modifier.pointerInput(width, height, bounds) {
                             detectDragGestures(
                                 onDragStart = { rawX = spot.x; rawY = spot.y },
                                 onDragEnd = { spot.store(width, height) },
@@ -395,7 +391,7 @@ internal fun FloatingPanel(
                                 var x = rawX
                                 var y = rawY
                                 if (app.snapMode) {
-                                    val (xs, ys) = snapLines(app, width, height, feedScale)
+                                    val (xs, ys) = snapLines(app, width, height)
                                     x += pull(listOf(x, x + boxW), xs, SNAP.toPx())
                                     y += pull(listOf(y, y + boxH), ys, SNAP.toPx())
                                 }
@@ -441,7 +437,7 @@ internal fun FloatingPanel(
                 val adjusted = original.adjustTower(edit, delta.x, delta.y, region,
                     minWidthPx, with(density) { effectiveMinHeight.toPx() }, maximumWidth, maximumHeight)
                 val area = if (snap && app.snapMode && edit == TowerEdit.MOVE) {
-                    val (xs, ys) = snapLines(app, width, height, feedScale)
+                    val (xs, ys) = snapLines(app, width, height)
                     with(density) {
                         adjusted.adjustTower(edit, pull(listOf(adjusted.x, adjusted.x + adjusted.w), xs, SNAP.toPx()),
                             pull(listOf(adjusted.y, adjusted.y + adjusted.h), ys, SNAP.toPx()), region,
@@ -478,7 +474,7 @@ internal fun FloatingPanel(
             Modifier
                 .align(Alignment.BottomEnd)
                 .size(36.dp)
-                .pointerInput(width, height, feedScale, bounds) {
+                .pointerInput(width, height, bounds) {
                     detectDragGestures(
                         onDragStart = { rawW = boxW; rawH = boxH },
                         onDragEnd = { spot.store(width, height); onResizeFinished() },
@@ -489,7 +485,7 @@ internal fun FloatingPanel(
                         var w = rawW
                         var h = rawH
                         if (app.snapMode) {
-                            val (xs, ys) = snapLines(app, width, height, feedScale)
+                            val (xs, ys) = snapLines(app, width, height)
                             w += pull(listOf(spot.x + w), xs, SNAP.toPx())
                             h += pull(listOf(spot.y + h), ys, SNAP.toPx())
                         }

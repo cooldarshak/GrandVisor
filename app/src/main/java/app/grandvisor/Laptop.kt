@@ -169,7 +169,7 @@ internal fun countdownDisplay(timing: SessionTiming, now: Long?): CountdownDispl
  * panel that moves and resizes like the radio's.
  */
 @Composable
-fun TowerPanel(app: AppState, timing: SessionTiming, width: Float, height: Float, feedScale: Float) {
+fun TowerPanel(app: AppState, timing: SessionTiming, width: Float, height: Float) {
     val density = LocalDensity.current
     val bounds = app.towerHeightBounds()
     val widthRange = app.towerWidthRange(width)
@@ -188,7 +188,7 @@ fun TowerPanel(app: AppState, timing: SessionTiming, width: Float, height: Float
     val rawReason=if(scene?.vector?.rawFor("tower")==true)null else "RAW_NOT_REQUESTED"
     TowerTextScale(app) {
         FloatingPanel(
-            app, app.towerSpot, "", "Hide timing tower", app::toggleTower, width, height, feedScale,
+            app, app.towerSpot, "", "Hide timing tower", app::toggleTower, width, height,
             maxWidth = maxTowerWidth, maxHeight = maxTowerHeight,
             minWidth = minTowerWidth,
             minHeight = with(density) { heightRange.start.toDp() },

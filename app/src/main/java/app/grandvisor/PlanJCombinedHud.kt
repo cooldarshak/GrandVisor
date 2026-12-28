@@ -55,7 +55,7 @@ internal fun PlanJCombinedHud(app:AppState,scene:PlanJScene,vector:PlanJProfileR
             Layout(content={
                 Box(Modifier.fillMaxSize()){
                     if("map" in roles)MapPanelView(app,timing)
-                    if("tower" in roles)TowerPanel(app,timing,width,height,1f)
+                    if("tower" in roles)TowerPanel(app,timing,width,height)
                 }
             }){measurables,constraints->
                 val child=measurables.single().measure(Constraints.fixed(width.roundToInt(),height.roundToInt()))

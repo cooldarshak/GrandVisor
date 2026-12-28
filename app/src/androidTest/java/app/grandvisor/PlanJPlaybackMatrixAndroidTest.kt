@@ -65,7 +65,7 @@ class PlanJPlaybackMatrixAndroidTest {
                 a.setOfflinePlanJArchiveScope(false,false)
                 val v=ComposeView(activity).apply{setContent{AppTheme{Box(Modifier.fillMaxSize()){
                     PlaybackVideoCanvas(a,width,height,viewerOutput = output)
-                    ViewerLayers(a,width,height,Modifier,0f,0f,0f,0f,0,0,emptyList(),false,false,null,false,viewerOutput = output)
+                    ViewerLayers(a,width,height,Modifier,0f,0f,0,0,emptyList(),false,false,null,false,viewerOutput = output)
                 }}}}
                 view=v;activity.root.addView(v,FrameLayout.LayoutParams(width.toInt(),height.toInt()))
             }

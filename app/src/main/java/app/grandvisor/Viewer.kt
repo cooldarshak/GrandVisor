@@ -206,8 +206,6 @@ private const val CHROME_Z = 2e9f
 private const val CHROME_HIDE_MS = 4_000L
 private const val TV_CHROME_HIDE_MS = 5_000L
 private const val POP_OUT_SETTLE_MS = 700L
-/** How far the feeds move down (by shrinking) while the controls are up: the top bar's height. */
-private val CONTROLS_BAND = 56.dp
 private const val AUDIO_HINT_MS = 4_500L
 /** How long a tapped feed stays the target for a car picked on the map. */
 private const val TARGET_MS = 10_000L
@@ -553,6 +551,18 @@ private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
 
 }
 
+/** Only a vote sheet can displace playback. Touch and remote controls draw above it. */
+internal fun voteSheetTransform(fixed: Boolean, sideProgress: Float, shiftPx: Float): Modifier {
+    if (fixed || (sideProgress == 0f && shiftPx == 0f)) return Modifier
+    return Modifier.graphicsLayer {
+        val side = 1f - sideProgress * AppState.VOTE_SHEET_WIDTH
+        scaleX = side
+        scaleY = side
+        transformOrigin = TransformOrigin(0f, 0f)
+        translationY = (1f - side) * size.height * 0.5f - side * shiftPx
+    }
+}
+
 // Isolate feedback receipt, panel focus, auto-hide and diagnostics. Updating
 // those observers alone must not recompose the video and HUD layout.
 @Composable
@@ -561,25 +571,14 @@ fun ViewerScreen(app: AppState) {
     ViewerSessionEffects(app, view)
     val cornerRadius = rememberScreenCornerRadius()
     val cutouts = rememberCutouts()
-    // The controls and the feeds move together: one curve, one duration. While arranging the
-    // feeds stay full size, so what you place is where it ends up.
+    // Playback controls overlay the original canvas, including during their fade.
     val reducedMotion = LocalReduceMotion.current
     val screenMotionMs = if (reducedMotion) 0 else Motion.SCREEN_MS
     val chromeMotionMs = if (reducedMotion) 0 else Motion.CHROME_MS
     val motion = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
-    // Laptop mode keeps the stream still: the controls lie over its top edge instead.
-    // SurfaceView is the recommended Android TV output, but scaling its parent while the
-    // controls animate can desynchronise its surface from Compose. TV chrome overlays in place.
+    // These layouts also keep the video fixed when the separate vote sheet opens.
     val fixedVideoGeometry = app.isTv || app.layoutMode == LayoutMode.TV || app.layoutMode.isF1Style ||
         app.radioDockArea != null
-    // A fitted single picture already accounts for its reserved panels. Put the
-    // controls over it so revealing them cannot shrink the picture a second time.
-    val liftState = animateFloatAsState(
-        if (!fixedVideoGeometry && !app.automaticSingleFeedLayout && app.chromeVisible && !app.castControllerOnly && !app.arranging && !app.laptopActive) 1f else 0f,
-        motion,
-        label = "lift",
-    )
-
     val window = (view.context as Activity).window
     // Local camera edits do not copy the window. Only replay capture needs
     // this geometry. Baked Cast has its own independently measured presentation.
@@ -604,9 +603,6 @@ fun ViewerScreen(app: AppState) {
         val height = constraints.maxHeight.toFloat()
         val density = LocalDensity.current
         val edgeInset = with(density) { 30.dp.toPx() }
-        val compactChrome = ChromeLayoutPolicy.compact(
-            with(density) { width.toDp().value }, density.fontScale)
-        val band = with(density) { (CONTROLS_BAND + if (compactChrome) 48.dp else 0.dp).toPx() }
         val narrow = with(density) { width.toDp() } < VOTE_SIDE_SHEET
         val compactWidth = with(density) { width.toDp() } < 600.dp
         // The vote sheet rises over the bottom of a narrow screen: the feeds glide up to the top
@@ -641,18 +637,7 @@ fun ViewerScreen(app: AppState) {
             }
         }
 
-        val videoTransform = if (fixedVideoGeometry) Modifier else Modifier
-            .graphicsLayer {
-                val side = 1f - sheetSide * AppState.VOTE_SHEET_WIDTH
-                val liftScale = if (app.inPip) 1f else 1f - liftState.value * band / height
-                // Outer left-centre scale times inner bottom-centre scale and lift.
-                scaleX = side * liftScale
-                scaleY = scaleX
-                transformOrigin = TransformOrigin(0f, 0f)
-                translationX = side * (1f - liftScale) * size.width * 0.5f
-                translationY = (1f - side) * size.height * 0.5f +
-                    side * ((1f - liftScale) * size.height - sheetShift)
-            }
+        val videoTransform = voteSheetTransform(fixedVideoGeometry, sheetSide, sheetShift)
         val controllerOnly = app.castControllerOnly
         val output = remember(app) { ViewerOutput() }
         Box(Modifier.fillMaxSize().then(videoTransform)) {
@@ -672,8 +657,8 @@ fun ViewerScreen(app: AppState) {
 
         }
 
-        if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, 0f, band, edgeInset,
-            cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output, liftState = liftState)
+        if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, edgeInset,
+            cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output)
         PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopCenter))
         // Sibling of the retained Cast overlay; never recorded into TV output.
         if (controllerOnly) {
@@ -765,16 +750,14 @@ fun ViewerScreen(app: AppState) {
 @Composable
 internal fun ViewerLayers(
     app: AppState, width: Float, height: Float, videoTransform: Modifier,
-    initialLift: Float, band: Float, edgeInset: Float, cornerRadius: Float,
+    edgeInset: Float, cornerRadius: Float,
     screenMotionMs: Int, chromeMotionMs: Int, cutouts: List<Rect>,
     compactWidth: Boolean, controllerOnly: Boolean, captureOverlay: BakedCastOverlay?,
     captureCaptions: Boolean,
     captureOwnership:BakedViewerRevisions?=null,
     viewerOutput: ViewerOutput? = null,
-    liftState: androidx.compose.runtime.State<Float>? = null,
 ) {
     val density = LocalDensity.current
-    val lift = liftState ?: remember(initialLift) { androidx.compose.runtime.mutableFloatStateOf(initialLift) }
     // Only HUD ownership changes. The video composition and its player
     // remain outside the renderer generation and keep their stable keys.
     val localEligible=!controllerOnly && captureOverlay==null && captureOwnership==null && !app.castingActive && !app.externalDisplayActive && !app.castPlaybackHandedOff && app.bakedCastSession==null
@@ -855,10 +838,7 @@ internal fun ViewerLayers(
     // remain above fading controls. Only mount once the actual animation ends.
     val wantsIndependent=profile?.let{it.raw||it.panel!=PlanJProfileRegistry.PanelStrategy.INLINE}==true
     val surfaceReady=if(wantsIndependent){
-        val atRest by remember(lift) {
-            androidx.compose.runtime.derivedStateOf { kotlin.math.abs(lift.value) < .0001f }
-        }
-        val settled=!app.chromeVisible&&!app.arranging&&!app.voteSheetOpen&&!app.layoutSheetOpen&&!app.inPip&&atRest&&!app.replayClipRequested&&!app.bakedQualityTransitionActive
+        val settled=!app.chromeVisible&&!app.arranging&&!app.voteSheetOpen&&!app.layoutSheetOpen&&!app.inPip&&!app.replayClipRequested&&!app.bakedQualityTransitionActive
         var ready by remember(localScene,settled){mutableStateOf(false)}
         LaunchedEffect(localScene,settled){if(settled){delay(maxOf(screenMotionMs,chromeMotionMs).toLong()+48L);ready=true}}
         ready&&settled
@@ -913,7 +893,7 @@ internal fun ViewerLayers(
             app.mapLocked,app.towerLocked,app.inPip,app.laptopActive,app.layoutMode,
             app.trackLogoAnchored,app.chromeVisible,app.arranging,app.settings.overlayRendererMode,
             app.pitDriver,app.pitGapsToLeader,app.pitCircleFlipped,app.mapDotSizeDp,app.mapLabelSizeSp,
-            app.hinge,app.settings.mapDriverSelection,app.targetCount,lift.value,band,edgeInset,cornerRadius,
+            app.hinge,app.settings.mapDriverSelection,app.targetCount,edgeInset,cornerRadius,
             app.countdownOverScreen,app.settings.captionAppearance,app.settings.subtitles,
             app.combinedOverlayPlan,app.castPlaybackHandedOff,app.externalDisplayActive,
             viewerOutput?.submitted,
@@ -931,8 +911,7 @@ internal fun ViewerLayers(
             Box(Modifier.fillMaxSize().then(videoTransform)) { ViewerComposedCaptions(app) }
         }
         Box(Modifier.fillMaxSize()) uiLayer@ {
-        // Feeds and map, shrinking toward the bottom while the controls are up so nothing sits
-        // under the top bar. Touches inside are in the unshrunk canvas's pixels.
+        // Video, overlays and touch targets share the same canvas at every control opacity.
         Box(
             Modifier
                 .fillMaxSize()
@@ -1101,7 +1080,7 @@ internal fun ViewerLayers(
             if (app.trackLogoAnchored && app.towerOpen) hudTiming?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
                 // Keep the tracker visible and movable over the sidebar as well as over video.
                 Box(ControlCluster.zIndex(5e8f)) {
-                    ScaledTowerPanel(app, timing, width, height, lift, band)
+                    TowerPanel(app, timing, width, height)
                 }
             }
             // Above every tile (their z grows by one per touch), below the controls.
@@ -1138,11 +1117,11 @@ internal fun ViewerLayers(
 
         if (app.inPip) return@uiLayer
 
-        // Over the feeds and the map, under the controls; it doesn't shrink with the feeds.
+        // Team radio sits between the video and the playback controls.
         if (app.radioOpen && !controllerOnly) app.timing?.let { timing ->
             val docked = app.radioDockArea != null
             Box(Modifier.zIndex(CHROME_Z - 1).then(if (docked) Modifier.fillMaxSize().then(videoTransform) else Modifier)) {
-                ScaledRadioPanel(app, timing, width, height, lift, band)
+                RadioPanel(app, timing, width, height)
             }
         }
         // Laptop mode has the tower below the hinge already.
@@ -1154,11 +1133,11 @@ internal fun ViewerLayers(
                     Modifier.fillMaxSize().then(videoTransform)
                         .zIndex(CHROME_Z - 1)
                 ) {
-                    ScaledTowerPanel(app, timing, width, height, lift, band)
+                    TowerPanel(app, timing, width, height)
                 }
             } else {
                 Box(Modifier.zIndex(CHROME_Z - 1)) {
-                    ScaledTowerPanel(app, timing, width, height, lift, band)
+                    TowerPanel(app, timing, width, height)
                 }
             }
         }
@@ -1197,7 +1176,7 @@ internal fun ViewerLayers(
 
         // The explanation overlay, above everything. Shown once by itself, the first time.
         if (!controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 2)) {
-            HelpOverlay(app, width, height, feedScale = { if (app.isTv) 1f else 1f - lift.value * band / height }, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
+            HelpOverlay(app, width, height, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
         }
         LaunchedEffect(Unit) {
             if (!controllerOnly && !app.helpSeen && !app.isTv) {
@@ -1209,20 +1188,6 @@ internal fun ViewerLayers(
         }
 
     }
-}
-
-// Read the lift animation only in the two panel owners that need drag geometry.
-// A camera edit or a moving panel must not rebuild every focusable playback control.
-@Composable
-private fun ScaledTowerPanel(app: AppState, timing: SessionTiming, width: Float, height: Float,
-    lift: androidx.compose.runtime.State<Float>, band: Float) {
-    TowerPanel(app, timing, width, height, if (app.isTv) 1f else 1f - lift.value * band / height)
-}
-
-@Composable
-private fun ScaledRadioPanel(app: AppState, timing: SessionTiming, width: Float, height: Float,
-    lift: androidx.compose.runtime.State<Float>, band: Float) {
-    RadioPanel(app, timing, width, height, if (app.isTv) 1f else 1f - lift.value * band / height)
 }
 
 @Composable
@@ -1286,7 +1251,7 @@ internal fun BakedPresentationCanvas(app: AppState, window: android.view.Window,
     val motion = if (reducedMotion) 0 else Motion.SCREEN_MS
     Box(Modifier.fillMaxSize().background(Ink.background)) {
         PlaybackVideoCanvas(app, width, height, window, Rect(0, 0, sourceWidth, sourceHeight), overlay, true, session, output)
-        ViewerLayers(app, width, height, Modifier, 0f, 0f, with(density) { 30.dp.toPx() },
+        ViewerLayers(app, width, height, Modifier, with(density) { 30.dp.toPx() },
             rememberScreenCornerRadius(), motion, 0, emptyList(), with(density) { width.toDp() } < 600.dp,
             true, overlay, true,captureOwnership, output)
     }
@@ -1457,7 +1422,8 @@ private fun TopChrome(
             .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent)))
             .clear(cutout, 8.dp).padding(top = 6.dp, bottom = 10.dp),
     ) {
-        if (maxWidth >= (actionWidth + 152).dp) {
+        val compact = ChromeLayoutPolicy.compact(maxWidth.value, LocalDensity.current.fontScale)
+        if (!compact && maxWidth >= (actionWidth + 152).dp) {
             Row(Modifier.fillMaxWidth().then(navigation),
                 verticalAlignment = Alignment.CenterVertically) {
                 title()

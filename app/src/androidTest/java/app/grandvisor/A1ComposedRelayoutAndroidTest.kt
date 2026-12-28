@@ -88,7 +88,7 @@ class A1ComposedRelayoutAndroidTest {
                     setContent { AppTheme { Box(Modifier.fillMaxSize()) {
                         OrdinaryReplayOwners(state)
                         PlaybackVideoCanvas(state,width,height,viewerOutput=output)
-                        ViewerLayers(state,width,height,Modifier,0f,0f,0f,0f,0,0,emptyList(),
+                        ViewerLayers(state,width,height,Modifier,0f,0f,0,0,emptyList(),
                             false,false,null,false,viewerOutput=output)
                     } } }
                 }
