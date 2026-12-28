@@ -7246,7 +7246,7 @@ class AppState(
         rollingRouteHint.clear()
         cancelPickerWarmup()
         PlanRMediaTransport.authorizationChanged()
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) { PlanRMediaTransport.refreshScope() }
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) { PlanRMediaTransport.preparePlaybackClient() }
         loginJob = scope.launch {
             busy = true
             try {
@@ -8715,17 +8715,21 @@ class AppState(
             PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running || !PlanRProduction.prefetch ||
             !PlanRProduction.reuse || archiveWorkThermalStatus !in 0..2 || thermal >= 4 || reserve < 6_000L ||
             pickerLowRam || roomForFeeds <= 0 || isTv && !tvHudPacing.canStartCamera(System.nanoTime())) {
+            idleHeaders.cancel(now)
             idleHeaderWorkers.clear()
             return
         }
         val limit = if (isTv || reserve < 9_000L) 1 else 2
-        if (!idleHeaders.due(now) || MediaOriginRecovery.programmeReads.get() != 0 ||
-            MediaOriginRecovery.preparationReads.get() >= limit || !idleHeaderWorkers.hasRoom(limit, now)) return
         val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return
         val content = programme.contentId
         val session = sessions[content] ?: return
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
         val epoch = hudClockEpoch
+        val permission = playOfferEpoch.ticket()
+        if (idleHeaders.bind(content,network.generation,permission.generation,session))
+            idleHeaderWorkers.clear()
+        if (!idleHeaders.due(now) || MediaOriginRecovery.programmeReads.get() != 0 ||
+            MediaOriginRecovery.preparationReads.get() >= limit || !idleHeaderWorkers.hasRoom(limit, now)) return
         val available = channelsFor(programme).filter { it.racingNumber != null && !isPlaying(content,it) }
             .distinctBy { it.racingNumber }
         // Secure/live streams use published descriptors on their owning route
@@ -8749,7 +8753,6 @@ class AppState(
         val principal = api
         val token = principal.ascendon ?: return
         val entitlement = principal.entitlement ?: return
-        val permission = playOfferEpoch.ticket()
         val agent = userAgent
         val dataScope = PlanRMediaTransport.metadataCacheScope() ?: return
         val cache = finiteArchiveMetadataReuse.scope(agent,token,entitlement)
@@ -8759,22 +8762,29 @@ class AppState(
         val draft = FeedPicker(content,"Camera information")
         val position = owner.player.currentPosition
         val networkManager = context.getSystemService(android.net.ConnectivityManager::class.java)
-        val candidates = idleHeaders.next(now,content,network.generation,available,tv,limit)
-        for (channel in candidates) {
-            val stream = runCatching { session.channelStream(channel,content) }.getOrNull() ?: continue
+        val roster = available.associateBy { it.racingNumber.toString() }
+        val candidates = idleHeaders.next(now,roster.keys.toList(),tv,limit)
+        for (ticket in candidates) {
+            val channel = roster.getValue(ticket.driver)
+            val stream = runCatching { session.channelStream(channel,content) }.getOrNull()
+            if (stream == null) { idleHeaders.finish(ticket,true,now); continue }
             val label = stream.profileLabel
             val url = stream.authorizedHlsCandidateUrl ?: stream.url
             if (stream.licenseUrl != null || stream.profileGroup != owner.sourceStream.profileGroup ||
                 label in owner.archiveSceneSession?.sourceLabels.orEmpty() ||
-                ManifestProtocol.fromUrl(url) != ManifestProtocol.HLS || Uri.parse(url).scheme != "https") continue
+                ManifestProtocol.fromUrl(url) != ManifestProtocol.HLS || Uri.parse(url).scheme != "https") {
+                idleHeaders.finish(ticket,false,now)
+                continue
+            }
             val height = pickerMetadataHeight(draft,label,count)
             val small = graph.reservedAtlasSlots == null && canWarmSmall(label)
             val driver = channel.racingNumber
-            idleHeaderWorkers.submit(scope,label,now,limit,{ failure ->
+            val launched = idleHeaderWorkers.submit(scope,label,now,limit,{ failure ->
                 if (DiagnosticLogs.recording) android.util.Log.d("PitwallPlanT",
                     "A7_HEADERS driver=$driver result=DECLINED type=${failure.javaClass.simpleName}")
             }) {
                 val (warm, receipt) = cache.withIdleHeaders(tv)
+                var ready = false
                 val started = android.os.SystemClock.elapsedRealtime()
                 try {
                     val feed = F1DashFeedCapture.Feed(label,url,height,stream.hlsAlternatives?.forSource(stream,url).orEmpty())
@@ -8789,23 +8799,35 @@ class AppState(
                             mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION)
                         val capture = app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,speculativeMetadata=true)
                         try {
-                            val stored = capture.warmMetadata(feed,position,height,sharedCamera=true,smallOnboard=small) {
+                            val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
+                            val stored = capture.warmMetadata(feed,position,height,progress=progress,
+                                sharedCamera=true,smallOnboard=small) {
                                 job.isActive && receipt.isCurrent() && network == DefaultNetworkEpoch.snapshot() &&
                                     dataScope == PlanRMediaTransport.metadataCacheScope() && playOfferEpoch.owns(permission) &&
                                     principal === api && principal.ascendon == token && principal.entitlement == entitlement &&
-                                    principal.hasMultiview && epoch == hudClockEpoch && auth == AuthState.SIGNED_IN &&
+                                    sessions[content] === session && principal.hasMultiview &&
+                                    epoch == hudClockEpoch && auth == AuthState.SIGNED_IN &&
                                     MediaOriginRecovery.programmeReads.get() == 0 && !owner.recoveringProgramme &&
                                     archiveWorkThermalStatus in 0..2 && thermal < 4
                             }
-                            if (stored) "STORED" else "NO_NEW_ENTRY"
+                            when {
+                                progress.reusedPrerequisites -> if (stored) "STORED" else "RESIDENT"
+                                stored -> "PARTIAL"
+                                else -> "NO_NEW_ENTRY"
+                            }
                         } finally { capture.reset() }
                     }
+                    ready = outcome == "STORED" || outcome == "RESIDENT"
                     if (outcome == "NETWORK" || outcome == "MEMORY") idleHeaders.defer(now,10_000L)
                     if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                         "A7_HEADERS driver=$driver result=$outcome ceiling=$height small=$small video=false " +
-                            "elapsedMs=${android.os.SystemClock.elapsedRealtime()-started} tv=$tv")
-                } finally { receipt.retireReads() }
+                            "elapsedMs=${android.os.SystemClock.elapsedRealtime()-started} tv=$tv retry=${ticket.retry} ready=$ready")
+                } finally {
+                    idleHeaders.finish(ticket,!ready,android.os.SystemClock.elapsedRealtime())
+                    receipt.retireReads()
+                }
             }
+            if (!launched) idleHeaders.release(ticket)
         }
     }
 
@@ -11947,11 +11969,13 @@ class AppState(
         nextCameraReadMs = 0L
         previewForecast = emptyList()
         cameraRecovery.withdraw(android.os.SystemClock.elapsedRealtime(),"RESET")
+        idleHeaders.reset()
         withdrawCameraWork()
         revokePersistentPreviews()
     }
 
     private fun withdrawCameraWork(keepInstalledPicker: Boolean = false) {
+        idleHeaders.cancel(android.os.SystemClock.elapsedRealtime())
         idleHeaderWorkers.clear()
         clearPublishedPreparation()
         parallelCameras.clear()
@@ -13488,6 +13512,7 @@ class AppState(
                     archivePreparationOwner.begin(capture)
                 var preparedPreviewHeights: Map<String,Int> = emptyMap()
                 var preparedDirectorHeights: Map<String,Int> = emptyMap()
+                var ordinaryAddition = false
                 startup.start(
                     preflight = {
                         // Capture the selected position once. Slow preparation must not chase an
@@ -13587,6 +13612,14 @@ class AppState(
                         // The previous selection is immutable for this capture. The
                         // deadline watcher reads it every 50ms on the main thread.
                         val incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty()
+                        // Only the owner that is actually maintaining the programme may
+                        // request reconstruction. Never infer ownership from a Cast button.
+                        ordinaryAddition = (selectionAddition || directorEdit || retainedClearSplice) &&
+                            runningOwner === host.feed && standby == null && !qualityChange && !fixedTclDecoder &&
+                            !castPlaybackHandedOff && !controlledPlaybackExperiment && diagnosticAnchorMs == null &&
+                            selected.size == incumbentLabels.size + 1 && selected.count {
+                                it.feed.sourceStream.profileLabel !in incumbentLabels && it.channel.racingNumber != null
+                            } == 1 && selected.map { it.feed.sourceStream.profileLabel }.containsAll(incumbentLabels)
                         val priorInstalled = clearProjection?.takeIf {
                             it.generation == host.feed.installedArchiveAtlas?.generation && !qualityChange
                         }
@@ -13680,7 +13713,10 @@ class AppState(
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = queue?.cuts.orEmpty(),
                                             queuedParentsUs = queue?.parents.orEmpty(),
+                                            reservedThroughUs = previousVideoGraph?.localVideoSplice?.reservedThroughUs ?: -1L,
                                             previousKeyframeTrial = host.feed.previousKeyframeTrial && DiagnosticLogs.recording,
+                                            ordinaryRecovery = ordinaryAddition && observedActiveVideoDecoders == 1 &&
+                                                !host.feed.buffering && !host.feed.recoveringProgramme,
                                             rendererReadUs = previousVideoGraph?.rendererReadUs ?: -1L,
                                             pendingParentDeadlineMs = previousVideoGraph?.lateEditUntilMs?.takeIf {
                                                 !isTv && !host.feed.recoveringProgramme && !host.feed.buffering &&
@@ -13946,7 +13982,9 @@ class AppState(
                                                 selected.mapIndexed { slot, tile ->
                                                     app.grandvisor.scene.VideoWindow(tile.id, slot, tile.x, tile.y, tile.w, tile.h, tile.z)
                                                 }, hiddenTileIds = standby?.drafts?.mapTo(mutableSetOf()) { it.id }
-                                                    ?: expansion?.mask?.hiddenIds().orEmpty())) {
+                                                    ?: expansion?.mask?.hiddenIds().orEmpty(),
+                                                ordinaryAddition = ordinaryAddition && observedActiveVideoDecoders == 1,
+                                                director = directorAdmission != null)) {
                                             cameraBlock = CameraBlock.QUEUE
                                             return@arm
                                         }

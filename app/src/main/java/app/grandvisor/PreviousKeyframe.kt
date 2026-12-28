@@ -9,10 +9,33 @@ import app.grandvisor.tiled.HevcClearCmafGridComposer
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A single diagnostic edit. Only clear composed video reaches this loader.
+/** Shared qualification for the owned clear video graph. A protected or
+ * receiver-owned stream never supplies a clear archive lease to this path. */
+internal enum class RecoveryEdit { MANUAL, DIRECTOR, COMPARISON }
+
+internal fun recoveryEdit(
+    comparison: Boolean, director: Boolean, ownedClearReplay: Boolean, advancing: Boolean,
+    decoderCount: Int, bufferedMs: Long, pressure: Boolean, speed: Float,
+): RecoveryEdit? {
+    if (!ownedClearReplay || !advancing || decoderCount != 1 || pressure || speed != 1f ||
+        bufferedMs < (if (comparison) 4_000L else 8_000L)) return null
+    return when {
+        comparison -> RecoveryEdit.COMPARISON
+        director -> RecoveryEdit.DIRECTOR
+        else -> RecoveryEdit.MANUAL
+    }
+}
+
+internal fun sameProgrammeAddition(
+    previous: Map<String, Pair<Int, Int>>, next: Map<String, Pair<Int, Int>>, programme: String,
+): Boolean = programme in previous && next.size == previous.size + 1 &&
+    previous.all { (label, dimensions) -> next[label] == dimensions }
+
+/** A single camera edit. Only clear composed video reaches this loader.
  * Retain the normal read at cutUs. Use only retained bytes here. Never block the Media3 loader on a network read. */
 internal class CatchUpRequest(
     val source: HevcArchiveVodSession, val group:Int, val cutUs:Long,
+    val edit: RecoveryEdit = RecoveryEdit.COMPARISON,
     val commit:(Long)->Boolean,
 ) {
     private val started = AtomicBoolean()
@@ -25,10 +48,14 @@ internal class CatchUpRequest(
     @Volatile var maskCount = 0
     var burstLogged=false
 
+    // The adapter retains its own Run until the next IDR. Do not keep the
+    // reconstructed access units alive through the rest of the playback.
+    fun releasePictures() { plan = null }
+
     fun record(stage:String,details:String="") {
         outcome = stage
         if (DiagnosticLogs.recording) Log.i("PitwallPlanT",
-            "A7_CATCH_UP stage=$stage group=$group cutUs=$cutUs maxDecoded=$maxReady $details")
+            "A7_CATCH_UP stage=$stage group=$group cutUs=$cutUs maxDecoded=$maxReady edit=$edit $details")
     }
 
     fun unavailable() {

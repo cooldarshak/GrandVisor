@@ -19,7 +19,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderState
@@ -244,12 +243,30 @@ private fun Theme(content: @Composable () -> Unit) {
  * Release is still handled by clickable, including keyboard and accessibility clicks. */
 internal class PressIntentSource(
     private val source: MutableInteractionSource = MutableInteractionSource(),
+    private val onPressedChanged: ((Boolean) -> Unit)? = null,
     private val onIntent: (Boolean) -> Unit,
 ) : MutableInteractionSource by source {
+    private var active: MutableSet<PressInteraction.Press>? = null
+
+    private fun end(press: PressInteraction.Press) {
+        val presses = active ?: return
+        if (presses.remove(press) && presses.isEmpty()) onPressedChanged?.invoke(false)
+    }
+
     private fun observe(event: Interaction) {
         when (event) {
-            is PressInteraction.Press -> onIntent(true)
-            is PressInteraction.Cancel -> onIntent(false)
+            is PressInteraction.Press -> {
+                if (onPressedChanged != null) {
+                    val presses = active ?: mutableSetOf<PressInteraction.Press>().also { active = it }
+                    if (presses.add(event) && presses.size == 1) onPressedChanged(true)
+                }
+                onIntent(true)
+            }
+            is PressInteraction.Release -> end(event.press)
+            is PressInteraction.Cancel -> {
+                end(event.press)
+                onIntent(false)
+            }
         }
     }
 
@@ -277,27 +294,23 @@ fun Modifier.pressable(
     onPressIntent: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
-    val interaction = if (onPressIntent != null && enabled) {
-        val notify by androidx.compose.runtime.rememberUpdatedState(onPressIntent)
-        remember { PressIntentSource { notify(it) } }
-    } else remember { MutableInteractionSource() }
     var focused by remember { mutableStateOf(false) }
     val isTv = rememberControlTv()
     // Read transient focus in the draw phase for ordinary playback. The
     // capture path additionally keys it for the separate recorded display.
     val showFocus = isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    val reducedMotion = LocalReduceMotion.current
     val feedback = if (enabled) rememberControlFeedback() else null
     // Remote focus and activation already draw their own feedback. Avoid a
     // per-control press animation layer on TV and for identity-scale cells.
-    val scale = if (isTv || scaleTo == 1f) null else {
-        val pressed by interaction.collectIsPressedAsState()
-        animateFloatAsState(
-            if (pressed && enabled && !reducedMotion) scaleTo else 1f,
-            tween(if (reducedMotion) 0 else Motion.PRESS_MS, easing = EaseOut),
-            label = "press",
-        )
+    val scale = if (isTv || scaleTo == 1f || feedback == null) null else {
+        remember(feedback, scaleTo) { feedback.pressScale(scaleTo) }
     }
+    val interaction = if (scale != null || (onPressIntent != null && enabled)) {
+        val notify by androidx.compose.runtime.rememberUpdatedState(onPressIntent)
+        remember(scale) {
+            PressIntentSource(onPressedChanged = scale?.let { it::setPressed }) { notify?.invoke(it) }
+        }
+    } else remember { MutableInteractionSource() }
     val visualRole=rememberBakedRole("press-feedback")
     val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
     val scaled = if (scale == null) this else graphicsLayer { scaleX = scale.value; scaleY = scale.value }

@@ -460,9 +460,22 @@ internal fun handlesRootBack(stackDepth: Int, hasTiles: Boolean, hasPicker: Bool
     hasTileMenu: Boolean, mapSheetOpen: Boolean): Boolean =
     stackDepth > 1 || hasTiles || hasPicker || hasTileMenu || mapSheetOpen
 
+/** Switching to playback must release the catalogue in the same composition.
+ * Crossfading both roots keeps artwork, lazy rows and the player surface active together. */
+@Composable
+internal fun PlaybackDestination(
+    watching: Boolean,
+    inlinePicker: Boolean,
+    viewer: @Composable () -> Unit,
+    browse: @Composable () -> Unit,
+) {
+    Box(if (inlinePicker) Modifier.clearAndSetSemantics { } else Modifier) {
+        if (watching) viewer() else browse()
+    }
+}
+
 @Composable
 internal fun Root(app: AppState) {
-    val reducedMotion = LocalReduceMotion.current
     val watching = app.tiles.isNotEmpty() && !app.browsing
     val picker = if (app.inPip) null else app.picker
     val inlinePicker = picker != null && rememberInlinePicker(app, picker, watching)
@@ -484,22 +497,11 @@ internal fun Root(app: AppState) {
         when (app.auth) {
             AuthState.CHECKING -> LoginProgress(app)
             AuthState.SIGNED_OUT -> SignInScreen(app)
-            AuthState.SIGNED_IN -> {
-                AnimatedContent(
-                    targetState = watching,
-                    modifier = if (inlinePicker) Modifier.clearAndSetSemantics { } else Modifier,
-                    transitionSpec = {
-                        fadeIn(tween(if (reducedMotion) 0 else Motion.SCREEN_MS, easing = EaseOut)) togetherWith
-                            fadeOut(tween(if (reducedMotion) 0 else Motion.FADE_MS))
-                    },
-                    label = "viewer",
-                ) { showViewer ->
-                    when {
-                        showViewer -> ViewerScreen(app)
-                        else -> Browse(app)
-                    }
-                }
-            }
+            AuthState.SIGNED_IN -> PlaybackDestination(
+                watching, inlinePicker,
+                viewer = { ViewerScreen(app) },
+                browse = { Browse(app) },
+            )
         }
         if (!app.inPip && app.tvCastingMenuOpen) TvCastingMenu(app)
         if (!app.inPip && app.castPickerOpen) PitwallCastSheet(app)

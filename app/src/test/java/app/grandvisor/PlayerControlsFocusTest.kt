@@ -1,5 +1,8 @@
 package app.grandvisor
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
@@ -49,6 +52,109 @@ import org.robolectric.annotation.Config
 @OptIn(ExperimentalTestApi::class)
 class PlayerControlsFocusTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test fun playbackAndCatalogueNeverShareATransitionFrame() {
+        val watching = mutableStateOf(false)
+        val lifetimes = mutableListOf<String>()
+        @androidx.compose.runtime.Composable
+        fun Destination(name: String) {
+            androidx.compose.runtime.DisposableEffect(name) {
+                lifetimes += "+$name"
+                onDispose { lifetimes += "-$name" }
+            }
+            Text(name)
+        }
+        rule.setContent {
+            PlaybackDestination(watching.value, false,
+                viewer = { Destination("player") }, browse = { Destination("catalogue") })
+        }
+        rule.onNodeWithText("catalogue").assertExists()
+        rule.runOnIdle { watching.value = true }
+        rule.onNodeWithText("player").assertExists()
+        rule.onNodeWithText("catalogue").assertDoesNotExist()
+        rule.runOnIdle { watching.value = false }
+        rule.onNodeWithText("catalogue").assertExists()
+        rule.onNodeWithText("player").assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals(listOf("+catalogue", "-catalogue", "+player", "-player", "+catalogue"), lifetimes)
+        }
+    }
+
+    @Test fun inlinePickerAndFeedChangesKeepOneViewerAttachment() {
+        val picker = mutableStateOf(false)
+        val feedCount = mutableStateOf(1)
+        var attached = 0
+        var detached = 0
+        rule.setContent {
+            PlaybackDestination(true, picker.value, viewer = {
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    attached++
+                    onDispose { detached++ }
+                }
+                Text("Playing " + feedCount.value)
+            }, browse = { Text("catalogue") })
+        }
+        rule.runOnIdle { picker.value = true }
+        rule.runOnIdle {
+            assertEquals(1, attached)
+            assertEquals(0, detached)
+            feedCount.value = 5
+        }
+        rule.runOnIdle { picker.value = false }
+        rule.onNodeWithText("Playing 5").assertExists()
+        rule.runOnIdle {
+            assertEquals(1, attached)
+            assertEquals(0, detached)
+        }
+    }
+
+    @Test fun promptsMountOnDemandAndReleaseAfterExit() {
+        val visible = mutableStateOf(false)
+        var exiting = false
+        rule.setContent {
+            val transition = rememberOverlayTransition(visible.value)
+            if (transition != null) {
+                if (!visible.value) SideEffect { exiting = true }
+                Text("mounted")
+                AnimatedVisibility(visibleState = transition) { Text("prompt") }
+            }
+        }
+        rule.onNodeWithText("mounted").assertDoesNotExist()
+        rule.runOnIdle { visible.value = true }
+        rule.onNodeWithText("prompt").assertExists()
+        rule.runOnIdle { visible.value = false }
+        rule.onNodeWithText("mounted").assertDoesNotExist()
+        rule.runOnIdle { assertTrue(exiting) }
+    }
+
+    @Test fun overlappingTouchesHoldScaleUntilLastReleaseAndPreservePickerIntent() {
+        lateinit var scale: ControlPressScale
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val control = checkNotNull(rememberControlFeedback())
+            SideEffect { scale = control.pressScale(0.97f) }
+        }
+        val intents = mutableListOf<Boolean>()
+        val source = PressIntentSource(onPressedChanged = scale::setPressed) { intents += it }
+        val a = PressInteraction.Press(Offset.Zero)
+        val b = PressInteraction.Press(Offset(1f, 1f))
+        rule.runOnIdle {
+            source.tryEmit(a)
+            source.tryEmit(b)
+            source.tryEmit(PressInteraction.Release(a))
+        }
+        rule.mainClock.advanceTimeBy(Motion.PRESS_MS + 48L)
+        rule.runOnIdle {
+            assertEquals(0.97f, scale.value, 0f)
+            assertEquals(listOf(true, true), intents)
+            source.tryEmit(PressInteraction.Cancel(b))
+        }
+        rule.mainClock.advanceTimeBy(Motion.PRESS_MS + 48L)
+        rule.runOnIdle {
+            assertEquals(1f, scale.value, 0f)
+            assertEquals(listOf(true, true, false), intents)
+        }
+    }
 
     @Test fun overtakePredictorAndSmartDirectorHaveIndependentDpadBranches() {
         val context = RuntimeEnvironment.getApplication()

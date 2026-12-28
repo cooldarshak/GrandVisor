@@ -42,6 +42,24 @@ class HevcCatchUpProofTest {
         }
     }
 
+    @Test fun conservativeFlagOverrideRequiresHiddenNonReferenceAndConsistentCounts() {
+        val input = source + byteArrayOf(0,0,0,3,0,1,0x80.toByte())
+        val masked = plan.copyOf().apply { this[lastIndex-1] = 2 } + intArrayOf(21,7,1,0)
+        val counts = intArrayOf(0,1,0,0,1,-2)
+        val accepted = HevcCatchUpProof.decodePlan(input,2,masked + counts)
+        assertEquals(listOf(true,true,false),accepted.samples?.map { it.keep })
+        assertEquals("proof=VERIFIED normalizedIdrTiles=2 trailN=1 trailR=1 depUnknown=0 " +
+            "depYes=1 depNo=0 depReserved=0 skippedDepYes=1 skipped=1",accepted.reason)
+        for (bad in listOf(
+            intArrayOf(0,1,0,0,2,-2), intArrayOf(0,0,0,1,1,-2),
+            intArrayOf(1,1,0,0,1,-2), intArrayOf(0,1,0,0,0,-2),
+            intArrayOf(0,-1,0,0,0,-2), intArrayOf(-2),
+        )) assertNull(HevcCatchUpProof.decodePlan(input,2,masked + bad).samples)
+        val ref = input.copyOf().apply { this[25] = 2 }
+        assertEquals("proof=JNI_DROP_REFERENCE",
+            HevcCatchUpProof.decodePlan(ref,2,masked + counts).reason)
+    }
+
     @Test fun structuralDeclineSurvivesWithoutPayload() {
         val reason = "proof=RPS_CURRENT error=Metadata sample=7 tile=-1 ptsTick=9 nal=1 value=6 expected=9"
         val failed = intArrayOf(-1) + reason.map { it.code }.toIntArray()

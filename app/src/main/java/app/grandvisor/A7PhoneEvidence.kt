@@ -98,13 +98,17 @@ internal object A7PhoneEvidence {
                 val freshNetwork = result.optString("category") == "FRESH_NETWORK"
                 val missing = report.optJSONObject("switchTiming")?.optJSONObject("verifiedReadinessAtActivation")
                     ?.optJSONArray("incomingSupply")?.optString(0)
-                result.put("freshMetadataAtApply", if (!freshNetwork) "UNQUALIFIED" else when (missing) {
+                // Metadata can be proven independently of a later video
+                // receipt. Keep the qualified metric strict for old readers.
+                val state = when (missing) {
                     "MASTER" -> "COLD_MASTER"
                     "PLAYLIST" -> "MASTER_CACHED"
                     "INIT" -> "PLAYLIST_CACHED"
                     "VIDEO" -> "METADATA_ONLY"
                     else -> "UNQUALIFIED"
-                })
+                }
+                result.put("missingAtApply", missing?.takeIf { state != "UNQUALIFIED" })
+                    .put("freshMetadataAtApply", if (freshNetwork) state else "UNQUALIFIED")
                 val continuous = steadyProgramme(report,result) &&
                     report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0
                 val fresh = continuous && result.optString("category") == "FRESH_NETWORK"

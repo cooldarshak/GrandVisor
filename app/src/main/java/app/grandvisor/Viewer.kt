@@ -25,6 +25,7 @@ import android.content.ClipboardManager
 import android.view.LayoutInflater
 import android.view.RoundedCorner
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -1215,8 +1216,8 @@ internal fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
     ) {
         TopChrome(app, top, feedsFocus, playFocus.takeUnless { app.arranging }, openCameras)
     }
-    AnimatedVisibility(
-        app.chromeVisible && !controllerOnly && !app.isTv,
+    if (!app.isTv) AnimatedVisibility(
+        app.chromeVisible && !controllerOnly,
         ControlCluster.zIndex(CHROME_Z).align(Alignment.CenterEnd),
         enter = showChrome, exit = hideChrome,
     ) { PlayerRail(app, entryFocus = feedsFocus, returnFocus = audioFocus.takeUnless { app.arranging },
@@ -2398,11 +2399,9 @@ private fun TileView(
 
         // Tapped as the feed the next car picked on the map replaces: a soft light runs round it.
         val targeted = app.settings.mapDriverSelection && app.targetTile === tile
-        LaunchedEffect(app.targetCount, targeted) {
-            if (targeted) {
-                delay(TARGET_MS)
-                app.releaseTarget(tile)
-            }
+        if (targeted) LaunchedEffect(app.targetCount, tile) {
+            delay(TARGET_MS)
+            app.releaseTarget(tile)
         }
         TargetGlow(targeted,"tile:${tile.id}:target")
 
@@ -2434,10 +2433,11 @@ private fun TileView(
         }
 
         val reducedMotion = LocalReduceMotion.current
-        val fade = tween<Float>(if (reducedMotion) 0 else Motion.SCREEN_MS, easing = EaseOut)
-        AnimatedVisibility(
-            app.audioHint === tile,
-            Modifier.align(Alignment.BottomEnd).padding(end = 52.dp, bottom = if (number != null) 46.dp else 10.dp),
+        val fade = remember(reducedMotion) { tween<Float>(if (reducedMotion) 0 else Motion.SCREEN_MS, easing = EaseOut) }
+        val hint = rememberOverlayTransition(app.audioHint === tile)
+        if (hint != null) AnimatedVisibility(
+            visibleState = hint,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 52.dp, bottom = if (number != null) 46.dp else 10.dp),
             enter = fadeIn(fade), exit = fadeOut(tween(if (reducedMotion) 0 else 600, easing = EaseOut)),
         ) {
             if(transition.isRunning)BakedUnknownLayer()
@@ -2520,7 +2520,8 @@ private fun TileView(
             }
         }
 
-        if (app.isTv && app.chromeVisible && app.arranging) {
+        val editing = app.arranging && app.chromeVisible
+        if (app.isTv && editing) {
             Box(Modifier.align(Alignment.BottomStart).size(minOf(48.dp, tileWidth / 2f))
                 .bakedVisual("tile:${tile.id}:move",listOf(tileWidth))
                 .remoteFeedEdit(app, tile, resize = false), contentAlignment = Alignment.Center) {
@@ -2528,8 +2529,9 @@ private fun TileView(
                     modifier = Modifier.background(Color.Black.copy(alpha = 0.8f)).padding(3.dp))
             }
         }
-        AnimatedVisibility(app.chromeVisible && app.arranging,
-            Modifier.align(Alignment.BottomEnd), enter = fadeIn(fade), exit = fadeOut(fade)) {
+        val resize = rememberOverlayTransition(editing)
+        if (resize != null) AnimatedVisibility(visibleState = resize,
+            modifier = Modifier.align(Alignment.BottomEnd), enter = fadeIn(fade), exit = fadeOut(fade)) {
             if(transition.isRunning)BakedUnknownLayer()
             val remoteHandle = if (app.isTv) Modifier.remoteFeedEdit(app, tile, resize = true) else Modifier
             Box(
@@ -4234,20 +4236,17 @@ private const val BUFFERING_SHOW_MS = 600L
 /** A thin spinning ring while [feed] waits on the stream for longer than a moment. */
 @Composable
 private fun BufferingRing(feed: FeedPlayer, modifier: Modifier, role:String,showAfterMs:Long=BUFFERING_SHOW_MS) {
-    var shown by remember(feed,feed.buffering) { mutableStateOf(false) }
-    val bufferingStarted=remember(feed,feed.buffering){android.os.SystemClock.elapsedRealtime()}
-    LaunchedEffect(feed, feed.buffering,showAfterMs) {
-        if (feed.buffering) {
-            delay((showAfterMs-(android.os.SystemClock.elapsedRealtime()-bufferingStarted)).coerceAtLeast(0L))
-            shown = true
-        } else {
-            shown = false
-        }
+    if (!feed.buffering) return
+    var shown by remember(feed) { mutableStateOf(false) }
+    val bufferingStarted = remember(feed) { android.os.SystemClock.elapsedRealtime() }
+    LaunchedEffect(feed, showAfterMs) {
+        delay((showAfterMs - (android.os.SystemClock.elapsedRealtime() - bufferingStarted)).coerceAtLeast(0L))
+        shown = true
     }
     val alpha by animateFloatAsState(if (shown) 1f else 0f,
         tween(if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS, easing = EaseOut),
         label = "buffering")
-    if (alpha > 0f && shown && feed.buffering) {
+    if (alpha > 0f && shown) {
         PlanA22PresentationVisibility("BUFFERING_RING:$role")
         BakedLiveLayer(role)
         androidx.compose.material3.CircularProgressIndicator(
@@ -4265,16 +4264,22 @@ private const val VOTE_PROMPT_MS = 60_000L
 /** Below this width Chrome's vote sheet comes up from the bottom; at or above, in from the side. */
 private val VOTE_SIDE_SHEET = 840.dp
 
-/**
- * Near the end of a live Grand Prix: a note in the corner offering F1's Driver of the Day vote.
- * Nothing stops for it, and it goes by itself after a minute if left alone.
- */
+/** Keep the exit animation mounted, then release the transition and its content
+ * while the prompt, badge or editor is absent. */
+@Composable
+internal fun rememberOverlayTransition(visible: Boolean): MutableTransitionState<Boolean>? {
+    val state = remember { MutableTransitionState(false) }
+    state.targetState = visible
+    return state.takeIf { visible || it.currentState || !it.isIdle }
+}
+
 /**
  * Something else has gone live while watching (the race after the pre-race show, the post-race
  * show after the race): a note offering to switch. It stays until it's answered or that goes off air.
  */
 @Composable
 private fun NextLivePrompt(app: AppState, modifier: Modifier) {
+    val visibility = rememberOverlayTransition(app.nextLive != null && !app.inPip && !app.votePromptOpen) ?: return
     val durationMs = if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS
     val fade = tween<Float>(durationMs, easing = EaseOut)
     val slide = tween<IntOffset>(durationMs, easing = EaseOut)
@@ -4288,8 +4293,8 @@ private fun NextLivePrompt(app: AppState, modifier: Modifier) {
     var shown by remember { mutableStateOf<CatalogItem?>(null) }
     app.nextLive?.let { shown = it }
     AnimatedVisibility(
-        app.nextLive != null && !app.inPip && !app.votePromptOpen,
-        modifier.padding(bottom = lift),
+        visibleState = visibility,
+        modifier = modifier.padding(bottom = lift),
         enter = fadeIn(fade) + slideInVertically(slide) { it / 3 },
         exit = fadeOut(fade) + slideOutVertically(slide) { it / 3 },
     ) {
@@ -4322,16 +4327,20 @@ private fun NextLivePrompt(app: AppState, modifier: Modifier) {
     }
 }
 
+/**
+ * Near the end of a live Grand Prix: a note in the corner offering F1's Driver of the Day vote.
+ * Nothing stops for it, and it goes by itself after a minute if left alone.
+ */
 @Composable
 private fun VotePrompt(app: AppState, modifier: Modifier) {
+    // Keep the dismissal timer running while PiP temporarily hides this prompt.
+    if (app.votePromptOpen) LaunchedEffect(Unit) {
+        delay(VOTE_PROMPT_MS)
+        app.dismissVotePrompt()
+    }
+    val visibility = rememberOverlayTransition(app.votePromptOpen && !app.inPip) ?: return
     val activity = androidx.activity.compose.LocalActivity.current ?: return
     val durationMs = if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS
-    LaunchedEffect(app.votePromptOpen) {
-        if (app.votePromptOpen) {
-            delay(VOTE_PROMPT_MS)
-            app.dismissVotePrompt()
-        }
-    }
     val fade = tween<Float>(durationMs, easing = EaseOut)
     val slide = tween<IntOffset>(durationMs, easing = EaseOut)
     // Clear of the playback controls while they're up.
@@ -4341,8 +4350,8 @@ private fun VotePrompt(app: AppState, modifier: Modifier) {
         label = "voteLift",
     )
     AnimatedVisibility(
-        app.votePromptOpen && !app.inPip,
-        modifier.padding(bottom = lift),
+        visibleState = visibility,
+        modifier = modifier.padding(bottom = lift),
         enter = fadeIn(fade) + slideInVertically(slide) { it / 3 },
         exit = fadeOut(fade) + slideOutVertically(slide) { it / 3 },
     ) {

@@ -939,12 +939,18 @@ class ProductionWiringTests(unittest.TestCase):
         viewer = contents("app/src/main/java/app/grandvisor/Viewer.kt")
         motion = contents("app/src/main/java/app/grandvisor/Motion.kt")
         chrome = contents("app/src/main/java/app/grandvisor/ChromeLayoutPolicy.kt")
-        self.assertGreaterEqual(activity.count("val reducedMotion = LocalReduceMotion.current"), 2)
+        # Opening the player switches roots immediately, even at full motion.
+        destination = activity.split("internal fun PlaybackDestination(", 1)[1].split("internal fun Root(", 1)[0]
+        self.assertIn("if (watching) viewer() else browse()", destination)
+        self.assertNotIn("AnimatedContent", destination)
+        self.assertIn("AuthState.SIGNED_IN -> PlaybackDestination(", activity)
+        self.assertNotIn("targetState = watching", activity)
+        self.assertIn("val reducedMotion = LocalReduceMotion.current || app.isTv", activity)
         self.assertIn("delayMillis = if (reducedMotion) 0 else 60", activity)
         self.assertIn("if (reducedMotion) 0 else Motion.SCREEN_MS", activity)
         self.assertIn("if (reducedMotion) ReducedArtBounds else ArtBounds", motion)
         self.assertIn("ChromeLayoutPolicy.compact(", viewer)
-        self.assertIn("app.chromeVisible && !controllerOnly && !app.isTv", viewer)
+        self.assertRegex(viewer, r"if \(!app\.isTv\) AnimatedVisibility\(\s*app\.chromeVisible && !controllerOnly,")
         self.assertIn("PlayerRail(app, entryFocus = feedsFocus", viewer)
         self.assertIn("if (app.isTv) TvPlayerTools(app, feedsFocus, openCameras)", viewer)
         layout = viewer.split("private fun LayoutSheet(", 1)[1].split("private fun MapSheet(", 1)[0]

@@ -215,7 +215,9 @@ internal class FiniteArchiveMetadataReuse(
     // group cannot count as useful, and rereads count only once in usefulBytes.
     // One read can race both a direct subscriber and a cache lookup. They
     // share a scalar receipt, never a reference to the video or its session.
-    class EarlyInput(val ticket: Long, val size: Int) {
+    // Foreground tokens are for provenance only. They must never reserve
+    // cache space, extend retention or increase early-prefetch counters.
+    class EarlyInput(val ticket: Long, val size: Int, val timingOnly: Boolean = false) {
         internal var inspected = false
     }
 
@@ -963,7 +965,7 @@ internal class FiniteArchiveMetadataReuse(
                 if (epoch!=generation || !mediaAllowed || pickerArchiveAccess?.staging == true) return
                 for (usage in receipts) {
                     if (usage==null || usage.ticket!=mediaEpoch) continue
-                    val early = usage.early
+                    val early = usage.early?.takeUnless { it.timingOnly }
                     if (early != null && early.ticket == mediaEpoch && early.size == usage.size && !early.inspected) {
                         early.inspected = true
                         if (usage.direct) earlyFlightBytes += usage.size else earlyCacheBytes += usage.size
@@ -1763,11 +1765,12 @@ internal class FiniteArchiveMetadataReuse(
         if (warmReceipt != null || optional) {
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
-            if (optional && early == null && warmReceipt == null && pendingCameraBytes.isNotEmpty() &&
+            val earlyReservation = early != null && !early.timingOnly
+            if (optional && !earlyReservation && warmReceipt == null && pendingCameraBytes.isNotEmpty() &&
                 (key in pendingCameraBytes || !roomForLookahead(bytes.size.toLong(), cap))) {
                 return reject("CAMERA_RESERVED")
             }
-            if ((warmReceipt != null || early != null) && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
+            if ((warmReceipt != null || earlyReservation) && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                 val now=nowMs()
                 val at=retentionCursor(now)
                 val victims=fragments.entries.filter { (old,entry) ->
@@ -1780,7 +1783,7 @@ internal class FiniteArchiveMetadataReuse(
                         if (fragmentBytes-(prior?.bytes?.size?:0)+bytes.size<=cap &&
                             (prior!=null || fragments.size<slots)) break
                         val victim=fragments.remove(old) ?: continue
-                        removed(old,if (early != null) "EARLY_RESERVATION" else "PICKER_RESERVATION")
+                        removed(old,if (earlyReservation) "EARLY_RESERVATION" else "PICKER_RESERVATION")
                         if (!victim.optional) distantReclaimed+=victim.bytes.size
                         fragmentBytes-=victim.bytes.size
                         victim.bytes.fill(0)
@@ -1935,7 +1938,7 @@ internal class FiniteArchiveMetadataReuse(
         val prefetched = optional || warmReceipt != null
         fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
             usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early),
-            cameraUntil=if (early != null) minOf(now+2_500L,expires) else 0L)
+            cameraUntil=if (early != null && !early.timingOnly) minOf(now+2_500L,expires) else 0L)
         storedBytes+=bytes.size
         if (prefetched) prefetchedStoredBytes+=stored.size
         if (app.grandvisor.DiagnosticLogs.recording) {

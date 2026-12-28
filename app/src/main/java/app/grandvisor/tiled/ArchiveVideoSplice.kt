@@ -29,7 +29,10 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { submissionReady.first { it } }
         return firstSubmission(source) != null
     }
-    private var publishedSeekFloorUs = -1L
+    // An early reveal still owns the original cut. The scheduler may
+    // discard older candidates, but arm() is always the final authority.
+    @Volatile private var publishedSeekFloorUs = -1L
+    val reservedThroughUs: Long get() = publishedSeekFloorUs
     @Volatile private var published: Spec<T>? = null
     @Volatile private var retired = false
     // Adaptive DASH chunk sources bind their own DataSource.Factory. Media3 may

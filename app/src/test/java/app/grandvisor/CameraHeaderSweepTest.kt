@@ -7,19 +7,96 @@ import org.junit.Test
 
 class CameraHeaderSweepTest {
     @Test fun programmeOnlyPassBoundsTrafficAndRotatesTvCameras() {
-        val roster = (1..23).toList()
+        val roster = (1..23).map { it.toString() }
         val phone = CameraHeaderSweep()
-        fun attempt(at: Long) = phone.next(at,1,2,roster,false,10)
+        fun attempt(at: Long) = phone.next(at,roster,false,10).map {
+            phone.finish(it,false,at)
+            it.driver.toInt()
+        }
         assertEquals(listOf(1,2),attempt(0))
         assertTrue(attempt(100).isEmpty())
         assertEquals((3..22).toList(),(1..10).flatMap { attempt(400L*it) })
-        assertTrue(attempt(48_999).isEmpty())
-        assertEquals(listOf(23,1),attempt(49_000))
+        assertTrue(attempt(4_400).isEmpty())
+        assertTrue(attempt(49_399).isEmpty())
+        assertEquals(listOf(23,1),attempt(49_400))
         val tv = CameraHeaderSweep()
-        fun tvAt(at:Long) = tv.next(at,1,2,roster,true,10)
+        fun tvAt(at:Long) = tv.next(at,roster,true,10).map {
+            tv.finish(it,false,at)
+            it.driver.toInt()
+        }
         assertEquals((1..5).toList(),(0..4).flatMap { tvAt(400L*it) })
         assertTrue(tvAt(2_000).isEmpty())
-        assertEquals(listOf(6),tvAt(46_600))
+        assertEquals(listOf(6),tvAt(47_000))
+    }
+
+    @Test fun gaslyIsNotLostAfterReopenCancellationOrWorkerRefusal() {
+        val headers = CameraHeaderSweep()
+        val first = Any()
+        val second = Any()
+        val roster = listOf("10","30","55")
+        assertTrue(headers.bind(7,9,1,first))
+        val previous = headers.next(0,roster,false,2)
+        headers.finish(previous.last(),false,100)
+        assertFalse(headers.bind(7,9,1,first))
+        assertTrue(headers.bind(7,9,1,second))
+        val reopened = headers.next(101,roster,false,2)
+        assertEquals(listOf("10","30"),reopened.map { it.driver })
+        headers.finish(previous.first(),false,110)
+        assertTrue(headers.next(600,roster,false,2).isEmpty())
+        headers.release(reopened.last())
+        val single = headers.next(601,roster,false,2).single()
+        assertEquals("55",single.driver)
+        headers.finish(single,false,650)
+        headers.cancel(700)
+        val refunded = headers.next(1100,roster,false,2).single()
+        assertEquals("30",refunded.driver)
+        headers.finish(refunded,false,1200)
+        assertTrue(headers.next(3000,roster,false,2).isEmpty())
+        val retry = headers.next(3400,roster,false,2).single()
+        assertTrue(retry.retry)
+        assertEquals("10",retry.driver)
+        headers.finish(retry,true,3500)
+        assertTrue(headers.next(4000,roster,false,2).isEmpty())
+        assertTrue(headers.next(5000,roster,false,2).isEmpty())
+        assertTrue(headers.bind(7,9,2,second))
+        assertEquals("10",headers.next(5001,roster,false,1).single().driver)
+        assertTrue(headers.bind(7,11,2,second))
+        assertEquals("10",headers.next(5002,roster,false,1).single().driver)
+    }
+
+    @Test fun lawsonForegroundRereadCarriesExactProvenanceWithoutAdvertisingAnEarlyRead() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=true) { 10L }
+        val scope = cache.scope("ua","token","entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val trace = A4SwitchTiming(0L) { 4_000_000L }
+        val read = trace.Read(A4SwitchTiming.Role.VIDEO,378,2)
+        val key = FiniteArchiveMetadataReuse.FragmentKey("https://fixture/378",0,100,"init",0,5760000,0)
+        assertNull(read.foregroundReceipt(ticket,100))
+        read.finish(100,183)
+        assertNull(read.foregroundReceipt(ticket,99))
+        val receipt = requireNotNull(read.foregroundReceipt(ticket,100))
+        assertTrue(receipt.timingOnly)
+        assertFalse(scope.rememberReplayFragment(key,ByteArray(99),1000,1024,ticket,"wifi",false,early=receipt))
+        assertTrue(scope.rememberReplayFragment(key,ByteArray(100),1000,1024,ticket,"wifi",false,early=receipt))
+        assertNull(scope.fragmentHit(key,1024,"mobile",requireNetworkScope=true))
+        val hit = requireNotNull(scope.fragmentHit(key,1024,"wifi",requireNetworkScope=true))
+        assertSame(receipt,hit.usage.early)
+        scope.consumedSources(arrayOf(hit.usage))
+        assertFalse(receipt.inspected)
+        trace.reused(378,2,0,0,100,false,early=hit.usage.early)
+        val timing = trace.snapshot()
+            .put("atIntent",JSONObject("""{"incomingCount":1,"incomingAlreadyInstalled":0,"pendingPreviouslySelected":0,"visibleCount":2}"""))
+            .put("pickerActivation",JSONObject("""{"freshOnboardAtChoice":true,"predecodeAtApply":"NONE"}"""))
+            .put("verifiedReadinessAtActivation",JSONObject("""{"incomingSupply":["VIDEO"]}"""))
+        val report = JSONObject("""{"addedSources":["driver"]}""").put("switchTiming",timing)
+        assertEquals("FRESH_NETWORK",A7PhoneEvidence.category(report))
+        val other = A4SwitchTiming(0L) { 5_000_000L }
+        other.reused(378,2,0,0,100,true,early=hit.usage.early)
+        assertFalse(other.snapshot().getJSONArray("reads").getJSONObject(0).has("earlyRequestId"))
+        timing.getJSONArray("reads").getJSONObject(1).remove("earlyRequestId")
+        assertEquals("UNVERIFIED",A7PhoneEvidence.category(report))
+        assertEquals("VIDEO",A7PhoneEvidence.summarize(report).getString("missingAtApply"))
+        cache.clear()
     }
 
     @Test fun idleHeadersCannotDisplaceProgrammeOrEscapeTheirNetworkAndDeadline() {

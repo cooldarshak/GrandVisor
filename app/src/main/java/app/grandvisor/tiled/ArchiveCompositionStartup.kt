@@ -85,6 +85,8 @@ internal data class ArchiveStartupClock(
     val coldLocalStart: Boolean = false,
     val pendingParentDeadlineMs: Long = 0L,
     val previousKeyframeTrial: Boolean = false,
+    val reservedThroughUs: Long = -1L,
+    val ordinaryRecovery: Boolean = false,
 )
 
 /** A complete resource preserves the next edit's inner cuts. For regular
@@ -109,7 +111,7 @@ internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long
  * reads of an entire grid. This is permission to prepare, never to render. */
 internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: List<String>,
                              heights: List<Int?>, resident: Set<Int>, heat: Int, programmeReads: Int): Int? {
-    if (!clock.previousKeyframeTrial || !clock.upcomingCameraChange || !clock.advancing ||
+    if (!(clock.previousKeyframeTrial || clock.ordinaryRecovery) || !clock.upcomingCameraChange || !clock.advancing ||
         clock.speed != 1f || clock.programmeFrameRate != 50.0 || clock.positionMs < 0 ||
         clock.rendererReadUs < 0 || cutUs !in clock.queuedParentsUs ||
         (clock.programmeBufferMs ?: 0) < 12_000L || heat !in 0..2 || programmeReads != 0 ||

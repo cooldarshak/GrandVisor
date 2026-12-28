@@ -34,7 +34,8 @@ internal object HevcCatchUpProof {
     }
 
     /** JNI returns either -1 and bounded structural diagnostics, or a plan.
-     * A leading zero introduces the exact IDR edit offsets validated by Rust. */
+     * A leading zero introduces the exact IDR edit offsets validated by Rust.
+     * A trailing -2 tags four TRAIL_N dependency counts and one skip count. */
     internal fun decodePlan(fragment: ByteArray, revealTick: Int, words: IntArray): Proof {
         fun decline(reason: String) = Proof(null, fragment, "proof=$reason")
         if (words.firstOrNull() == -1) {
@@ -47,14 +48,18 @@ internal object HevcCatchUpProof {
             words.getOrNull(1)?.takeIf { it in 1..440 } ?: return decline("JNI_PATCH_COUNT")
         } else 0
         val base = if (repairs == 0) 0 else repairs + 2
-        val size = words.size - base
+        val stats = words.lastOrNull() == -2
+        val endOfPlan = words.size - if (stats) 6 else 0
+        val size = endOfPlan - base
         if (size !in 9..2049 || size % 4 != 1 || words[base] !in 3..4)
             return decline("JNI_PLAN_SIZE")
         val count = size / 4
         if (revealTick !in 0 until count) return decline("JNI_REVEAL")
         val result = ArrayList<Sample>(count)
         val seen = BooleanArray(count)
-        for (i in base+1 until words.size step 4) {
+        var trailN = 0
+        var skipped = 0
+        for (i in base+1 until endOfPlan step 4) {
             val s = Sample(words[i], words[i+1], words[i+2], words[i+3] == 1, words[base])
             if (s.offset < 0 || s.length !in 1..(fragment.size - s.offset) ||
                 s.ptsTick !in 0 until count || seen[s.ptsTick] || words[i+3] !in 0..1 ||
@@ -62,8 +67,31 @@ internal object HevcCatchUpProof {
                 (!s.keep && (s.ptsTick == 0 || s.ptsTick >= revealTick)) ||
                 (result.isNotEmpty() && result.last().offset + result.last().length != s.offset))
                 return decline("JNI_SAMPLE")
+            // The complete dependency proof belongs to Rust. Check the JNI
+            // mask against the actual first tile as an independent guard.
+            if (s.length < s.nalLengthSize + 3) return decline("JNI_NAL_SIZE")
+            val nal = s.offset + s.nalLengthSize
+            val nonReference = fragment[nal].toInt() == 0 && fragment[nal + 1].toInt() == 1
+            if (nonReference) trailN++
+            if (!s.keep) {
+                if (!nonReference) return decline("JNI_DROP_REFERENCE")
+                skipped++
+            }
             result.add(s)
             seen[s.ptsTick] = true
+        }
+        val detail = if (!stats) "" else {
+            val unknown = words[endOfPlan]
+            val conservative = words[endOfPlan + 1]
+            val disposable = words[endOfPlan + 2]
+            val reserved = words[endOfPlan + 3]
+            val overrides = words[endOfPlan + 4]
+            if ((endOfPlan until words.lastIndex).any { words[it] !in 0 until count } ||
+                trailN != unknown + conservative + disposable + reserved ||
+                overrides > minOf(conservative, skipped) || skipped - overrides > unknown + disposable)
+                return decline("JNI_PROOF_COUNTS")
+            " trailN=$trailN trailR=${count - 1 - trailN} depUnknown=$unknown depYes=$conservative" +
+                " depNo=$disposable depReserved=$reserved skippedDepYes=$overrides skipped=$skipped"
         }
         val media = if (repairs == 0) fragment else {
             val first = result.first()
@@ -92,7 +120,7 @@ internal object HevcCatchUpProof {
                 }
             }
         }
-        return Proof(result, media, "proof=VERIFIED normalizedIdrTiles=$repairs")
+        return Proof(result, media, "proof=VERIFIED normalizedIdrTiles=$repairs$detail")
     }
 
     @JvmStatic private external fun nativePlan(

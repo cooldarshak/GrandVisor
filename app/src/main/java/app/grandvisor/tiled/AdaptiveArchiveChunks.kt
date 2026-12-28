@@ -50,7 +50,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             private var active = initial
             private var current = chunks(initial)
             private fun refreshCuts(queue: List<MediaChunk>) {
-                val expected=graph.currentQueue()
+                val expected=graph.observedQueue()
                 // At 1.92 s per chunk the previous tail-only view lost the
                 // nearest IDR once the queue exceeded 46.08 s. Inspect the live
                 // Media3 queue without copying it. Only timestamps escape.

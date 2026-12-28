@@ -180,6 +180,7 @@ jobs:
           export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/a401-decoded"
           mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
           ./gradlew --daemon :app:testDebugUnitTest \
+            --tests '*PairedArchiveHandoffTest' --tests '*ReceiverCodecSelectorTest' --tests '*BakedGoogleMediaClockTest' --tests '*BakedAudioRecoveryTest' --tests '*PlanA401ProgrammeDrmTest' \
             --tests '*PreviousKeyframeTest' --tests '*HevcCatchUpProofTest' --tests '*CameraHeaderSweepTest' \
             --tests '*LiveDashSegmentWindowTest' --tests '*VideoSceneTest' --tests '*ParallelCameraPreparationTest' --tests '*CameraPreparationBudgetTest' --tests '*CameraRecoveryTest' --tests '*StandbyGridTest' --tests '*CastMotionReceiptTest' \
             --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*A7PhoneTest' --tests '*MovingCameraPoolTest' --tests '*CameraCapacityTrialTest' --tests '*CastSceneTransitionPolicyTest' --tests '*PlanRRangeReaderTest' --tests '*SceneCodecTimestampCorrelationTest' \
@@ -584,6 +585,17 @@ jobs:
               "build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce",
               "providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr",
               "interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers",
+              "lawsonEarlySwapReservesParentButAlbonCanUseBothFollowingCuts",
+              "ordinaryRecoveryRequiresOneHealthyOwnedProgrammeForBothOrigins",
+              "shorterProvedChainsMustStillFitDecodedCover",
+              "conservativeFlagOverrideRequiresHiddenNonReferenceAndConsistentCounts",
+              "gaslyIsNotLostAfterReopenCancellationOrWorkerRefusal",
+              "lawsonForegroundRereadCarriesExactProvenanceWithoutAdvertisingAnEarlyRead",
+              "playbackAndCatalogueNeverShareATransitionFrame",
+              "inlinePickerAndFeedChangesKeepOneViewerAttachment",
+              "replacementVideoRequiresAuthorizedEncryptionAndAnAdvertisedHardwareDecoder",
+              "receiverTimelineRebasePreservesTheProducerPosition",
+              "remoteNavigationBoundsOnlyOptionalWork",
               "multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink",
               "conflictingSelectionOutcomesInvalidateInAppReceiptEvidence",
               "nestedOverlayWakeAndReparkDeliverEachCallbackOnce",

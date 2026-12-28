@@ -630,13 +630,13 @@ class FeedPlayer(
                 activeAudioDecoders, userMuted, audioTrackEnabled, local.volume)
     }
 
-    // Explicitly scoped to the real-feed comparison. Disable speculative
-    // reconstruction on ordinary playback, secure video or a second owner.
+    // Only the comparison forces a complete parent. Ordinary edits keep
+    // progressive delivery when it offers an earlier safe handoff.
     @Volatile internal var previousKeyframeTrial=false
     internal fun beginArchiveVideoSplice(
         incumbent: HevcArchiveVodSession, spec: app.grandvisor.tiled.ArchiveVideoSplice.Spec<HevcArchiveVodSession>,
         width: Float, height: Float, windows: List<app.grandvisor.scene.VideoWindow>,
-        hiddenTileIds: Set<Int> = emptySet(),
+        hiddenTileIds: Set<Int> = emptySet(), ordinaryAddition: Boolean = false, director: Boolean = false,
     ): Boolean {
         if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable() ||
             (hiddenTileIds.isNotEmpty() && !spec.adaptive)) return false
@@ -651,6 +651,7 @@ class FeedPlayer(
             incumbent.localVideoSplice.submitted(pts, callback).also { accepted ->
                 if(accepted) incumbent.catchUpRequest?.takeIf { it.source===spec.source }?.let { request ->
                     request.swapUs=pts
+                    request.releasePictures()
                     request.record(if (pts < request.cutUs) "EARLY_SWAP" else "NORMAL_SWAP",
                         "prior=${request.outcome} ptsUs=$pts gainUs=${request.cutUs-pts}")
                 }
@@ -659,20 +660,38 @@ class FeedPlayer(
         // Resume Media3 loading immediately, including a replacement whose
         // first chunk is already pinned. Never hold an armed queue claim.
         archiveForwardBuffers.endCameraEdit()
-        incumbent.catchUpRequest = if(previousKeyframeTrial && DiagnosticLogs.recording &&
-            spec.adaptive && spec.progressiveEpoch==null && !recoveringProgramme &&
-            hiddenTileIds.isEmpty() && activeVideoDecoderCount==1 && player.isPlaying &&
-            player.playbackParameters.speed==1f && player.totalBufferedDuration>=4000 &&
+        val comparison = previousKeyframeTrial && DiagnosticLogs.recording
+        val scene = archiveSceneSession
+        val edit = if ((ordinaryAddition || comparison) && scene != null &&
+            spec.adaptive && spec.progressiveEpoch == null && hiddenTileIds.isEmpty() &&
+            scene.frameRate == 50.0 && spec.source.frameRate == 50.0 &&
+            scene.clockLabel == spec.source.clockLabel && scene.recoveryThermalRoom &&
+            spec.source.recoveryThermalRoom && scene.sourceLabels.size == scene.actualSourceDimensions.size &&
+            spec.source.sourceLabels.size == spec.source.actualSourceDimensions.size &&
+            sameProgrammeAddition(scene.actualSourceDimensions, spec.source.actualSourceDimensions, scene.clockLabel) &&
             adaptiveDecoderFits(spec.source)) {
-            CatchUpRequest(spec.source,spec.group,spec.startUs) { reveal ->
-                previousKeyframeTrial && DiagnosticLogs.recording && !recoveringProgramme &&
-                    !sceneCodecCorrelation.underPressure(System.nanoTime()) &&
+            recoveryEdit(comparison, director, incumbent.adaptiveVideoEligible && !remotePlaybackSuspended,
+                player.isPlaying && !buffering, activeVideoDecoderCount, player.totalBufferedDuration,
+                recoveringProgramme || CameraPacing.comparing || sceneCodecCorrelation.underPressure(System.nanoTime()),
+                player.playbackParameters.speed)
+        } else null
+        val request = edit?.let { kind ->
+            CatchUpRequest(spec.source, spec.group, spec.startUs, kind) { reveal ->
+                archiveVodSession === incumbent && scene != null && archiveSceneSession === scene &&
+                    !remotePlaybackSuspended && scene.recoveryThermalRoom && spec.source.recoveryThermalRoom &&
+                    (kind != RecoveryEdit.COMPARISON || previousKeyframeTrial && DiagnosticLogs.recording) &&
+                    !recoveringProgramme && !sceneCodecCorrelation.underPressure(System.nanoTime()) &&
                     fence.authorizeCatchUp(spec.source,spec.startUs,reveal) {
                         incumbent.localVideoSplice.allowCatchUp(spec.source,spec.startUs,reveal)
                     }
-            }.also { it.record("ARMED") }
-        } else null
-        if (incumbent.localVideoSplice.arm(spec)) return true
+            }
+        }
+        incumbent.catchUpRequest = request
+        if (incumbent.localVideoSplice.arm(spec)) {
+            if (request != null && DiagnosticLogs.recording)
+                android.util.Log.i("PitwallPlanT", "A7_CATCH_UP stage=ARMED group=${spec.group} cutUs=${spec.startUs} edit=$edit")
+            return true
+        }
         incumbent.catchUpRequest=null
         fence.cancelAdaptive()
         return false
@@ -708,12 +727,14 @@ class FeedPlayer(
 
     internal fun cancelArchiveVideoSplice(incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession): Boolean {
         if (archiveVodSession !== incumbent || !incumbent.localVideoSplice.cancelBeforeRead(candidate)) return false
+        incumbent.catchUpRequest = null
         sceneCodecCorrelation.atlasFence.cancelAdaptive()
         return true
     }
 
     internal fun rejectClaimedArchiveSplice(graph: HevcArchiveVodSession, candidate: HevcArchiveVodSession): Boolean {
         if (archiveVodSession !== graph || !graph.localVideoSplice.rejectClaim(candidate)) return false
+        graph.catchUpRequest = null
         // No further callback from the failed graph may publish a scene.
         sceneCodecCorrelation.atlasFence.install(null)
         restoredArchiveOwner = null
@@ -756,6 +777,7 @@ class FeedPlayer(
             labelChange
         }
         val publication = checkNotNull(incumbent.localVideoSplice.publish(candidate))
+        if (!previousKeyframeTrial) incumbent.catchUpRequest = null
         singleVideoRetirementNs = 0L
         singleVideoRetirementFailed = false
         installedArchiveAtlas = next
@@ -788,7 +810,7 @@ class FeedPlayer(
         private set
     internal var composedSurfaceHeight: Int = 0
         private set
-    private var remotePlaybackSuspended = false
+    @Volatile private var remotePlaybackSuspended = false
     private var remoteReplayStopped = false
     // Constructor language must survive subsequent in-player CC toggles.
     private val captionCommentaryLanguage = commentary

@@ -306,7 +306,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         if (inspectRendition != null && (!playlist.hasProgramDateTime ||
                 !inspectRendition(init.report, offer.format?.frameRate ?: -1f))) return@withContext false
         val stored = publishFiniteMetadata(warmup = true)
-        if (progress != null && !stored && init.cacheHit && offer.master != null) {
+        // A single successful put can mean that only the master survived.
+        // Confirm all three exact prerequisites before reporting coverage.
+        if (finiteReuse.headersOnly && progress != null && offer.master != null) {
+            val network = metadataScope()
+            progress.reusedPrerequisites = network != null && admitted() &&
+                finiteReuse.prerequisitesResident(offer.master,playlist,FiniteArchiveMetadataReuse.InitKey(
+                    init.uri.toString(),init.offset,init.length),network)
+        } else if (progress != null && !stored && init.cacheHit && offer.master != null) {
             val network = metadataScope()
             progress.reusedPrerequisites = network != null &&
                 finiteReuse.prerequisitesResident(offer.master,playlist,FiniteArchiveMetadataReuse.InitKey(
@@ -861,7 +868,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     val task = coroutineContext[kotlinx.coroutines.Job]
                                     runInterruptible(Dispatchers.IO) {
                                         readEarlyCamera(exact, target, lane, digest, admitted = {
-                                            task?.isActive == true && app.grandvisor.DiagnosticLogs.recording &&
+                                            task?.isActive == true && preparedSession.recoveryThermalRoom &&
                                                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
                                         })
                                     }

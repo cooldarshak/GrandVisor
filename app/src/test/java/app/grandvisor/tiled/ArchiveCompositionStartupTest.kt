@@ -55,6 +55,8 @@ class ArchiveCompositionStartupTest {
                 hits, heat, reads)
         assertEquals(1, lane())
         assertNull(lane(clock.copy(previousKeyframeTrial = false)))
+        assertEquals(1, lane(clock.copy(previousKeyframeTrial = false, ordinaryRecovery = true)))
+        assertNull(lane(clock.copy(previousKeyframeTrial = false, ordinaryRecovery = true), reads = 1))
         assertNull(lane(clock.copy(queuedParentsUs = emptyList())))
         assertNull(lane(clock.copy(advancing = false)))
         assertNull(lane(clock.copy(incumbentLabels = setOf("main"))))

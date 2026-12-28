@@ -189,6 +189,7 @@ def report(source):
     counts = Counter()
     trials = Counter()
     catch_up = Counter()
+    recovery = defaultdict(Counter)
     prior = Counter()
     capacity = []
     blocked = Counter()
@@ -218,6 +219,25 @@ def report(source):
             prior[stage[1] if stage and stage[1] in {
                 "REQUESTED", "INELIGIBLE", "MISS", "DEADLINE", "INDEXED", "TIMEOUT"
             } else "OTHER"] += 1
+        if "A7_CATCH_UP stage=" in line:
+            # Stage receipts describe decoder work. They cannot establish
+            # network origin, continuity, physical presentation or latency.
+            fields = dict(re.findall(r"(\w+)=([^\s]*)", line.split("A7_CATCH_UP ", 1)[1]))
+            origin = fields.get("edit", "LEGACY")
+            stage = fields.get("stage")
+            if origin in {"COMPARISON", "MANUAL", "DIRECTOR", "LEGACY"} and stage in {
+                "ARMED", "PREPARED", "COMMITTED", "DECODED", "EARLY_SWAP", "NORMAL_SWAP",
+                "RUST_REJECT", "PREPARE_DECLINED", "PREVIOUS_PARENT_UNAVAILABLE",
+                "NO_RETAINED_PREVIOUS", "BURST_HEADROOM", "INVALID_PRELUDE", "UNSUPPORTED_GOP",
+            }:
+                stats = recovery[origin]
+                stats[stage] += 1
+                if stage == "PREPARED":
+                    for key in ("trailN", "depYes", "depNo", "depUnknown", "depReserved", "skippedDepYes"):
+                        if re.fullmatch(r"[0-9]{1,2}", fields.get(key, "")):
+                            stats[key] += int(fields[key])
+                elif stage == "COMMITTED" and re.fullmatch(r"[0-9]{1,2}", fields.get("skipped", "")):
+                    stats["hiddenSkippedAtCommit"] += int(fields["skipped"])
         if "A7_CATCH_SUMMARY attempts=" in line:
             fields = dict(re.findall(r"(\w+)=(\d+)", line))
             for key in ("attempts", "committed", "earlier", "fresh", "under700",
@@ -277,6 +297,7 @@ def report(source):
             counts["malformed"] += 1
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
             "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,
+            "decoderStagesByEdit": {k: dict(v) for k, v in recovery.items()} or None,
             "directorCoverage": director.summary(),
             "movingAtDetection": director.ready_summary(),
             "capacityRuns": capacity or None, "capacityBlocked": dict(blocked) or None,

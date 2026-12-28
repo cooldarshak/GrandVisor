@@ -30,12 +30,32 @@ import kotlinx.coroutines.launch
 internal const val CONTROL_FEEDBACK_MS = 700
 private const val CONTROL_FEEDBACK_SWEEP_MS = 125f
 
+/** The first actual touch starts animation work. Idle cells need no collector or tween. */
+internal class ControlPressScale(private val scope: CoroutineScope, private val target: Float) {
+    var value by mutableFloatStateOf(1f)
+        private set
+    private var animation: Job? = null
+
+    fun setPressed(pressed: Boolean) {
+        animation?.cancel()
+        val end = if (pressed) target else 1f
+        if (end == value) return
+        animation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            animate(value, end, animationSpec = tween(Motion.PRESS_MS, easing = EaseOut)) { current, _ ->
+                value = current
+            }
+        }
+    }
+}
+
 /** Feedback starts on activation. A repeated press replaces the previous sweep. */
 internal class ControlFeedback(private val scope: CoroutineScope) {
     var progress by mutableFloatStateOf(1f)
         private set
 
     private var animation: Job? = null
+
+    fun pressScale(target: Float) = ControlPressScale(scope, target)
 
     fun acknowledge() {
         animation?.cancel()

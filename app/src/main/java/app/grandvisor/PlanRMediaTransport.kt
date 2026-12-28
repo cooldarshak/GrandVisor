@@ -78,6 +78,9 @@ internal object PlanRMediaTransport {
     @Volatile private var context:Context?=null
     fun configure(value:Context?){if(value!=null){context=value.applicationContext;DefaultNetworkEpoch.configure(value)}}
     fun context()=context
+    private fun durationUs(start: Long, end: Long): Long =
+        if (start > 0L && end >= start) (end - start) / 1_000L else -1L
+
     private class Marker(
         val connections: PlanSConnectionEvents? = null,
         val sample: PlanVTransportAttempt.Request? = null,
@@ -95,6 +98,13 @@ internal object PlanRMediaTransport {
         @Volatile var okHttpEventsObserved=false
         @Volatile var connectionEventsObserved=false
         @Volatile var responseHeadersSeen=false
+        @Volatile var dnsStartNs = 0L
+        @Volatile var dnsEndNs = 0L
+        @Volatile var connectStartNs = 0L
+        @Volatile var connectEndNs = 0L
+        @Volatile var tlsStartNs = 0L
+        @Volatile var tlsEndNs = 0L
+        @Volatile var clientAcquireUs = -1L
         @Volatile var requestHeadersNs=0L
         @Volatile var responseObservedNs=0L
         @Volatile var responseEvidence="UNKNOWN"
@@ -107,7 +117,13 @@ internal object PlanRMediaTransport {
     private val diagnosticSequence=java.util.concurrent.atomic.AtomicLong(0L)
     private class OrdinaryPools {
         private val h1 = lazy { client(listOf(Protocol.HTTP_1_1)) }
-        private val h2 = lazy { client(listOf(Protocol.HTTP_2,Protocol.HTTP_1_1)) }
+        private val h2 = lazy {
+            val start = System.nanoTime()
+            client(listOf(Protocol.HTTP_2,Protocol.HTTP_1_1)).also {
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                    "MEDIA_CLIENT_INIT elapsedUs=${(System.nanoTime()-start)/1000L}")
+            }
+        }
         val http1 get() = h1.value
         val http2 get() = h2.value
         fun retire() {
@@ -142,6 +158,20 @@ internal object PlanRMediaTransport {
         return ordinaryPools
     }
     fun refreshScope() { scopedPools() }
+
+    /** Initialise provider classes on the login IO worker. No request, host,
+     * credentials or connection is created. open() still checks the current
+     * network, authorisation generation and comparison owner independently. */
+    fun preparePlaybackClient() {
+        val pools = scopedPools()
+        if (PlanRProduction.current != null) return
+        try {
+            pools.http2
+        } catch (failure: Exception) {
+            // Kotlin lazy retries initialization on demand.
+            android.util.Log.w("PitwallPlayback", "CLIENT_PREPARE_DECLINED type=${failure.javaClass.simpleName}")
+        }
+    }
     private data class MetadataScope(val network: Long, val generation: Long, val authorization: Long, val trial: Long?)
     /** Only perform this check at an optional metadata lookup/publication boundary. */
     fun metadataCacheScope(): Any? {
@@ -193,17 +223,40 @@ internal object PlanRMediaTransport {
                     marker.callCancelled = call.isCanceled()
                     marker.callFailure = ioe
                 }
-                override fun dnsStart(call:Call,domainName:String){ events?.dnsStarted(); marker?.sample?.dnsStartNs=SystemClock.elapsedRealtimeNanos() }
-                override fun dnsEnd(call:Call,domainName:String,inetAddressList:List<java.net.InetAddress>){marker?.sample?.dnsEndNs=SystemClock.elapsedRealtimeNanos()}
-                override fun secureConnectStart(call:Call){marker?.sample?.tlsStartNs=SystemClock.elapsedRealtimeNanos()}
+                override fun dnsStart(call: Call, domainName: String) {
+                    events?.dnsStarted()
+                    marker.dnsStartNs = SystemClock.elapsedRealtimeNanos()
+                    marker.sample?.dnsStartNs = marker.dnsStartNs
+                }
+                override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<java.net.InetAddress>) {
+                    marker.dnsEndNs = SystemClock.elapsedRealtimeNanos()
+                    marker.sample?.dnsEndNs = marker.dnsEndNs
+                }
+                override fun secureConnectStart(call: Call) {
+                    marker.tlsStartNs = SystemClock.elapsedRealtimeNanos()
+                    marker.sample?.tlsStartNs = marker.tlsStartNs
+                }
                 override fun responseHeadersEnd(call:Call,response:okhttp3.Response){
                     if (!observeRequest) return
                     marker.responseHeadersSeen=true;marker.responseObservedNs=SystemClock.elapsedRealtimeNanos()
                     marker.responseEvidence="OKHTTP_CALLBACK";marker.sample?.headersNs=marker.responseObservedNs
                 }
-                override fun connectStart(call:Call,inetSocketAddress:java.net.InetSocketAddress,proxy:java.net.Proxy){events?.connectStarted();marker?.sample?.connectStartNs=SystemClock.elapsedRealtimeNanos()}
-                override fun connectEnd(call:Call,inetSocketAddress:java.net.InetSocketAddress,proxy:java.net.Proxy,protocol:Protocol?){events?.connectCompleted();marker?.sample?.connectEndNs=SystemClock.elapsedRealtimeNanos()}
-                override fun secureConnectEnd(call:Call,handshake:okhttp3.Handshake?){if(handshake!=null){events?.tlsCompleted();marker?.sample?.tlsEndNs=SystemClock.elapsedRealtimeNanos()}}
+                override fun connectStart(call: Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+                    events?.connectStarted()
+                    marker.connectStartNs = SystemClock.elapsedRealtimeNanos()
+                    marker.sample?.connectStartNs = marker.connectStartNs
+                }
+                override fun connectEnd(call: Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy, protocol: Protocol?) {
+                    events?.connectCompleted()
+                    marker.connectEndNs = SystemClock.elapsedRealtimeNanos()
+                    marker.sample?.connectEndNs = marker.connectEndNs
+                }
+                override fun secureConnectEnd(call: Call, handshake: okhttp3.Handshake?) {
+                    if (handshake == null) return
+                    events?.tlsCompleted()
+                    marker.tlsEndNs = SystemClock.elapsedRealtimeNanos()
+                    marker.sample?.tlsEndNs = marker.tlsEndNs
+                }
                 override fun connectionAcquired(call:Call,connection:okhttp3.Connection){
                     events?.acquired()
                     marker?.sample?.let { it.acquiredConnectionWithoutConnect = it.connectStartNs == 0L }
@@ -459,7 +512,10 @@ internal object PlanRMediaTransport {
                 val requestMarker=marker
                 requestMarker.provider="OKHTTP"
                 requestMarker.sample?.let { it.provider="OKHTTP";it.actualProviderVersion=okhttp3.OkHttp.VERSION }
-                return okHttpSource(pools.http2)
+                val startNs = System.nanoTime()
+                val client = pools.http2
+                requestMarker.clientAcquireUs = (System.nanoTime() - startNs) / 1000L
+                return okHttpSource(client)
             }
             try{
                 pools=poolsFor(trial)
@@ -647,7 +703,10 @@ internal object PlanRMediaTransport {
                     if(marker.connectionEventsObserved)marker.connections?.snapshot()?.let { observed?.recordConnectionEvents(it) }
                     marker.recoveryRequestId?.let { id ->
                         if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlayback",
-                            "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}")
+                            "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}" +
+                                " clientAcquireUs=${marker.clientAcquireUs} dnsUs=${durationUs(marker.dnsStartNs,marker.dnsEndNs)}" +
+                                " connectIncludingTlsUs=${durationUs(marker.connectStartNs,marker.connectEndNs)}" +
+                                " tlsUs=${durationUs(marker.tlsStartNs,marker.tlsEndNs)}")
                     }
                     if (DiagnosticLogs.recording && (requestFailed || bytes > 0L)) {
                         val sequence=diagnosticSequence.incrementAndGet()

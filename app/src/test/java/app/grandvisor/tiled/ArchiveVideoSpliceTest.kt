@@ -321,6 +321,41 @@ class ArchiveVideoSpliceTestGop {
         bytes.copyOfRange(offset,offset+n)
     }
 
+    @Test fun lawsonEarlySwapReservesParentButAlbonCanUseBothFollowingCuts() {
+        val first = 2_183_040_000L
+        val end = first + 5_760_000L
+        val parent = parent()
+        val pieces = ArchiveGop.inspect(parent.size, 1000, first, end-first, 4) { offset, n ->
+            parent.copyOfRange(offset, offset+n)
+        }
+        val lawson = Any()
+        val albon = Any()
+        val route = ArchiveVideoSplice<Any> { 12L }
+        val spec = ArchiveVideoSplice.Spec(lawson, 379, first, end, setOf(0), adaptive = true)
+        assertTrue(route.arm(spec))
+        assertSame(lawson, route.claimBoundary(379, indexedHeadUs = first-5_760_000L))
+        route.opened(lawson, 379, 13L)
+        assertTrue(route.allowCatchUp(lawson, first, 2_181_200_000L))
+        assertTrue(route.submitted(2_181_200_000L, 14L))
+        assertNotNull(route.publish(lawson))
+        assertFalse(route.arm(spec.copy(source = albon)))
+        val raw = HevcArchiveVodSession.QueueEvidence(listOf(first, end),
+            listOf(first-1_920_000L, first+1_920_000L, first+3_840_000L))
+        val eligible = raw.after(route.reservedThroughUs)
+        assertEquals(listOf(end), eligible.parents)
+        assertSame(eligible, raw.after(first))
+        fun cut(read: Long) = ArchiveCameraChange.retainedCut(2_181_821_000L, 1f, read,
+            first, end, eligible.parents, eligible.cuts, pieces)?.positionUs
+        assertEquals(2_184_960_000L, cut(2_182_440_000L))
+        assertEquals(2_186_880_000L, cut(2_184_960_000L))
+        assertNull(cut(2_186_880_000L))
+        assertSame(lawson, route.sourceForSeekReset(first))
+        assertTrue(route.arm(spec.copy(source = albon, startUs = first+1_920_000L, internalCut = true)))
+        assertTrue(route.cancelBeforeRead(albon))
+        assertTrue(route.rebaseForSeek(lawson, first-6_000_000L))
+        assertSame(raw, raw.after(route.reservedThroughUs))
+    }
+
     @Test fun oneClosedIdrProvesOnlyTheParentAndRejectsDamagedInput() {
         val bytes=parent()
         val table=java.nio.ByteBuffer.wrap(bytes)

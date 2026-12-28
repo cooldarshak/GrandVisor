@@ -4,6 +4,23 @@ from a7_camera_evidence import report
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_capacity_masks_never_count_as_actual_omissions_or_continuity(self):
+        result = report([
+            "A7_CATCH_UP stage=PREPARED group=379 edit=MANUAL trailN=63 depYes=63 skippedDepYes=62 skipped=62",
+            "A7_CATCH_UP stage=COMMITTED group=379 edit=MANUAL skipped=28",
+            "A7_CATCH_UP stage=EARLY_SWAP group=379 edit=DIRECTOR",
+            "A7_CATCH_UP stage=NORMAL_SWAP group=380",
+            "A7_CATCH_UP stage=PREPARED edit=COMPARISON trailN=bad",
+        ])
+        groups = result["decoderStagesByEdit"]
+        self.assertEqual(groups["MANUAL"]["hiddenSkippedAtCommit"], 28)
+        self.assertEqual(groups["MANUAL"]["depYes"], 63)
+        self.assertEqual(groups["DIRECTOR"], {"EARLY_SWAP": 1})
+        self.assertEqual(groups["LEGACY"], {"NORMAL_SWAP": 1})
+        self.assertEqual(groups["COMPARISON"], {"PREPARED": 1})
+        self.assertIsNone(result["previousKeyframe"])
+        self.assertEqual(result["groups"], {})
+
     def test_first_readiness_preserves_unavailable_and_separates_routes(self):
         shared = "DIRECTOR_READINESS view=OVERTAKES epoch=2 eventUtc=100 drivers=4,81 "
         phone = shared + "route=PHONE protected=false live=false remote=false "

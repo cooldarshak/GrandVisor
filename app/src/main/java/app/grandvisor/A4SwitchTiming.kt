@@ -214,6 +214,14 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         private val begin = elapsedMs()
         private var received = 0L
         private var completedId = 0L
+        // A foreground read can become an exact cached input when the
+        // original boundary moves. Keep identity within the same trace.
+        fun foregroundReceipt(ticket: Long, size: Int): app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput? {
+            if (role != Role.VIDEO || completedId <= 0 || size <= 0 || size != completedBytes) return null
+            return app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput(ticket,size,timingOnly=true)
+                .also(::published)
+        }
+        private var completedBytes = 0
         fun published(early: app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput) {
             if (completedId > 0) synchronized(earlyRequests) {
                 if (earlyRequests.size < 64) earlyRequests[early] = completedId
@@ -229,7 +237,10 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
                 .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
                 .put("discardedBodyBytes",if (bytes == null) received else 0L)
             if (requestId > 0) {
-                if (bytes != null && bytes > 0) completedId = requestId
+                if (bytes != null && bytes > 0) {
+                    completedId = requestId
+                    completedBytes = bytes
+                }
                 item.put("requestId",requestId)
                 if (headerWaitNs != null && headerWaitNs >= 0)
                     item.put("requestToResponseHeadersMs",headerWaitNs / 1_000_000.0)

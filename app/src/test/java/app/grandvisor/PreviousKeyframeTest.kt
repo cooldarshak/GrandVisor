@@ -18,6 +18,37 @@ class PreviousKeyframeTest {
     private val sets=listOf(byteArrayOf(64,1),byteArrayOf(66,1),byteArrayOf(68,1))
     private val data=requireNotNull(RecoveryPictures.build(base,fragment,samples,sets))
 
+    @Test fun ordinaryRecoveryRequiresOneHealthyOwnedProgrammeForBothOrigins() {
+        for (director in listOf(false, true)) {
+            fun edit(owned: Boolean = true, advancing: Boolean = true, decoders: Int = 1,
+                     buffer: Long = 8_000L, pressure: Boolean = false, speed: Float = 1f) =
+                recoveryEdit(false, director, owned, advancing, decoders, buffer, pressure, speed)
+            assertEquals(if (director) RecoveryEdit.DIRECTOR else RecoveryEdit.MANUAL, edit())
+            assertNull(edit(owned = false))
+            assertNull(edit(advancing = false))
+            assertNull(edit(decoders = 0))
+            assertNull(edit(decoders = 2))
+            assertNull(edit(buffer = 7_999L))
+            assertNull(edit(pressure = true))
+            assertNull(edit(speed = 2f))
+        }
+        val before = mapOf("main" to (1920 to 1080), "lawson" to (480 to 270))
+        val after = before + ("albon" to (480 to 270))
+        assertTrue(sameProgrammeAddition(before, after, "main"))
+        assertFalse(sameProgrammeAddition(before, after, "albon"))
+        assertFalse(sameProgrammeAddition(before, after + ("main" to (640 to 360)), "main"))
+        assertFalse(sameProgrammeAddition(before, after + ("gasly" to (480 to 270)), "main"))
+        assertFalse(sameProgrammeAddition(before, after - "lawson", "main"))
+    }
+
+    @Test fun shorterProvedChainsMustStillFitDecodedCover() {
+        assertFalse(RecoveryPictures.canFinish(160_000, 43, 195.5))
+        assertTrue(RecoveryPictures.canFinish(160_000, 15, 195.5))
+        assertFalse(RecoveryPictures.canFinish(160_000, 28, 260.66))
+        assertTrue(RecoveryPictures.canFinish(180_000, 28, 260.66))
+        assertFalse(RecoveryPictures.canFinish(240_000, 82, 260.66))
+    }
+
     @Test fun everyPossibleCutRequiresAllPrecedingPresentationTicks() {
         val journal=PictureHistory()
         repeat(300) {journal.add(offset+base-20_000)}

@@ -45,6 +45,9 @@ struct Evidence {
     nal_type: i32,
     value: i64,
     expected: i64,
+    // TRAIL_N pictures by sample_is_depended_on (0 unknown, 1 yes, 2 no, 3 reserved).
+    trail_n: [i32; 4],
+    skipped_conservative: i32,
 }
 impl Evidence {
     fn new() -> Self {
@@ -56,6 +59,8 @@ impl Evidence {
             nal_type: -1,
             value: -1,
             expected: -1,
+            trail_n: [0; 4],
+            skipped_conservative: 0,
         }
     }
     fn at(&mut self, stage: &'static str) {
@@ -67,6 +72,13 @@ impl Evidence {
         self.stage = stage;
         self.value = value;
         self.expected = expected;
+    }
+    // Fixed-size trailer on the JNI response only. The negative sentinel is
+    // distinct from any valid final keep flag, including for a repaired IDR.
+    fn success(&self, mut plan: Vec<i32>) -> Vec<i32> {
+        plan.extend(self.trail_n);
+        plan.extend([self.skipped_conservative, -2]);
+        plan
     }
     fn failed(&self, error: Error) -> Vec<i32> {
         let reason = format!(
@@ -99,7 +111,7 @@ pub(crate) fn inspect(fragment: &mut [u8], reveal: usize, init: &[u8]) -> Vec<i3
         Err(error) => return proof.failed(error),
     };
     if patches.is_empty() {
-        return original;
+        return proof.success(original);
     }
     for &at in &patches {
         fragment[at] &= !0x40;
@@ -115,7 +127,7 @@ pub(crate) fn inspect(fragment: &mut [u8], reveal: usize, init: &[u8]) -> Vec<i3
             result.extend([0, patches.len() as i32]);
             result.extend(patches.into_iter().map(|at| at as i32));
             result.extend(mask);
-            result
+            proof.success(result)
         }
         Ok(_) => {
             proof.at("IDR_RECHECK");
@@ -169,7 +181,10 @@ fn verify(
     }
     let mut tracker = Tracker::default();
     let mut seen = [false; MAX_PICTURES];
-    let mut reference = [false; MAX_PICTURES];
+    // Track both the original and the projected short-term reference sets.
+    // The output plan is withheld until the last picture of the closed GOP.
+    let mut live = [false; MAX_PICTURES];
+    let mut retained = [false; MAX_PICTURES];
     let mut result = Vec::with_capacity(1 + 4 * n);
     result.push(width as i32);
     for (index, sample) in layout.samples.iter().enumerate() {
@@ -290,6 +305,7 @@ fn verify(
             return Err(Error::Unsupported);
         }
         proof.at("POC");
+        let before = tracker;
         let order = tracker.advance(picture, params.prefix.poc_lsb_bits, first)?;
         proof.check("POC_PTS", order.poc, tick as i64);
         if order.poc != tick as i64 {
@@ -301,6 +317,7 @@ fn verify(
         }
         // A signalled short-term predecessor, including any reference with
         // a later display time, must already have been decoded as a reference.
+        let mut next = [false; MAX_PICTURES];
         for (delta, used) in slice.references.short_term_trace() {
             let poc = order.poc + i64::from(delta);
             proof.check(
@@ -309,20 +326,45 @@ fn verify(
                 order.poc,
             );
             let id = usize::try_from(poc).map_err(|_| Error::Metadata)?;
-            if id >= n || !reference[id] {
+            if id >= n || !live[id] || !retained[id] || next[id] {
                 return Err(Error::Metadata);
             }
+            next[id] = true;
         }
-        // Conservative container flags never grant permission to skip a
-        // picture. If they conflict with TRAIL_N, decode that picture too.
-        let dependency = (sample.flags >> 22) & 3;
-        let disposable = picture.nal_type == 0 && matches!(dependency, 0 | 2);
-        reference[tick] = picture.nal_type != 0;
+        // P/B pictures require at least one used reference. An empty current
+        // set is valid only for intra pictures in this single-layer profile.
+        if picture.slice_type != 2 && slice.references.used_count() == 0 {
+            proof.at("RPS_EMPTY");
+            return Err(Error::Metadata);
+        }
+        // In this single-layer stream a TRAIL_N cannot be a reference or
+        // advance prevTid0Pic. Some muxers conservatively mark every sample
+        // depended-on. Override that hint only with consistent tile headers,
+        // unchanged POC state and a complete, valid downstream RPS walk.
+        // Never discard TRAIL_R, IDR, reserved dependency values or visible
+        // pictures. A later use, even as a following reference, rejects all.
+        let dependency = ((sample.flags >> 22) & 3) as usize;
+        let non_reference = picture.nal_type == 0;
+        if non_reference {
+            proof.trail_n[dependency] += 1;
+        }
+        let skip = non_reference && dependency != 3 && tick < reveal;
+        next[tick] = !non_reference;
+        live = next;
+        if skip {
+            proof.at("POC_ANCHOR");
+            if tracker != before {
+                return Err(Error::Metadata);
+            }
+            proof.skipped_conservative += i32::from(dependency == 1);
+        } else {
+            retained = next;
+        }
         result.extend([
             (offset + sample.range.start) as i32,
             sample.range.len() as i32,
             tick as i32,
-            i32::from(!disposable || tick >= reveal),
+            i32::from(!skip),
         ]);
     }
     Ok(result)
@@ -507,13 +549,66 @@ mod tests {
         // PTS 1 precedes the reveal, but the container asks to retain it.
         assert_eq!(original[12], 0);
         fragment[92 + 2 * 16 + 9] |= 0x40;
-        let retained = inspect(&mut fragment, 5, &init);
-        assert_eq!(retained[12], 1);
+        let verified = inspect(&mut fragment, 5, &init);
+        assert_eq!(verified[..original.len()], original);
+        assert_eq!(verified[original.len()..], [6, 1, 0, 0, 1, -2]);
         // Corrupting the TRAIL_R used by that picture must still decline.
         fragment[original[5] as usize + 4] ^= 2;
         let failure = rejection(&inspect(&mut fragment, 5, &init));
         assert!(failure.contains("proof=RPS_CURRENT"), "{failure}");
         assert!(failure.contains("sample=2"), "{failure}");
+    }
+
+    #[test]
+    fn hidden_omissions_require_valid_rps_through_the_last_visible_sample() {
+        for width in [3, 4] {
+            let (init, mut fragment) = fixture(width);
+            for i in 1..12 {
+                fragment[92 + 16 * i + 9] |= 0x40;
+            }
+            let control = plan(&fragment, 8, &init).unwrap();
+            assert_eq!(control[8 * 4 + 3], 7); // POC 7, hidden TRAIL_N
+            assert_eq!(control[8 * 4 + 4], 0);
+            for (index, byte, mask, stage) in [
+                (1, 4, 4, "RPS_EMPTY"),     // P picture with no used reference
+                (9, 3, 1, "RPS_FOLLOWING"), // POC 8 signals POC 7 for later
+                (11, 3, 4, "RPS_CURRENT"),  // last picture tries to use POC 7
+            ] {
+                let mut bad = fragment.clone();
+                bad[control[4 * index + 1] as usize + width + byte] ^= mask;
+                let error = rejection(&inspect(&mut bad, 8, &init));
+                assert!(error.contains(&format!("proof={stage} ")), "{error}");
+                assert!(error.contains(&format!("sample={index} ")), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn uniform_dependency_flags_never_override_bitstream_references_or_reveal() {
+        for width in [3, 4] {
+            let (init, fragment) = fixture(width);
+            for dep in 0..=3 {
+                let mut marked = fragment.clone();
+                for i in 1..12 {
+                    marked[92 + 16 * i + 9] |= dep << 6;
+                }
+                for reveal in 0..12 {
+                    let output = inspect(&mut marked, reveal, &init);
+                    let mut expected = plan(&fragment, reveal, &init).unwrap();
+                    if dep == 3 {
+                        for s in expected[1..].chunks_exact_mut(4) {
+                            s[3] = 1;
+                        }
+                    }
+                    let skipped = expected[1..].chunks_exact(4).filter(|s| s[3] == 0).count();
+                    let mut stats = [0, 0, 0, 0, 0, -2];
+                    stats[dep as usize] = 7;
+                    stats[4] = if dep == 1 { skipped as i32 } else { 0 };
+                    expected.extend(stats);
+                    assert_eq!(output, expected);
+                }
+            }
+        }
     }
 
     #[test]
@@ -568,7 +663,8 @@ mod tests {
             let repair = inspect(&mut media, 7, init);
             assert_eq!(media, incoming);
             assert_eq!(&repair[..2], &[0, 8]);
-            assert_eq!(&repair[10..], &control);
+            assert_eq!(&repair[10..10 + control.len()], &control);
+            assert_eq!(repair[10 + control.len()..], [7, 0, 0, 0, 0, -2]);
             let mut copy = media.clone();
             for &position in &repair[2..10] {
                 copy[position as usize] &= !0x40;
