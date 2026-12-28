@@ -63,3 +63,26 @@ internal fun nextWarmParent(first: PickerMediaWindow, next: PickerMediaWindow?):
         it.durationUs == first.durationUs && (it.programmeStartUs == first.programmeStartUs ||
             PickerWarmSelectionPolicy.advanceWindow(first.programmeStartUs, first.durationUs, it.programmeStartUs))
     }
+
+/** Bind a forecast to the parent at event time. Only one contiguous
+ * neighbour of the current parent can be read speculatively. Neither a
+ * later renderer fence nor a slow playlist authorizes fetching past it. */
+internal fun forecastParent(current: PickerMediaWindow?, target: PickerMediaWindow?): PickerMediaWindow? {
+    if (current == null || target == null || current.durationUs <= 0L ||
+        current.positionMs !in 0..Long.MAX_VALUE/1_000L || target.positionMs !in 0..Long.MAX_VALUE/1_000L) return null
+    if (PickerWarmSelectionPolicy.sameParent(current, target)) return target
+    return nextWarmParent(current, target)?.takeIf {
+        PickerWarmSelectionPolicy.advanceWindow(
+            current.positionMs * 1_000L, current.durationUs, it.positionMs * 1_000L)
+    }
+}
+
+/** If the first usable cut crosses into the next parent, that cut cannot
+ * use the preceding group's IDR. Warm its actual continuation instead. */
+internal fun forecastCutParent(current: PickerMediaWindow, event: PickerMediaWindow?,
+                              cut: PickerMediaWindow?): PickerMediaWindow? {
+    val containing = forecastParent(current,event) ?: return null
+    val next = forecastParent(current,cut) ?: return containing
+    return if (next.programmeStartUs > containing.programmeStartUs &&
+        next.queueBoundaryMs >= containing.queueBoundaryMs) next else containing
+}

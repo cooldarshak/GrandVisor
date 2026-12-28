@@ -162,10 +162,22 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
             openedAtNs = atNs
     }
 
+    // Keep the loader's original unread cut intact. Only a claimed, opened
+    // replacement can also deliver an earlier, decoder-owned picture.
+    private var catchUpFloorUs: Long? = null
+    @Synchronized fun allowCatchUp(source:T, cutUs:Long, revealUs:Long):Boolean {
+        val route = pending ?: return false
+        if (retired || route.source !== source || !route.adaptive || !claimed || openedAtNs <= 0 ||
+            route.startUs != cutUs || firstSubmittedUs >= 0 || catchUpFloorUs != null ||
+            revealUs <= publishedSeekFloorUs || revealUs !in 0 until cutUs) return false
+        catchUpFloorUs = revealUs
+        return true
+    }
+
     @Synchronized fun submitted(ptsUs: Long, codecCallbackNs: Long): Boolean {
         val route = pending ?: return false
         if (retired || firstSubmittedUs >= 0 || openedAtNs <= 0 || codecCallbackNs < openedAtNs ||
-            ptsUs < route.startUs || ptsUs >= route.endUs) return false
+            ptsUs < (catchUpFloorUs ?: route.startUs) || ptsUs >= route.endUs) return false
         submissionNs = codecCallbackNs
         swapNs = nowNs()
         firstSubmittedUs = ptsUs
@@ -197,7 +209,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         val old = published?.source
         cleanQueue = null
         published = pending
-        publishedSeekFloorUs = first
+        publishedSeekFloorUs = maxOf(first, requireNotNull(pending).startUs)
         resetPending()
         return Publication(old)
     }
@@ -235,6 +247,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     }
 
     private fun resetPending() {
+        catchUpFloorUs = null
         pending = null
         claimed = false
         armNs = 0L

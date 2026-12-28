@@ -50,6 +50,28 @@ class ParallelCameraPreparationTest {
         assertEquals(listOf(shot to listOf("43")),group(1,emptySet()))
     }
 
+    @Test fun forecastUsesTheParentContainingTheEventAndNeverJumpsPastOneGroup() {
+        val now = PickerMediaWindow(5_760, 1_005_760_000L, 5_760_000, 6_490)
+        val due = PickerMediaWindow(11_520, 1_011_520_000L, 5_760_000, 11_534)
+        val far = PickerMediaWindow(17_280, 1_017_280_000L, 5_760_000, 17_300)
+        val earlier = now.copy(queueBoundaryMs = 9_600)
+        assertEquals(earlier, forecastParent(now, earlier))
+        assertEquals(due, forecastParent(now, due))
+        assertEquals(due, forecastParent(due, due))
+        assertNull(forecastParent(now, far))
+        assertNull(forecastParent(due, now))
+        assertNull(forecastParent(now, due.copy(durationUs = 4_000_000)))
+        assertNull(forecastParent(now, due.copy(programmeStartUs = due.programmeStartUs + 1)))
+        assertNull(forecastParent(now, due.copy(positionMs = due.positionMs - 1)))
+        assertNull(forecastParent(now, null))
+        assertNull(forecastParent(null, due))
+        assertNull(forecastParent(now, due.copy(positionMs = Long.MAX_VALUE)))
+        assertEquals(now, forecastCutParent(now, now, earlier))
+        assertEquals(due, forecastCutParent(now, now, due))
+        assertEquals(due, forecastCutParent(now, due, far))
+        assertNull(forecastCutParent(now, far, far))
+    }
+
     @Test fun recheckRetainsExactParentOrOneSuccessorOnly() {
         val first = PickerMediaWindow(0,1000,2_000_000,480)
         val otherCut = first.copy(queueBoundaryMs=1440)

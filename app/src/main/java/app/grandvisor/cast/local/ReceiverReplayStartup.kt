@@ -13,6 +13,11 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest
 import app.grandvisor.DiagnosticLogs
 import app.grandvisor.MediaMemoryAccounting
 import app.grandvisor.tiled.CmafHttpReader
+import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 
 /** One-use startup bytes for a single paired replay load. All requests go
  * through the same scoped relay transport. Widevine still owns licences and
@@ -31,10 +36,37 @@ internal class ReceiverReplayStartup(
     fun prepare(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
                 factory: DataSource.Factory) {
         val resources = startupResources(manifest, originMs, positionMs, programme) ?: return
+        fill(resources, factory, MAX_BYTES)
+    }
+
+    /** Scope the stage to one exact receiver cut. Only the media transports
+     * may exceed the manifest cap. No decoded output or key material is held.
+     * Give each lane its own byte ceiling so concurrent reads cannot race a
+     * shared check and exceed the reserved heap. */
+    suspend fun prepareMotion(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
+                              factory: DataSource.Factory, budget: Int) {
+        if (budget !in 1..MAX_MOTION_BYTES) return
+        val resources = startupResources(manifest, originMs, positionMs, programme)?.toList() ?: return
+        if (budget <= MAX_BYTES || resources.size != 4) {
+            runInterruptible(Dispatchers.IO) { fill(resources, factory, budget) }
+            return
+        }
+        coroutineScope {
+            // Launch programme audio first. Each lane reads its initializer before its media.
+            launch { runInterruptible(Dispatchers.IO) {
+                fill(listOf(resources[0], resources[2]), factory, AUDIO_BYTES)
+            } }
+            launch { runInterruptible(Dispatchers.IO) {
+                fill(listOf(resources[1], resources[3]), factory, budget - AUDIO_BYTES)
+            } }
+        }
+    }
+
+    private fun fill(resources: Collection<Uri>, factory: DataSource.Factory, limit: Int) {
         val reader = CmafHttpReader(factory)
-        var remaining = MAX_BYTES
+        var remaining = limit
         for (uri in resources) {
-            if (remaining <= 0 || Thread.currentThread().isInterrupted) break
+            if (remaining <= 0 || Thread.currentThread().isInterrupted || !mayStage(uri)) break
             val bytes = try {
                 reader.read(DataSpec.Builder().setUri(uri).build(), remaining, verifyEnd = true).bytes
             } catch (_: java.io.IOException) {
@@ -81,6 +113,8 @@ internal class ReceiverReplayStartup(
         }
         return resources
     }
+
+    @Synchronized private fun mayStage(uri: Uri) = accepting && !closed && uri !in staged
 
     @Synchronized private fun remember(uri: Uri, bytes: ByteArray): Boolean {
         if (!accepting || closed || bytes.isEmpty() || uri in staged) return false
@@ -157,6 +191,17 @@ internal class ReceiverReplayStartup(
 
     companion object {
         private const val MAX_BYTES = 2 * 1024 * 1024
+        private const val AUDIO_BYTES = 512 * 1024
+        const val MAX_MOTION_BYTES = 8 * 1024 * 1024
         const val MAX_AGE_MS = 5_000L
+
+        fun motionBudget(memory: NativeStitchingDeviceBudget.Headroom?): Int {
+            if (memory == null) return MAX_BYTES
+            if (memory.lowMemory || memory.available <= memory.threshold || memory.threshold < 0) return 0
+            // Leave room for the incumbent, copies of unknown-length reads and Media3.
+            val available = minOf(memory.jvmHeadroom / 8, (memory.available - memory.threshold) / 16)
+            return minOf(available, (if (memory.lowRam) MAX_BYTES else MAX_MOTION_BYTES).toLong())
+                .coerceAtLeast(0L).toInt()
+        }
     }
 }

@@ -212,7 +212,7 @@ pub(crate) fn unit_range(count:usize,ordinal:usize)->Option<std::ops::Range<usiz
 }
 
 #[cfg(any(target_os="android",test))]
-fn extent_header(track:u32, sequence:u32, decode_time:i64,
+pub(crate) fn extent_header(track:u32, sequence:u32, decode_time:i64,
                  extents:&[crate::cmaf_input::SampleExtent])->Option<Vec<u8>> {
     let layouts=extents.iter().map(|s| Some(Layout{
         size:s.range.end.checked_sub(s.range.start)?,

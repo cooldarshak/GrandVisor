@@ -12,6 +12,10 @@ use crate::hevc_parameters::Parameters;
 use crate::hevc_poc::{Identity, Tracker};
 use crate::hevc_slice::Slice;
 
+#[cfg(any(target_os = "android", test))]
+#[path = "hevc_catch_up.rs"]
+pub(crate) mod catch_up;
+
 pub(crate) const MAX_FEEDS: usize = 24;
 const MAX_COLUMNS: usize = 20;
 const MAX_ROWS: usize = 22;

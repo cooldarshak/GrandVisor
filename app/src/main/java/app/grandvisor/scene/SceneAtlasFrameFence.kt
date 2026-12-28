@@ -30,7 +30,7 @@ internal class SceneAtlasFrameFence {
     }
 
     private class Change(
-        val target: InstalledAtlasDescriptor, var scene: VideoScene, val startNs: Long,
+        val target: InstalledAtlasDescriptor, var scene: VideoScene, var startNs: Long,
         val source: Any?, var hidden: Set<Int>, var submittedUs: Long = -1L,
     )
     private var reducedThroughNs = 0L
@@ -118,6 +118,17 @@ internal class SceneAtlasFrameFence {
             scene.copy(windows = scene.windows.filterNot { it.id in hiddenTileIds })
         }
         staged = Change(target, submitted, startUs * 1000, source, hiddenTileIds.toSet())
+        return true
+    }
+
+    /** Called on the codec thread immediately before submitting a verified
+     * replacement IDR. Keep the same lock order as submittedStage and swaps. */
+    @Synchronized fun authorizeCatchUp(source:Any,cutUs:Long,revealUs:Long,claim:()->Boolean):Boolean {
+        val change = staged ?: return false
+        if (change.source !== source || !outputAcknowledged || surface == null ||
+            change.startNs / 1000 != cutUs || change.submittedUs >= 0 ||
+            revealUs <= lastSubmittedPtsUs || revealUs !in 0 until cutUs || !claim()) return false
+        change.startNs = revealUs * 1000L
         return true
     }
 

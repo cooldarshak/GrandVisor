@@ -12,6 +12,12 @@ import org.json.JSONObject
 internal object ReceiverReplayWindow {
     private const val REPLAY_LIMIT_MS = 604_800_000L
 
+    // Search no more than one observed F1 group. The actual boundary always
+    // comes from both explicit manifests and the selected programme audio.
+    fun automaticCutWindowMs(bufferedMs: Long): Long =
+        (bufferedMs.coerceAtLeast(0L) - app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
+            .coerceIn(0L, 1_920L)
+
     data class AlignedCut(val programmeTimeUs: Long, val oldWindowEndUs: Long,
                           val oldPeriodEndUs: Long, val newWindowStartUs: Long) {
         val programmePositionMs: Long get() = (programmeTimeUs + 999L) / 1_000L

@@ -3562,6 +3562,11 @@ private fun LayoutSheet(app: AppState) {
                         else "Record diagnostics and turn Smart Director off. Start with one audible broadcast at 1×. The test downloads real onboards and can use substantial data. For fixed or secure playback, add silent 270p onboards first.",style=UiType.footnote)
                         Text(app.cameraCapacityStatus,style=UiType.footnote)
                     }
+                    if (!PlanRProductionBenchmark.running && !app.testingPreviewCapacity) {
+                        PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck(catchUp=true) }
+                        Text("Experimental. Record diagnostics, turn off Smart Director and play one clear HEVC replay with sound at 1×. Adds up to four random onboards without previews. If recovery is unsafe the normal cut stays in place. Cast results measure the sender only.", style=UiType.footnote)
+                        if (app.isTv) Text(app.a7Status,style=UiType.footnote)
+                    }
                     if (!app.isTv && !PlanRProductionBenchmark.running && !app.testingPreviewCapacity) {
                         PlayerSecondaryButton("Check A7 with real onboards") { app.runA7PhoneCheck() }
                         Text("Start with one audible HEVC replay at 1× and Smart Director off. Leave the picker untouched. This adds one preview and up to four random onboards. They stay on screen.",style=UiType.footnote)

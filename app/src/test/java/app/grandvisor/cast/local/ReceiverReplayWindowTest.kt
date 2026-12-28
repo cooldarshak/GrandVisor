@@ -6,6 +6,9 @@ import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,6 +148,71 @@ class ReceiverReplayWindowTest {
             assertEquals(4L, open("a1.m4s"))
             assertEquals(listOf("v1.m4s", "v1.m4s", "a1.m4s"), reads)
         } finally { cache.close() }
+    }
+
+    @Test fun earlierAutomaticWindowKeepsTheIncumbentReserveAndStillRequiresAnExactAudioEdge() {
+        assertEquals(0L, ReceiverReplayWindow.automaticCutWindowMs(-1L))
+        assertEquals(0L, ReceiverReplayWindow.automaticCutWindowMs(2_000L))
+        assertEquals(500L, ReceiverReplayWindow.automaticCutWindowMs(2_500L))
+        assertEquals(1_920L, ReceiverReplayWindow.automaticCutWindowMs(10_000L))
+        val aligned = manifest(audioFirstMs = 3_000)
+        val origin = 10_000_000L
+        fun cut(reserve: Long) = ReceiverReplayWindow.nextAlignedNativeCut(aligned, origin, aligned, origin,
+            15_100L, 3_000_000L, 3_000_000L, ReceiverReplayWindow.automaticCutWindowMs(reserve))
+        assertNull(cut(2_500L))
+        val queued = checkNotNull(cut(5_000L))
+        assertEquals(16_000L, queued.programmePositionMs)
+        assertTrue(ReceiverReplayWindow.programmeEdgesMatch(aligned, origin, aligned, origin, queued, 0))
+        assertFalse(ReceiverReplayWindow.programmeEdgesMatch(aligned, origin, manifest(), origin, queued, 0))
+    }
+
+    @Test fun pairedMotionBudgetRequiresHeadroomAndAllowsNoFlushOrRecreation() {
+        val mib = 1_048_576L
+        val healthy = NativeStitchingDeviceBudget.Headroom(false, false, 256*mib, 32*mib, 72*mib)
+        assertEquals(8*mib, ReceiverReplayStartup.motionBudget(healthy).toLong())
+        assertEquals(2*mib, ReceiverReplayStartup.motionBudget(healthy.copy(lowRam = true)).toLong())
+        assertEquals(1*mib, ReceiverReplayStartup.motionBudget(healthy.copy(jvmHeadroom = 8*mib)).toLong())
+        assertEquals(0, ReceiverReplayStartup.motionBudget(healthy.copy(lowMemory = true)))
+        assertEquals(0, ReceiverReplayStartup.motionBudget(healthy.copy(available = healthy.threshold)))
+        assertFalse(ReceiverCodecEnvelope.acceptsReuse(DecoderReuseEvaluation.REUSE_RESULT_NO, true))
+        assertFalse(ReceiverCodecEnvelope.acceptsReuse(DecoderReuseEvaluation.REUSE_RESULT_YES_WITH_FLUSH, true))
+        assertTrue(ReceiverCodecEnvelope.acceptsReuse(DecoderReuseEvaluation.REUSE_RESULT_YES_WITH_FLUSH, false))
+        assertTrue(ReceiverCodecEnvelope.acceptsReuse(DecoderReuseEvaluation.REUSE_RESULT_YES_WITH_RECONFIGURATION, true))
+        assertTrue(ReceiverCodecEnvelope.acceptsReuse(DecoderReuseEvaluation.REUSE_RESULT_YES_WITHOUT_RECONFIGURATION, true))
+    }
+
+    @Test fun pairedMotionStagesOnlyTheExactCutAndNeverTreatsPartialDataAsReady() = runBlocking {
+        val aligned = manifest(audioFirstMs = 3_000)
+        val videoBytes = 3 * 1024 * 1024
+        val network = DataSource.Factory {
+            val delegate = ByteArrayDataSource(byteArrayOf(1))
+            object : DataSource by delegate {
+                private var data = delegate
+                override fun open(dataSpec: DataSpec): Long {
+                    data = ByteArrayDataSource(ByteArray(
+                        if (dataSpec.uri.lastPathSegment == "v2.m4s") videoBytes else 8))
+                    return data.open(dataSpec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int) = data.read(buffer, offset, length)
+                override fun getUri(): Uri? = data.uri
+                override fun close() = data.close()
+            }
+        }
+        var now = 100L
+        for (budget in listOf(0, 2*1024*1024, ReceiverReplayStartup.MAX_MOTION_BYTES)) {
+            val cache = ReceiverReplayStartup { now }
+            try {
+                cache.prepareMotion(aligned, 10_000L, 16_000L, 0, network, budget)
+                assertEquals(budget > videoBytes, cache.coversCut(aligned, 10_000L, 16_000L, 0))
+                assertFalse(cache.coversCut(aligned, 10_000L, 15_900L, 0))
+                assertFalse(cache.coversCut(aligned, 10_000L, 16_000L, 1))
+                val bytes = cache.seal()
+                assertTrue(bytes <= budget)
+                if (budget > videoBytes) assertEquals(videoBytes+24, bytes)
+                now += ReceiverReplayStartup.MAX_AGE_MS
+                assertFalse(cache.coversCut(aligned, 10_000L, 16_000L, 0))
+            } finally { cache.close() }
+        }
     }
 
     private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(

@@ -120,21 +120,7 @@ internal class ComposedCodecBufferFactory(
             if (!hevc || protected || trialSession == null || !info.hardwareAccelerated ||
                 configuration.surface == null) return adapter
             window.reset()
-            return object : androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter(adapter) {
-                override fun dequeueInputBufferIndex(): Int =
-                    if (window.deferInput()) android.media.MediaCodec.INFO_TRY_AGAIN_LATER
-                    else super.dequeueInputBufferIndex()
-
-                override fun queueInputBuffer(index: Int, offset: Int, size: Int, ptsUs: Long, flags: Int) {
-                    super.queueInputBuffer(index, offset, size, ptsUs, flags)
-                    if (size > 0) window.queued(ptsUs)
-                }
-
-                override fun flush() {
-                    window.reset()
-                    super.flush()
-                }
-            }
+            return CatchUpCodecAdapter(adapter,window,info.capabilities?.videoCapabilities)
         }
         if (!trial) return pace(delegate.createAdapter(configuration)).also { reportConfigured() }
         // MediaFormat copy constructor is public from API 29. This is a new

@@ -1031,9 +1031,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val manifest = activeWindow.manifest as? DashManifest ?: return null
                     val oldOriginUs = ReceiverReplayWindow.programmeOriginUs(streamMetadata()) ?: return null
                     val newOriginUs = ReceiverReplayWindow.programmeOriginUs(candidateMetadata.optJSONObject("pitwallStream")) ?: return null
+                    // Reserve the next complete automatic programme boundary before
+                    // renderer and audio read-ahead reach it. This is a queue window,
+                    // not permission to wait on a later period or to trim played data.
+                    val windowMs = if (automaticCamera && wholeProgramme != null)
+                        ReceiverReplayWindow.automaticCutWindowMs(incumbent.totalBufferedDuration)
+                    else REPLACEMENT_NEAR_CUT_MS
                     return ReceiverReplayWindow.nextAlignedNativeCut(manifest, oldOriginUs,
                         timeline.manifest, newOriginUs, positionMs, activeWindow.positionInFirstPeriodUs,
-                        timeline.startUs, REPLACEMENT_NEAR_CUT_MS)?.takeIf { cut ->
+                        timeline.startUs, windowMs)?.takeIf { cut ->
                         wholeProgramme == null || ReceiverReplayWindow.programmeEdgesMatch(manifest, oldOriginUs,
                             timeline.manifest, newOriginUs, cut, wholeProgramme)
                     }
@@ -1101,15 +1107,35 @@ class PitwallReceiverActivity : ComponentActivity() {
                         priorPlayer.playbackState == Player.STATE_READY && (!priorPlayer.playWhenReady ||
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
                         val cache = ReceiverReplayStartup()
-                        val warmMs = if (!candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f)
-                            alignedCut(initialTimeline, requestedMs)?.programmePositionMs ?: requestedMs else requestedMs
+                        val moving = !candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f
+                        val warmCut = if (moving) alignedCut(initialTimeline, requestedMs,
+                            programme.takeIf { automaticCamera }) else null
+                        val warmMs = warmCut?.programmePositionMs ?: requestedMs
+                        val motionTransport = if (warmCut != null && automaticCamera)
+                            relayDataFactory(nextBody, preflight = true, startupMedia = true) else null
                         startup = cache
                         // Speculate only during work already required for the
                         // candidate. The normal load never waits for this job.
                         startupJob = launch {
                             try {
-                                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                    cache.prepare(initialTimeline.manifest, replayOrigin, warmMs, programme, preflightFactory)
+                                if (motionTransport != null) {
+                                    val budget = withContext(Dispatchers.IO) {
+                                        ReceiverReplayStartup.motionBudget(app.grandvisor.tiled.NativeStitchingDeviceBudget
+                                            .sample(applicationContext))
+                                    }
+                                    cache.prepareMotion(initialTimeline.manifest, replayOrigin, warmMs, programme,
+                                        motionTransport, budget)
+                                    if (DiagnosticLogs.recording) {
+                                        val resident = cache.coversCut(initialTimeline.manifest, replayOrigin, warmMs, programme)
+                                        Log.i("PitwallReceiver", "CAST_CAMERA_PREPARE owner=PAIRED_RECEIVER live=$liveContinuation " +
+                                            "protected=${request != null} leadMs=${warmMs-requestedMs} budgetBytes=$budget " +
+                                            "elapsedMs=${android.os.SystemClock.elapsedRealtime()-preparationStartedMs} " +
+                                            "wholeCutResident=$resident previousIdr=UNAVAILABLE_PERIOD_HANDOFF")
+                                    }
+                                } else if (!automaticCamera) {
+                                    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                        cache.prepare(initialTimeline.manifest, replayOrigin, warmMs, programme, preflightFactory)
+                                    }
                                 }
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (error: Exception) {
@@ -1254,7 +1280,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if (!ownsCandidate()) return@launch
                 requested = requestedPosition()
-                if (reusableTimeline != null && continuation?.resized != true && priorPlayer != null &&
+                if (reusableTimeline != null && (automaticCamera || continuation?.resized != true) && priorPlayer != null &&
                     replayOrigin != null && programme != null && requested.playing &&
                     !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
                     priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
@@ -1271,6 +1297,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                             withTimeoutOrNull(waitMs) { startupJob?.join() }
                         }
                         if (!ownsCandidate()) return@launch
+                        if (continuation.resized) {
+                            // Only use the same authorized, adaptive hardware codec.
+                            // Recheck after the LAN reads, before clipping the incumbent.
+                            val fresh = replayContinuation(priorPlayer, candidateMetadata, continuation.expectedVideo,
+                                reusableTimeline.manifest, finalGrant, 1f)
+                            if (!ownsCandidate()) return@launch
+                            require(fresh?.resized == true && fresh.atlas.generation == continuation.atlas.generation) {
+                                "The receiver codec changed during camera preparation"
+                            }
+                        }
                         requested = requestedPosition()
                         if (!candidate.explicitlySought && requested.playing && requested.speed == 1f && priorPlayer.isPlaying &&
                             finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
@@ -1286,7 +1322,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             return@launch
                         }
                     }
-                    val cut = alignedCut(reusableTimeline, requested.positionMs)?.programmePositionMs?.takeIf {
+                    val cut = if (automaticCamera) null else alignedCut(reusableTimeline, requested.positionMs)?.programmePositionMs?.takeIf {
                         startup?.coversCut(reusableTimeline.manifest, replayOrigin, it, programme) == true
                     }
                     if (cut != null) {
@@ -1308,6 +1344,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                         requested = aligned ?: requestedPosition()
                         if (aligned != null) Log.i("PitwallReceiver", "CAST_REPLAY_NATIVE_CUT load=${candidate.id} positionMs=$cut")
                     }
+                }
+                // A fresh automatic addition must not fall through to setMediaSource,
+                // which mutes the incumbent while a new track is selected. Retain
+                // the playing programme instead. Explicit changes and recovery keep
+                // their ordinary continuation path.
+                if (automaticCamera) {
+                    if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
+                        "CAST_CAMERA_RETAIN owner=PAIRED_RECEIVER live=$liveContinuation protected=${request != null} " +
+                            "resized=${continuation?.resized} previousIdr=UNAVAILABLE_PERIOD_HANDOFF")
+                    throw java.io.IOException("No uninterrupted receiver camera cut")
                 }
                 preparedStartMs = replayOrigin?.let { origin -> inspectedTimeline?.position(origin, requested.positionMs) }
                 require(replayOrigin == null || preparedStartMs != null) {
@@ -1468,7 +1514,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             val decoderSerial = videoDecoderSerial
             val secure = secureOutput
             val supported = withContext(Dispatchers.Default) {
-                envelope.supports(applicationContext, decoder, secure, currentFormat, format, atlas.codedWidth, atlas.codedHeight, speed)
+                envelope.supports(applicationContext, decoder, secure, currentFormat, format, atlas.codedWidth, atlas.codedHeight,
+                    speed, continuous = metadata.optBoolean("pitwallAutomaticCamera"))
             }
             if (!supported || owner !== player || owner.videoFormat != currentFormat ||
                 decoderSerial != videoDecoderSerial || decoderCount != 1 ||
@@ -1919,7 +1966,9 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun relayDataFactory(body:JSONObject,preflight:Boolean=false):DataSource.Factory{
+    private fun relayDataFactory(body:JSONObject,preflight:Boolean=false, startupMedia:Boolean=false):DataSource.Factory{
+        require(!startupMedia || preflight)
+        val limit = if (startupMedia) ReceiverReplayStartup.MAX_MOTION_BYTES else MAX_RELAY_MANIFEST_BYTES
         val peer = requireNotNull(connection).socket.inetAddress
         val origin = ReceiverMediaPolicy.validate(body.getString("url"), peer)
         val tls = requireNotNull(connection?.secureSession)
@@ -1933,14 +1982,14 @@ class PitwallReceiverActivity : ComponentActivity() {
         val data = DataSource.Factory {
             val source = upstream.createDataSource()
             object : DataSource by source {
-                private var remaining = MAX_RELAY_MANIFEST_BYTES
+                private var remaining = limit
 
                 override fun open(spec: DataSpec): Long {
                     ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)
-                    remaining = MAX_RELAY_MANIFEST_BYTES
+                    remaining = limit
                     val length = source.open(spec)
                     if (preflight && length > remaining) {
-                        throw java.io.IOException("Replacement relay manifest exceeds its byte limit")
+                        throw java.io.IOException("Replacement relay resource exceeds its byte limit")
                     }
                     return length
                 }
@@ -1948,7 +1997,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                     if (!preflight) return source.read(buffer, offset, length)
                     val count = source.read(buffer, offset, minOf(length, remaining + 1))
-                    if (count > remaining) throw java.io.IOException("Replacement relay manifest exceeds its byte limit")
+                    if (count > remaining) throw java.io.IOException("Replacement relay resource exceeds its byte limit")
                     if (count > 0) remaining -= count
                     return count
                 }

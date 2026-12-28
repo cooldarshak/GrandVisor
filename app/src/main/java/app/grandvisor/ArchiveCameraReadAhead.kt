@@ -12,6 +12,14 @@ internal class ArchiveCameraReadAhead {
         const val RESERVE_US = 300_000L
         const val MAX_GRACE_US = 20_000L
     }
+    class Recovered(val source:app.grandvisor.tiled.HevcArchiveVodSession,fromUs:Long,untilUs:Long) {
+        val receipts=RecoveryReceipts(fromUs,untilUs)
+    }
+    var visible:Recovered?=null
+    var request:CatchUpRequest?=null
+    var offsetUs=-1L
+    var rendererUs=-1L
+    var advancing=false
     private var lastOutputUs = -1L
     private var positionUs = -1L
     private var queuedUs = -1L
@@ -32,6 +40,9 @@ internal class ArchiveCameraReadAhead {
         private set
 
     fun reset() {
+        visible=null
+        request=null
+        advancing=false
         late=false
         heldCut=-1L
         releaseAt=-1L

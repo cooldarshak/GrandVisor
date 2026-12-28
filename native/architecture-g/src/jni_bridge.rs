@@ -2798,3 +2798,26 @@ pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeRankedRecov
 // Keep the JNI export in the existing Android boundary. AVC packing is safe Rust.
 #[path = "avc_jni.rs"]
 mod avc_jni;
+
+/// Clear, already-composed ArchiveGop only. No decoder I/O, retained input,
+/// credential, protected payload or DRM session crosses this boundary.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_HevcCatchUpProof_nativePlan(
+    env: JNIEnv<'_>, _class: JClass<'_>, source: JByteArray<'_>, reveal: jint, init: JByteArray<'_>,
+) -> jni::sys::jintArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let tick = usize::try_from(reveal).ok()?;
+        if !(1..=crate::bmff::MAX_ATLAS_BYTES as jint).contains(&env.get_array_length(&source).ok()?)
+            || !(1..=2*1024*1024).contains(&env.get_array_length(&init).ok()?) {
+            return None;
+        }
+        let config = env.convert_byte_array(&init).ok()?;
+        let mut fragment = env.convert_byte_array(&source).ok()?;
+        let plan = crate::clear_atlas::catch_up::plan(&fragment, tick, &config);
+        fragment.fill(0);
+        let words = plan.ok()?;
+        let out = env.new_int_array(words.len() as jint).ok()?;
+        env.set_int_array_region(&out, 0, &words).ok()?;
+        Some(out.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut())
+}

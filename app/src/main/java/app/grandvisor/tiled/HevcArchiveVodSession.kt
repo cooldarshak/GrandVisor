@@ -1669,6 +1669,21 @@ internal class HevcArchiveVodSession(
         return number.takeIf { group.startUs - positionUs in 1..7_000_000 }
     }
 
+    /** Use only a real, published group. This is the byte identity for preparation,
+     * never a licence to overwrite a renderer input or a sample queue. */
+    internal fun catchUpMediaWindow(positionMs: Long): F1HlsFeedCapture.PickerMediaWindow? {
+        if (closed || !adaptiveVideoEligible || positionMs < 0 || groups.isEmpty()) return null
+        val position = ArchiveTimelineSearch.msToUs(positionMs)
+        val group = groups.getOrNull(segmentAt(position)) ?: return null
+        if (group.partIndex != null || position !in group.startUs until group.startUs + group.durationUs) return null
+        val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
+        if (!clock.hasProgramDateTime) return null
+        return F1HlsFeedCapture.PickerMediaWindow((group.startUs + 999L) / 1000L,
+            clock.startTimeUs + group.startUs,group.durationUs,positionMs)
+    }
+
+    @Volatile internal var catchUpRequest: app.grandvisor.CatchUpRequest? = null
+
     internal fun nextPickerMediaWindow(positionMs: Long, speed: Float): F1HlsFeedCapture.PickerMediaWindow? {
         // Warm the parent actually targeted by nextSplice. A queued internal
         // keyframe belongs to the current parent, not the next segment. Keep
@@ -3981,8 +3996,20 @@ $segments
                 available else minOf(available, spec.length)).toInt()
             val source = deliverySession
             val number = deliveryNumber
-            if (source != null && source !== (graph ?: session) && number != null && cursor == 0 && end == extent)
-                (graph ?: session).localVideoSplice.opened(source, number, System.nanoTime())
+            if (source != null && source !== (graph ?: session) && number != null && cursor == 0 && end == extent) {
+                val owner = graph ?: session
+                owner.localVideoSplice.opened(source, number, System.nanoTime())
+                // The loader owns this exact retained lease. A stale parent, a progressive
+                // partial load or a different candidate cannot authorize a prefix.
+                owner.catchUpRequest?.takeIf { it.source === source && it.group == number }?.let { trial ->
+                    val indexed=source.pieces(number,body)
+                    if (trial.cutUs==source.groups[number].startUs && number>0) {
+                        source.cachedProbeSegment(number-1)?.use { previous ->
+                            trial.prepare(source.pieces(number-1,previous),previous)
+                        } ?: trial.record("PREVIOUS_PARENT_EVICTED")
+                    } else trial.prepare(indexed,body)
+                }
+            }
             return (end - cursor).toLong()
         }
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int =

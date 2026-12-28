@@ -36,9 +36,29 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
         }
         val candidates = coverage.sample(t,through,batch?.frame,moments,views).toMutableList()
         if (DirectorView.PIT_STOPS in views) {
-            val entrants = directorPitFrame(t.laps,through).visits.filter { it.enteredUtc > displayed }
-            if (entrants.isNotEmpty()) candidates.add(DirectorShot(DirectorView.PIT_STOPS,
-                entrants.map { it.driver }, entrants.first().enteredUtc))
+            // Endpoint-only sampling misses a visit that starts and ends
+            // inside a long replay forecast. Inspect only the indexed slice
+            // already delivered by timing. Never move the visible clock.
+            val entrants = t.laps.mapNotNull { (driver, history) ->
+                val index = history.snapshotTimeline
+                val first = index.floorIndex(displayed) + 1
+                val end = index.floorIndex(through)
+                val entry = (first..end).firstOrNull { i ->
+                    val state = history.states[i]
+                    state.inPit && !state.retired && history.states.getOrNull(i-1)?.inPit != true
+                } ?: return@mapNotNull null
+                DirectorPitVisit(driver, index[entry])
+            }.sortedWith(compareBy(DirectorPitVisit::enteredUtc, DirectorPitVisit::driver))
+            // A simultaneous wave shares a hint. Separate later entries so a
+            // different segment can be fetched for them as the clock advances.
+            var i = 0
+            while (i < entrants.size) {
+                val start = i
+                val at = entrants[i].enteredUtc
+                while (i < entrants.size && entrants[i].enteredUtc - at <= 250L) i++
+                candidates.add(DirectorShot(DirectorView.PIT_STOPS,
+                    entrants.subList(start,i).map { it.driver }, at))
+            }
         }
         // Event deltas (passes and stops) are emitted only once. Keep
         // an unexpired hint between batches, never across a seek or switch.

@@ -45,6 +45,24 @@ class DirectorCoverageTest {
         assertNull(forecast.sample(sample,2_000L,2_500L,2,switches,false))
     }
 
+    @Test fun privateLookaheadIncludesShortVisitsAndSeparatesLaterCameraWindows() {
+        val sample = timing(mapOf(
+            "4" to laps(1_000L to row(1), 3_000L to row(1,inPit=true), 5_000L to row(1)),
+            "16" to laps(1_000L to row(2), 7_000L to row(2,inPit=true))
+        ))
+        val forecast = CameraPrediction(OvertakeOptions(predictor=false,confirmed=false))
+        val switches = setOf(DirectorView.PIT_STOPS)
+        val result = forecast.sample(sample,2_000L,8_000L,1,switches,false)
+        assertEquals(listOf("4"),result?.drivers)
+        assertEquals(3_000L,result?.utc)
+        assertEquals(listOf("16"),forecast.others.single().drivers)
+        assertEquals(7_000L,forecast.others.single().utc)
+        assertTrue(directorPitFrame(sample.laps,2_000L).visits.isEmpty())
+        assertEquals(listOf("16"),forecast.sample(sample,3_001L,8_500L,1,switches,false)?.drivers)
+        assertNull(forecast.sample(sample,7_001L,9_000L,2,switches,false))
+        assertTrue(forecast.others.isEmpty())
+    }
+
     @Test fun pitExitHoldStartsAtMatchingVideoAndCannotBeRenewedByRepeatedFrames() {
         val presentation = DirectorShotPresentation()
         assertFalse(presentation.keepAfterEvent(9_000))

@@ -172,6 +172,13 @@ private class ThinningVideoRenderer(
                 state == androidx.media3.exoplayer.Renderer.STATE_STARTED
             // A single render can queue several inputs. Carry the known cut in
             // renderer time so each dequeue sees the advancing input watermark.
+            archive.readAhead.apply {
+                request=graph?.catchUpRequest
+                offsetUs=streamOffsetUs
+                rendererUs=positionUs
+                advancing= !archive.terminal && playbackSpeed==1f &&
+                    state==androidx.media3.exoplayer.Renderer.STATE_STARTED
+            }
             val probe = active && CameraPacing.enabled
             val offset = streamOffsetUs
             val cutUs = if (active && !probe && !CameraPacing.comparing &&

@@ -630,6 +630,9 @@ class FeedPlayer(
                 activeAudioDecoders, userMuted, audioTrackEnabled, local.volume)
     }
 
+    // Explicitly scoped to the real-feed comparison. Disable speculative
+    // reconstruction on ordinary playback, secure video or a second owner.
+    @Volatile internal var previousKeyframeTrial=false
     internal fun beginArchiveVideoSplice(
         incumbent: HevcArchiveVodSession, spec: app.grandvisor.tiled.ArchiveVideoSplice.Spec<HevcArchiveVodSession>,
         width: Float, height: Float, windows: List<app.grandvisor.scene.VideoWindow>,
@@ -645,12 +648,32 @@ class FeedPlayer(
                     spec.startUs, hiddenTileIds, spec.source)) return false
         }
         fence.observeSplice({ incumbent.localVideoSplice.invalidateSubmission(spec.source) }) { pts, callback ->
-            incumbent.localVideoSplice.submitted(pts, callback)
+            incumbent.localVideoSplice.submitted(pts, callback).also { accepted ->
+                if(accepted) incumbent.catchUpRequest?.takeIf { it.source===spec.source }?.let { request ->
+                    request.swapUs=pts
+                    request.record(if (pts < request.cutUs) "EARLY_SWAP" else "NORMAL_SWAP",
+                        "prior=${request.outcome} ptsUs=$pts gainUs=${request.cutUs-pts}")
+                }
+            }
         }
         // Resume Media3 loading immediately, including a replacement whose
         // first chunk is already pinned. Never hold an armed queue claim.
         archiveForwardBuffers.endCameraEdit()
+        incumbent.catchUpRequest = if(previousKeyframeTrial && DiagnosticLogs.recording &&
+            spec.adaptive && spec.progressiveEpoch==null && !recoveringProgramme &&
+            hiddenTileIds.isEmpty() && activeVideoDecoderCount==1 && player.isPlaying &&
+            player.playbackParameters.speed==1f && player.totalBufferedDuration>=4000 &&
+            adaptiveDecoderFits(spec.source)) {
+            CatchUpRequest(spec.source,spec.group,spec.startUs) { reveal ->
+                previousKeyframeTrial && DiagnosticLogs.recording && !recoveringProgramme &&
+                    !sceneCodecCorrelation.underPressure(System.nanoTime()) &&
+                    fence.authorizeCatchUp(spec.source,spec.startUs,reveal) {
+                        incumbent.localVideoSplice.allowCatchUp(spec.source,spec.startUs,reveal)
+                    }
+            }.also { it.record("ARMED") }
+        } else null
         if (incumbent.localVideoSplice.arm(spec)) return true
+        incumbent.catchUpRequest=null
         fence.cancelAdaptive()
         return false
     }
@@ -1674,17 +1697,26 @@ class FeedPlayer(
                 // A queued playback-thread callback may race main-thread teardown.
                 if (memoryOwnerRetired) return
                 val now = System.nanoTime()
+                // Only the explicitly submitted bridge interval belongs to the
+                // replacement prior to Media3's scheduled format transition.
+                val early=archiveRenderer.readAhead.visible?.let { bridge ->
+                    if (presentationTimeUs>=bridge.receipts.untilUs) archiveRenderer.readAhead.visible=null
+                    bridge.source.takeIf { bridge.receipts.renderable(presentationTimeUs) }
+                }
+                val frameId=early?.codecFormatId ?: format.id
+                val frameWidth=early?.width ?: format.width
+                val frameHeight=early?.height ?: format.height
                 sceneCodecCorrelation.selectionTrace?.codecFrame(this@FeedPlayer,sceneCodecCorrelation,
-                    format.id,format.width,format.height,presentationTimeUs)
+                    frameId,frameWidth,frameHeight,presentationTimeUs)
                 // Media3 reports metadata immediately before renderOutputBufferV21.
                 // Match the actual release sent to the Surface while retaining
                 // the original schedule below, including every raw backstep.
                 val clock = archiveRenderer.releaseClock
                 val surfaceReleaseNs = clock.previewMetadata(presentationTimeUs, releaseTimeNs,
                     archiveVodSession != null && outputCadence.composedSingle)
-                sceneCodecCorrelation.atlasFence.codecFrame(format.id, format.width, format.height,
+                sceneCodecCorrelation.atlasFence.codecFrame(frameId, frameWidth, frameHeight,
                     presentationTimeUs, surfaceReleaseNs, now)
-                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, surfaceReleaseNs, now, format.id)
+                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, surfaceReleaseNs, now, frameId)
                 if (!DiagnosticLogs.recording) return
                 archiveVodSession?.takeIf { format.id==it.codecFormatId }?.startupMediaStageOnce(
                     HevcArchiveVodSession.StartupMediaStage.MEDIA3_FIRST_VIDEO_FRAME_RELEASE_REQUEST)

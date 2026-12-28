@@ -781,7 +781,7 @@ internal object HevcClearCmafGridComposer {
         return result
     }
 
-    private fun extractParameterSets(init: ByteArray, nalLengthSize: Int): List<ByteArray> {
+    internal fun extractParameterSets(init: ByteArray, nalLengthSize: Int): List<ByteArray> {
         val top = boxes(init, 0, init.size)
         val moov = top.single { it.type == "moov" }
         val trak = boxes(init, moov.payloadStart, moov.end).single { it.type == "trak" }
