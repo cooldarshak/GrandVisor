@@ -1,9 +1,10 @@
 package app.grandvisor
 
 /** Main-looper state for one atomic masked HEVC picture (one or more new cameras).
- * Preparation/arm don't authorize display. Only the ordinary picker Apply
- * can reveal the installed source after a matching decoder + swap receipt. */
-internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
+ * Preparation and arm leave cameras hidden. Publication requires an admitted
+ * user or Director selection and a matching decoder and swap receipt. */
+internal class PickerPredecode(val choiceNs: Long, val tileId: Int,
+                               val persistent: Boolean = false, val holdMs: Long = HOLD_MS) {
     enum class Phase { PREPARING, ARMED, INSTALLED, ADVANCING, RETIRED }
     var phase = Phase.PREPARING
         private set
@@ -52,7 +53,7 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
 
     fun accept(handlerNs: Long, exact: Boolean): Boolean {
         if (abandoned || phase == Phase.RETIRED || !exact || appliedNs != null || handlerNs < choiceNs) return false
-        if (installedNs?.let { handlerNs - it !in 0..HOLD_MS * 1_000_000L } == true) return false
+        if (expired(handlerNs)) return false
         appliedNs = handlerNs
         return true
     }
@@ -69,9 +70,15 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         phase != Phase.RETIRED && (mustFinishMasked || !abandoned && (appliedNs != null ||
             nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
 
-    fun mayReveal(nowNs: Long): Boolean = !abandoned && appliedNs?.let { nowNs >= it } == true &&
-        phase == Phase.ADVANCING &&
-        nowNs - checkNotNull(installedNs) in 0..HOLD_MS * 1_000_000L
+    fun expired(nowNs: Long): Boolean = installedNs?.let { nowNs - it !in 0..holdMs * 1_000_000L } ?: false
+
+    private fun advancing(nowNs: Long): Boolean = !abandoned && phase == Phase.ADVANCING && !expired(nowNs)
+
+    fun mayReveal(nowNs: Long): Boolean = advancing(nowNs) && appliedNs?.let { nowNs >= it } == true
+
+    // The caller still needs an explicit feed selection, the matching
+    // installed atlas and a currently authorized offer to publish a tile.
+    fun readyForSelection(nowNs: Long): Boolean = persistent && advancing(nowNs)
 
     fun retire() { phase = Phase.RETIRED }
 

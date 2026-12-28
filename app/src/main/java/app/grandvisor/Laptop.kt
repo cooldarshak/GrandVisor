@@ -395,7 +395,8 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
             }
             // Keep the existing rate cap, including during rapid paused seeks.
             delay(if (app.isTv && bakedTree == null && !app.castPlaybackHandedOff && !app.castingActive)
-                app.tvHudPacing.towerMs(sampleInterval, System.nanoTime()) else sampleInterval)
+                app.tvHudPacing.towerMs(sampleInterval, System.nanoTime(),
+                    app.constrainedTv && (app.mapMode != MapMode.OFF || app.tiles.size > 1)) else sampleInterval)
             if (sharedHudClock != null && !app.playing) {
                 sharedHudClock.awaitTowerChange(sampleEpoch, now) {
                     app.playing || app.hudClockEpoch != sampleEpoch ||

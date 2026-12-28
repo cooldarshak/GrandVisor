@@ -525,9 +525,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // initialization during its master wave, even in a uniform grid.
             // Only the unchanged common selection may consume that work.
             val overlapped = java.util.concurrent.ConcurrentHashMap<String,LoadedVod>()
-            // Acquire short-lived resident prerequisites before queuing behind
-            // any missing camera. This is an ordering hint, never a freshness grant.
+            // Give the incoming camera a metadata worker early on a moving edit
+            // with reserve. The programme has its own playback connections.
             val cached = feeds.indices.filterTo(mutableSetOf()) { feeds[it].manifestUrl in resident }
+            val priority = if (incoming.isNotEmpty() && earlyWindow != null && programmeReserveMs >= 12_000L &&
+                app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) incoming
+            else cached.ifEmpty { incoming }
             val dynamic = metadataWorkers.dynamic
             // Independent of the metadata child scope: closing its last
             // worker must not wait for a video response. The parent still
@@ -535,6 +538,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val overlapOwner = this
             val unfinished = java.util.concurrent.atomic.AtomicInteger(feeds.size)
             val earlyReads = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
+            val earlyReadSlots = HashSet<Int>()
             fun overlapIncoming(exact: LoadedVod?, left: Int, workers: Int) {
                 val window = earlyWindow ?: return
                 val init = exact?.sharedInit ?: return
@@ -548,7 +552,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val index = feeds.indexOfFirst { it.label == exact.offer.feed.label }
                 if (index < 0) return
                 synchronized(earlyReads) {
-                    if (earlyReads.size >= slots) return
+                    if (earlyReads.size >= slots || !earlyReadSlots.add(index)) return
                     // The exact selected ladder can still fail geometry. Only
                     // a matching scoped body key can ever consume this work.
                     val digest = ClearCompositionCertificates.digest(init.bytes)
@@ -565,7 +569,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     })
                 }
             }
-            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = cached.ifEmpty { incoming },
+            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = priority,
                 refreshLimit = if (dynamic) ::mediaWorkers else null) { feed ->
                 val result = runInterruptible {
                     val requested = exactHeights[feed.label]

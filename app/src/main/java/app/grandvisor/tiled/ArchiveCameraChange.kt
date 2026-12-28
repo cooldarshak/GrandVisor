@@ -405,7 +405,7 @@ internal object ArchiveCameraChange {
     // becomes idle. The programme keeps priority and its own connections.
     fun overlapSlots(workers: Int, unfinished: Int, incoming: Int, reserveMs: Long,
                      programmeReads: Int, thermal: Int): Int {
-        if (workers < 2 || unfinished !in 1 until workers || incoming < 1 ||
+        if (workers < 2 || unfinished !in 0 until workers || incoming < 1 ||
             reserveMs < 12_000L || programmeReads != 0 || thermal !in 0..2) return 0
         return minOf(workers - unfinished, incoming, 2)
     }
@@ -441,7 +441,11 @@ internal object ArchiveCameraChange {
     fun canProbeSingleMissingInput(availableMs: Long, forecastMs: Long, reserveMs: Long,
                                    speed: Float, missing: Int, programmeReads: Int,
                                    hasQueuedCut: Boolean): Boolean {
-        if (!hasQueuedCut || speed != 1f || missing != 1 || programmeReads != 0 || availableMs < QUEUE_LEAD_MS)
+        // The caller has already deducted the queue lead. A fast camera
+        // response can fit the remaining runway with the full lead intact.
+        val minimumTransferWindowMs = 150L
+        if (!hasQueuedCut || speed != 1f || missing != 1 || programmeReads != 0 ||
+            availableMs < minimumTransferWindowMs)
             return false
         val excess = forecastMs - availableMs
         return excess in 1..QUEUE_LEAD_MS &&

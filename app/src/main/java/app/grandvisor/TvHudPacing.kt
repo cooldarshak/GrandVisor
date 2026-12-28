@@ -25,14 +25,21 @@ internal class TvHudPacing {
 
     fun pressed(now: Long) = lastKey != Long.MIN_VALUE && now - lastKey in 0..250_000_000L
     fun late(now: Long) = lastSlow != Long.MIN_VALUE && now - lastSlow in 0..2_000_000_000L
+    fun canStartCamera(now: Long) = !pressed(now) && !late(now)
+
+    fun localMarkerNs(normal: Long, constrained: Boolean, sharing: Boolean): Long =
+        if (constrained && sharing) maxOf(normal, 48_000_000L) else normal
 
     fun markerNs(normal: Long, now: Long) = when {
         pressed(now) || late(now) -> maxOf(normal, 48_000_000L)
         else -> normal
     }
 
-    fun towerMs(normal: Long, now: Long) =
-        if (pressed(now) || late(now)) maxOf(500L, normal) else normal
+    fun towerMs(normal: Long, now: Long, constrainedOverlayLoad: Boolean = false): Long = when {
+        pressed(now) || late(now) -> maxOf(500L, normal)
+        constrainedOverlayLoad -> maxOf(350L, normal)
+        else -> normal
+    }
 
     // Wake one UI tick early. The media clock, not this timer, decides when a sample is due.
     fun rearmMs(frameNs: Long, nowNs: Long, interval: Long): Long =

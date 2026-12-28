@@ -1257,7 +1257,7 @@ internal class HevcArchiveVodSession(
                 val observedEarlierCut = (last > spec.startUs && ArchiveCameraChange.hasFutureCut(
                     spec, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs,
                     currentClock.rendererReadUs)) || ArchiveCameraChange.unread(spec.startUs, currentClock.rendererReadUs) &&
-                    spec.startUs in currentClock.queuedParentsUs
+                    (spec.startUs in currentClock.queuedParentsUs || spec.startUs in currentClock.queuedCutsUs)
                 val rate = currentClock.programmeFrameRate?.takeIf { it.isFinite() && it > 0.0 }
                     ?: sourceInputs.firstOrNull { it.label == clockLabel }?.format?.frameRate?.toDouble()
                 val frameTimeMs = rate?.takeIf { it.isFinite() && it > 0.0 }

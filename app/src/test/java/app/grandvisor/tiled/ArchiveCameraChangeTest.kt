@@ -64,6 +64,19 @@ class ArchiveCameraChangeTest {
         assertFalse(probe(10_379, 0, missing = 2))
         assertFalse(probe(10_379, 0, queued = false))
     }
+
+    @Test fun aShortQueuedCutStillGetsOneProbeWithProgrammeReserve() {
+        fun probe(remainingMs: Long = 214, forecastMs: Long = 330, programmeReads: Int = 0,
+                  reserveMs: Long = 12_000, queued: Boolean = true) =
+            ArchiveCameraChange.canProbeSingleMissingInput(remainingMs, forecastMs, reserveMs,
+                1f, 1, programmeReads, queued)
+        assertTrue(probe())
+        assertFalse(probe(remainingMs = 149))
+        assertFalse(probe(forecastMs = 700))
+        assertFalse(probe(programmeReads = 1))
+        assertFalse(probe(reserveMs = 4_000))
+        assertFalse(probe(queued = false))
+    }
     @Test fun reachedFirstGopStillProvesTheNextCutWhileTheOldTailIsLoading() {
         val group = 331L
         val firstGopEnd = 1_908_480_000L
@@ -108,7 +121,7 @@ class ArchiveCameraChangeTest {
     @Test fun wideExpansionSpendsOnlyIdleWorkersAndProtectsProgrammeReads() {
         fun slots(remaining: Int, reserve: Long = 17_200L, busy: Int = 0, thermal: Int = 0) =
             ArchiveCameraChange.overlapSlots(4, remaining, 4, reserve, busy, thermal)
-        assertEquals(listOf(0, 0, 1, 2, 2, 0), (5 downTo 0).map { slots(it) })
+        assertEquals(listOf(0, 0, 1, 2, 2, 2), (5 downTo 0).map { slots(it) })
         assertEquals(0, slots(1, busy = 1))
         assertEquals(0, slots(2, thermal = 3))
         assertEquals(0, slots(2, reserve = 11_999L))

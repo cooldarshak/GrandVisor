@@ -68,6 +68,14 @@ class A7PhoneTest {
         assertFalse(render(190_000))
     }
 
+    @Test fun televisionPoolOnlyFillsOneAlreadyReservedCellOnCapableDevices() {
+        assertEquals(4, A7PreviewPool.supportedCapacity(4, television = false, constrained = false, spareCells = 0))
+        assertEquals(0, A7PreviewPool.supportedCapacity(4, television = true, constrained = true, spareCells = 2))
+        assertEquals(0, A7PreviewPool.supportedCapacity(4, television = true, constrained = false, spareCells = 0))
+        assertEquals(0, A7PreviewPool.supportedCapacity(0, television = true, constrained = false, spareCells = 2))
+        assertEquals(1, A7PreviewPool.supportedCapacity(4, television = true, constrained = false, spareCells = 2))
+    }
+
     @Test fun singleBodyRequiresIdentityEncodingAndExactLength() {
         val headers=mapOf("Content-Length" to listOf("128"))
         assertTrue(PlanRRangeReader.singleBody(headers,128,200))

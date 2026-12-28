@@ -282,8 +282,8 @@ internal fun isOverlaySampleDue(frameMs: Long, lastFrameMs: Long): Boolean =
 internal const val TV_MAP_FRAME_INTERVAL_NS = MAP_RENDER_INTERVAL_MS * 1_000_000L
 
 internal fun localMapMotionIntervalNs(app: AppState): Long =
-    if (app.constrainedTv && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
-        if (app.towerOpen || app.tiles.size > 1) 32_000_000L else OVERLAY_DRAW_INTERVAL_NS
+    if (app.isTv && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
+        app.tvHudPacing.localMarkerNs(OVERLAY_DRAW_INTERVAL_NS, app.constrainedTv, app.towerOpen || app.tiles.size > 1)
     else OVERLAY_DRAW_INTERVAL_NS
 
 /** Legacy maps can mount outside the viewer's shared clock. For paused local

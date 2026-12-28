@@ -13,6 +13,20 @@ import kotlinx.coroutines.withContext
 internal object A7PreviewPool {
     const val MAX = 4
     const val MAX_LEAD_MS = 5_000L
+    const val PHONE_POOL_HOLD_MS = 18_000L
+    const val TV_POOL_HOLD_MS = 9_000L
+
+    fun supportedCapacity(slots: Int, television: Boolean, constrained: Boolean, spareCells: Int): Int =
+        if (!television) slots else if (constrained || spareCells < 1) 0 else minOf(slots, 1)
+
+    fun rankedChannels(available: List<Channel>, predicted: Set<String>, favourites: Set<String>): List<Channel> =
+        available.sortedBy { channel ->
+            when (channel.racingNumber?.toString()) {
+                in predicted -> 0
+                in favourites -> 1
+                else -> 2
+            }
+        }
 
     fun slots(room: Int, visible: Int, reserveMs: Long, stable: Boolean, pressure: Boolean): Int {
         if (!stable || pressure || visible < 1 || reserveMs < PickerPredecode.MIN_BUFFER_MS) return 0
