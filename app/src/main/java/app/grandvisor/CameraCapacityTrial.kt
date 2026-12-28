@@ -26,6 +26,15 @@ internal class CameraCapacityTrial(
     val goal get() = best + 1
     var result: String? = null
         private set
+    private val obstacles = linkedMapOf<String,Int>()
+    val diagnostics get() = obstacles.entries.joinToString(",") { "${it.key}=${it.value}" }
+    fun blocked(stage: String) {
+        if (result != null || measuring) return
+        obstacles[stage] = (obstacles[stage] ?: 0) + 1
+    }
+
+    val timeoutReason get() = if (measuring || armedUntil != null) waitingFor else
+        obstacles.maxByOrNull { it.value }?.key ?: waitingFor
     var waitingFor = "NO_VERIFIED_270P"
     val measuring get() = since != null
 
@@ -66,7 +75,7 @@ internal class CameraCapacityTrial(
             else -> null
         }
         if (reason != null) return finish(reason)
-        if (timedOut(v.now)) return finish(waitingFor)
+        if (timedOut(v.now)) return finish(timeoutReason)
         val first = since
         if (first == null) {
             if (v.generation > 0 && v.moving270 == goal && v.ptsUs >= 0 &&
@@ -85,6 +94,7 @@ internal class CameraCapacityTrial(
             v.ptsUs-first.ptsUs < elapsed*900 || v.audioMs-first.audioMs < elapsed*0.9)
             return finish("BELOW_RATE")
         best++
+        obstacles.clear()
         requestedAt = v.now
         armedUntil = null
         since = null

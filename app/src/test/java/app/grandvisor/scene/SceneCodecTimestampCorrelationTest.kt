@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun aSwapPublishedDuringTheRecoverySampleIsFreshButNeverFutureProof() {
+        var clock = 10L
+        val correlation = SceneCodecTimestampCorrelation { clock }
+        val owner = Any()
+        correlation.attach(owner)
+        val before = 15L
+        correlation.onSampledSwapSubmitted(owner,21L,20L)
+        assertFalse(correlation.recentSwap(before))
+        clock = 23L
+        assertTrue(correlation.recentSwap(before))
+        assertFalse(correlation.recentSwap(100_000_022L))
+        correlation.detach(owner)
+        assertFalse(correlation.recentSwap(clock))
+    }
+
     @Test fun seekPreservesUnsampledReversalOnItsOriginalEpoch() {
         val c=SceneCodecTimestampCorrelation { 10L }
         val owner=Any()

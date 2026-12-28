@@ -4,7 +4,8 @@ package app.grandvisor
  * Preparation and arm leave cameras hidden. Publication requires an admitted
  * user or Director selection and a matching decoder and swap receipt. */
 internal class PickerPredecode(val choiceNs: Long, val tileId: Int,
-                               val persistent: Boolean = false, val holdMs: Long = HOLD_MS) {
+                               val persistent: Boolean = false, val holdMs: Long = HOLD_MS,
+                               private val preparationMs: Long = PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
     enum class Phase { PREPARING, ARMED, INSTALLED, ADVANCING, RETIRED }
     var phase = Phase.PREPARING
         private set
@@ -68,7 +69,7 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int,
     // mandatory even when the picker closes. Never cancel the active reader.
     fun shouldPrepare(nowNs: Long, mustFinishMasked: Boolean): Boolean =
         phase != Phase.RETIRED && (mustFinishMasked || !abandoned && (appliedNs != null ||
-            nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
+            nowNs - choiceNs in 0..preparationMs * 1_000_000L))
 
     fun expired(nowNs: Long): Boolean = installedNs?.let { nowNs - it !in 0..holdMs * 1_000_000L } ?: false
 

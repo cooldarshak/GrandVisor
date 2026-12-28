@@ -601,6 +601,21 @@ internal object ArchiveCameraChange {
         return last.takeIf { it >= 0 }
     }
 
+    /** Only a read hint. A missing index on the replacement is never evidence
+     * for a cut. prepare() will query both indexes again after retaining bytes. */
+    fun forwardReadFits(spec: ArchiveVideoSplice.Spec<*>, cuts: List<Long>, readUs: Long,
+                        positionMs: Long, bufferedMs: Long, recentReadMs: Long, speed: Float): Boolean {
+        if (!spec.adaptive || !spec.internalCut || speed != 1f || readUs < 0 || positionMs < 0 ||
+            spec.startUs !in cuts || !unread(spec.startUs,readUs)) return false
+        // The last observed IDR sets the read deadline. On success, nextSplice
+        // can still choose any earlier IDR independently verified in both feeds.
+        val last = lastUsableCut(spec,cuts,readUs) ?: spec.startUs
+        val estimateMs = if (recentReadMs > 0) maxOf(750L,recentReadMs) else 2_000L
+        if (estimateMs > 4_000L || bufferedMs < 4_000L + estimateMs) return false
+        return last - switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs),speed,readUs) >
+            (estimateMs + 150L) * 1000L
+    }
+
     fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>,
                      readUs: Long = -1L): Boolean {
         if (!indexedCutsAllowed(speed) || positionMs < 0) return false

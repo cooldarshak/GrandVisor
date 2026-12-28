@@ -1,0 +1,47 @@
+package app.grandvisor
+
+/** Observations in programme time. Only count an interval when both ends
+ * have a complete set of submitted windows. A pause, seek or missing tick
+ * cannot manufacture coverage. Events are scoped to an output and epoch. */
+internal class DirectorEventCoverage {
+    data class Key(val view: DirectorView, val utc: Long, val drivers: List<String>)
+    data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
+                      val togetherMs: Long, val unobservedMs: Long, val reason: String)
+    private class Visit(val detected: Long) {
+        var first: Long? = null
+        var last = detected
+        var complete = false
+        var together = 0L
+        var missing = 0L
+    }
+    private val active = linkedMapOf<Key, Visit>()
+    private var epoch = Long.MIN_VALUE
+    private var output: MovingCameraPool.Output? = null
+
+    fun sample(clock: Long, route: MovingCameraPool.Output, utc: Long, keys: Set<Key>,
+               submitted: Set<String>, report: (Result) -> Unit) {
+        val reset = epoch != clock || output != route || active.values.any { utc < it.last }
+        epoch = clock
+        output = route
+        val entries = active.iterator()
+        while (entries.hasNext()) {
+            val (key,visit) = entries.next()
+            if (reset || key !in keys) {
+                report(Result(key,visit.detected,if (reset) visit.last else utc,visit.first,
+                    visit.together,visit.missing,if (reset) "DISCONTINUITY" else "ENDED"))
+                entries.remove()
+            }
+        }
+        for (key in keys) {
+            if (key.drivers.isEmpty()) continue
+            val visit = active.getOrPut(key) { Visit(utc) }
+            val complete = submitted.containsAll(key.drivers)
+            val delta = utc-visit.last
+            if (complete && visit.first == null) visit.first = utc
+            if (delta > 1_500L) visit.missing += delta
+            else if (complete && visit.complete) visit.together += delta
+            visit.complete = complete
+            visit.last = utc
+        }
+    }
+}

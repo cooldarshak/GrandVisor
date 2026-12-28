@@ -753,6 +753,35 @@ class ArchiveCameraChangeTest {
     private fun group(i: Int) = ArchiveVideoSplice.Spec("candidate", i, i * 5_760_000L,
         (i + 1) * 5_760_000L, setOf(0), true)
 
+    @Test fun forwardHintNeedsRunwayAndBothIndexesMustMatchAfterTheRead() = runBlocking<Unit> {
+        val parent = group(842)
+        val first = parent.copy(startUs=parent.startUs + 1_920_000,internalCut=true)
+        val second = first.copy(startUs=first.startUs + 1_920_000)
+        val fallback = group(843)
+        val cuts = listOf(first.startUs,second.startUs)
+        val position = parent.startUs/1000
+        val read = parent.startUs + 500_000
+        fun fits(queued: List<Long> = cuts, watermark: Long = read,
+                 reserve: Long = 8_000, measured: Long = 2_100) =
+            ArchiveCameraChange.forwardReadFits(first,queued,watermark,position,reserve,measured,1f)
+        assertTrue(fits())
+        assertFalse(fits(listOf(first.startUs)))
+        assertFalse(fits(watermark=first.startUs))
+        assertFalse(fits(reserve=5_000))
+        assertFalse(fits(measured=5_000))
+        for (verified in listOf(first,second,fallback)) {
+            val reads = mutableListOf<Int>()
+            val result = ArchiveCameraChange.prepare(
+                initialGroup=841,positionMs={position},speed=1f,current={},
+                firstLocalCut={first},next={ if (reads.isEmpty()) fallback else verified },
+                laterCutQueued={it == first},
+                load={ reads.add(it.group); true }
+            ) { _,_,_ -> }
+            assertEquals(verified,result)
+            assertEquals(if (verified == fallback) listOf(842,843) else listOf(842),reads)
+        }
+    }
+
     @Test fun missedBoundaryGetsItsOwnBudgetAndOnlyTheCurrentLeaseCanBeArmed() = runBlocking<Unit> {
         val reports = mutableListOf<Triple<String, Int, Long>>()
         var index = 674

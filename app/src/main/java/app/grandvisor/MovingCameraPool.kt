@@ -112,11 +112,12 @@ internal class MovingCameraPool {
         /** Active fights keep their two sides. A pit arrival takes precedence
          * over another speculative battle when their lead times overlap. */
         fun priorities(active: List<DirectorShot>, pits: List<DirectorPitVisit>,
-                       upcoming: List<DirectorShot>, enabled: Set<DirectorView>, now: Long?): List<String> {
+                       upcoming: List<DirectorShot>, enabled: Set<DirectorView>, now: Long?,
+                       leadMs: Long = A7PreviewPool.MAX_LEAD_MS): List<String> {
             val order = linkedSetOf<String>()
             if (DirectorView.PIT_STOPS in enabled) pits.forEach { order.add(it.driver) }
             active.filter { it.view in enabled }.forEach { order.addAll(it.drivers) }
-            if (now != null) upcoming.filter { it.view in enabled && it.utc-now in 1..A7PreviewPool.MAX_LEAD_MS }
+            if (now != null) upcoming.filter { it.view in enabled && it.utc-now in 1..leadMs }
                 .sortedWith(compareBy<DirectorShot> { it.view != DirectorView.PIT_STOPS }.thenBy { it.utc })
                 .forEach { order.addAll(it.drivers) }
             return order.toList()

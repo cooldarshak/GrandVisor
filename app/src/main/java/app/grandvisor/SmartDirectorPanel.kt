@@ -21,11 +21,12 @@ internal fun SmartDirectorOptions(app: AppState) {
             app.setDirectorView(view, it)
         }
     }
-    Text("Visible onboards · ${app.settings.directorVisibleLimit}", style = Type.footnote)
-    PlayerSheetTabs((1..9).map(Int::toString), app.settings.directorVisibleLimit.toString(),
-        { app.settings.updateDirectorVisibleLimit(it.toInt()) }, tvNavigation = app.isTv,
+    val preference = app.settings.directorVisiblePreference.takeIf { it > 0 }?.toString() ?: "Auto"
+    Text("Visible onboards · $preference", style = Type.footnote)
+    PlayerSheetTabs(listOf("Auto") + (1..9).map(Int::toString), preference,
+        { app.settings.updateDirectorVisibleLimit(it.toIntOrNull() ?: 0) }, tvNavigation = app.isTv,
         focusPanel = "Visible onboards")
-    Text("Manual feeds stay on screen. Hidden previews and the main feed do not count toward this limit.",
+    Text("Auto fits up to nine onboards as playback allows. Manual onboards keep their slots. The main feed and hidden previews are excluded.",
         style = Type.footnote)
     if (app.settings.diagnosticLogging || mode == DirectorMode.SHADOW) {
         PlayerSwitchRow("Director diagnostics only", mode == DirectorMode.SHADOW) { shadow ->

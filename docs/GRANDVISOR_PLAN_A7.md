@@ -392,3 +392,73 @@ Run live and replay separately wherever available. Watch for continuous main
 picture and sound, one video decoder on composed routes, no underruns and
 no gaps above 100 ms. Physical output, fresh-add latency and sustained 270p
 capacity require new device evidence.
+
+## Follow-up to the 162 phone recording
+
+The four phone recordings were clear HEVC replays. In Australia the timing
+feed reported TSU, ALB, HAM, GAS and ANT in the pits together. The first
+TSU request took 7.55 seconds to arm and another 3.51 seconds to reach the
+codec. ALB and HAM shared a request that expired when ALB left. The phone
+default allowed four visible onboards. A controlled trial sustained four
+hidden 270p cameras and timed out attempting five. That timeout did not
+establish a hardware ceiling.
+
+### Changes and checks
+
+1. **Automatic capacity.** Auto permits up to nine onboards, subject to the
+   route, viewer-owned feeds, decoder, buffer and thermal limits. An explicit
+   limit survives an update. Select Auto to remove a saved limit.
+2. **Layout.** Check 0 → 1 → 4 → 5 → 9 → 4 → 0 in both map layouts. At
+   zero the programme reclaims the side column. With the test tower width
+   of 633.7 pixels on a 2316 × 1080 screen it measures 1682 × 946. At five,
+   Map + wrap moves the main picture to the top and puts cameras below it.
+   Map + columns divides the side column. A fixed receiver map stays reserved.
+3. **Visible cameras.** A pending automatic camera reserves capacity. Count
+   it toward the fifth-camera transition after first picture submission.
+   Keep hidden and manual camera accounting separate. A paired receiver
+   must acknowledge the layout before receiving coverage credit.
+4. **Pit visits.** Replay the eleven field reports in
+   `app/src/test/resources/director-162-pits.csv`. Timestamps are relative
+   to the first reported pit for each race. Check the five-driver overlap,
+   expiry of ALB while HAM remains and immediate promotion of ready siblings.
+5. **Preparation and switching.** Independent confirmed requests may prepare
+   compressed inputs concurrently. Give programme reads priority. Commit
+   ready windows together and keep the two sides of a battle together. Never
+   require a different cold event to remain active for this edit to succeed.
+   If the original replay probe ages out, a queued internal IDR may justify a
+   bounded read in the current parent. Only the common index after that read,
+   a matching lease and the current renderer watermark may authorize a cut.
+6. **Preview priority.** Prefer active pits and battles over idle rotation.
+   On finite replays a healthy reserve allows up to ten seconds of lookahead.
+   Live timing uses published windows only. A missing incoming window cannot
+   veto another driver's overlap with the current programme and visible sources.
+7. **Capacity trial.** Track the block reason at each step and preserve
+   the last verified count. Allow bounded retries. The eight-second moving
+   and audio proof must cover each count independently. A submitted GL swap
+   racing the sampling clock is rechecked against a fresh monotonic sample.
+8. **Programme protection.** Keep the installed main rendition when it
+   matches the preference. Preserve viewer overrides. Defer automatic cold
+   reads during recovery or insufficient reserve. Reject an incompatible
+   edit without replacing the playing scene or the audio owner.
+9. **Useful coverage.** Inspect `DIRECTOR_EVENT_COVERAGE` per event and route.
+   Compare first complete coverage, remaining event time and time with all
+   participants submitted. Gaps over 1.5 seconds are unsampled. End the
+   interval at a seek or output change. An EGL submission or receiver report
+   cannot prove what the viewer saw or heard.
+
+### Validation boundaries
+
+| Owner | Clear replay and live | Authorized protected replay and live |
+| --- | --- | --- |
+| Android phone | Check both layouts, five pits and sudden additions. Compare a queued replay read with a published live window. | Keep the secure host and programme audio owner. Use compatible rolling windows only. |
+| Android TV | Test the same transitions with map, tower and D-pad input. Check conservative optional read limits, frame gaps and low memory. | Require a qualified secure renderer. Keep the current programme where simultaneous changes are unavailable. |
+| GrandVisor Cast | Check a retained scene, a new pit entrant, a shared battle, receiver receipts and live clock alignment. | Require matching authorized offers, secure session and actual receiver acknowledgments. |
+| Google Cast | For sender composition check the baked programme, then compare actual receiver output with sender observations. | Use supported secure output only. Standalone protected Chromecast remains deferred. |
+
+Run the real-device checks separately from the host fixtures and local
+fragment emulator benchmark. The admission replay tests decisions independently of
+network delivery. Measure from choice through moving presentation as well as
+from Apply. Report moving promotions, compressed hits, fresh network additions
+and unverified requests separately. Log failed and expired attempts too.
+Confirm a single video decoder through edits, no programme rebuffer, no audio
+restart or underrun, and no unexplained presentation gaps above 100 ms.

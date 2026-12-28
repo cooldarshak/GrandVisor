@@ -1892,7 +1892,7 @@ internal class HevcArchiveVodSession(
      * before jumping another full parent. Never use this hint for arming. */
     internal suspend fun firstLocalCut(
         next: HevcArchiveVodSession, positionMs: () -> Long, retainedSlots: Set<Int>,
-        speed: Float, minimumGroup: Int, bufferedMs: () -> Long,
+        speed: Float, minimumGroup: Int, bufferedMs: () -> Long, allowForwardRead: Boolean = false,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (!adaptiveVideoEligible || !next.adaptiveVideoEligible ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
@@ -1943,10 +1943,21 @@ internal class HevcArchiveVodSession(
         if (!safe(first.startUs) && eligible()==null) return null
         // A preceding parent gets only a resident proof. Never wait for a shared
         // flight, interrupt the prepared successor, or reopen a failed read.
-        if ((earlier || !next.ahead.ready(group,epoch)) &&
-            !kotlinx.coroutines.withContext(Dispatchers.IO) { next.localCameraInputs(group) }) return null
-        if (next.closed || next.productionEpoch != epoch) return null
-        return eligible()
+        val resident = !earlier && next.ahead.ready(group,epoch) ||
+            kotlinx.coroutines.withContext(Dispatchers.IO) { next.localCameraInputs(group) }
+        if (closed || next.closed || next.productionEpoch != epoch) return null
+        val candidate = eligible() ?: return null
+        if (resident) return candidate
+        // The original probe may have aged out during metadata validation.
+        // Read the current parent if there is still an unread internal IDR
+        // with enough measured runway. Never re-open a skipped predecessor.
+        val probe = next.preparedMovingCameraGroup ?: return null
+        if (!allowForwardRead || group <= probe || next.failedCameraProbe == group ||
+            committedSeek.get() != null || next.committedSeek.get() != null ||
+            next.pieces(group).isNotEmpty() || !ArchiveCameraChange.forwardReadFits(
+                candidate,unreadCuts(),rendererReadUs,positionMs(),bufferedMs(),recentCameraReadMs(),speed)) return null
+        android.util.Log.i("GrandVisorSingleDecoder","CAMERA_FORWARD_PROBE group=$group firstUs=${candidate.startUs}")
+        return candidate
     }
 
     internal fun nextSplice(

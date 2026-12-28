@@ -266,8 +266,9 @@ class DirectorCoverageTest {
 
     @Test fun sixPitsAndTwoOverlappingPairsCanShareNineOnboards() {
         val pits = (1..6).map { DirectorPitVisit(it.toString(), 1_000L + it) }
-        val chosen = directorPitBatch(pits,emptySet(),emptySet(),emptySet(),9)
+        val chosen = directorPitBatch(pits,pits.mapTo(hashSetOf()) { it.driver },emptySet(),emptySet(),9)
         assertEquals(pits,chosen)
+        assertEquals(pits.take(1),directorPitBatch(pits,emptySet(),emptySet(),emptySet(),9))
         assertEquals(pits.take(1),directorPitBatch(pits,emptySet(),emptySet(),emptySet(),1))
         assertEquals(pits.takeLast(2),directorPitBatch(pits,setOf("5","6"),setOf("4"),emptySet(),9))
         val shots = listOf(DirectorShot(DirectorView.OVERTAKES,listOf("7","8"),1_002L),

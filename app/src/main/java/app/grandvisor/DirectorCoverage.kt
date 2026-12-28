@@ -524,7 +524,9 @@ internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,Lis
         if (missing.isEmpty() || used.size + missing.size > freeSlots) continue
         used.addAll(missing)
         result.add(shot to missing)
-        if (!canBatch || used.size == freeSlots) break
+        // Only coalesce already installed windows. Otherwise an unrelated
+        // shot expiring during preflight would also cancel this whole pair.
+        if (!canBatch || tier < 3 || used.size == freeSlots) break
     }
     return result
 }
@@ -551,9 +553,12 @@ internal fun directorOverflow(limit: Int, visible: Int, groups: List<List<String
     return retire
 }
 
+internal fun directorOnboardLimit(preference: Int) = preference.takeIf { it in 1..9 } ?: 9
+
 internal data class DirectorCapacity(val visibleLimit: Int, val visible: Int, val installed: Int,
-                                     val physicalLimit: Int, val hidden: Int) {
-    val visibleRoom get() = (visibleLimit - visible).coerceAtLeast(0)
+                                     val physicalLimit: Int, val hidden: Int, val pending: Int = 0) {
+    // A draft reserves one place until it commits. It has no presentation credit.
+    val visibleRoom get() = (visibleLimit - visible - pending).coerceAtLeast(0)
     val free get() = minOf(visibleRoom, (physicalLimit - installed).coerceAtLeast(0))
     val previewRoom get() = (physicalLimit - installed - hidden).coerceAtLeast(0)
 }
@@ -570,11 +575,13 @@ internal fun directorRenditions(requested: Map<String,Int>, temporary: Set<Strin
 internal fun directorPitBatch(visits: List<DirectorPitVisit>, installed: Set<String>,
                              moving: Set<String>, resident: Set<String>, limit: Int): List<DirectorPitVisit> {
     if (limit < 1) return emptyList()
-    for (group in listOf(installed,moving,resident)) {
-        val promoted = visits.filter { it.driver in group }
-        if (promoted.isNotEmpty()) return promoted.take(limit)
-    }
-    return visits.take(limit)
+    // Only an immediate, already installed layout edit is atomic. Independent
+    // visits must never share the lifetime of an asynchronous publication.
+    val instant = visits.filter { it.driver in installed }
+    if (instant.isNotEmpty()) return instant.take(limit)
+    val next = visits.firstOrNull { it.driver in moving }
+        ?: visits.firstOrNull { it.driver in resident } ?: visits.firstOrNull()
+    return listOfNotNull(next)
 }
 
 /** Pit visits run in their own publication queue. Budget both queues against

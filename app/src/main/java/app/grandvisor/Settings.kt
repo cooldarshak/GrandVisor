@@ -454,13 +454,19 @@ class Settings(context: Context) {
         prefs.edit().putString("smartDirectorMode", mode.name).apply()
     }
 
-    internal var directorVisibleLimit by mutableStateOf(
-        prefs.getInt("directorVisibleLimit", if (planJTvDevice) 6 else 4).coerceIn(1,9))
+    // Absence of a preference means Auto. A viewer who explicitly picked
+    // four (or six on TV) keeps that choice when upgrading.
+    internal var directorVisiblePreference by mutableStateOf(
+        prefs.getInt("directorVisibleLimit", 0).coerceIn(0, 9))
         private set
+    internal val directorVisibleLimit get() = directorOnboardLimit(directorVisiblePreference)
 
     internal fun updateDirectorVisibleLimit(count: Int) {
-        directorVisibleLimit = count.coerceIn(1,9)
-        prefs.edit().putInt("directorVisibleLimit", directorVisibleLimit).apply()
+        directorVisiblePreference = count.coerceIn(0, 9)
+        prefs.edit().apply {
+            if (directorVisiblePreference == 0) remove("directorVisibleLimit")
+            else putInt("directorVisibleLimit", directorVisiblePreference)
+        }.apply()
     }
 
     internal var directorViews by mutableStateOf(

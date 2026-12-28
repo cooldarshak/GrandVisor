@@ -32,6 +32,18 @@ internal object CameraDemand {
         })
     }
 
+    /** Competing camera reads share a bounded allowance. A mandatory
+     * programme read always gets the whole lane. */
+    fun parallelLimit(reserve: Long, programme: Int, preparing: Int, tv: Boolean,
+                      pressure: Boolean, background: Boolean): Int {
+        if (background || tv) return lanes(reserve,programme,preparing,tv,pressure,1)
+        if (pressure || programme != 0 || reserve < 6_000L) return 0
+        // A confirmed request may use one compressed lane at the compressed
+        // threshold. The 12 second moving-picture threshold still gates previews.
+        if (reserve < 2 * PickerPredecode.MIN_BUFFER_MS) return if (preparing == 0) 1 else 0
+        return (4 - preparing.coerceIn(0,4)).coerceAtLeast(0)
+    }
+
     /** Keep each incumbent representation on an add. The composition fitter
      * still owns the decoder envelope. Explicit quality edits use normal ABR. */
     fun incumbents(installed: Map<String, Int>, desired: Map<String, Int>,
@@ -41,6 +53,16 @@ internal object CameraDemand {
             height > 0 && label in desired && (label !in overrides || desired[label] == height || desired[label] == 0)
         }
     }
+
+    // Optional cameras must never trade down a known programme rendition.
+    // Leave a genuine user quality change or upgrade to the normal fitter.
+    fun retainProgramme(height: Int, requested: Int?, automatic: Boolean, retainedAuto: Boolean,
+                        qualityEdit: Boolean): Boolean =
+        !qualityEdit && height > 0 && (requested == 0 && (automatic || retainedAuto) ||
+            automatic && requested == height)
+
+    fun cutReserveMs(readMs: Long, live: Boolean): Long =
+        PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS + if (live) 0L else readMs.coerceIn(500L, 2_000L)
 
     fun smallHeight(advertised: List<Int>, minimum: Int, ceiling: Int): Int? =
         advertised.filter { (it == 270 || it == 360) && it in minimum..ceiling }.minOrNull()

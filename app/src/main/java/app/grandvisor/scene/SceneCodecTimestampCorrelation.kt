@@ -52,7 +52,15 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     }
     fun recentGap(now: Long) = active && swapNs > 0L &&
         (now-swapNs > 100_000_000L || gapNs > 0L && now-gapNs in 0..1_000_000_000L)
-    fun recentSwap(now: Long) = active && swapNs > 0L && now-swapNs in 0..100_000_000L
+    fun recentSwap(now: Long): Boolean {
+        // The GL thread can publish between sampling the recovery clock
+        // and reading this volatile. Recheck against the same monotonic clock
+        // in that case. A future timestamp still cannot qualify.
+        val swap = swapNs
+        if (!active || swap <= 0L) return false
+        val sampled = if (now < swap) clockNs() else now
+        return sampled - swap in 0..100_000_000L
+    }
     private var pipelineRevision = 0L
     private var epochStartedNs = Long.MIN_VALUE
 

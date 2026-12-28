@@ -13,6 +13,23 @@ import kotlinx.coroutines.withContext
 internal object A7PreviewPool {
     const val MAX = 4
     const val MAX_LEAD_MS = 5_000L
+    // Finite replays can identify upcoming demands earlier. This is a
+    // preparation window only. The timing clock still owns all decisions.
+    const val REPLAY_LOOKAHEAD_MS = 10_000L
+
+    fun lookaheadMs(live: Boolean, reserve: Long, measuredReadMs: Long): Long {
+        if (live) return PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+        val base = horizonMs(measuredReadMs)
+        return if (reserve >= 2 * PickerPredecode.MIN_BUFFER_MS)
+            minOf(REPLAY_LOOKAHEAD_MS, base + maxOf(2_000L, measuredReadMs.coerceAtMost(MAX_LEAD_MS)))
+        else base
+    }
+
+    fun <T> replaceable(kept: List<T>, demand: List<T>): T? {
+        val priority = demand.distinct().take(kept.size)
+        if (priority.all(kept::contains)) return null
+        return kept.lastOrNull { it !in priority }
+    }
     const val PHONE_POOL_HOLD_MS = 18_000L
     const val TV_POOL_HOLD_MS = 9_000L
 

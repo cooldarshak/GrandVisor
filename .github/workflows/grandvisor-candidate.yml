@@ -214,7 +214,7 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*Director161RegressionTest' --tests '*F1StyleLayoutTest' \
+            --tests '*Director161RegressionTest' --tests '*Director162RegressionTest' --tests '*F1StyleLayoutTest' \
             --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*PitWindowTest' --tests '*CastTimingSeekGenerationTest' \
             --tests '*OvertakeEngineTest' --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
@@ -230,6 +230,15 @@ jobs:
               "fifthOnboardThresholdExcludesProgrammeAuxiliaryFeedsAndFixedReceiverMap",
               "lateArmedSecondCutGetsItsEntireHoldWithoutRenewableGrace",
               "coldProgrammeCanOverlapOneUnambiguousAudioPlaylistAtOneVideoWorker",
+              "replayFieldEdgesWithExplicitAndAutomaticLimits",
+              "albonExitingDoesNotCancelHamiltonOrBlockReadyGaslyAndAntonelli",
+              "aDraftReservesCapacityButCannotOpenTheLowerRowOrClaimCoverage",
+              "emptyProgrammeAndFifthOnboardAtPhoneAndTelevisionSizes",
+              "measureBothSidesOnlyDuringObservedProgrammeTimeForEveryOutput",
+              "priorityReadAndMainQualitySurviveHighCameraDemand",
+              "trialReportsBlockedStageWithoutClaimingTheNextPreviewWorks",
+              "aSwapPublishedDuringTheRecoverySampleIsFreshButNeverFutureProof",
+              "forwardHintNeedsRunwayAndBothIndexesMustMatchAfterTheRead",
               "maskedReceiverRequiresCompleteIdentityAndVisibleProgramme",
               "growsOnlyAfterMeasuredMotionAndBacksOffOnDrops",
               "requiresEightSecondsAtEachDistinctInstalledCount",

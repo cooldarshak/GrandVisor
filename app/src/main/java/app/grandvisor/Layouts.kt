@@ -365,6 +365,18 @@ object Layouts {
         val rows = (side + columns - 1) / columns
         val ratio = 16f / 9f
         val gap = min(width,height) * 0.003f
+        // At zero cameras the map can use the letterbox above the programme.
+        // Keep even a full-width 16:9 TV picture clear of the reserved map.
+        if (cameras == 0) {
+            val band = if (map) min(height * .115f, width / ratio) + gap else 0f
+            val main = min(width, (height - band) * ratio)
+            val spare = height - main / ratio
+            val mapH = if (map) min(spare - gap, min(height * .24f, width * .30f / ratio)) else 0f
+            val mapW = mapH * ratio
+            val top = (spare + if (map) mapH + gap else 0f) / 2f
+            return Arrangement(listOf(Slot((width-main)/2f, top, main)),
+                if (map) Area(width - mapW, 0f, mapW, mapH) else null)
+        }
         val bottomWidth = if (bottom == 0) 0f else
             min((width - gap * (bottom - 1)) / bottom, height * 0.26f * ratio)
         val upper = height - if (bottom == 0) 0f else bottomWidth / ratio + gap
@@ -380,7 +392,7 @@ object Layouts {
         val top = upper - railHeight + (railHeight - rows * (w / ratio + gap) + gap) / 2f
         val left = (width - bottom * (bottomWidth + gap) + gap) / 2f
         val slots = buildList {
-            add(Slot((mainArea - main) / 2f, (upper - main / ratio) / 2f, main))
+            add(Slot((mainArea - main) / 2f, if (bottom > 0) 0f else (upper - main / ratio) / 2f, main))
             repeat(side) { i -> add(Slot(x + (i % columns) * (w + gap),
                 top + (i / columns) * (w / ratio + gap), w)) }
             repeat(bottom) { i -> add(Slot(left + i * (bottomWidth + gap), upper + gap, bottomWidth)) }
