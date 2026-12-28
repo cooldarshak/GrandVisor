@@ -17,6 +17,20 @@ internal object ArchiveCameraChange {
     fun programmeReady(decoders: Int, userMuted: Boolean, trackEnabled: Boolean, volume: Float): Boolean =
         decoders == 1 || (decoders == 0 && userMuted && !trackEnabled && volume == 0f)
 
+    fun retainedSelection(
+        before: List<String>, after: List<String>, programme: String,
+        adaptive: Boolean, renditionChanged: Boolean,
+    ): Set<Int>? {
+        if (before == after && !(adaptive && renditionChanged)) return null
+        val afterLabels = after.toSet()
+        val retained = before.indices.filterTo(mutableSetOf()) { index ->
+            if (adaptive) before[index] in afterLabels else before[index] == after.getOrNull(index)
+        }
+        return retained.takeIf {
+            before.indexOf(programme) in it && before.intersect(afterLabels).size == it.size
+        }
+    }
+
     /** A removal may prepare against the installed atlas only when the
      * programme survives or an aligned, independently playable successor
      * has been identified. A video-only host cannot supply its own audio. */

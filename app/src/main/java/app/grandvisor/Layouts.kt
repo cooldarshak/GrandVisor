@@ -29,6 +29,14 @@ enum class LayoutMode(val label: String) {
     val usesMapSlot: Boolean get() = this == F1_STACK || this == F1_MAP_GRID
 }
 
+internal fun LayoutMode.allowsArchiveCameraEdit(adaptive: Boolean, reserved: Boolean = false): Boolean =
+    when {
+        this == LayoutMode.FEATURED || this == LayoutMode.GRID -> true
+        this == LayoutMode.TV -> adaptive || reserved
+        isF1Style -> adaptive
+        else -> false
+    }
+
 /** How the reserved timing tower and map share the screen beside the video feeds. */
 enum class OverlayLayoutMode(val label: String) {
     DOCKED("Stacked"),

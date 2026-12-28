@@ -10441,7 +10441,7 @@ class AppState(
             compositionReleaseGateOwner!=null || busy || !playing || singleDecoderFailure!=null ||
             inPip || arranging || handPlaced || radioOpen || laptopActive || browsing ||
             focusTileId!=null || activeNamedLayoutId!=null || pendingNamedLayout!=null ||
-            layoutMode !in listOf(LayoutMode.FEATURED, LayoutMode.GRID, LayoutMode.TV)) return false
+            !layoutMode.allowsArchiveCameraEdit(adaptive = true)) return false
         val host=protectedCompositionHost ?: return false
         val binding=pending.binding
         if (host.contentId!=contentId || !host.audible || host.feed.recoveringProgramme ||
@@ -10513,8 +10513,7 @@ class AppState(
         arranging || handPlaced || activeNamedLayoutId != null -> "MANUAL_LAYOUT"
         focusTileId != null -> "TILE_FOCUSED"
         singleDecoderFailure != null -> "PROGRAMME_HANDOFF_FAILED"
-        layoutMode != LayoutMode.GRID && layoutMode != LayoutMode.FEATURED &&
-            !((reserved || adaptive) && layoutMode == LayoutMode.TV) -> "UNSUPPORTED_LAYOUT"
+        !layoutMode.allowsArchiveCameraEdit(adaptive, reserved) -> "UNSUPPORTED_LAYOUT"
         !pendingOffer && (busy || selectionTransitions.pending != null) -> "SELECTION_BUSY"
         planRPreparationActive || benchmarkSeekPending -> "PREPARATION_OR_SEEK"
         settings.compactClearAtlasTrial -> "ATLAS_TRIAL"
@@ -11532,6 +11531,7 @@ class AppState(
         discarded: app.grandvisor.tiled.ArchiveVideoSplice.Spec<app.grandvisor.tiled.HevcArchiveVodSession>? = null,
         retryBudgetMs: Long = 0L,
         preparedPicker: PickerPreparedArchive? = null,
+        allowRenditionChange: Boolean = false,
         block: (CameraBlock) -> Unit,
     ): app.grandvisor.tiled.ArchiveVideoSplice.Spec<app.grandvisor.tiled.HevcArchiveVodSession>? {
         if (host.installedArchiveProgrammeLabel != programme || !host.hasCameraProgramme(mutedAll)) {
@@ -11545,11 +11545,12 @@ class AppState(
         val before = incumbent.sourceLabels
         val after = candidate.sourceLabels
         val adaptive = graph.adaptiveVideoEligible
-        val retained = before.indices.filter {
-            if (adaptive) before[it] in after else before[it] == after.getOrNull(it)
-        }.toSet()
-        if (before == after || before.indexOf(programme) !in retained ||
-            before.intersect(after.toSet()).size != retained.size) {
+        val renditionChange = allowRenditionChange &&
+            candidate.actualSourceDimensions != incumbent.actualSourceDimensions
+        val retained = app.grandvisor.tiled.ArchiveCameraChange.retainedSelection(
+            before, after, programme, adaptive, renditionChange,
+        )
+        if (retained == null) {
             block(CameraBlock.SELECTION)
             return null
         }
@@ -12785,7 +12786,10 @@ class AppState(
                                     val retry = kotlinx.coroutines.withTimeoutOrNull(remaining) {
                                         prepareArchiveVideoSplice(host.feed, previousVideoGraph, previousScene,
                                             session, previousBinding, requireNotNull(preparedProgramme), ::validateSelection,
-                                            actionTrace, boundary, remaining) { cameraBlock = it }
+                                            actionTrace, boundary, remaining,
+                                            allowRenditionChange = qualityChange || upgradePreviews.isNotEmpty()) {
+                                            cameraBlock = it
+                                        }
                                     } ?: break
                                     if (retry.startUs <= boundary.startUs || retry.group < boundary.group ||
                                         android.os.SystemClock.elapsedRealtime() >= outputLimit) break
@@ -13155,11 +13159,12 @@ class AppState(
                         val timelineExperiment = settings.archiveTimelinePreflightExperiment && DiagnosticLogs.recording
                         if(allowPersistentVideoSplice && diagnosticAnchorMs==null && previousVideoGraph!=null && previousScene!=null && previousBinding!=null &&
                             playing && (!isTv || reservedReplacement || previousVideoGraph.adaptiveVideoEligible) && !inPip && !arranging && !handPlaced && !laptopActive &&
-                            (layoutMode in listOf(LayoutMode.GRID, LayoutMode.FEATURED) || (reservedReplacement || previousVideoGraph.adaptiveVideoEligible) && layoutMode==LayoutMode.TV) &&
+                            layoutMode.allowsArchiveCameraEdit(previousVideoGraph.adaptiveVideoEligible, reservedReplacement) &&
                             compatibleHostHandoff(session, true)) {
                             videoSplice=prepareArchiveVideoSplice(host.feed,previousVideoGraph,previousScene,session,
                                 previousBinding,programme,::validateSelection,actionTrace,
-                                preparedPicker = adoptedPicker) { cameraBlock = it }
+                                preparedPicker = adoptedPicker,
+                                allowRenditionChange = qualityChange || upgradePreviews.isNotEmpty()) { cameraBlock = it }
                         } else if (previousVideoGraph?.adaptiveVideoEligible == true &&
                             !host.feed.adaptiveDecoderFits(session)) {
                             cameraBlock = CameraBlock.CAPACITY

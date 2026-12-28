@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.LayoutMode
+import app.grandvisor.allowsArchiveCameraEdit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -8,6 +10,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun f1LayoutsAllowAdaptiveArchiveEdits() {
+        for (layout in LayoutMode.entries.filter { it.isF1Style }) {
+            assertTrue(layout.name, layout.allowsArchiveCameraEdit(adaptive = true))
+            assertFalse(layout.name, layout.allowsArchiveCameraEdit(adaptive = false))
+        }
+        assertTrue(LayoutMode.TV.allowsArchiveCameraEdit(adaptive = false, reserved = true))
+        assertFalse(LayoutMode.CUSTOM.allowsArchiveCameraEdit(adaptive = true))
+        assertFalse(LayoutMode.SINGLE_DECODER_TEST.allowsArchiveCameraEdit(adaptive = true))
+    }
+
+    @Test fun renditionChangeKeepsTheProgrammeWithAnUnchangedCameraList() {
+        val programme = listOf("main")
+        assertEquals(setOf(0), ArchiveCameraChange.retainedSelection(programme, programme, "main", true, true))
+        assertNull(ArchiveCameraChange.retainedSelection(programme, programme, "main", true, false))
+        assertNull(ArchiveCameraChange.retainedSelection(programme, programme, "main", false, true))
+        assertNull(ArchiveCameraChange.retainedSelection(programme, listOf("onboard"), "main", true, true))
+        assertEquals(setOf(0), ArchiveCameraChange.retainedSelection(programme, listOf("main", "onboard"), "main", true, false))
+    }
+
     @Test fun stopsUnclaimedPreparationDuringSustainedProgrammeRebuffer() = runBlocking {
         var now = 0L
         var workerRetired = false
