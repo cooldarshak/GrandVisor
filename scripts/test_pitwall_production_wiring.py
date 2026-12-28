@@ -3548,7 +3548,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("directed.presented = true"))
         self.assertIn("nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)", receipt)
         publisher = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
-        self.assertIn("val model = directed?.scene ?: base", publisher)
+        self.assertIn("val model = directed?.scene ?: gridReceiverScene(session,base)", publisher)
+        mask = sender.split("private fun gridReceiverScene(", 1)[1].split("private fun nativeCastScene(", 1)[0]
+        self.assertIn("val test = capacityTrial ?: return base", mask)
+        self.assertIn("test.owner !== localConnection", mask)
+        self.assertIn("test.grid?.programme != session.audioLabel", mask)
+        self.assertIn("it.source == session.selectedAudioIndex", mask)
+        receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        self.assertIn("submitted === scene) submittedGrid = submitted", receiver)
+        self.assertIn('put("visibleSource",submittedGrid?.takeIf', receiver)
         self.assertIn("if (nativeDirectorScene === pending.directorScene) nativeDirectorScene = null", publisher)
 
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):

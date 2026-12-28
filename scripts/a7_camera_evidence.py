@@ -189,6 +189,7 @@ def report(source):
     counts = Counter()
     trials = Counter()
     capacity = []
+    blocked = Counter()
     flags = set()
     span_fields = ("drops", "outputBreaks", "underruns", "audioErrors", "videoEvents",
                    "audioEvents", "betweenDrops", "betweenBreaks", "betweenUnderruns",
@@ -198,10 +199,18 @@ def report(source):
         if "GrandVisorDirector:" in line or line.startswith("DIRECTOR_") or (
                 "SELECTION_BEGIN " in line or "SELECTION_ERROR " in line):
             director.observe(line)
+        if "A7_CAPACITY stage=BLOCKED " in line:
+            reason = re.search(r"\breason=([A-Z_]+)", line.split("A7_CAPACITY stage=BLOCKED ", 1)[1])
+            blocked[reason[1] if reason else "UNKNOWN"] += 1
         if "A7_CAPACITY stage=END " in line:
-            fields = dict(re.findall(r"(\w+)=([\w]+)",line.split("A7_CAPACITY stage=END ",1)[1]))
-            if all(fields.get(k,"").isdigit() for k in ("best","ceiling")) and fields.get("reason"):
-                capacity.append(dict(fields, best=int(fields["best"]),ceiling=int(fields["ceiling"])))
+            fields = dict(re.findall(r"(\w+)=([^\s]*)", line.split("A7_CAPACITY stage=END ", 1)[1]))
+            if all(fields.get(k, "").isdigit() for k in ("best", "ceiling")) and fields.get("reason"):
+                for key in ("best", "ceiling", "roster", "verifiedMs"):
+                    if fields.get(key, "").isdigit():
+                        fields[key] = int(fields[key])
+                if "drivers" in fields:
+                    fields["drivers"] = [d for d in fields["drivers"].split(",") if d.isdigit()]
+                capacity.append(fields)
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -250,7 +259,7 @@ def report(source):
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
             "directorCoverage": director.summary(),
             "movingAtDetection": director.ready_summary(),
-            "capacityRuns": capacity or None,
+            "capacityRuns": capacity or None, "capacityBlocked": dict(blocked) or None,
             "otherRecords": dict(counts), "phoneCheck": dict(trials) or None,
             "observedSessionFlags": sorted(flags) if counts["sessionSamples"] else None}
 

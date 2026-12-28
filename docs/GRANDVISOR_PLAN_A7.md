@@ -253,15 +253,16 @@ capacity check answer different questions.
    tower in their normal positions. Wait for playback to settle. For native
    GrandVisor Cast update both ends and enable logging on the TV too. The
    receiver needs a running native composition with a confirmed audio source.
-3. Select **Layout → Diagnostics → Show advanced diagnostics → Test 270p
-   preview capacity**. The sheet closes. The test uses mobile data or Wi-Fi.
+3. Select **Layout → Diagnostics → Show advanced diagnostics → Test full
+   270p grid**. The sheet closes. The test uses mobile data or Wi-Fi.
    Keep playback running. Reopen the same page to stop it or read the result.
 4. Start a separate run with Smart Director enabled to measure how often the
    needed driver was already moving at detection. Include a pair and a pit
    sequence, and keep the diagnostic log from the device that owns playback.
    Run `python3 scripts/a7_camera_evidence.py <log-or-zip>` on the export.
 
-Each stage asks for one more masked onboard. Only actual 270p sources in
+Each adaptive stage asks for one more masked onboard. Fixed playback
+measures the set you have already loaded. Only actual 270p sources in
 the installed picture count. The test needs at least eight seconds of
 advancing submitted picture timestamps, rendered video buffers and audio
 sink position, with one decoder and no reported frame losses, underruns,
@@ -282,9 +283,9 @@ not measure audible sound at the speakers or individual camera pixels.
    sustained output at the current load. Discard the proof after a clock,
    player or output change. Back off on regressions. The test result applies
    only to the current owner.
-3. The adaptive clear path can exceed four masked cameras. The HEVC planner
+3. The adaptive clear path can exceed four masked cameras. Outside the full-grid test the mixed HEVC planner
    admits at most ten total sources including all visible feeds. Nine
-   hidden cameras is an upper bound with one visible source. A diagnostic
+   hidden cameras are the normal upper bound with one visible source. A diagnostic
    request cannot waive decoder, memory, format or entitlement checks.
 4. Use spare network capacity for a bounded compressed tier at the next
    unread media window. Retire stale reads on playback, session or network
@@ -462,3 +463,66 @@ from Apply. Report moving promotions, compressed hits, fresh network additions
 and unverified requests separately. Log failed and expired attempts too.
 Confirm a single video decoder through edits, no programme rebuffer, no audio
 restart or underrun, and no unexplained presentation gaps above 100 ms.
+
+## Full 270p grid experiment
+
+Use the [capacity check](#run-the-capacity-check) on an authorized F1 session.
+Save the diagnostic ZIP after each run. Start with the normal main quality,
+map and tower. Keep the device on a stable network. A full run uses data
+for every selected source and takes at least 176 seconds for 22 steps.
+Stop from the same control at any time. The experiment leaves the viewer’s
+quality settings intact and never trains the automatic preview pool.
+
+| Playback owner | Clear HEVC | Authorized protected HEVC |
+|---|---|---|
+| Android phone | Start with one audible programme for adaptive replay. For fixed or live output, load silent 270p onboards first. | Use the installed secure set. Keep the current authorization, secure surface and audio owner. |
+| Android TV | Adaptive replay uses the same procedure. For TCL G09, low-memory, fixed and live playback use the installed set. Leave map and tower enabled. | Test an installed set on the TV itself and check input responsiveness during the hold. |
+| GrandVisor Cast | On a paired native receiver start with its smallest stable composition and update both ends. A sender-composed stream measures the sender. | Only an authorized paired receiver with a supported continuation, masked layout and clock receipts can grow the grid. Reject a transition requiring a reload. |
+| Google Cast | Measure the sender for a supported sender-composed replay. Check picture and sound on the TV separately. | Standalone receivers lack the required secure scene and per-source receipts. Leave playback alone and report the missing proof. |
+
+For an installed set, select each onboard at **270p**, keep only the main
+audible and wait for playback to settle. The experiment hides the silent
+windows and measures that exact set once. Add another camera between runs
+to test a larger set. Resizing a fixed composition could replace the decoder.
+The result covers the steady interval only. A route without sufficient
+evidence returns a prerequisite or a stop reason. This includes sources
+that have no 480 × 270 rendition. No capability follows from a blocked run.
+
+### What counts
+
+* An adaptive run grows by one while retaining the previous racing numbers.
+  It starts with the F1 roster and the route’s limit. The clear Rust packet
+  allows 24 total sources including the main. The native paired protocol
+  currently allows at most eight including the main. Masks, filler cells
+  and requested renditions alone cannot qualify a driver.
+* Count only distinct source labels mapped to roster drivers at an observed
+  480 × 270, with just the original programme in the submitted window.
+  Keep the main source dimensions constant. Check installed source revision,
+  submitted timestamps, rendered buffers, one video decoder, audio position,
+  track and decoder events and errors. Stop on missing evidence or loss of
+  continuity. Each successful eight-second hold is independent.
+* Read `A7_CAPACITY` START, MEASURING, PASS and END records. END gives
+  `best`, `verifiedMs`, `drivers`, `roster`, `scope`, `mode` and `reason`.
+  `capacityBlocked` in the evidence report counts rejected attempts. Keep
+  sender, receiver and device runs separate. Counters establish progression
+  of the composed stream. They cannot inspect a secure camera’s pixels or
+  certify audible sound from the TV speakers.
+* Clear-grid admission uses coded dimensions, a 4096 × 2176 ceiling and at
+  most 32 cells. With the two recorded 1080p geometries, 960 × 544 cells
+  leave space for 12 onboards and 640 × 384 cells for 21. A compatible
+  1280 × 720 main in four 640 × 384 cells leaves room for the full 22.
+  These are geometry limits before hardware, memory, bandwidth and timing
+  checks. Run a separate 720p session if desired. Never lower the programme
+  during a run to get a larger count.
+
+### Reproduce the generated-media check
+
+With Kvazaar, FFmpeg, Python 3 and the locked Cargo dependencies installed,
+run `python3 tools/verify_full_grid.py`. The example encodes one programme
+and 22 independent animations, composes each grid size through the Rust
+clear atlas and decodes the largest output for pixel comparison. It also
+passes the changing sizes through one software video decoder with a
+generated audio track and a supplied timeline. Every 96-frame fragment
+lasts 1.92 seconds at 50 fps. The five fragments per step cover 9.6 seconds.
+This verifies media correctness offline. Device speed, Android codec reuse,
+F1 delivery, secure output and physical playback require separate evidence.

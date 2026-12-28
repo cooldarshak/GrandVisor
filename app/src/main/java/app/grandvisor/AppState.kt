@@ -3151,7 +3151,7 @@ class AppState(
                                     val remote = checkNotNull(nativeComposedCast)
                                     val count = if (pairedPreview === remote) (remote.sourceLabels.size - tiles.size).coerceAtLeast(0) else 0
                                     val owner = localConnection
-                                    if (owner != null && pairedBudget.sample(at,owner,hudClockEpoch,poolOutput(),
+                                    if (owner != null && !testingPreviewCapacity && pairedBudget.sample(at,owner,hudClockEpoch,poolOutput(),
                                         count,ok && pairedMotionAt == at,pairedMotionAt != at &&
                                             prior != null && prior.loadId == receipt.loadId,remote,
                                         receipt.renderedVideoBuffers,receipt.droppedVideoBuffers,
@@ -5468,6 +5468,14 @@ class AppState(
         return windows.takeIf { it.size == tiles.size && it.map { window -> window.source }.distinct().size == tiles.size }
     }
 
+    private fun gridReceiverScene(session: app.grandvisor.cast.NativeComposedCastSession, base: VideoScene): VideoScene {
+        val test = capacityTrial ?: return base
+        if (!test.output.remote || test.owner !== localConnection || test.sourceIds != tiles.map { it.id } ||
+            test.epoch != hudClockEpoch || test.grid?.programme != session.audioLabel) return base
+        val main = base.windows.singleOrNull { it.source == session.selectedAudioIndex } ?: return base
+        return base.copy(windows=listOf(main.copy(x=0f,y=0f,width=base.width,height=base.height)))
+    }
+
     private fun nativeCastScene(session: app.grandvisor.cast.NativeComposedCastSession,
                                 allowSubset: Boolean = false): VideoScene? {
         val geometry = session.geometry ?: return null
@@ -5520,7 +5528,7 @@ class AppState(
         }
         if (director?.standby == true) {
             check(localPreviewMaskSupported)
-            val visible = requireNotNull(nativeCastScene(session, allowSubset = true))
+            val visible = gridReceiverScene(session, requireNotNull(nativeCastScene(session, allowSubset = true)))
             app.grandvisor.cast.CastSceneTransitionPolicy.requireMask(layout,visible,session.selectedAudioIndex)
             custom.put("pitwallPreviewSources",app.grandvisor.cast.CastSceneProtocol.encode(layout))
                 .put("pitwallScene",app.grandvisor.cast.CastSceneProtocol.encode(visible))
@@ -5683,7 +5691,7 @@ class AppState(
                         val directed = nativeDirectorScene?.takeIf { it.session === session && it.base == base &&
                             nativeDirectorSceneCurrent(it, android.os.SystemClock.elapsedRealtime()) }
                         if (directed == null) nativeDirectorScene = null
-                        val model = directed?.scene ?: base
+                        val model = directed?.scene ?: gridReceiverScene(session,base)
                         val shown = previous ?: installed
                         val changesVisibility = model.windows.size < model.sources ||
                             (shown != null && shown.windows.size < shown.sources)
@@ -5934,6 +5942,7 @@ class AppState(
         val protectedRemoval = activeProtectedRemovalPreview(atlas)
         val visibleTiles = when {
             inPip -> listOfNotNull(pipTile())
+            gridMask(atlas) -> tiles.filter { it.audible }
             survivor != null -> listOf(survivor)
             protectedRemoval != null || rollingHolds.isNotEmpty() -> tiles.filterNot { tile ->
                 tile.id in protectedRemoval?.hiddenIds.orEmpty() ||
@@ -5963,7 +5972,7 @@ class AppState(
             val label = tile.feed.sourceStream.profileLabel
             val source = binding?.source(tile.id,label) ?: -1
             if (source < 0 || retainedSlots?.contains(source) == false || tile.w <= 0f || tile.h <= 0f) null
-            else if (inPip) app.grandvisor.scene.VideoWindow(tile.id, source, 0f, 0f, width, height, tile.z)
+            else if (inPip || gridMask(atlas)) app.grandvisor.scene.VideoWindow(tile.id, source, 0f, 0f, width, height, tile.z)
             else app.grandvisor.scene.VideoWindow(tile.id, source, tile.x, tile.y, tile.w, tile.h, tile.z)
         }
         return atlas.scene(width, height, windows)
@@ -8188,65 +8197,160 @@ class AppState(
     internal var cameraCapacityStatus by mutableStateOf("No measured result yet.")
         private set
 
+    // Rolling and fixed-envelope players cannot admit a new source without
+    // replacing the running decoder. Exercise the actual installed grid by
+    // masking its silent windows, without touching the selected feeds or DRM.
+    private fun gridMask(atlas: app.grandvisor.scene.InstalledAtlasDescriptor): Boolean {
+        val test = capacityTrial ?: return false
+        val grid = test.grid ?: return false
+        return grid.mode == FullGridExperiment.Mode.INSTALLED_SET && test.owner === atlas.owner &&
+            test.epoch == hudClockEpoch && test.sourceIds == tiles.map { it.id } &&
+            atlas.sourceLabels.size == test.sourceIds.size &&
+            tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel == grid.programme
+    }
+
     private fun finishCapacityTrial(reason: String) {
         val test = capacityTrial ?: return
         capacityTrial = null
         test.finish(reason)
-        if (persistentPreviewRequest != null) dropPickerLane()
-        revokePersistentPreviews()
-        val now = android.os.SystemClock.elapsedRealtime()
-        nextPersistentPreviewMs = now + CameraCapacityTrial.HOLD_MS
-        if (test.output.remote) {
-            pairedBudget.proved(test.best)
-            nativeDirectorPreflight?.takeIf { it.standby }?.eventCurrent = false
-            if (pairedPreview != null) retainedCastUndo = retainedCastUndo?.copy(retireAtMs=now)
-        } else movingCameras.proved(test.best)
-        val summary = if (test.best > 0) "Sustained ${test.best} hidden 270p onboards for 8 s."
+        val grid = checkNotNull(test.grid)
+        if (grid.mode != FullGridExperiment.Mode.INSTALLED_SET) {
+            if (persistentPreviewRequest != null) dropPickerLane()
+            revokePersistentPreviews()
+            val now = android.os.SystemClock.elapsedRealtime()
+            nextPersistentPreviewMs = now + CameraCapacityTrial.HOLD_MS
+            if (test.output.remote) {
+                nativeDirectorPreflight?.takeIf { it.standby }?.eventCurrent = false
+                if (pairedPreview != null) retainedCastUndo = retainedCastUndo?.copy(retireAtMs=now)
+            }
+            // The maximum of a short diagnostic is not a safe production target.
+            // Do not promote the measured count into either automatic pool.
+        }
+        val summary = if (test.best > 0) "Verified ${test.best} of ${grid.roster.size} onboards at 270p for 8 s."
             else "No sustained 270p count verified."
-        cameraCapacityStatus = "$summary Stopped at ${test.goal.coerceAtMost(test.ceiling)} · ${test.result}."
+        val scopeLabel = when (grid.scope) {
+            FullGridExperiment.Scope.RECEIVER -> "Paired receiver"
+            FullGridExperiment.Scope.SENDER -> "Cast sender only"
+            FullGridExperiment.Scope.DEVICE -> if (isTv) "TV" else "Phone"
+        }
+        val detail = when (test.result) {
+            "FULL_ROSTER" -> "All advertised drivers passed."
+            "INSTALLED_SET_ONLY" -> "Tested the loaded cameras. Add another and rerun to go higher."
+            "RECEIVER_LIMIT", "PACKET_LIMIT" -> "Reached this route’s source limit."
+            "SOURCE_GRID" -> "The next source did not fit the coded picture."
+            "SOURCE_DECODER" -> "The next picture exceeded the decoder’s supported format."
+            "MEMORY_BUDGET" -> "Stopped to protect playback memory."
+            "NO_COMPATIBLE_CUT" -> "No safe switch before the deadline."
+            "NO_ELIGIBLE_270P_OFFER" -> "No eligible camera left at 270p. Check individual quality settings."
+            "UPDATE_RECEIVER" -> "Update GrandVisor on the paired TV."
+            "STOPPED" -> "Stopped."
+            else -> "Stopped · ${test.result?.lowercase()?.replace('_',' ')}"
+        }
+        cameraCapacityStatus = "$scopeLabel · $summary $detail"
         android.util.Log.i("PitwallPlanT","A7_CAPACITY stage=END route=${test.output.route} protected=${test.output.protected} " +
-            "live=${test.output.live} best=${test.best} ceiling=${test.ceiling} reason=${test.result} obstacles=${test.diagnostics}")
-        if (!browsing && !inPip && playing) message = cameraCapacityStatus
+            "live=${test.output.live} best=${test.best} ceiling=${test.ceiling} reason=${test.result} " +
+            "mode=${grid.mode} scope=${grid.scope} roster=${grid.roster.size} verifiedMs=${test.passedMs} " +
+            "drivers=${test.verifiedDrivers.sorted().joinToString(",")} obstacles=${test.diagnostics}")
+        if (!browsing && !inPip && !layoutSheetOpen) message = cameraCapacityStatus
     }
 
     internal fun togglePreviewCapacity() {
         if (testingPreviewCapacity) return finishCapacityTrial("STOPPED")
-        fun reject(reason: String) { cameraCapacityStatus = reason }
+        val output = poolOutput()
+        fun reject(reason: String, code: String = "PREREQUISITE") {
+            cameraCapacityStatus = reason
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                "A7_CAPACITY stage=BLOCKED route=${output.route} protected=${output.protected} live=${output.live} reason=$code")
+        }
         if (!DiagnosticLogs.recording) return reject("Start recording diagnostics first.")
         if (settings.directorMode != DirectorMode.OFF) return reject("Turn Smart Director off during the test.")
         if (!settings.previewCameras || settings.cameraLevel != CameraLevel.MOVING)
             return reject("Enable Moving cameras and small previews.")
         if (a7Job?.isActive == true || PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running ||
-            PlanRProduction.current != null || picker != null || benchmarkSeekPending || !planA22SelectionSettled)
+            PlanRProduction.current != null || picker != null || benchmarkSeekPending || !planA22SelectionSettled ||
+            archiveCompositionStarting || cameraPublication != null || arranging || focusTileId != null)
             return reject("Wait for the current operation to finish.")
         val main = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics }
             ?: return reject("Play an audible main broadcast.")
-        val owner = poolOwner(main.contentId)
+        if (!playing || !api.hasMultiview || settings.decoderMode != DecoderMode.SINGLE || mutedAll ||
+            playbackSpeed != 1f || speedHeld || radioPlayer?.isPlaying == true)
+            return reject("Use an audible single-decoder Multiview broadcast at 1×.")
         val now = android.os.SystemClock.elapsedRealtime()
         val paired = localConnection?.takeIf { canDirectPairedAtlas() && localPreviewMaskSupported && pairedAdvancing(now) }
-        if (!api.hasMultiview || mutedAll || playbackSpeed != 1f || speedHeld || radioPlayer?.isPlaying == true)
-            return reject("Use an audible multiview broadcast at 1×.")
-        if (paired != null) {
+        val clear = poolOwner(main.contentId)
+        val video = protectedRollingScenePlayer ?: singleDecoderScenePlayer
+        val programme = main.feed.sourceStream.profileLabel
+        val roster = channelsFor(main).mapNotNull { it.racingNumber?.toString() }.toSet()
+        if (roster.isEmpty()) return reject("No onboard cameras advertised.", "EMPTY_ROSTER")
+        val installed = linkedMapOf<Int,String>()
+        val mode: FullGridExperiment.Mode
+        val scopeType: FullGridExperiment.Scope
+        val limit: Int
+        val identity: Any
+        if (output.remote) {
+            if (paired == null) return reject("This receiver does not report the decoder, source grid and audio clock. Use a paired GrandVisor TV.", "NO_RECEIVER_PROOF")
             if (receiverLoad != localLoadId || receiverSample?.let { it.audioMs >= 0 && it.audible && it.ptsUs >= 0 } != true)
-                return reject("Record diagnostics on the paired TV too. Wait for a moving programme and audio receipt.")
-            if (nativeDirectorPreflight != null || nativeDirectorScene != null || pendingRetainedLayout != null)
-                return reject("Wait for the TV to settle.")
-        } else if (owner == null || owner.archiveSceneSession?.adaptiveVideoEligible != true ||
-            observedActiveVideoDecoders != 1 || !owner.programmeAudioReady(false) || constrainedTv || pickerLowRam)
-            return reject("This output cannot measure adaptive cuts. Use a clear HEVC replay or a paired TV with native composition.")
-        val available = channelsFor(main).filter { it.racingNumber != null && !isPlaying(main.contentId,it) }
-            .distinctBy { it.racingNumber }.size
-        val max = if (paired == null) app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS else localNativeAtlasLimit
-        val limit = minOf(available,roomForFeeds,max-tiles.size)
-        if (limit <= 0) return reject("No spare slots or available onboards.")
-        val test = CameraCapacityTrial(limit,now,poolOutput(),paired ?: requireNotNull(owner),hudClockEpoch,main.contentId,tiles.map { it.id })
+                return reject("Wait for a moving programme and audio receipt from the paired TV.", "NO_RECEIVER_CLOCK")
+            if (nativeDirectorPreflight != null || nativeDirectorScene != null || pendingRetainedLayout != null ||
+                !localNativeDirectorPreparationSupported || !localRetainedLoadCancelSupported)
+                return reject("Wait for a compatible paired TV to settle.", "RECEIVER_NOT_READY")
+            if (nativeComposedCast?.sourceLabels?.size != tiles.size || pairedPreview === nativeComposedCast)
+                return reject("Wait for the previous paired preview to retire.", "PREVIOUS_PREVIEW")
+            for (tile in tiles) if (tile !== main) {
+                val driver = tile.channel.racingNumber?.toString()
+                if (driver == null || driver !in roster || driver in installed.values ||
+                    actualSourceRendition(tile.feed.sourceStream.profileLabel) != (480 to 270))
+                    return reject("Start with the programme and silent 270p onboards on the paired TV.", "NOT_EXACT_270P")
+                installed[tile.id] = driver
+            }
+            identity = paired
+            scopeType = FullGridExperiment.Scope.RECEIVER
+            mode = FullGridExperiment.Mode.PAIRED_RAMP
+            limit = minOf(roster.size,roomForFeeds + installed.size,localNativeAtlasLimit - 1)
+        } else {
+            if (video == null && tiles.size == 1 && (output.live || output.protected || constrainedTv || pickerLowRam))
+                return reject("Add silent 270p onboards first. This route tests the loaded cameras.", "PRELOAD_REQUIRED")
+            if (video == null || observedActiveVideoDecoders != 1 || !main.feed.programmeAudioReady(false) ||
+                video.playerOrNull?.isPlaying != true || main.feed.playerOrNull?.isPlaying != true)
+                return reject("Wait for one active video decoder and playing main audio.", "NO_ACTIVE_COMPOSITION")
+            identity = video
+            scopeType = if (castingActive || bakedCastSession != null) FullGridExperiment.Scope.SENDER
+                else FullGridExperiment.Scope.DEVICE
+            if (tiles.size == 1 && video === clear && !constrainedTv && !pickerLowRam &&
+                clear.archiveSceneSession?.adaptiveVideoEligible == true && settings.nativeRustStitching &&
+                !settings.compactClearAtlasTrial && PlanRProduction.prefetch) {
+                mode = FullGridExperiment.Mode.CLEAR_RAMP
+                limit = minOf(roster.size,roomForFeeds,app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_GRID_SOURCES-1)
+            } else {
+                mode = FullGridExperiment.Mode.INSTALLED_SET
+                if (tiles.size < 2) return reject("This route needs a preloaded grid. Add silent 270p onboards and run again to measure that set.", "PRELOAD_REQUIRED")
+                val atlas = installedAtlasFor(video)
+                if (atlas == null || !selectionMatchesInstalledAtlas(atlas) || atlas.sourceLabels.size != tiles.size ||
+                    rollingHolds.isNotEmpty()) return reject("Wait for the exact selected camera grid.", "ATLAS_NOT_READY")
+                for (tile in tiles) if (tile !== main) {
+                    val driver = tile.channel.racingNumber?.toString()
+                    if (driver == null || driver !in roster || driver in installed.values ||
+                        actualSourceRendition(tile.feed.sourceStream.profileLabel) != (480 to 270))
+                        return reject("Select distinct silent onboards with an observed 480×270 source.", "NOT_EXACT_270P")
+                    installed[tile.id] = driver
+                }
+                limit = installed.size
+            }
+        }
+        if (limit <= 0) return reject("No spare slots or available onboards.", "NO_SLOTS")
+        val dims = actualSourceRendition(programme)?.takeIf { it.first > 0 && it.second > 0 }
+            ?: return reject("Wait for the actual main resolution.", "NO_PROGRAMME_DIMENSIONS")
+        val grid = FullGridExperiment.Plan(mode,scopeType,roster,limit,programme,dims,installed)
+        val test = CameraCapacityTrial(limit,now,output,identity,hudClockEpoch,main.contentId,tiles.map { it.id },grid)
         if (paired != null) {
             pairedTrialLastMs = now
             if (pairedPreview != null) retainedCastUndo = retainedCastUndo?.copy(retireAtMs = now)
         }
-        if (persistentPreviewRequest != null) dropPickerLane()
-        revokePersistentPreviews()
-        nextPersistentPreviewMs = 0L
+        if (mode != FullGridExperiment.Mode.INSTALLED_SET) {
+            if (persistentPreviewRequest != null) dropPickerLane()
+            revokePersistentPreviews()
+            nextPersistentPreviewMs = 0L
+        }
         capacityTrial = test
         scope.launch {
             while (capacityTrial === test) {
@@ -8257,9 +8361,10 @@ class AppState(
         }
         layoutSheetOpen = false
         chromeVisible = false
-        cameraCapacityStatus = "Checking 1 of $limit · 270p onboards"
-        android.util.Log.i("PitwallPlanT","A7_CAPACITY stage=START route=${test.output.route} protected=${test.output.protected} " +
-            "live=${test.output.live} ceiling=$limit visible=${tiles.size} holdMs=${CameraCapacityTrial.HOLD_MS}")
+        cameraCapacityStatus = "Checking ${test.goal} of $limit · 270p onboards"
+        android.util.Log.i("PitwallPlanT","A7_CAPACITY stage=START route=${output.route} protected=${output.protected} " +
+            "live=${output.live} ceiling=$limit visible=${tiles.size} holdMs=${CameraCapacityTrial.HOLD_MS} " +
+            "mode=$mode scope=$scopeType roster=${roster.size} main=${dims.first}x${dims.second}")
     }
 
     private fun observeCameraPool(now: Long, host: FeedPlayer?, reserve: Long, pressure: String?): Boolean {
@@ -8282,15 +8387,16 @@ class AppState(
         val audio = captionSourceFeed ?: host
         val player = video.playerOrNull
         val vc = player?.videoDecoderCounters
-        val atlas = video.installedArchiveAtlas
+        val atlas = installedAtlasFor(video)
         val scene = video.sceneCodecCorrelation
         val nowNs = System.nanoTime()
         val hidden = activeClearProjection(atlas)?.removed.orEmpty()
         val dimensions = video.archiveSceneSession?.actualSourceDimensions
+        val sharedReady = sharedPoolReadiness(video,hidden,nowNs)
         var moving = 0
         var small = 0
         for (cam in hidden) {
-            if (cam.predecode?.persistent != true || !retainedPreviewReady(video,cam,nowNs)) continue
+            if (cam.predecode?.persistent != true || !(sharedReady ?: retainedPreviewReady(video,cam,nowNs))) continue
             moving++
             if (dimensions?.get(cam.offer.profileLabel)?.second == 270) small++
         }
@@ -8302,9 +8408,15 @@ class AppState(
                 if (protectedActualRenditions[tile.feed.sourceStream.profileLabel]?.second == 270) small++
             }
         }
-        val physicalLimit = if (protectedRollingSceneActive) 8 else app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS
+        val physicalLimit = when {
+            protectedRollingSceneActive -> 8
+            test?.grid?.mode == FullGridExperiment.Mode.CLEAR_RAMP -> app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_GRID_SOURCES
+            else -> app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS
+        }
         val previewLimit = minOf(roomForFeeds,physicalLimit - tiles.size).coerceAtLeast(0) + rollingHolds.size
-        val regressed = movingCameras.sample(now,video,hudClockEpoch,route,moving,
+        // A capacity experiment has independent counters. Its measured maximum
+        // must not train the automatic pool or trigger ordinary rotation.
+        val regressed = test == null && movingCameras.sample(now,video,hudClockEpoch,route,moving,
             pressure == null && player?.isPlaying == true && observedActiveVideoDecoders == 1 &&
                 scene.recentSwap(nowNs) && !scene.recentGap(nowNs) && audio.programmeAudioReady(mutedAll),
             when (pressure) { "PRESENTATION","AUDIO","CPU","RESOURCE","BUFFERING","RESERVE","INPUT" -> true
@@ -8313,7 +8425,7 @@ class AppState(
             val installed = tiles.size + hidden.size
             val pending = tiles.count(::directorDraft)
             val maximum = if (protectedRollingSceneActive) 8 else
-                video.archiveVideoGraph?.reservedAtlasSlots ?: app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS
+                video.archiveVideoGraph?.reservedAtlasSlots ?: physicalLimit
             val status = "route=${route.route} protected=${route.protected} live=${route.live} remote=${route.remote} " +
                 "target=${test?.goal ?: minOf(previewLimit,movingCameras.target)} moving=$moving moving270=$small visible=${tiles.size-rollingHolds.size-pending} pending=$pending " +
                 "installed=$installed hidden=${hidden.size+rollingHolds.size} spare=${(maximum-installed).coerceAtLeast(0)}"
@@ -8324,25 +8436,40 @@ class AppState(
             }
         }
         if (test != null) {
+            val grid = checkNotNull(test.grid)
+            val installed = grid.mode == FullGridExperiment.Mode.INSTALLED_SET
+            val submitted = if (protectedRollingSceneActive) protectedRollingScene?.submitted else submittedClearScene
+            val observed = if (installed) tiles.mapNotNull { tile ->
+                grid.installed[tile.id]?.let { tile.feed.sourceStream.profileLabel to it }
+            }.toMap() else if (small == hidden.size) hidden.mapNotNull { cam ->
+                cam.channel.racingNumber?.let { cam.offer.profileLabel to it.toString() }
+            }.toMap() else emptyMap()
+            val drivers = if (atlas != null && submitted != null && submitted.sourceRevision == atlas.sourceRevision &&
+                submitted.atlasGeneration == atlas.generation && scene.recentSwap(nowNs) && !scene.recentGap(nowNs))
+                grid.drivers(atlas.sourceLabels,observed,submitted.windows.map { it.source },::actualSourceRendition)
+                else emptySet()
             val fault = when {
                 test.owner !== video || test.output != route || test.epoch != hudClockEpoch ||
                     test.sourceIds != tiles.map { it.id } || tiles.none { it.contentId == test.contentId } -> "OUTPUT_CHANGED"
                 settings.directorMode != DirectorMode.OFF || benchmarkSeekPending || speedHeld || playbackSpeed != 1f ||
                     !DiagnosticLogs.recording || picker != null || PlanRProduction.current != null ||
                     PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running -> "INTERRUPTED"
+                actualSourceRendition(grid.programme) != grid.dimensions -> "MAIN_RENDITION_CHANGED"
+                !api.hasMultiview || focusTileId != null || arranging || inPip -> "INTERRUPTED"
+                grid.scope == FullGridExperiment.Scope.SENDER && !canDirectBakedOutput() -> "SENDER_CHANGED"
                 pressure != null -> pressure
                 regressed -> "VIDEO"
                 else -> null
             }
-            val sample = CameraCapacityTrial.Evidence(now,atlas?.sourceRevision ?: -1L,small,
+            val sample = CameraCapacityTrial.Evidence(now,atlas?.sourceRevision ?: -1L,drivers.size,
                 vc?.renderedOutputBufferCount ?: -1, atlas?.let { scene.atlasFence.installedSubmissionUs(it) } ?: -1L,
                 audio.programmeTrace.snapshot().optLong("positionUs",-1L).let { if (it < 0) -1L else it/1000L },
                 vc?.droppedBufferCount ?: -1,
                 audio.observedAudioUnderruns,audio.audioSinkErrors,scene.outputBreaks,video.videoDecoderLifecycleEvents.toLong(),
                 audio.audioTrackLifecycleEvents,player?.videoFormat?.frameRate?.takeIf { it>0f }?.toDouble()
-                    ?: video.archiveSceneSession?.frameRate?.toDouble() ?: 0.0,observedActiveVideoDecoders,
+                    ?: atlas?.frameRate ?: 0.0,observedActiveVideoDecoders,
                 audio.programmeAudioReady(false) && !mutedAll && radioPlayer?.isPlaying != true &&
-                    audio.playerOrNull?.isPlaying == true)
+                    audio.playerOrNull?.isPlaying == true,drivers,atlas?.codedWidth ?: 0,atlas?.codedHeight ?: 0)
             sampleCapacity(test,sample,fault,reserve)
         }
         return regressed
@@ -8350,21 +8477,25 @@ class AppState(
 
     private fun sampleCapacity(test: CameraCapacityTrial, sample: CameraCapacityTrial.Evidence, fault: String?, reserve: Long) {
         val old = test.best
+        val goal = test.goal
         val measuring = test.measuring
         val moving = sample.moving270
         test.sample(sample,fault)
         if (measuring != test.measuring || old != test.best || test.result != null) {
             val stage = when { test.best > old -> "PASS"; test.result != null -> "STOP"; else -> "MEASURING" }
-            android.util.Log.i("PitwallPlanT","A7_CAPACITY stage=$stage goal=${old+1} moving=$moving " +
-                "verified=${test.best} reserveMs=$reserve $sample")
-            cameraCapacityStatus = "Sustained ${test.best} · testing ${test.goal} of ${test.ceiling} at 270p"
+            android.util.Log.i("PitwallPlanT","A7_CAPACITY stage=$stage goal=$goal moving=$moving " +
+                "verified=${test.best} reserveMs=$reserve holdMs=${test.passedMs} " +
+                "drivers=${sample.drivers.sorted().joinToString(",")} coded=${sample.codedWidth}x${sample.codedHeight} $sample")
+            if (test.result == null)
+                cameraCapacityStatus = "Sustained ${test.best} · testing ${test.goal} of ${test.ceiling} at 270p"
         }
         if (test.result != null) finishCapacityTrial(checkNotNull(test.result))
         else if (old != test.best) {
             // Grow the proven set in place. The previous group stays
             // masked and advancing until a larger cut is admitted.
             if (test.output.remote) {
-                retainedCastUndo = retainedCastUndo?.copy(retireAtMs = sample.now)
+                // Keep the verified group installed until its successor is acknowledged.
+                retainedCastUndo = retainedCastUndo?.copy(retireAtMs = sample.now + CameraCapacityTrial.TIMEOUT_MS + 12_000L)
             }
             nextPersistentPreviewMs = 0L
         }
@@ -8421,13 +8552,25 @@ class AppState(
     private fun previewCeiling(label: String) = settings.videoQualityForFeed(label).maxHeight
 
 
+    // A standby splice installs one clock and one authorization closure for
+    // the group. The closure rechecks every feed. Do that once per synchronous
+    // observation, without caching permissions between samples or owners.
+    private fun sharedPoolReadiness(owner: FeedPlayer, hidden: List<RemovedAtlasFeed>, nowNs: Long): Boolean? {
+        if (hidden.size < 2) return null
+        val first = hidden.first()
+        if (first.predecode?.persistent != true || first.authorized == null ||
+            hidden.any { it.predecode !== first.predecode || it.authorized !== first.authorized }) return null
+        return retainedPreviewReady(owner, first, nowNs)
+    }
+
     private fun reusablePool(owner: FeedPlayer): List<A7PreviewPool.Offer> {
         val hidden = activeClearProjection(owner.installedArchiveAtlas)?.removed ?: return emptyList()
         val now = System.nanoTime()
+        val sharedReady = sharedPoolReadiness(owner,hidden,now)
         return hidden.map { item ->
             val height = item.previewHeight ?: return emptyList()
             if (item.predecode?.persistent != true || item.predecode.appliedNs != null ||
-                !retainedPreviewReady(owner,item,now) ||
+                !(sharedReady ?: retainedPreviewReady(owner,item,now)) ||
                 owner.archiveSceneSession?.actualSourceDimensions?.get(item.offer.profileLabel)?.second != height)
                 return emptyList()
             A7PreviewPool.Offer(item.channel,item.offer,height)
@@ -8472,21 +8615,30 @@ class AppState(
     private var pairedMotionAt = -1L
     private var receiverSample: CameraCapacityTrial.Evidence? = null
     private var pairedTrialLastMs = 0L
+    private var pairedGridDrivers = emptyMap<String,String>()
     private var receiverLoad = ""
     private fun samplePairedOutput(receipt: app.grandvisor.cast.local.ReceiverDecoderReceipt,
                                    at: Long, packet: JSONObject?) {
         val session = nativeComposedCast ?: return
         if (packet == null || !canDirectPairedAtlas() || !localPreviewMaskSupported ||
             localLoadId != receipt.loadId || castTimingEpoch != receipt.clockEpoch) return
-        val selected = tiles.map { it.feed.sourceStream.profileLabel }
-        val small = if (pairedPreview === session && nativeDirectorScene == null)
-            session.sourceLabels.count { it !in selected && actualSourceRendition(it)?.second == 270 } else 0
+        val trial = capacityTrial?.takeIf { it.output.remote }
+        val grid = trial?.grid
+        val drivers = if (grid != null && nativeDirectorScene == null && castSceneConfirmed &&
+            pendingRetainedLayout == null && nativeDirectorPreflight == null) {
+            val installed = tiles.mapNotNull { tile ->
+                grid.installed[tile.id]?.let { tile.feed.sourceStream.profileLabel to it }
+            }.toMap()
+            grid.drivers(session.sourceLabels, installed + (if (pairedPreview === session) pairedGridDrivers else emptyMap()),
+                listOf(packet.optInt("visibleSource",-1)), ::actualSourceRendition)
+        } else emptySet()
         val audioUs = packet.optLong("audioUs",-1L)
-        val sample = CameraCapacityTrial.Evidence(at,packet.optLong("revision",-1L),small,
+        val sample = CameraCapacityTrial.Evidence(at,packet.optLong("revision",-1L),drivers.size,
             receipt.renderedVideoBuffers,packet.optLong("ptsUs",-1L),if (audioUs < 0) -1L else audioUs/1000L,
             receipt.droppedVideoBuffers,packet.optLong("dropsAudio",-1L),packet.optLong("sinkErrors",-1L),
             packet.optLong("breaks",-1L),packet.optLong("decoderSerial",-1L),packet.optLong("trackEvents",-1L),
-            packet.optDouble("fps",0.0),receipt.activeVideoDecoders,packet.optBoolean("audible",false))
+            packet.optDouble("fps",0.0),receipt.activeVideoDecoders,packet.optBoolean("audible",false),
+            drivers, packet.optInt("codedWidth",0),packet.optInt("codedHeight",0))
         val before = receiverSample?.takeIf { receiverLoad == receipt.loadId }
         receiverLoad = receipt.loadId
         receiverSample = sample
@@ -8495,8 +8647,12 @@ class AppState(
                 before.decoderEvents != sample.decoderEvents || before.trackEvents != sample.trackEvents ||
                 before.breaks != sample.breaks || sample.now - before.now >= 200L && sample.ptsUs <= before.ptsUs))
             pairedMotionAt = -1L
-        val test = capacityTrial?.takeIf { it.output.remote } ?: return
+        val test = trial ?: return
         if (at-pairedTrialLastMs < 180L) return
+        if (at-pairedTrialLastMs > 1_500L) return finishCapacityTrial("MISSING_RECEIVER_EVIDENCE")
+        if (!packet.has("visibleSource")) return finishCapacityTrial("UPDATE_RECEIVER")
+        if (grid != null && castSceneConfirmed && actualSourceRendition(grid.programme) != grid.dimensions)
+            return finishCapacityTrial("MAIN_RENDITION_CHANGED")
         pairedTrialLastMs = at
         sampleCapacity(test,sample,if (castRemoteBuffering) "BUFFERING" else null,
             pairedPlaybackClock(localLoadId)?.bufferedMs ?: 0L)
@@ -8514,13 +8670,18 @@ class AppState(
             !PlanRProduction.prefetch || !settings.nativeRustStitching || avcRetentionUnderPressure) return
         if (castPlaybackHandedOff) {
             val session = nativeComposedCast ?: return
+            val test = capacityTrial?.takeIf { it.output.remote }
             if (cameraRecovery.level != CameraLevel.MOVING || !localPreviewMaskSupported ||
                 !canDirectPairedAtlas() || !pairedAdvancing(nowMs) || pendingRetainedLayout != null ||
                 nativeDirectorScene != null || nativeDirectorPreflight != null ||
-                session.sourceLabels.size != tiles.size || retainedCastUndo?.let { nowMs < it.retireAtMs } == true) return
-            val count = minOf(capacityTrial?.goal ?: pairedBudget.target,localNativeAtlasLimit - tiles.size,roomForFeeds)
+                test == null && (session.sourceLabels.size != tiles.size ||
+                    retainedCastUndo?.let { nowMs < it.retireAtMs } == true)) return
+            val initial = test?.grid?.installed?.values.orEmpty()
+            if (test != null && (test.goal <= initial.size || test.measuring)) return
+            val count = minOf(test?.goal?.minus(initial.size) ?: pairedBudget.target,localNativeAtlasLimit - tiles.size,roomForFeeds)
             if (count < 1) return
-            val wanted = ranked.mapNotNull { it.racingNumber?.toString() }.distinct().take(count)
+            val retained = test?.verifiedDrivers.orEmpty() - initial.toSet()
+            val wanted = (retained + ranked.mapNotNull { it.racingNumber?.toString() }).take(count)
             nextPersistentPreviewMs = nowMs + A7PreviewPool.MAX_LEAD_MS
             if (prepareColdNativeDirector(hudClockEpoch,DirectorView.PIT_STOPS,wanted,standby = true))
                 persistentPreviewCursor = (persistentPreviewCursor + wanted.size).mod(ranked.size)
@@ -8540,6 +8701,9 @@ class AppState(
     private var lastPoolSkip: String? = null
     private var lastPoolSkipMs = 0L
     private fun maintainPersistentPreviews(nowMs: Long) {
+        val trial = capacityTrial
+        if (trial != null && (!trial.sampled || trial.measuring ||
+                trial.grid?.mode == FullGridExperiment.Mode.INSTALLED_SET)) return
         if (!settings.previewCameras || settings.cameraLevel != CameraLevel.MOVING ||
             cameraRecovery.level < CameraLevel.COMPRESSED || !api.hasMultiview ||
             picker != null || a7Job?.isActive == true || PlanRBenchmarkRequest.running ||
@@ -8704,6 +8868,11 @@ class AppState(
         }
         val diagnostic = capacityTrial
         val existing = if (persistent) reusablePool(owner) else emptyList()
+        if (diagnostic != null && diagnostic.best > 0 && (existing.size != diagnostic.best ||
+                existing.mapNotNull { it.channel.racingNumber?.toString() }.toSet() != diagnostic.verifiedDrivers)) {
+            diagnostic.blocked("WAIT_RETAINED_MOTION")
+            return skip("WAIT_RETAINED_MOTION")
+        }
         val kept = if (diagnostic == null && existing.size == cap) {
             // Rotate one low-priority slot while all incumbent cameras still advance.
             val protected = priorityDrivers().toSet()
@@ -8755,6 +8924,7 @@ class AppState(
             val parent=coroutineContext[Job] ?: return@launch
             val ready=ArrayList(kept)
             val unavailable = java.util.concurrent.atomic.AtomicBoolean()
+            val rejections = java.util.concurrent.ConcurrentLinkedQueue<String>()
             val permits = kotlinx.coroutines.sync.Semaphore(workersAllowed.coerceIn(1,2))
             val workers=entries.map { (channel,stream) ->
                 launch inspectCamera@{
@@ -8765,7 +8935,13 @@ class AppState(
                             previewCeiling(stream.profileLabel),
                             if (persistent) 270 else settings.videoQualityForFeed(stream.profileLabel).targetHeight.takeIf {
                                 it > 0 && settings.hasQualityOverride(stream.profileLabel)
-                            }, retainedLabels = retainLabels, onResult = { if (it == "UNAVAILABLE") unavailable.set(true) }) {
+                            }, retainedLabels = retainLabels, gridTrial = diagnostic != null, onResult = { code ->
+                                if (code == "UNAVAILABLE") unavailable.set(true)
+                                if (diagnostic != null && code != "PREFLIGHT") {
+                                    rejections.add("SOURCE_$code")
+                                    android.util.Log.i("PitwallPlanT","A7_GRID_PROBE driver=${channel.racingNumber} result=$code")
+                                }
+                            }) {
                             parent.isActive && network==DefaultNetworkEpoch.snapshot() && !owner.recoveringProgramme
                         }
                         if (hit != null && current()) ready.add(hit)
@@ -8787,6 +8963,7 @@ class AppState(
             previewInspection=null
             val group=ready.sortedBy { ranked.indexOf(it.channel) }.take(phoneSlots(owner,System.nanoTime()))
             if (diagnostic != null) {
+                if (group.size < diagnostic.goal) rejections.forEach(diagnostic::blocked)
                 diagnostic.waitingFor = when {
                     group.size >= diagnostic.goal -> "NO_COMPATIBLE_CUT"
                     unavailable.get() || late -> "SOURCE_UNAVAILABLE"
@@ -9020,7 +9197,12 @@ class AppState(
                     ?: qualities[i].targetHeight.takeIf { it > 0 } ?: 1080
                 PickerWarmSelectionPolicy.videoLimit(height).toLong()
             }
-            val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(bytes, bytes) ?: return@launch
+            val experiment = capacityTrial?.takeIf { persistent && it.grid?.mode == FullGridExperiment.Mode.CLEAR_RAMP }
+            val charge = (if (experiment != null) {
+                val measured = archive.gridHighWater()
+                val extra = labels.count { it !in installedLabels }
+                FullGridExperiment.charge(measured.input,measured.output,extra,bytes)
+            } else app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(bytes, bytes)) ?: return@launch
             val budget = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(charge, memory)
             if (budget == null) {
                 if (persistent) capacityTrial?.blocked("MEMORY_BUDGET")
@@ -9052,7 +9234,7 @@ class AppState(
                 val holdMs = when {
                     !persistent && !pooled -> PickerPredecode.HOLD_MS
                     !persistent && director != null -> A7PreviewPool.MAX_LEAD_MS + PickerPredecode.HOLD_MS
-                    testingPreviewCapacity -> CameraCapacityTrial.HOLD_MS + CameraCapacityTrial.TIMEOUT_MS
+                    testingPreviewCapacity -> CameraCapacityTrial.HOLD_MS + CameraCapacityTrial.TIMEOUT_MS + 12_000L
                     isTv -> A7PreviewPool.TV_POOL_HOLD_MS
                     else -> A7PreviewPool.PHONE_POOL_HOLD_MS
                 }
@@ -9060,7 +9242,7 @@ class AppState(
                 // Start the budget after admission, never waive clock or owner checks.
                 val preparationMs = if (persistent && testingPreviewCapacity)
                     (owner.player.totalBufferedDuration - PickerPredecode.MIN_BUFFER_MS)
-                        .coerceIn(PickerWarmSelectionPolicy.PICKER_BUDGET_MS, 8_000L)
+                        .coerceIn(PickerWarmSelectionPolicy.PICKER_BUDGET_MS, 16_000L)
                     else PickerWarmSelectionPolicy.PICKER_BUDGET_MS
                 val attempt = PickerLane(sheet, drafts, PickerPredecode(choice, drafts.first().id, persistent, holdMs,
                     preparationMs), budget,
@@ -13253,6 +13435,7 @@ class AppState(
                         suspend fun prepareCapture() = capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel,
                                 preferredHeight, settings.commentary, if (quickLabels.isEmpty()) minimumHeight else 0, captureHeights,
                                 quickOnboards = quickLabels,
+                                gridTrial = standby?.clock?.persistent == true && testingPreviewCapacity,
                                 runningFrameRate = previousScene?.frameRate?.takeIf { quickLabels.isNotEmpty() && it > 0 },
                                 autoBandwidthBps = compositionBandwidthBudget(selected.map(::qualityFor)),
                                 coldNativeProbe = context,
@@ -13556,6 +13739,15 @@ class AppState(
                                                     (session.actualSourceDimensions[label]?.second ?: 0) <= old ||
                                                         settings.hasQualityOverride(label)
                                                 })) throw IOException("Preview upgrade unavailable")
+                                        if (standby?.clock?.persistent == true && testingPreviewCapacity) {
+                                            val grid = requireNotNull(capacityTrial?.grid)
+                                            val actual = session.actualSourceDimensions
+                                            if (actual[grid.programme] != grid.dimensions ||
+                                                standby.drafts.any { actual[it.feed.sourceStream.profileLabel] != (480 to 270) }) {
+                                                capacityTrial?.blocked("RENDITION_CHANGED")
+                                                throw IOException("Grid would change a required source resolution")
+                                            }
+                                        }
                                         if (standby != null && (!boundary.adaptive || previousScene == null ||
                                                 visibleSelection.any { tile ->
                                                     val label = tile.feed.sourceStream.profileLabel
@@ -19054,7 +19246,9 @@ class AppState(
             if (edit.standby) now + A7PreviewPool.PHONE_POOL_HOLD_MS else edit.deadlineMs, base)
         if (edit.standby) {
             pairedPreview = session
-            capacityTrial?.takeIf { it.output.remote && it.goal == sources.size }?.armed(now,edit.deadlineMs - now)
+            pairedGridDrivers = edit.cameras.associate { it.offer.profileLabel to it.driver }
+            capacityTrial?.takeIf { it.output.remote && it.goal == sources.size + (it.grid?.installed?.size ?: 0) }
+                ?.armed(now,edit.deadlineMs - now)
         }
         val pending = retainedLocalLoad ?: return
         scope.launch {

@@ -465,6 +465,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         progressiveAdaptiveDelivery: Boolean = false,
         quickOnboards: Set<String> = emptySet(),
         runningFrameRate: Double? = null,
+        gridTrial: Boolean = false,
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -668,7 +669,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
-                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate)
+                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate, gridTrial)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -795,7 +796,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     finiteReuse=finiteReuse, requireNativeOutput = productionContext != null,
                     preparedProgrammePlaylists = programmePlaylists, actionTrace = actionTrace,
                     reservedAtlasSlots = atlasSlots, fragmentNetworkScope = metadataScope,
-                    progressiveAdaptiveDelivery = progressiveAdaptiveDelivery)
+                    progressiveAdaptiveDelivery = progressiveAdaptiveDelivery, gridTrial = gridTrial)
                 // A seek cancels blocking capture, rather than waiting for
                 // the obsolete probe to fetch and compose an entire group.
                 val preparedSession = requireNotNull(session)
@@ -1070,6 +1071,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         wideDecoderName: String?,
         quickOnboards: Set<String>,
         runningFrameRate: Double?,
+        gridTrial: Boolean,
     ): FittedVod {
         var offers = perFeed
         var firstFit = true
@@ -1153,7 +1155,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val hvc = requireNotNull(track.hevcConfiguration)
                     HevcMixedArchiveAtlasPlan.Source(hvc.vps.single(), hvc.sps.single(), hvc.pps.single())
                 }, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
-                    checkCancelled = { selectionContext.ensureActive() },
+                    checkCancelled = { selectionContext.ensureActive() }, gridTrial = gridTrial,
                     outputEligible = { w, h ->
                         (previewRate == null || HevcArchiveDecoderCapability.supportsClearAtlas(
                             w, h, previewRate, wideDecoderName)) &&

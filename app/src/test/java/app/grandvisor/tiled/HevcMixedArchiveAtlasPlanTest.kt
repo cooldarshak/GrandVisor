@@ -173,9 +173,7 @@ class HevcMixedArchiveAtlasPlanTest {
         // Replay the logged 3x3 and 1x1 coded grids and chroma crops with
         // compatible fixture coding tools. This is geometry evidence only.
         val seed = source("feed_aligned.hevc")
-        fun picture(n: Int, visibleWidth: Int, visibleHeight: Int): HevcMixedArchiveAtlasPlan.Source {
-            val cellW = 640
-            val cellH = 384
+        fun picture(n: Int, visibleWidth: Int, visibleHeight: Int, cellW: Int = 640, cellH: Int = 384): HevcMixedArchiveAtlasPlan.Source {
             val ctb = 32
             val sps = seed.sps.copy(width=n*cellW,height=n*cellH,ctbSize=ctb,log2CtbSize=5,
                 picWidthInCtbs=n*cellW/ctb,picHeightInCtbs=n*cellH/ctb,
@@ -197,5 +195,32 @@ class HevcMixedArchiveAtlasPlanTest {
             assertEquals(1920,result.sourceRects.first().width)
             assertTrue(result.sourceRects.drop(1).all { it.width==480 && it.height==270 })
         }
+
+        // Real SPS geometry from the two build 162 recordings. Both
+        // variants have 480x270 visible pixels but very different padding.
+        fun sweep(main: HevcMixedArchiveAtlasPlan.Source, camera: HevcMixedArchiveAtlasPlan.Source,
+                  expected: Int) {
+            for (count in 1..24) {
+                val inputs = listOf(main) + List(count) { camera }
+                val plan = HevcMixedArchiveAtlasPlan.choose(inputs,gridTrial=true)
+                if (count > expected) {
+                    assertNull("over budget at $count",plan)
+                    continue
+                }
+                val fit = requireNotNull(plan) { "no geometry at $count" }
+                assertEquals(inputs.indices.toSet(),fit.cells.map { it.feedIndex }.toSet())
+                assertEquals(inputs.size,fit.sourceRects.toSet().size)
+                assertTrue(fit.sourceRects.drop(1).all { it.width == 480 && it.height == 270 })
+                assertTrue(fit.codedWidth <= 4096 && fit.codedHeight <= 2176)
+                assertTrue(fit.searchNodes <= 64)
+                assertFalse(fit.searchBudgetLimited)
+                assertNull(HevcMixedArchiveAtlasPlan.choose(inputs,gridTrial=true,outputEligible={ _,_->false }))
+                if (count==10) assertNull(HevcMixedArchiveAtlasPlan.choose(inputs))
+            }
+        }
+        sweep(programme,onboard,21)
+        sweep(picture(2,1920,1080,960,544),picture(1,480,270,960,544),12)
+        sweep(picture(2,1280,720),onboard,23)
+        assertNull(HevcMixedArchiveAtlasPlan.choose(listOf(programme) + List(10){ picture(1,640,360) },gridTrial=true))
     }
 }

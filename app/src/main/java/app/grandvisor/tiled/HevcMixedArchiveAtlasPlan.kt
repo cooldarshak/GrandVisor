@@ -4,6 +4,9 @@ package app.grandvisor.tiled
  * cells repeat an independent source tile; no decoded pixels or extra video player are used. */
 internal object HevcMixedArchiveAtlasPlan {
     const val MAX_CLEAR_FEEDS = 10
+    // The clear Rust packet accepts 24 sources. Only the opt-in masked
+    // experiment can cross the visible selection boundary.
+    const val MAX_GRID_SOURCES = 24
     data class Source(
         val vps: HevcParameterSets.VpsMetadata,
         val sps: HevcParameterSets.SpsMetadata,
@@ -56,9 +59,12 @@ internal object HevcMixedArchiveAtlasPlan {
     fun choose(sources: List<Source>, maximumWidth: Int = 4096,
                maximumHeight: Int = HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
                checkCancelled: (() -> Unit)? = null,
+               gridTrial: Boolean = false,
                outputEligible: (Int, Int) -> Boolean = { _, _ -> true }): Plan? {
         checkCancelled?.invoke()
-        if (sources.size !in 1..MAX_CLEAR_FEEDS || maximumWidth <= 0 || maximumHeight <= 0) return null
+        if (sources.size !in 1..MAX_GRID_SOURCES || maximumWidth <= 0 || maximumHeight <= 0) return null
+        if (sources.size > MAX_CLEAR_FEEDS && (!gridTrial ||
+                sources.drop(1).any { it.sps.displayHeight != 270 || it.sps.displayWidth != 480 })) return null
         // <=6 retains the proven 24-cell search space; only extended feeds
         // are permitted to enumerate a maximum of 32 independent source cells.
         val maximumCells = if (sources.size > 6) 32 else 24
@@ -104,6 +110,13 @@ internal object HevcMixedArchiveAtlasPlan {
                     (source.sps.width.toLong() * source.sps.height)
             }
         } else availableTiles
+        // The archive commonly crops 480x270 out of either 960x544
+        // or 640x384. If all cells match, permutations of the single-cell
+        // onboards cannot improve the packing. Try each legal shape once.
+        val unit = availableTiles.first()
+        val regularGrid = gridTrial && all.drop(1).all { it.tiles.size == 1 } &&
+            availableTiles.all { it.ctbsWide == unit.ctbsWide && it.ctbsHigh == unit.ctbsHigh &&
+                it.pixelsWide == unit.ctbsWide * ctb && it.pixelsHigh == unit.ctbsHigh * ctb }
         val minimumCells = all.sumOf { it.tiles.size }
         val minimumColumns = all.maxOf { it.cols }
         val minimumRows = all.maxOf { it.rows }
@@ -264,7 +277,37 @@ internal object HevcMixedArchiveAtlasPlan {
                     if (bestArea == stopArea) return
                 }
             }
-            search(0, 0, 0, columns, rows)
+            if (regularGrid) {
+                if (columns * unit.pixelsWide > maximumWidth || rows * unit.pixelsHigh > maximumHeight) continue
+                val main = all.first()
+                if (maxOf(columns - main.cols, rows - main.rows) > all.size - 1) continue
+                // Establish every row/column with a real cell before using
+                // any filler. Source order stays identical to the Rust input.
+                originX[0] = 0
+                originY[0] = 0
+                main.tiles.forEach { placed[it.row * columns + it.col] = it }
+                for (index in 1 until all.size) {
+                    val slot = placed.indices.filter { placed[it] == null }.maxBy { pos ->
+                        (if (pos % columns == main.cols + index - 1) 1 else 0) +
+                            (if (pos / columns == main.rows + index - 1) 1 else 0)
+                    }
+                    placed[slot] = all[index].tiles.single()
+                    originX[index] = slot % columns
+                    originY[index] = slot / columns
+                }
+                rowCtbs.fill(unit.ctbsHigh)
+                colCtbs.fill(unit.ctbsWide)
+                rowPixels.fill(unit.pixelsHigh)
+                colPixels.fill(unit.pixelsWide)
+                attempts++
+                // Shapes are sorted by cell count, so the first accepted
+                // shape has minimum area. Use the ordinary validation path.
+                best = finish()
+                if (best != null) {
+                    searchNodes += attempts
+                    break
+                }
+            } else search(0, 0, 0, columns, rows)
             searchNodes += attempts.toLong()
             if (attempts > 50_000) searchBudgetLimited = true
             if (bestArea == stopArea) break

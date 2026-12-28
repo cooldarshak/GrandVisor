@@ -237,6 +237,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var continuationAudioBaseline: JSONObject? = null
     private var videoDecoderSerial = 0L
     private var previewUnderruns = 0L
+    private var submittedGrid: VideoScene? = null
     private var previewTrackEvents = 0L
     private var previewSinkErrors = 0L
     private var receiverDecoderName: String? = null
@@ -2497,6 +2498,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun reportReceiverScene(current: ExoPlayer, viewGeneration: Int, submitted: VideoScene) {
+        if (current === player && viewGeneration == generation && submitted === scene) submittedGrid = submitted
         val load = samePlayerReplayLoad
         if (load != null && load == playbackId() && current === player && generation == viewGeneration &&
             current.currentMediaItem?.mediaId == load && scene === submitted &&
@@ -2823,6 +2825,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                         val sink = receiverProgrammeTrace?.snapshot()
                         put("previewSample",JSONObject()
                             .put("revision",descriptor.sourceRevision)
+                            .put("codedWidth",descriptor.codedWidth).put("codedHeight",descriptor.codedHeight)
+                            .put("visibleSource",submittedGrid?.takeIf { it === scene &&
+                                it.sourceRevision == descriptor.sourceRevision && it.atlasGeneration == descriptor.generation }
+                                ?.windows?.singleOrNull()?.source ?: -1)
                             .put("ptsUs",correlation.atlasFence.installedSubmissionUs(descriptor) ?: -1L)
                             .put("fps",descriptor.frameRate.takeIf { it.isFinite() } ?: 0.0)
                             .put("audioUs",sink?.optLong("positionUs",-1L) ?: -1L)

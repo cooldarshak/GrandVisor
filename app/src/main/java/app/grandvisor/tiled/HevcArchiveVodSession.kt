@@ -62,6 +62,7 @@ internal class HevcArchiveVodSession(
     val reservedAtlasSlots: Int? = null,
     private val fragmentNetworkScope: () -> Any? = app.grandvisor.PlanRMediaTransport::metadataCacheScope,
     private val progressiveAdaptiveDelivery: Boolean = false,
+    private val gridTrial: Boolean = false,
 ) : AutoCloseable {
     @Volatile private var actionProbe: Pair<Int, Long>? = null
     private inline fun <T> traceSourceStage(stage: app.grandvisor.PlanAActionTrace.Stage, number: Int,
@@ -701,7 +702,7 @@ internal class HevcArchiveVodSession(
     // validates its HEVC initialization, sync picture and sample timing.
     internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
                                   codec: String, current: () -> Boolean,
-                                  retainedLabels: Set<String>? = null): String {
+                                  retainedLabels: Set<String>? = null, fullGrid: Boolean = false): String {
         val candidate = OnboardPreview.source(report) ?: return "INITIALIZATION"
         if (closed || !adaptiveVideoEligible || reservedAtlasSlots != null || !current()) return "EXPIRED"
         // A rotation replaces a masked slot. Preflight the intended survivor
@@ -713,8 +714,10 @@ internal class HevcArchiveVodSession(
         return OnboardPreview.preflight(retained, candidate, height, fps.toDouble(), frameRate,
             { w,h -> w <= maximumOutputWidth &&
                 HevcArchiveDecoderCapability.supportsExactClearAtlas(codec,w,h,frameRate,sourceTiles.first().sps) },
-            { !closed && current() })
+            { !closed && current() }, fullGrid)
     }
+
+    internal fun gridHighWater() = nativeBudgetObservation.sizes()
 
     private val sourceTiles by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         validatedInitializations.mapIndexed { index, report ->
@@ -830,7 +833,7 @@ internal class HevcArchiveVodSession(
             it.pps.tileColumnWidthsInCtbs!=first.pps.tileColumnWidthsInCtbs||
             it.pps.tileRowHeightsInCtbs!=first.pps.tileRowHeightsInCtbs}
         val candidate=if(mixed)HevcMixedArchiveAtlasPlan.choose(sources,maximumOutputWidth,
-            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT){w,hg->HevcArchiveDecoderCapability.supportsClearAtlas(w,hg,rate)}?:return null else null
+            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,gridTrial=gridTrial){w,hg->HevcArchiveDecoderCapability.supportsClearAtlas(w,hg,rate)}?:return null else null
         val atlas=if(candidate==null)uniformAtlasPlan?:return null else null
         val cells=candidate?.cells?:uniformCells
         val width=candidate?.codedWidth?:Math.multiplyExact(first.sps.width,requireNotNull(atlas).columns)
@@ -910,7 +913,7 @@ internal class HevcArchiveVodSession(
             it.pps.tileColumnWidthsInCtbs!=first.pps.tileColumnWidthsInCtbs ||
             it.pps.tileRowHeightsInCtbs!=first.pps.tileRowHeightsInCtbs}
         val plan=if(mixed)HevcMixedArchiveAtlasPlan.choose(sources,maximumOutputWidth,
-            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT){w,h->HevcArchiveDecoderCapability.supportsClearAtlas(w,h,rate)}?:return false else null
+            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,gridTrial=gridTrial){w,h->HevcArchiveDecoderCapability.supportsClearAtlas(w,h,rate)}?:return false else null
         val uniform=if(plan==null)uniformAtlasPlan?:return false else null
         if(geometry.cells!=(plan?.cells?:uniformCells) ||
             geometry.width!=(plan?.codedWidth?:Math.multiplyExact(source.width,requireNotNull(uniform).columns)) ||
@@ -2706,7 +2709,7 @@ internal class HevcArchiveVodSession(
             require(step > 0L && trackScale > 0L) { "Invalid source sample cadence" }
             val sourceRate = trackScale.toDouble() / step.toDouble()
             val mixedAtlas = if (mixed) requireNotNull(cachedMixedAtlas ?: HevcMixedArchiveAtlasPlan.choose(mixedInputs,
-                maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
+                maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT, gridTrial = gridTrial,
                 checkCancelled = {
                     checkOpen()
                     if (productionEpoch != epoch) throw ArchiveWarmupCancelledException()

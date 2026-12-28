@@ -8,7 +8,7 @@ internal object OnboardPreview {
 
     fun preflight(active: List<HevcMixedArchiveAtlasPlan.Source>, offer: HevcMixedArchiveAtlasPlan.Source,
                   height: Int, rate: Double, programmeRate: Double, capacity: (Int, Int) -> Boolean,
-                  current: () -> Boolean): String {
+                  current: () -> Boolean, gridTrial: Boolean = false): String {
         val sps = offer.sps
         val main = active.firstOrNull()?.sps ?: return "NO_PROGRAMME"
         if (height !in listOf(270,360,540) || sps.displayHeight != height ||
@@ -24,7 +24,7 @@ internal object OnboardPreview {
         if (a?.colourPrimaries != b?.colourPrimaries || a?.transferCharacteristics != b?.transferCharacteristics ||
             a?.matrixCoefficients != b?.matrixCoefficients || a?.videoFullRange != b?.videoFullRange) return "COLOUR"
         var rejected = false
-        val plan = HevcMixedArchiveAtlasPlan.choose(active + offer, checkCancelled = {
+        val plan = HevcMixedArchiveAtlasPlan.choose(active + offer, gridTrial = gridTrial, checkCancelled = {
             if (!current()) throw kotlinx.coroutines.CancellationException("Preview invalidated")
         }) { w,h -> capacity(w,h).also { if (!it) rejected = true } }
         return when {

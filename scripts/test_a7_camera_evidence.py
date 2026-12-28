@@ -20,6 +20,18 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertIsNone(report([tv+"driver=4 state=VISIBLE"])["movingAtDetection"]["groups"]["all"]["movingPercent"])
         self.assertIsNone(report([])["movingAtDetection"])
 
+    def test_grid_measurements_preserve_scope_roster_and_rejections(self):
+        rows = ["A7_CAPACITY stage=BLOCKED route=GOOGLE reason=NO_RECEIVER_PROOF",
+                "A7_CAPACITY stage=END best=3 ceiling=22 reason=SOURCE_GRID mode=CLEAR_RAMP "
+                "scope=SENDER roster=22 verifiedMs=8050 drivers=4,81,16 obstacles=SOURCE_GRID=3"]
+        self.assertIsNone(report(rows[:1])["capacityRuns"])
+        summary = report(rows)
+        self.assertEqual(summary["capacityBlocked"], {"NO_RECEIVER_PROOF": 1})
+        run = summary["capacityRuns"][0]
+        self.assertEqual(run["drivers"], ["4", "81", "16"])
+        self.assertEqual((run["scope"], run["roster"], run["verifiedMs"]), ("SENDER", 22, 8050))
+        self.assertEqual(run["obstacles"], "SOURCE_GRID=3")
+
     def test_capacity_requires_completed_run(self):
         rows = ["A7_CAPACITY stage=PASS goal=5","A7_CAPACITY stage=END best=3 ceiling=9 reason=SOURCE_UNAVAILABLE"]
         self.assertIsNone(report(rows[:1])["capacityRuns"])

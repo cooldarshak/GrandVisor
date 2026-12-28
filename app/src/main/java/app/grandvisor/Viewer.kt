@@ -3554,10 +3554,12 @@ private fun LayoutSheet(app: AppState) {
                     Text(ShizukuDiagnostics.status,style=UiType.footnote)
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!PlanRProductionBenchmark.running) {
-                        PlayerSecondaryButton(if (app.testingPreviewCapacity) "Stop preview test" else "Test 270p preview capacity") {
+                        PlayerSecondaryButton(if (app.testingPreviewCapacity) "Stop grid test" else "Test full 270p grid") {
                             app.togglePreviewCapacity()
                         }
-                        Text("Use one audible broadcast at 1× with Smart Director off. This downloads real onboards, adds one hidden preview per step and checks playback for 8 seconds. Reopen here to stop.",style=UiType.footnote)
+                        Text(if (app.testingPreviewCapacity)
+                            "Leave playback at 1×. Each step checks 8 seconds of motion and main audio. Reopen here to stop."
+                        else "Record diagnostics and turn Smart Director off. Start with one audible broadcast at 1×. The test downloads real onboards and can use substantial data. For fixed or secure playback, add silent 270p onboards first.",style=UiType.footnote)
                         Text(app.cameraCapacityStatus,style=UiType.footnote)
                     }
                     if (!app.isTv && !PlanRProductionBenchmark.running && !app.testingPreviewCapacity) {
