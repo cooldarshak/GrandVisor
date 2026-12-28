@@ -115,7 +115,8 @@ own tests. TV qualification is deferred.
    decoder is advancing at 90% or more of its nominal rate with no new
    drops or recent swap gap. Larger pools require the two healthy GL
    windows. Prefer compatible 270p, then 360p or 540p, within the global
-   quality limit. Exclude individual camera overrides.
+   quality limit. A per-camera pin can join only at its exact advertised
+   height. Higher pins stay on the normal selection path.
 2. Reveal only selected, authorized cameras on advancing frames of the current
    masked picture. A stale grant, seek, changed output or unready picture loses
    the instant path. Count the regular switch in its own readiness class.
@@ -146,13 +147,18 @@ sound and let the replay stabilize for 20 seconds.
 
 In Layout, show advanced diagnostics and select **Check A7 with real
 onboards**. Leave the picker untouched. The check uses the open replay
-and leaves up to two additional cameras visible. A promotion needs two
+and leaves up to five additional cameras visible. A promotion needs two
 distinct timestamps from the same installed composite, verified source
 membership and a 270p rendition. An unavailable pool is an explicit
-miss. A second driver outside the inspected group is selected without
-a preparation delay. Require evidence of the incoming network transfer
-after Apply to count a fresh addition. An already cached or ambiguous
-selection cannot pass as fresh.
+miss. Choose up to four drivers randomly outside the inspected group.
+Draw an intent in each quarter of the observed queue interval in shuffled
+order. Record the real position and next available cut at dispatch. If the
+queue cannot establish an interval, mark the phase unknown. Measure from
+Apply to confirmed movement, excluding the pre-intent sampling delay.
+Require the incoming network transfer after Apply to count a fresh addition.
+When the early read is later consumed from cache, require the same receipt
+object within this trace, the original request ID, byte count and order.
+A previously cached or ambiguous selection cannot pass as fresh.
 
 Read A7_PHONE_PREVIEW for each source and A7_PHONE_RESULT for each
 attempt. A7_PHONE_SPAN covers preparation through completion. It checks
@@ -178,3 +184,53 @@ strictly under 700 ms separately from continuity. Require one surviving video
 decoder, steady programme ownership, audible output, zero underruns or sink
 errors and no video gap above 100 ms. Missing evidence is inconclusive.
 An EGL submission is not a physical display or speaker measurement.
+
+
+### Measuring camera readiness and playback between edits
+
+The phone and eligible TV picker use one additional display surface on the
+existing clear HEVC renderer. The main swap goes first. At most ten times
+per second the picker draws already decoded crops for the current source
+revision. No additional video decoder, preview player, protected surface
+read or CPU frame copy is required. A busy surface drops preview work.
+Keep the original accessible grid and TV focus order. Under pressure or
+on a constrained TV retain the ordinary grid. The local preview surface
+is excluded from protected, live and Cast output.
+
+For overlapping events, prioritize the current decision and imminent
+pits. Only a private Director draft can change to the first ready candidate.
+Publishing a visible camera still needs a current event, offer, playback
+clock and output. A disjoint idle pool may yield its unclaimed cameras.
+An in-flight splice that has been claimed must finish behind its mask.
+
+On an eligible add keep the current renditions of visible cameras. Use the
+lowest advertised 270p or 360p clear variant within the quality limit on
+new unpinned onboards. Prefer an already prepared source. Raise temporary
+quality independently after the current selection and sibling holds settle.
+The running picture stays visible. An upgrade gets at most two attempts per
+camera and installed projection. Verify actual dimensions with A7_INITIAL,
+A7_COMPRESSED and A7_UPGRADE. If the new feed has an incompatible frame
+rate, decoder size or tile layout, retry that feed at the normal rendition
+and keep the programme at its installed quality. A7_PICKER_FRAME records a submitted strip.
+Only the synthetic emulator test reads back Android test pixels. The signed
+workflow independently decodes the capture fixture using FFmpeg and checks
+all 50 pictures from each crop against the two original HEVC tracks.
+
+Run `python3 scripts/a7_camera_evidence.py path/to/full-session.zip` locally.
+Give the analyzer each rotation once. Groups overlap. The installed and
+absent groups measure membership before the edit. Only verifiedNetwork
+identifies observed post-Apply transfers. Batch edits are counted separately.
+Percentiles use nearest rank over confirmed motion. The median is shown
+separately. Both deadline counts keep unconfirmed attempts in the denominator.
+A7_TRIALS includes interrupted attempts. A7_SESSION uses cumulative callbacks
+and samples across edits. An unknown counter interval, intentional seek or
+change of owner splits or invalidates the observation. Inspect the whole
+session alongside every switch. An empty flag list cannot prove physical
+display or audio continuity.
+
+Across the supplied #155–157 phone recordings there were 59 individual adds
+and one batch. All seven already installed cameras moved in under 100 ms.
+Of 52 absent cameras, 47 had confirmed motion, zero finished in under 700 ms
+and two finished in under 1,000 ms. In 50 of the 52 the first observed
+unread boundary was at least 700 ms away. These are historical observations
+from different recordings. They provide no timing result for this candidate.

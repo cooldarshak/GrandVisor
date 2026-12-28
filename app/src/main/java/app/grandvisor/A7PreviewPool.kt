@@ -63,10 +63,10 @@ internal object A7PreviewPool {
 
     suspend fun inspect(channel: Channel, stream: PlayInfo, position: Long,
                         cache: FiniteArchiveMetadataReuse.Scope, factory: MediaOriginRecovery.Factory,
-                        archive: HevcArchiveVodSession, codec: String, ceiling: Int,
+                        archive: HevcArchiveVodSession, codec: String, ceiling: Int, exactHeight: Int? = null,
                         valid: () -> Boolean): Offer? = withContext(Dispatchers.IO) {
         val url=stream.authorizedHlsCandidateUrl ?: stream.url
-        for (height in listOf(270,360,540)) {
+        for (height in exactHeight?.let { listOf(it) } ?: listOf(270,360,540)) {
             if (!valid() || height > ceiling) break
             val (scope,receipt)=cache.withWarmReceipt()
             val capture=F1HlsFeedCapture(factory,finiteReuse=scope,speculativeMetadata=true)

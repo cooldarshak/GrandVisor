@@ -3555,7 +3555,7 @@ private fun LayoutSheet(app: AppState) {
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!app.isTv && !PlanRProductionBenchmark.running) {
                         PlayerSecondaryButton("Check A7 with real onboards") { app.runA7PhoneCheck() }
-                        Text("Start with one audible HEVC replay at 1× and Smart Director off. Leave the picker untouched. This adds up to two onboards and leaves them on screen.",style=UiType.footnote)
+                        Text("Start with one audible HEVC replay at 1× and Smart Director off. Leave the picker untouched. This adds one preview and up to four random onboards. They stay on screen.",style=UiType.footnote)
                         Text(app.a7Status,style=UiType.footnote)
                     }
                     if(!PlanRProductionBenchmark.running){

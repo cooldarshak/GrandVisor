@@ -44,7 +44,7 @@ def probe(path):
     return streams[0]
 
 
-def encode_feed(source, raw_yuv, destination, width=FRAME_WIDTH, height=FRAME_HEIGHT, frames=FRAME_COUNT):
+def encode_feed(source, raw_yuv, destination, width=FRAME_WIDTH, height=FRAME_HEIGHT, frames=FRAME_COUNT, tiles='1x1'):
     run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", source,
@@ -71,7 +71,7 @@ def encode_feed(source, raw_yuv, destination, width=FRAME_WIDTH, height=FRAME_HE
         "--vps-period", "0",
         "--gop", "0",
         "--no-open-gop",
-        "--tiles", "1x1",
+        "--tiles", tiles,
         "--slices", "tiles",
         "--no-wpp",
         "--mv-constraint", "frametilemargin",

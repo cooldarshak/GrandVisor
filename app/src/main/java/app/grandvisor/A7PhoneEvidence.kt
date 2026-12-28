@@ -27,9 +27,16 @@ internal object A7PhoneEvidence {
         if (lane <= 0 || report.optJSONArray("addedSources")?.length()!=1) return "UNVERIFIED"
         val incoming = (0 until reads.length()).mapNotNull { reads.optJSONObject(it) }
             .filter { it.optString("role")=="VIDEO" && it.optInt("lane",-1)==lane }
-        return if (incoming.any { it.optLong("requestId",-1) >= 0 && it.optDouble("beginMs") >= 0 &&
-            it.optBoolean("completed") && it.optLong("bytes")>0 } &&
-            incoming.none { it.optString("source")=="CACHE" }) "FRESH_NETWORK" else "UNVERIFIED"
+        val network = incoming.filter { it.optLong("requestId",-1) > 0 && it.optDouble("beginMs") >= 0 &&
+            it.optBoolean("completed") && it.optLong("bytes")>0 }
+        // A post-Apply early read can travel through our own cache. A matching
+        // size, time or segment index alone cannot establish ownership.
+        val supplied = incoming.filter { it.optString("source") in setOf("CACHE","JOINED") }
+        return if (network.isNotEmpty() && supplied.all { body ->
+            network.any { read -> read.optLong("requestId") == body.optLong("earlyRequestId",-1) &&
+                read.optLong("bytes") == body.optLong("bytes",-1) &&
+                read.optDouble("endMs") <= body.optDouble("endMs") }
+        }) "FRESH_NETWORK" else "UNVERIFIED"
     }
 
     fun steadyProgramme(report: JSONObject, evidence: JSONObject): Boolean {

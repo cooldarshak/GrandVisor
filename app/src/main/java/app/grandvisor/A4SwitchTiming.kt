@@ -9,6 +9,8 @@ import app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply
 internal class A4SwitchTiming(private val startNs: Long, private val now: () -> Long = System::nanoTime) {
     enum class Role { MASTER, VIDEO_PLAYLIST, PROGRAMME, INIT, VIDEO }
     private val reads = ArrayList<JSONObject>()
+    // One trace owns these opaque receipts. No media or source URLs.
+    private val earlyRequests = java.util.IdentityHashMap<app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput,Long>()
     private val groups = ArrayList<JSONObject>()
     private val arms = ArrayList<JSONObject>()
     private val avcParents = ArrayList<JSONObject>()
@@ -211,6 +213,12 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
                      private val avcExpansion: Boolean? = null) {
         private val begin = elapsedMs()
         private var received = 0L
+        private var completedId = 0L
+        fun published(early: app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput) {
+            if (completedId > 0) synchronized(earlyRequests) {
+                if (earlyRequests.size < 64) earlyRequests[early] = completedId
+            }
+        }
         fun received(count:Int) { if (count > 0) received += count }
         fun finish(bytes: Int?, requestId: Long = 0, admitted: Long = -1, invoked: Long = -1,
                    opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null) {
@@ -221,6 +229,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
                 .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
                 .put("discardedBodyBytes",if (bytes == null) received else 0L)
             if (requestId > 0) {
+                if (bytes != null && bytes > 0) completedId = requestId
                 item.put("requestId",requestId)
                 if (headerWaitNs != null && headerWaitNs >= 0)
                     item.put("requestToResponseHeadersMs",headerWaitNs / 1_000_000.0)
@@ -251,8 +260,10 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     }
 
     fun reused(group: Int?, lane: Int, queued: Long, waitMs: Long, bytes: Int, joined: Boolean,
-               avcParentStartUs: Long? = null, avcExpansion: Boolean? = null) {
-        add(reads,64,JSONObject().put("role","VIDEO").put("group",group).put("lane",lane)
+               avcParentStartUs: Long? = null, avcExpansion: Boolean? = null,
+               early: app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput? = null) {
+        val parent = early?.let { synchronized(earlyRequests) { earlyRequests[it] } }
+        add(reads,64,JSONObject().put("earlyRequestId",parent).put("role","VIDEO").put("group",group).put("lane",lane)
             .put("avcParentStartUs", avcParentStartUs).put("avcExpansion", avcExpansion)
             .put("source",if (joined) "JOINED" else "CACHE").put("workerQueueMs",queued)
             .put("waitMs",waitMs).put("endMs",elapsedMs()).put("bytes",bytes).put("completed",true))

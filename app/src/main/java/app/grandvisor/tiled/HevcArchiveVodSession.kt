@@ -3468,7 +3468,8 @@ internal class HevcArchiveVodSession(
             if (receipts!=null) receipts[i]=hit?.usage ?: earlyFlight
             readMs[i] = (System.nanoTime() - readStarted) / 1_000_000L
             readBytes[i] = bytes.size
-            if (cachedSource != null) timing?.reused(number,i,queueMs[i],readMs[i],bytes.size,joined != null)
+            if (cachedSource != null) timing?.reused(number,i,queueMs[i],readMs[i],bytes.size,joined != null,
+                early = (hit?.usage ?: earlyFlight)?.early)
             if(response!=null){
                 httpCoalescedBytes.addAndGet(response.coalescedCopyBytes)
                 fetchOrder.observe(i,bytes.size,readMs[i])

@@ -542,6 +542,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var lastPipelineWindowRevision = -1L
     private fun pipelineHealthy(): Boolean =
         codecCorrelation?.allowsAcceleratedOutput(System.nanoTime()) == true
+    private val pickerOutput = PickerPreviewOutput()
     @Volatile private var codecCorrelation: SceneCodecTimestampCorrelation? = null
     private val frameDemand = SceneFrameDemand()
     private var latchContended=false
@@ -1213,6 +1214,11 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             if (independent) codecCorrelation?.onSampledSwapSubmitted(input, swapCompleted, sampledAt)
             else codecCorrelation?.onSwapSubmitted(input, swapCompleted)
         }
+        if (submittedVideo && !producerOnly) {
+            pickerOutput.afterSwap(codecCorrelation, sampledScene, sampledLatchNs, swapCompleted,
+                display, config, contextGl, window, positionAttribute, uvAttribute,
+                asyncInput, transform) { videoShader.discardAttributes() }
+        }
         // An adaptive splice can draw the staged layout before Compose binds it.
         // Only acknowledge the requested layout when that exact scene was drawn.
         if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
@@ -1481,6 +1487,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             // SurfaceFlinger output handoff. GL deletion requires this exact
             // context to be current on the owning GL thread.
             var canDeleteGlObjects = false
+            steps.run("picker-output") { pickerOutput.close(display) }
             steps.run("egl-bind-for-retirement") {
                 canDeleteGlObjects = contextGl != EGL14.EGL_NO_CONTEXT &&
                     window != EGL14.EGL_NO_SURFACE &&

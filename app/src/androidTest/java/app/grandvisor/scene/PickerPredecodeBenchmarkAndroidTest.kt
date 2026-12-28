@@ -120,6 +120,7 @@ class PickerPredecodeBenchmarkAndroidTest {
         val late = mutableListOf<Double>()
         val early = mutableListOf<Double>()
         val cold = mutableListOf<Double>()
+        val previewMs = mutableListOf<Double>()
         var current = descriptor(0,null)
         val initial = model(current,false)
         fence.install(current,initial)
@@ -230,6 +231,50 @@ class PickerPredecodeBenchmarkAndroidTest {
                 }
                 if (!tapImmediately) {
                     if (late.isEmpty()) pixels(false)
+                    if (late.size < 3) {
+                        // The picker and programme share the *current* decoded
+                        // image. Check the optional surface before applying,
+                        // including detach/recreate across new source revisions.
+                        val began = System.nanoTime()
+                        lateinit var preview: PickerPreviewView
+                        inst.runOnMainSync {
+                            preview = PickerPreviewView(activity,correlation,next,listOf(camera.source))
+                            activity.root.addView(preview,FrameLayout.LayoutParams(160,90))
+                        }
+                        try {
+                            var firstStamp = -1L
+                            var firstSource = -1L
+                            waitFor("onboard preview pixels $group") {
+                                var advanced = false
+                                inst.runOnMainSync {
+                                    val stamp = preview.surfaceTexture?.timestamp ?: return@runOnMainSync
+                                    val source = fence.installedSubmissionUs(next) ?: return@runOnMainSync
+                                    if (stamp <= 0 || stamp == firstStamp || source <= firstSource) return@runOnMainSync
+                                    val bitmap = preview.getBitmap(160,90) ?: return@runOnMainSync
+                                    val pixel = bitmap.getPixel(40,12)
+                                    bitmap.recycle()
+                                    if (Color.green(pixel) > 160 && Color.red(pixel) < 90) {
+                                        advanced = firstStamp > 0 && stamp > firstStamp
+                                        if (firstStamp < 0) {
+                                            firstStamp = stamp
+                                            firstSource = source
+                                        }
+                                    }
+                                }
+                                advanced
+                            }
+                            previewMs.add((System.nanoTime() - began) / 1e6)
+                            pixels(false)
+                            assertEquals(1, decoders.get())
+                            assertEquals(0, releases.get())
+                        } finally {
+                            inst.runOnMainSync {
+                                preview.detachOutput()
+                                activity.root.removeView(preview)
+                                assertNull(correlation.pickerPreview)
+                            }
+                        }
+                    }
                     check(lane.accept(System.nanoTime(),true))
                 }
                 check(lane.mayReveal(System.nanoTime()))
@@ -249,6 +294,8 @@ class PickerPredecodeBenchmarkAndroidTest {
                 return "n=${sorted.size} p50=${(sorted[(sorted.size-1)/2]+sorted[sorted.size/2])/2} " +
                     "p95=${sorted[kotlin.math.ceil(sorted.size*.95).toInt()-1]} max=${sorted.last()} within100=${sorted.count { it <= 100.0 }}"
             }
+            assertEquals(3,previewMs.size)
+            Log.i("GrandVisorPickerBench","PICKER_STRIP twoGreenFramesMs=$previewMs programmeMasked=true")
             Log.i("GrandVisorPickerBench","PICKER_RESULT ready=[${stats(late)}] early=[${stats(early)}] " +
                 "choice=[${stats(cold)}] decoders=${decoders.get()} releases=${releases.get()} audioStarts=${audio.get()} " +
                 "underruns=${underruns.get()} rebuffer=${rebuffers.get()} discontinuities=${timelineChanges.get()} scope=LOCAL_FRAGMENT_EGL")

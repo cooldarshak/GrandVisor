@@ -146,6 +146,88 @@ class F1HlsFeedCaptureTest {
         } finally { foreground.reset(); warm.reset(); cache.clear() }
     }
 
+    @Test fun incomingPreviewReusesItsAdvertisedSmallTrackAndKeepsProgrammeAndExplicitPins() = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
+        assumeTrue("HEVC picker fixtures are not configured",dir != null)
+        val root = "https://media.test/f1/"
+        val master = root + "master.m3u8"
+        // Robolectric starts without an accelerated HEVC decoder. Expose a
+        // declared decoder to the real Android size/rate preflight and also
+        // verify that a different active decoder cannot borrow its capability.
+        val decoder = "fixture.hevc.hardware"
+        val profile = android.media.MediaCodecInfo.CodecProfileLevel().apply {
+            this.profile = android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+            level = android.media.MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
+        }
+        val caps = org.robolectric.shadows.MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(android.media.MediaFormat().apply { setString(android.media.MediaFormat.KEY_MIME,"video/hevc") })
+            .setProfileLevels(arrayOf(profile))
+            .setColorFormats(intArrayOf(android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))
+            .setIsEncoder(false).build()
+        val codec = org.robolectric.shadows.MediaCodecInfoBuilder.newBuilder()
+            .setName(decoder).setIsEncoder(false).setIsHardwareAccelerated(true).setIsSoftwareOnly(false)
+            .setCapabilities(caps).build()
+        org.robolectric.shadows.ShadowMediaCodecList.addCodec(codec)
+        HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
+        try {
+            assertTrue("fixture capacity",HevcArchiveDecoderCapability.supportsClearAtlas(1024,960,25.0,decoder))
+            for (scenario in listOf("preview","pin","rate","geometry","decoder")) {
+                val aligned = scenario != "geometry"
+                val anchor = if (aligned) File(dir!!,"feed_aligned_programme.hevc") else null
+                val files = network(2,annexBFile=anchor).files.toMutableMap()
+                val low = network(2,alternateAnnexBFile=File(dir!!,
+                    if (aligned) "feed_aligned_onboard.hevc" else "feed_preview.hevc")).files
+                for ((url,data) in low) if (url.startsWith(root) && url != master)
+                    files[root + "small/" + url.removePrefix(root)] = data
+                files[master] = (files.getValue(master).decodeToString() + low.getValue(master).decodeToString()
+                    .substringAfter("#EXTM3U\n").replace("video.m3u8","small/video.m3u8")).toByteArray()
+                val pin = scenario == "pin"
+                val mismatch = scenario == "rate"
+                val input = if (!mismatch) files else files.mapValues { (url, data) ->
+                    if (!url.endsWith("master.m3u8")) data else data.decodeToString()
+                        .replace("RESOLUTION=960x540","RESOLUTION=960x540,FRAME-RATE=25.0")
+                        .replace("RESOLUTION=480x270","RESOLUTION=480x270,FRAME-RATE=50.0").toByteArray()
+                }
+                val net = Network(input,mapOf("Cache-Control" to listOf("max-age=30")))
+                val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
+                val scope = cache.scope("ua","auth","entitlement")
+                val (mirror, receipt) = scope.withWarmReceipt()
+                val warm = F1HlsFeedCapture(net.factory,finiteReuse=mirror,speculativeMetadata=true,metadataScope={"wifi"})
+                try {
+                    assertTrue(warm.warmMetadata(feeds(2).last(),100,540,sharedCamera=true,smallOnboard=!pin){true})
+                } finally { warm.reset(); receipt.retireReads() }
+                val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
+                try {
+                    val targets = mapOf("channel-0" to 540,"channel-1" to 540)
+                    val session = capture.prepareVod(feeds(2),100,"channel-0",preferredHeight=540,
+                        preferredHeights=targets, incumbentLabels=setOf("channel-0"),
+                        exactHeights=if (pin) targets else mapOf("channel-0" to 540),
+                        quickOnboards=setOf("channel-1"),runningFrameRate=25.0,
+                        wideDecoderName=if (scenario == "decoder") "other.decoder" else decoder)
+                    try {
+                        assertEquals(540,session.actualSourceDimensions["channel-0"]?.second)
+                        assertEquals(scenario,if (scenario == "preview") 270 else 540,session.actualSourceDimensions["channel-1"]?.second)
+                        assertTrue(session.segment(0).isNotEmpty())
+                        if (scenario == "preview") System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let { out ->
+                            File(out).mkdirs()
+                            File(out, "a7-mixed-preview.mp4").outputStream().use { output ->
+                                output.write(session.initialization())
+                                for (number in 0 until session.segmentCount) output.write(session.segment(number))
+                            }
+                        }
+                    } finally { session.close() }
+                    assertEquals(1,net.requested.count { it == master })
+                    assertEquals(if (pin) 0 else 1,net.requested.count { it == root+"small/video.m3u8" })
+                    assertEquals(scenario,if (scenario == "preview") 0 else 1,net.requested.count { it == root+"video.m3u8" })
+                    assertEquals(1,net.requested.count { it == "https://media.test/f0/video.m3u8" })
+                } finally { capture.reset(); cache.clear() }
+            }
+        } finally {
+            org.robolectric.shadows.ShadowMediaCodecList.reset()
+            HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
+        }
+    }
+
     @Test fun addingCamerasReusesOnlyTheAuthorizedFiniteReplaySnapshot() = runBlocking<Unit> {
         val files = network(4).files
         for (policy in listOf("", "no-store", "no-cache", "max-age=0")) {

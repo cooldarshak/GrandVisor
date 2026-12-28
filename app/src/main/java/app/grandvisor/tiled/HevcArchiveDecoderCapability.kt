@@ -60,12 +60,13 @@ internal object HevcArchiveDecoderCapability {
         return 1 shl (2 * index + if (highTier) 1 else 0)
     }
 
-    fun supportsClearAtlas(width: Int, height: Int, fps: Double): Boolean {
+    fun supportsClearAtlas(width: Int, height: Int, fps: Double, decoderName: String? = null): Boolean {
         if (width !in 1..4096 || height !in 1..HevcArchiveAtlasPlan.MAX_CODED_HEIGHT ||
             !fps.isFinite() || fps <= 0.0 || fps > 120.0) return false
         return runCatching {
             codecs().any { codec ->
-                !codec.isEncoder && codec.isHardwareAccelerated &&
+                (decoderName == null || codec.name == decoderName) &&
+                    !codec.isEncoder && codec.isHardwareAccelerated &&
                     codec.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) } &&
                     runCatching {
                         val capabilities = codec.getCapabilitiesForType("video/hevc")

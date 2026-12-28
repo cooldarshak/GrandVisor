@@ -221,6 +221,14 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "incomingPreviewReusesItsAdvertisedSmallTrackAndKeepsProgrammeAndExplicitPins",
+              "prioritizeIntentThenUpcomingPitsAndViewportWithSharedLimits",
+              "useOnlyAdvertisedPreviewHeightsWithinThePermittedRange",
+              "keepPlayingRungsAndUpgradeOneCameraOnceItsSiblingsAreSafe",
+              "trialsUseAllQuartersOfMeasuredWindowsAndNeverInventACadence",
+              "sampleBetweenEditsAndFenceByPlaybackEpochAndOwner",
+              "sameTraceEarlyBodyRequiresItsRealReceipt",
+              "previewStripUsesOriginalAtlasSourceOrderAndNeverIncludesTheProgramme",
               "parallelCameraCanBeConsumedByASeparateCutInTheSameReplayOnly",
               "readySiblingFinishesBeforeBlockedLeaderAndFailureIsIsolated",
               "secondCameraWinsWhenResidentAndBothShareOnlyOneEventsCut",
@@ -605,9 +613,10 @@ jobs:
           else
             echo "A6_GOOGLE_CAST_RECEIVER=default"
           fi
-          PYTHONPATH=scripts python3 -m unittest scripts.test_a6_report
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a6_report scripts.test_a7_camera_evidence
           python3 scripts/check_picker_fragments.py
           python3 scripts/check_a6_preview.py
+          python3 scripts/check_a7_mixed.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a7-mixed-preview.mp4"
           python3 scripts/a4_avc_slices.py
           python3 scripts/a4_avc_temporal.py
           python3 scripts/a4_avc_sequence.py

@@ -10,6 +10,108 @@ import org.junit.Test
 import org.json.JSONObject
 
 class A7PhoneTest {
+    @Test fun prioritizeIntentThenUpcomingPitsAndViewportWithSharedLimits() {
+        val plan = CameraDemand.plan(listOf(1,2,3,4,5,6,7),setOf(2),listOf(4,4),3,
+            listOf(2,6,1,5,7),listOf(CameraDemand.Hint(1,200),CameraDemand.Hint(5,300,true),
+                CameraDemand.Hint(6,-1,true), CameraDemand.Hint(9,0)),3,2)
+        assertEquals(listOf(4,3,5),plan.moving)
+        assertEquals(listOf(1,6),plan.compressed)
+        val reserve = 2 * PickerPredecode.MIN_BUFFER_MS
+        assertEquals(4,CameraDemand.lanes(reserve,0,0,false,false,4))
+        assertEquals(1,CameraDemand.lanes(reserve,0,0,true,false,4))
+        assertEquals(0,CameraDemand.lanes(reserve,1,0,false,false,4))
+        assertEquals(0,CameraDemand.lanes(reserve,0,1,false,false,4))
+        assertEquals(0,CameraDemand.lanes(reserve,0,0,false,true,4))
+        assertEquals(0,CameraDemand.lanes(0,0,0,false,false,4))
+    }
+
+    @Test fun useOnlyAdvertisedPreviewHeightsWithinThePermittedRange() {
+        assertNull(CameraDemand.smallHeight(listOf(540,720),0,1080))
+        assertNull(CameraDemand.smallHeight(listOf(270,360),540,1080))
+        assertEquals(360,CameraDemand.smallHeight(listOf(360,540),0,540))
+        assertEquals(270,CameraDemand.smallHeight(listOf(540,270,360),0,540))
+    }
+
+    @Test fun keepPlayingRungsAndUpgradeOneCameraOnceItsSiblingsAreSafe() {
+        val old = mapOf("main" to 720,"moving" to 270, "fixed" to 540)
+        val target = mapOf("main" to 0,"moving" to 540,"fixed" to 1080,"new" to 0)
+        assertEquals(mapOf("main" to 720,"moving" to 270),
+            CameraDemand.incumbents(old,target,setOf("fixed"),true))
+        assertTrue(CameraDemand.incumbents(old,target,emptySet(),false).isEmpty())
+        val waiting = CameraDemand.visiblePreviews(mapOf("moving" to 270, "gone" to 270),
+            setOf("fixed","new","exact"),old + mapOf("new" to 270,"exact" to 360),setOf("fixed","exact")) { 540 }
+        assertEquals(mapOf("moving" to 270,"new" to 270),waiting)
+        assertEquals("new",CameraDemand.nextUpgrade(waiting,mapOf("moving" to 1)))
+        assertNull(CameraDemand.nextUpgrade(waiting,mapOf("moving" to 2, "new" to 2)))
+        assertEquals(mapOf("new" to 270),CameraDemand.visiblePreviews(waiting,emptySet(),
+            mapOf("moving" to 540, "new" to 270), emptySet()) { 1080 })
+    }
+
+    @Test fun trialsUseAllQuartersOfMeasuredWindowsAndNeverInventACadence() {
+        val random = kotlin.random.Random(7)
+        assertNull(CameraDemand.phase(listOf(0L),0,0,random))
+        for (span in listOf(80L,333L,700L,1920L)) for (bucket in 0..3) {
+            val phase = requireNotNull(CameraDemand.phase(listOf(2_000_000L,2_000_000L,
+                (2_000+span)*1000),2_040L,bucket,random))
+            assertEquals(span,phase.intervalMs)
+            assertTrue(phase.targetMs in span*bucket/4 until span*(bucket+1)/4)
+            assertTrue(phase.delayMs in 0L until span)
+            assertEquals(phase.targetMs,(40+phase.delayMs)%span)
+        }
+    }
+
+    @Test fun sampleBetweenEditsAndFenceByPlaybackEpochAndOwner() {
+        val evidence = A7SessionEvidence()
+        val lines = mutableListOf<String>()
+        val initial = A7SessionEvidence.Sample(0L,1L,Any(),Any(),Any(),10,5L,4L,0L,2L,1L,
+            1,false,true,true,false)
+        evidence.observe(initial) { lines.add(it) }
+        evidence.observe(initial.copy(now=250,drops=13,breaks=6,under=5)) { lines.add(it) }
+        assertEquals(1L,evidence.faults)
+        evidence.observe(initial.copy(now=500,clock=2)) { lines.add(it) }
+        val first = lines.single { "NEW_EPOCH" in it }
+        assertTrue("betweenDrops=3 betweenUnderruns=1 betweenBreaks=1" in first)
+        evidence.observe(initial.copy(now=700,clock=2,decoders=2,buffering=true,counters=Any())) { lines.add(it) }
+        evidence.finish("STOP") { lines.add(it) }
+        assertTrue("unknown=1 drops=0" in lines.last())
+        assertTrue("bufferingSamples=1 decoderMismatchSamples=1" in lines.last())
+    }
+
+    @Test fun sameTraceEarlyBodyRequiresItsRealReceipt() {
+        val trace = A4SwitchTiming(0L) { 3_000_000L }
+        val read = trace.Read(A4SwitchTiming.Role.VIDEO,42,1)
+        read.finish(100,42L)
+        val receipt = app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput(5L,100)
+        read.published(receipt)
+        trace.reused(42,1,0,0,100,false,early=receipt)
+        val timing = trace.snapshot()
+            .put("atIntent",JSONObject("""{"incomingCount":1,"incomingAlreadyInstalled":0,"pendingPreviouslySelected":0,"visibleCount":1}"""))
+            .put("pickerActivation",JSONObject("""{"freshOnboardAtChoice":true,"predecodeAtApply":"NONE"}"""))
+            .put("verifiedReadinessAtActivation",JSONObject("""{"incomingSupply":["VIDEO"]}"""))
+        val report = JSONObject("""{"addedSources":["driver"]}""").put("switchTiming",timing)
+        assertEquals("FRESH_NETWORK",A7PhoneEvidence.category(report))
+        val cache = timing.getJSONArray("reads").getJSONObject(1)
+        cache.put("bytes",99)
+        assertEquals("UNVERIFIED",A7PhoneEvidence.category(report))
+        cache.put("bytes",100).remove("earlyRequestId")
+        assertEquals("UNVERIFIED",A7PhoneEvidence.category(report))
+        val other = A4SwitchTiming(0L) { 4_000_000L }
+        other.reused(42,1,0,0,100,true,early=receipt)
+        assertFalse(other.snapshot().getJSONArray("reads").getJSONObject(0).has("earlyRequestId"))
+    }
+
+    @Test fun previewStripUsesOriginalAtlasSourceOrderAndNeverIncludesTheProgramme() {
+        val windows = app.grandvisor.scene.previewWindows(listOf(2,1),320,90)
+        val model = app.grandvisor.scene.VideoScene(320f,90f,1440,270,3,windows)
+        val batch = app.grandvisor.scene.SceneTriangleBatch()
+        assertTrue(batch.update(model))
+        assertEquals(12,batch.vertexCount)
+        assertEquals(2f/3f,batch.uv.get(0),0.003f)
+        assertEquals(1f/3f,batch.uv.get(12),0.003f)
+        assertEquals(160f,windows.last().x,0.01f)
+        assertTrue(runCatching { app.grandvisor.scene.previewWindows(listOf(2,2),320,90) }.isFailure)
+    }
+
     @Test fun recentMotionNeedsConsistentDecoderAndNoDrops() {
         val health=PhonePreviewHealth()
         val id=Any()

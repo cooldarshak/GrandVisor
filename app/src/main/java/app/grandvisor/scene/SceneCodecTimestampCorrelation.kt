@@ -19,6 +19,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         const val CAPACITY = 128
     }
     internal val atlasFence = SceneAtlasFrameFence()
+    @Volatile internal var pickerPreview: PickerPreviewTarget? = null
     @Volatile internal var selectionTrace: app.grandvisor.SelectionPresentationTrace? = null
     @Volatile internal var exactPresentationObserver: ((FrameIdentity,Long)->Unit)? = null
     internal fun notifyExactPresentation(identity:FrameIdentity,observedElapsedMs:Long) {

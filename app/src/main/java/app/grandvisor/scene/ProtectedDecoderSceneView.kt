@@ -315,6 +315,8 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
     private var lastSourceTimestampNs = 0L
     // Share the same camera-driven, 50fps-aware scheduling and frame metrics
     // as the clear HEVC archive; the independent SurfaceView remains distinct.
+    private val pickerOutput = PickerPreviewOutput()
+    private var pickerConfig: EGLConfig? = null
     @Volatile private var codecCorrelation: SceneCodecTimestampCorrelation? = null
     internal var retainAuthorizedReplayInput = false
     private val frameDemand = SceneFrameDemand()
@@ -593,6 +595,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
                 EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_NONE), "surface-protected=$protectedOutput")) {
             "No GLES2 configuration"
         }
+        pickerConfig = selected.takeUnless { protectedOutput }
         val eglContextAttributes = if (protectedOutput) intArrayOf(
             EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, 0x32C0, EGL14.EGL_TRUE,
             EGL14.EGL_NONE
@@ -910,6 +913,11 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
             lastPresentedAtNs = swapEndedNs
             intervalPresented++
         }
+        if (submittedVideo && !protectedOutput) {
+            pickerOutput.afterSwap(codecCorrelation, sampledScene, sampledLatchNs, swapEndedNs,
+                display, pickerConfig, contextGl, window, positionAttribute, texcoordAttribute,
+                asyncInput, transform) { videoShader.discardAttributes() }
+        }
         // An adaptive splice can draw the staged layout before Compose binds it.
         // Only acknowledge the requested layout when that exact scene was drawn.
         if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
@@ -1202,6 +1210,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
             // SurfaceFlinger output handoff. GL deletion requires this exact
             // context to be current on the owning GL thread.
             var canDeleteGlObjects = false
+            steps.run("picker-output") { pickerOutput.close(display) }
             steps.run("egl-bind-for-retirement") {
                 surfaceLifetime.withOutput(graphicsLifetime) {
                     canDeleteGlObjects = frameRateOutput?.isValid == true &&

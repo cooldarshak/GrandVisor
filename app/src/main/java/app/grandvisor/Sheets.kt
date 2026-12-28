@@ -160,74 +160,81 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
             val tileSize = FeedPickerLayoutPolicy.cardSizeDp(maxWidth.value, fontScale).dp
             val rows = remember(feeds, columns) { feeds.chunked(columns) }
             val spacing = FeedPickerLayoutPolicy.GAP_DP.dp
-            LazyColumn(
-                Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = FeedPickerLayoutPolicy.SIDE_PADDING_DP.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(spacing),
-            ) {
-                item(key = "picker-heading") {
-                    Text(picker.title, style = UiType.footnote, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                val note = picker.note ?: when {
-                    app.layoutMode == LayoutMode.TILE_TEST -> "Select exactly two feeds from this session."
-                    app.singleFeedPlan -> "Your F1 TV plan supports one feed at a time. Multiview requires F1 TV Premium."
-                    else -> null
-                }
-                if (note != null) item(key = "picker-help") { Text(note, style = UiType.footnote) }
-                when {
-                    picker.error != null -> item(key = "picker-error") {
-                        Text(picker.error!!, style = UiType.subhead, modifier = Modifier.padding(vertical = 16.dp))
+            val list = rememberLazyListState()
+            val enoughRoom = maxHeight >= 160.dp
+            Column(Modifier.fillMaxSize()) {
+                if (app.tiles.isNotEmpty() && !picker.live && app.settings.previewCameras &&
+                    !app.protectedRollingSceneActive && !app.castingActive && enoughRoom)
+                    PickerOnboards(app, picker, list, rows)
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(), state = list,
+                    contentPadding = PaddingValues(horizontal = FeedPickerLayoutPolicy.SIDE_PADDING_DP.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(spacing),
+                ) {
+                    item(key = "picker-heading") {
+                        Text(picker.title, style = UiType.footnote, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    channels == null -> item(key = "picker-loading") {
-                        Text("Loading feeds…", style = UiType.subhead, modifier = Modifier.padding(vertical = 16.dp))
+                    val note = picker.note ?: when {
+                        app.layoutMode == LayoutMode.TILE_TEST -> "Select exactly two feeds from this session."
+                        app.singleFeedPlan -> "Your F1 TV plan supports one feed at a time. Multiview requires F1 TV Premium."
+                        else -> null
                     }
-                    rows.isEmpty() -> item(key = "picker-empty") {
-                        Text("No feeds are available for this session.", style = UiType.subhead)
-                    }
-                    else -> items(rows.size, key = { "feed-row-$it" }) { index ->
-                        // Reserve the last empty cell so an odd final tile stays in the left D-pad column.
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Row(
-                                Modifier.width(tileSize * columns + spacing * (columns - 1)),
-                                horizontalArrangement = Arrangement.spacedBy(spacing),
-                            ) {
-                                val row = rows[index]
-                                for ((column, channel) in row.withIndex()) {
-                                    var cell = Modifier.size(tileSize).tvFocusReceipt(app, "Picker camera")
-                                    if (tv && index == 0 && column == 0) {
-                                        val entry = remember { FocusRequester() }
-                                        var placed by remember(entry) { mutableStateOf(false) }
-                                        cell = cell.focusRequester(entry).onPlaced { placed = true }
-                                        LaunchedEffect(picker, canFocus, placed, windowFocused) {
-                                            if (!canFocus || !placed || focus.entered) return@LaunchedEffect
-                                            // An inline panel and a platform dialog acquire their
-                                            // focus at different times. Retry after the node attaches.
-                                            if (inlinePicker) androidx.compose.runtime.withFrameNanos { }
-                                            repeat(3) {
-                                                if (runCatching { entry.requestFocus() }.getOrDefault(false)) {
-                                                    focus.entered = true
-                                                    return@LaunchedEffect
+                    if (note != null) item(key = "picker-help") { Text(note, style = UiType.footnote) }
+                    when {
+                        picker.error != null -> item(key = "picker-error") {
+                            Text(picker.error!!, style = UiType.subhead, modifier = Modifier.padding(vertical = 16.dp))
+                        }
+                        channels == null -> item(key = "picker-loading") {
+                            Text("Loading feeds…", style = UiType.subhead, modifier = Modifier.padding(vertical = 16.dp))
+                        }
+                        rows.isEmpty() -> item(key = "picker-empty") {
+                            Text("No feeds are available for this session.", style = UiType.subhead)
+                        }
+                        else -> items(rows.size, key = { "feed-row-$it" }) { index ->
+                            // Reserve the last empty cell so an odd final tile stays in the left D-pad column.
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Row(
+                                    Modifier.width(tileSize * columns + spacing * (columns - 1)),
+                                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                                ) {
+                                    val row = rows[index]
+                                    for ((column, channel) in row.withIndex()) {
+                                        var cell = Modifier.size(tileSize).tvFocusReceipt(app, "Picker camera")
+                                        if (tv && index == 0 && column == 0) {
+                                            val entry = remember { FocusRequester() }
+                                            var placed by remember(entry) { mutableStateOf(false) }
+                                            cell = cell.focusRequester(entry).onPlaced { placed = true }
+                                            LaunchedEffect(picker, canFocus, placed, windowFocused) {
+                                                if (!canFocus || !placed || focus.entered) return@LaunchedEffect
+                                                // An inline panel and a platform dialog acquire their
+                                                // focus at different times. Retry after the node attaches.
+                                                if (inlinePicker) androidx.compose.runtime.withFrameNanos { }
+                                                repeat(3) {
+                                                    if (runCatching { entry.requestFocus() }.getOrDefault(false)) {
+                                                        focus.entered = true
+                                                        return@LaunchedEffect
+                                                    }
+                                                    androidx.compose.runtime.withFrameNanos { }
                                                 }
-                                                androidx.compose.runtime.withFrameNanos { }
                                             }
                                         }
-                                    }
-                                    if (tv && column == row.lastIndex) {
-                                        val edge = remember(channel) { FocusRequester() }
-                                        DisposableEffect(edge, focus) {
-                                            onDispose { if (focus.returnTo === edge) focus.returnTo = null }
-                                        }
-                                        cell = cell.focusRequester(edge).onPreviewKeyEvent { event ->
-                                            if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionRight ||
-                                                picker.live && app.tiles.isEmpty()) false
-                                            else if (app.layoutMode == LayoutMode.TILE_TEST && app.pickedCount(picker) != 2) false
-                                            else if (picker.selected.isEmpty() && picker.removing.isEmpty()) false
-                                            else focus.apply.requestFocus().also { moved ->
-                                                if (moved) focus.returnTo = edge
+                                        if (tv && column == row.lastIndex) {
+                                            val edge = remember(channel) { FocusRequester() }
+                                            DisposableEffect(edge, focus) {
+                                                onDispose { if (focus.returnTo === edge) focus.returnTo = null }
+                                            }
+                                            cell = cell.focusRequester(edge).onPreviewKeyEvent { event ->
+                                                if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionRight ||
+                                                    picker.live && app.tiles.isEmpty()) false
+                                                else if (app.layoutMode == LayoutMode.TILE_TEST && app.pickedCount(picker) != 2) false
+                                                else if (picker.selected.isEmpty() && picker.removing.isEmpty()) false
+                                                else focus.apply.requestFocus().also { moved ->
+                                                    if (moved) focus.returnTo = edge
+                                                }
                                             }
                                         }
+                                        PickCard(app, picker, channel, cell)
                                     }
-                                    PickCard(app, picker, channel, cell)
                                 }
                             }
                         }

@@ -267,6 +267,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                              refreshWindow: (suspend (PickerMediaWindow) -> PickerMediaWindow?)? = null,
                              inspectRendition: ((CmafBoxInspector.Report, Float) -> Boolean)? = null,
                              sharedCamera: Boolean = false,
+                             smallOnboard: Boolean = false,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
         // A later camera may adopt its own metadata while this camera's
@@ -279,8 +280,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val candidates = PickerReadCancellation.read { authorizedOffers(feed, height..height) }
         coroutineContext.ensureActive()
         if (!admitted()) return@withContext false
-        val offer = candidates.filter { it.format == null || it.format.height == height }
+        val small = if (sharedCamera && smallOnboard) initialCameraOffer(candidates, 0, height) else null
+        val offer = small ?: candidates.filter { it.format == null || it.format.height == height }
             .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
+        if (sharedCamera && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+            "A7_COMPRESSED ceiling=$height chosen=${offer.format?.height} preview=${small != null}")
         if (progress != null) progress.previewCandidates = OnboardPreview.candidates(height,
             offer.master?.variants?.map { it.format.height }.orEmpty())
         progress?.matched()
@@ -341,7 +345,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             }
             return@withContext stored || replay.pickerSupply(
-                mapOf(feed.label to (feed.manifestUrl to height)), network, System.nanoTime(),
+                mapOf(feed.label to (feed.manifestUrl to (offer.format?.height ?: height))), network, System.nanoTime(),
                 target.programmeStartUs, target.durationUs, null)?.singleOrNull() ==
                 FiniteArchiveMetadataReuse.Supply.RESIDENT
         }
@@ -459,6 +463,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         wideAutoLabels: Set<String> = emptySet(),
         wideDecoderName: String? = null,
         progressiveAdaptiveDelivery: Boolean = false,
+        quickOnboards: Set<String> = emptySet(),
+        runningFrameRate: Double? = null,
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -515,7 +521,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     "adaptive=${metadataWorkers.adaptive} limitOwner=KOTLIN shadow=${metadataWorkers.observation}")
             if (preferredHeights.values.any { it > maximumHeight })
                 throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumHeight}p")
-            val independent = preferredHeights.values.distinct().size > 1
+            val independent = quickOnboards.isNotEmpty() || preferredHeights.values.distinct().size > 1
             val offersReady = java.util.concurrent.atomic.AtomicLong(prepareStartedMs)
             // Individual quality choices do not depend on another feed's master.
             // Keep the same lane through the variant and its unambiguous init.
@@ -583,7 +589,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     }
                     offersReady.accumulateAndGet(android.os.SystemClock.elapsedRealtime(), ::maxOf)
                     val media = if (independent) {
-                        val selected = chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
+                        val initial = if (requested == null && feed.label in quickOnboards && feed.label !in incumbentLabels)
+                            initialCameraOffer(ladder,minimumHeight,ceiling)
+                        else null
+                        val selected = initial ?: chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
                         loadVodPlaylistAndSharedInit(selected)
                     } else {
                         // A single available rendition cannot change while
@@ -628,7 +637,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
-                wideAutoLabels - incumbentLabels, wideDecoderName)
+                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - incumbentLabels - exactHeights.keys, runningFrameRate)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -909,10 +918,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val reservation = reuse.reserveEarly(key, ticket, network, estimate)
         try {
             if (reservation == null || !current()) return
+            val read = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.VIDEO, number, index, 0L)
             val response = reader.read(uri, limit, segment.byteRangeOffset, segment.byteRangeLength,
                 speculative = true, cacheMetadata = true, validateClearFraming = true, trackClearMemory = true,
-                recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION,
-                switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.VIDEO, number, index, 0L))
+                recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION, switchRead = read)
             try {
                 if (!current() || response.uri != uri) return
                 val body = response.bytes
@@ -927,6 +936,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val expiry = if (response.metadataTtlMs > 0L) response.metadataExpiresAtMs else response.clearMediaUntilMs
                 val now = android.os.SystemClock.elapsedRealtime()
                 val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, body.size)
+                read?.published(early)
                 val stored = expiry > now && reuse.rememberReplayFragment(key, body, expiry - now, budget, ticket,
                     network, optional = true, expiresAtMs = expiry, early = early)
                 if (current()) publisher.finish(body, response.metadataFreshness, network, early)
@@ -1024,12 +1034,15 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         onSelectedLaneReady: (LoadedVod, Int, Int) -> Unit,
         wideAutoLabels: Set<String>,
         wideDecoderName: String?,
+        quickOnboards: Set<String>,
+        runningFrameRate: Double?,
     ): FittedVod {
         var offers = perFeed
         var firstFit = true
         val independent = preparedIndividual.isNotEmpty()
         var individual = preparedIndividual
         var triedWideRung = false
+        var retriedInitialOffer = false
         val manualHeight = preferredHeights.values.distinct().singleOrNull()?.takeIf { it > 0 }
         while (true) {
             val selected = if (independent) individual.map { it.offer }
@@ -1097,15 +1110,22 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val selectionContext = coroutineContext
                 val rates = selected.map { it.format?.frameRate?.takeIf { rate -> rate.isFinite() && rate > 0f } }
                 val declaredRate = rates.filterNotNull().maxOrNull()?.takeIf { rates.none { it == null } }
+                // While choosing a temporary low rendition, reject a shape that the current
+                // decoder cannot run at the observed programme rate. This must happen
+                // before fetching the probe group. Keep final measured checks unchanged.
+                val previewRate = if (quickOnboards.isNotEmpty() && !retriedInitialOffer)
+                    runningFrameRate ?: declaredRate?.toDouble() else null
                 HevcMixedArchiveAtlasPlan.choose(tracks.map { track ->
                     val hvc = requireNotNull(track.hevcConfiguration)
                     HevcMixedArchiveAtlasPlan.Source(hvc.vps.single(), hvc.sps.single(), hvc.pps.single())
                 }, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
                     checkCancelled = { selectionContext.ensureActive() },
                     outputEligible = { w, h ->
-                        perFeed.size <= 8 || wideDecoderName == null || declaredRate == null ||
-                            HevcArchiveDecoderCapability.supportsExactClearAtlas(wideDecoderName, w, h,
-                                declaredRate.toDouble(), sizes.first())
+                        (previewRate == null || HevcArchiveDecoderCapability.supportsClearAtlas(
+                            w, h, previewRate, wideDecoderName)) &&
+                            (perFeed.size <= 8 || wideDecoderName == null || declaredRate == null ||
+                                HevcArchiveDecoderCapability.supportsExactClearAtlas(wideDecoderName, w, h,
+                                    declaredRate.toDouble(), sizes.first()))
                     }) != null
             } else sizes.all { shape ->
                 HevcArchiveAtlasPlan.chooseUniform(perFeed.size, shape.width, shape.height, shape.ctbSize, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) != null
@@ -1129,8 +1149,44 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     ok
                 }
             } else maximumOutputWidth
-            if (fits && withinLocalCap && fittedWidth != null)
+            // The smallest advertisement is a preference. If its coded
+            // geometry or declared cadence is incompatible, retry only those
+            // new onboards at the ordinary quality, never the programme.
+            val clockRate = runningFrameRate?.toFloat()
+                ?: selected.firstOrNull { it.feed.label == clockLabel }?.format?.frameRate
+            val conflicting = if (clockRate == null || clockRate <= 0f) emptySet() else
+                selected.filter { offer ->
+                    offer.feed.label in quickOnboards && offer.format?.frameRate?.let {
+                        it > 0f && kotlin.math.abs(it - clockRate) > 0.001f
+                    } == true
+                }.mapTo(mutableSetOf()) { it.feed.label }
+            if (fits && withinLocalCap && fittedWidth != null && conflicting.isEmpty())
                 return FittedVod(selected, playlists, inits, probes, fittedWidth)
+            if (independent && quickOnboards.isNotEmpty() && !retriedInitialOffer) {
+                retriedInitialOffer = true
+                val retry = selected.mapIndexedNotNull { index, offer ->
+                    if (offer.feed.label !in quickOnboards ||
+                        conflicting.isNotEmpty() && offer.feed.label !in conflicting) return@mapIndexedNotNull null
+                    val alternatives = perFeed[index].filter { entry ->
+                        val fps = entry.format?.frameRate ?: -1f
+                        clockRate == null || clockRate <= 0f || fps <= 0f || kotlin.math.abs(fps-clockRate) <= 0.001f
+                    }
+                    if (alternatives.isEmpty()) return@mapIndexedNotNull null
+                    val normal = chooseIndividual(listOf(alternatives),preferredHeights,preferredHeight,minimumHeight).single()
+                    if (normal === offer) null else index to normal
+                }
+                if (retry.isNotEmpty()) {
+                    val replacements = mapArchiveFeedsBounded(retry, concurrency = mediaWorkers(),
+                        refreshLimit = if (dynamic) mediaWorkers else null) { (index, offer) ->
+                        index to runInterruptible { loadVodPlaylistAndSharedInit(offer) }
+                    }.toMap()
+                    individual = loaded.mapIndexed { index, existing -> replacements[index] ?: existing }
+                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                        "A7_INITIAL fallback=${retry.size} rateMismatch=${conflicting.size} fits=$fits")
+                    continue
+                }
+            }
+            if (conflicting.isNotEmpty()) throw PermanentCaptureException("Incompatible onboard frame rates")
             if (independent && perFeed.size in 9..HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS && !triedWideRung) {
                 triedWideRung = true
                 // Retry only the incoming Auto lanes, once, using advertised
@@ -2090,6 +2146,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     /** Each user-selected feed gets its own rendition. No decoder/player is allocated here. */
+    // A compressed spare and its foreground request must agree on the
+    // advertised representation, including tie-breaking at a shared height.
+    private fun initialCameraOffer(ladder: List<Offer>, minimum: Int, ceiling: Int): Offer? {
+        val height = app.grandvisor.CameraDemand.smallHeight(ladder.mapNotNull {
+            it.format?.takeIf { format -> format.width > 0 }?.height
+        }, minimum, ceiling) ?: return null
+        return ladder.filter { it.format?.height == height && it.format.width > 0 }
+            .maxByOrNull { it.format?.bitrate ?: 0 }
+    }
+
     private fun chooseIndividual(perFeed: List<List<Offer>>, heights: Map<String, Int>,
                                  defaultHeight: Int, minimumHeight: Int): List<Offer> = perFeed.map { variants ->
         val label = variants.first().feed.label
