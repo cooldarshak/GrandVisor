@@ -65,6 +65,12 @@ internal class PickerPreviewView(context: android.content.Context,
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) { target?.outstanding?.set(false) }
 }
 
+/** Surface allocation and shader setup are paid only once. Allow the next
+ * advancing frame after a successful bind. For subsequent draws keep the
+ * optional work near 5% of elapsed time, bounded between 1 and 10 fps. */
+internal fun pickerIntervalNs(opened: Boolean, workNs: Long): Long =
+    if (opened) 100_000_000L else workNs.coerceIn(5_000_000L, 50_000_000L) * 20L
+
 /** Called only AFTER a successful programme swap, on its EGL thread. Reuse
  * the exact sampled texture, shader and transform. Never latch a second image,
  * read back pixels, block for a busy latch, or count this as programme motion. */
@@ -79,6 +85,7 @@ internal class PickerPreviewOutput {
         if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
         surface = EGL14.EGL_NO_SURFACE
         bound = null
+        nextNs = 0L
         batch.clear()
     }
 
@@ -93,7 +100,8 @@ internal class PickerPreviewOutput {
             next.atlas.sourceRevision != model.sourceRevision || next.atlas.generation != model.atlasGeneration ||
             owner.atlasFence.installedDescriptor() !== next.atlas || !next.surface.isValid ||
             !next.outstanding.compareAndSet(false, true)) return
-        nextNs = nowNs + 100_000_000L
+        val started = System.nanoTime()
+        val opening = bound == null || first
         var switched = false
         var sent = false
         try {
@@ -130,7 +138,9 @@ internal class PickerPreviewOutput {
         } finally {
             if (switched) EGL14.eglMakeCurrent(display, main, main, context)
             if (!sent) next.outstanding.set(false)
-            if (System.nanoTime() - nowNs > 8_000_000L) nextNs = nowNs + 1_000_000_000L
+            val ended = System.nanoTime()
+            val work = ended - started
+            nextNs = ended + pickerIntervalNs(opening && sent, work)
         }
     }
 }

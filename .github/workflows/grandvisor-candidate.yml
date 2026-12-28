@@ -228,6 +228,7 @@ jobs:
               "trialsUseAllQuartersOfMeasuredWindowsAndNeverInventACadence",
               "sampleBetweenEditsAndFenceByPlaybackEpochAndOwner",
               "sameTraceEarlyBodyRequiresItsRealReceipt",
+              "creatingThePickerSurfaceDoesNotThrottleItsSecondFrame",
               "previewStripUsesOriginalAtlasSourceOrderAndNeverIncludesTheProgramme",
               "parallelCameraCanBeConsumedByASeparateCutInTheSameReplayOnly",
               "readySiblingFinishesBeforeBlockedLeaderAndFailureIsIsolated",

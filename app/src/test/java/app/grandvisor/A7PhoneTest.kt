@@ -100,6 +100,17 @@ class A7PhoneTest {
         assertFalse(other.snapshot().getJSONArray("reads").getJSONObject(0).has("earlyRequestId"))
     }
 
+    @Test fun creatingThePickerSurfaceDoesNotThrottleItsSecondFrame() {
+        fun interval(opening: Boolean, workMs: Long) =
+            app.grandvisor.scene.pickerIntervalNs(opening,workMs * 1_000_000L) / 1_000_000L
+        assertEquals(100L,interval(true,36))
+        assertEquals(100L,interval(false,1))
+        assertEquals(180L,interval(false,9))
+        assertEquals(720L,interval(false,36))
+        assertEquals(1000L,interval(false,90))
+        assertEquals(100L,interval(false,4))
+    }
+
     @Test fun previewStripUsesOriginalAtlasSourceOrderAndNeverIncludesTheProgramme() {
         val windows = app.grandvisor.scene.previewWindows(listOf(2,1),320,90)
         val model = app.grandvisor.scene.VideoScene(320f,90f,1440,270,3,windows)
