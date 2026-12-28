@@ -24,9 +24,12 @@ enum class LayoutMode(val label: String) {
     TILE_TEST("Tile testing"),
     SINGLE_DECODER_TEST("Single-decoder test"),
     /** The arrangement saved with Save layout; falls back to main + strip where there's none. */
-    CUSTOM("My layout");
+    CUSTOM("My layout"),
+    F1_MAP_WRAP("Map + wrap"),
+    F1_MAP_COLUMNS("Map + columns");
     val isF1Style: Boolean get() = name.startsWith("F1_")
-    val usesMapSlot: Boolean get() = this == F1_STACK || this == F1_MAP_GRID
+    val adaptiveRail: Boolean get() = this == F1_MAP_WRAP || this == F1_MAP_COLUMNS
+    val usesMapSlot: Boolean get() = this == F1_STACK || this == F1_MAP_GRID || adaptiveRail
 }
 
 internal fun LayoutMode.allowsArchiveCameraEdit(adaptive: Boolean, reserved: Boolean = false): Boolean =
@@ -340,8 +343,67 @@ object Layouts {
      * Search a bounded set of main widths and fit the secondary groups without overlap.
      * In portrait the secondary feeds move beneath the main picture.
      */
+    internal fun directorLayout(mode: LayoutMode, visibleOnboards: Int, automatic: Boolean): LayoutMode =
+        if (automatic && visibleOnboards > REFERENCE_ONBOARD_COUNT &&
+            (mode == LayoutMode.FEATURED || mode == LayoutMode.TV)) LayoutMode.F1_MAP_COLUMNS else mode
+
+    /** The timing tower has already been subtracted. The map is a real
+     * reservation, never an extra camera in the threshold or decoder count. */
+    internal fun cameraRail(mode: LayoutMode, n: Int, width: Float, height: Float, map: Boolean,
+                            visibleOnboards: Int = n - 1): Arrangement {
+        if (n <= 0) return Arrangement(emptyList(), null)
+        val cameras = n - 1
+        val expanded = visibleOnboards > REFERENCE_ONBOARD_COUNT
+        val columns = if (mode == LayoutMode.F1_MAP_COLUMNS && expanded) 2 else 1
+        val bottom = when {
+            mode != LayoutMode.F1_MAP_WRAP || !expanded -> 0
+            cameras <= 5 -> 3
+            cameras <= 7 -> 4
+            else -> (cameras + 1) / 2
+        }
+        val side = cameras - bottom
+        val rows = (side + columns - 1) / columns
+        val ratio = 16f / 9f
+        val gap = min(width,height) * 0.003f
+        val bottomWidth = if (bottom == 0) 0f else
+            min((width - gap * (bottom - 1)) / bottom, height * 0.26f * ratio)
+        val upper = height - if (bottom == 0) 0f else bottomWidth / ratio + gap
+        val maxSide = width * if (columns == 2) 0.217f else 0.265f
+        val mapHeight = if (map) min(upper * 0.24f, maxSide * columns / ratio) else 0f
+        val railHeight = upper - if (map) mapHeight + gap else 0f
+        val rowCount = if (expanded) rows else maxOf(REFERENCE_ONBOARD_COUNT, rows)
+        val w = min(maxSide, (railHeight - gap * (rowCount - 1)) * ratio / rowCount)
+        val railWidth = if (side == 0 && !map) 0f else w * columns + gap * (columns - 1)
+        val x = width - railWidth
+        val mainArea = if (railWidth == 0f) width else x - gap
+        val main = min(mainArea, upper * ratio)
+        val top = upper - railHeight + (railHeight - rows * (w / ratio + gap) + gap) / 2f
+        val left = (width - bottom * (bottomWidth + gap) + gap) / 2f
+        val slots = buildList {
+            add(Slot((mainArea - main) / 2f, (upper - main / ratio) / 2f, main))
+            repeat(side) { i -> add(Slot(x + (i % columns) * (w + gap),
+                top + (i / columns) * (w / ratio + gap), w)) }
+            repeat(bottom) { i -> add(Slot(left + i * (bottomWidth + gap), upper + gap, bottomWidth)) }
+        }
+        return Arrangement(slots, if (map) Area(x, 0f, railWidth, mapHeight) else null)
+    }
+
+    /** The receiver may keep the map from the original scene fixed while
+     * the sender changes its crop windows. Respect that existing reservation. */
+    internal fun pairedRail(mode: LayoutMode, n: Int, count: Int, area: Area, mapVisible: Boolean,
+                            fixedMap: Area?): List<Slot> {
+        fun fit(top: Float, map: Boolean) = cameraRail(mode, n, area.w, area.h - top, map, count).slots.map {
+            it.copy(x = it.x + area.x, y = it.y + area.y + top)
+        }
+        val slots = fit(0f, mapVisible)
+        if (fixedMap == null || slots.none(fixedMap::overlaps)) return slots
+        val top = fixedMap.y + fixedMap.h - area.y
+        return if (top > 0f && top < area.h) fit(top, false) else emptyList()
+    }
+
     private fun f1Slots(mode: LayoutMode, n: Int, width: Float, height: Float, landscape: Boolean): List<Slot> {
         if (n <= 1) return if (n == 0) emptyList() else grid(n, 0f, 0f, width, height, true)
+        if (mode.adaptiveRail) return cameraRail(mode,n,width,height,false).slots
         val others = n - 1
         val bottom = when (mode) {
             LayoutMode.F1_WRAP_FOUR, LayoutMode.F1_DOUBLE_SEVEN -> minOf(2, others - 1)
@@ -470,6 +532,7 @@ object Layouts {
         landscape: Boolean = width > height,
         dedicatedMapAllowed: Boolean = true,
         forceMapSlot: Boolean = false,
+        visibleOnboards: Int = n - 1,
     ): CombinedOverlayPlan {
         val empty = Area(0f, 0f, 0f, 0f)
         val tower = when {
@@ -482,8 +545,12 @@ object Layouts {
         }
         val feeds = Area(0f, 0f, width - if (landscape) tower.w else 0f,
             height - if (landscape) 0f else tower.h)
+        if (mode.adaptiveRail && dedicatedMapAllowed && n > 0 && !(trackVisible && forceMapSlot)) {
+            val rail = cameraRail(mode, n, feeds.w, feeds.h, trackVisible, visibleOnboards)
+            return CombinedOverlayPlan(rail.slots, feeds, tower, tower, rail.map ?: empty, false)
+        }
         if (trackVisible && forceMapSlot && dedicatedMapAllowed && n > 0) {
-            val reserved = reservedF1Map(mode, n, feeds.w, feeds.h, landscape)
+            val reserved = reservedF1Map(mode, n, feeds.w, feeds.h, landscape, visibleOnboards)
             return CombinedOverlayPlan(reserved.slots, feeds, tower, tower, requireNotNull(reserved.map), false)
         }
         val dedicatedMap = trackVisible && mode.usesMapSlot && n > 0 && dedicatedMapAllowed
@@ -572,12 +639,16 @@ object Layouts {
     class Arrangement(val slots: List<Slot>, val map: Area?)
 
     /** Reserve one predictable, non-overlapping map band; one preset solve, no gap search. */
-    private fun reservedF1Map(mode: LayoutMode, n: Int, width: Float, height: Float, landscape: Boolean): Arrangement {
+    private fun reservedF1Map(mode: LayoutMode, n: Int, width: Float, height: Float, landscape: Boolean,
+                              visibleOnboards: Int = n - 1): Arrangement {
         val videoWidth = if (landscape) width * 0.75f else width
         val videoHeight = if (landscape) height else height * 0.75f
         val map = if (landscape) Area(videoWidth, 0f, width - videoWidth, height)
             else Area(0f, videoHeight, width, height - videoHeight)
-        return Arrangement(place(mode, n, videoWidth, videoHeight, landscape), map)
+        val slots = if (mode.adaptiveRail)
+            cameraRail(mode, n, videoWidth, videoHeight, false, visibleOnboards).slots
+        else place(mode, n, videoWidth, videoHeight, landscape)
+        return Arrangement(slots, map)
     }
 
     /**

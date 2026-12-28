@@ -634,6 +634,37 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             }
             val offersReadyMs = offersReady.get()
+            fun audioRendition(offer: Offer): Uri? = offer.master?.audios.orEmpty().filter { it.url != null &&
+                    (offer.audioGroupId == null || it.groupId == offer.audioGroupId) }
+                    .sortedWith(compareByDescending<HlsMultivariantPlaylist.Rendition> { it.format.language == commentary }
+                        .thenByDescending { (it.format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }).firstOrNull()?.url
+            // On a cold, single-programme start, the audio group can already be
+            // unambiguous before the video ladder has been fitted. Overlap that
+            // one playlist read with video initialization. Keep the exact master,
+            // transport scope and normal protection and timeline checks below.
+            val startLadder = commonLadders.singleOrNull()?.takeIf {
+                productionContext != null && incumbentLabels.isEmpty() && !speculativeMetadata &&
+                    it.firstOrNull()?.feed?.label == clockLabel
+            }
+            val startMaster = startLadder?.firstOrNull()?.master?.takeIf { it.sessionKeyDrmInitData.isEmpty() }
+            val startAudioUri = if (startLadder == null || startMaster == null) null else
+                ArchiveCameraChange.commonStartupAudio(startLadder, competing, initialThermalStatus) {
+                    if (it.master === startMaster) audioRendition(it) else null
+                }
+            val startScope = if (startAudioUri != null) metadataScope() else null
+            var usedStartAudio = false
+            val startAudio = if (startAudioUri != null && startScope != null) {
+                programmePlaylists?.prefer(startAudioUri)
+                async {
+                    try {
+                        runInterruptible { parse(startAudioUri, startMaster) as? HlsMediaPlaylist }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null // Retry through the mandatory path with its normal error handling.
+                    }
+                }
+            } else null
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
@@ -666,13 +697,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Resolve advertised URIs synchronously, without any network work.
             // The session can prove video while mandatory and optional audio
             // playlist checks run on bounded separate I/O lanes.
-            val separateAudio = indexedOffers.associate { (index, offer) ->
-                val separate = offer.master?.audios.orEmpty().filter { it.url != null &&
-                    (offer.audioGroupId == null || it.groupId == offer.audioGroupId) }
-                    .sortedWith(compareByDescending<HlsMultivariantPlaylist.Rendition> { it.format.language == commentary }
-                        .thenByDescending { (it.format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }).firstOrNull()?.url
-                index to separate
-            }
+            val separateAudio = indexedOffers.associate { (index, offer) -> index to audioRendition(offer) }
+            if (selected.singleOrNull()?.master !== startMaster || separateAudio[0] != startAudioUri)
+                startAudio?.cancel()
             val audioUris = indexedOffers.mapNotNull { (index, offer) ->
                 val separate = separateAudio[index]
                 // Silent video tiles need no audio rendition. Some HLS variants instead carry
@@ -704,9 +731,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         ArchiveProgrammeProofs.Request(separate.toString(), it, playlists[index], clockPlaylist,
                             if (mandatory) ArchiveProgrammeProofs.Kind.REQUIRED_AUDIO else ArchiveProgrammeProofs.Kind.AUDIO)
                     }
-                    if (proof != null && programmeVerified(proof)) return separate
+                    if (proof != null && programmeVerified(proof)) {
+                        if (index == 0) startAudio?.cancel()
+                        return separate
+                    }
                     val audioPlaylist = try {
-                        runInterruptible { parse(separate, offer.master) } as? HlsMediaPlaylist
+                        val early = if (startAudio != null && offer.master === startMaster && separate == startAudioUri &&
+                            startScope == metadataScope()) startAudio.await()?.takeIf { startScope == metadataScope() }
+                        else null
+                        if (early != null) usedStartAudio = true
+                        early ?: (runInterruptible { parse(separate, offer.master) } as? HlsMediaPlaylist)
                             ?: throw PermanentCaptureException("Archive audio rendition is not a media playlist")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -837,7 +871,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_STARTUP_PHASES feeds=${feeds.size} " +
                         "offersMs=${offersReadyMs - prepareStartedMs} videoInitMs=${videoReadyMs - offersReadyMs} " +
                         "audioMs=${audioReadyMs - sidecarsStartedMs} captionsMs=${captionReadyMs - sidecarsStartedMs} " +
-                        "probeMs=${probeReadyMs - probeStartedMs} totalMs=${preparedMs - prepareStartedMs} overlap=true startupWorkers=$startupWorkers optionalPending=${optionalOffers.keys.count(preparedSession::programmePending)}")
+                        "probeMs=${probeReadyMs - probeStartedMs} totalMs=${preparedMs - prepareStartedMs} overlap=true startupWorkers=$startupWorkers optionalPending=${optionalOffers.keys.count(preparedSession::programmePending)} earlyAudio=$usedStartAudio")
                 }
                 coroutineContext.ensureActive()
                 // Commit remaining entries only after full composition proof.

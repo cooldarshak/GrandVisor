@@ -214,6 +214,7 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
+            --tests '*Director161RegressionTest' --tests '*F1StyleLayoutTest' \
             --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*PitWindowTest' --tests '*CastTimingSeekGenerationTest' \
             --tests '*OvertakeEngineTest' --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
@@ -221,6 +222,14 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "replay633FailedRemovalsAgainstTheOriginalInstalledSet",
+              "secureRemovalKeepsBothOwnersAndRejectsStaleIdentities",
+              "aMixedReadinessBattleCannotLoseItsDefender",
+              "capReductionKeepsPriorityAndNeverSplitsConnectedEvents",
+              "mapLayoutsExpandOnlyAtTheFifthVisibleOnboardAndCollapseAtFour",
+              "fifthOnboardThresholdExcludesProgrammeAuxiliaryFeedsAndFixedReceiverMap",
+              "lateArmedSecondCutGetsItsEntireHoldWithoutRenewableGrace",
+              "coldProgrammeCanOverlapOneUnambiguousAudioPlaylistAtOneVideoWorker",
               "maskedReceiverRequiresCompleteIdentityAndVisibleProgramme",
               "growsOnlyAfterMeasuredMotionAndBacksOffOnDrops",
               "requiresEightSecondsAtEachDistinctInstalledCount",

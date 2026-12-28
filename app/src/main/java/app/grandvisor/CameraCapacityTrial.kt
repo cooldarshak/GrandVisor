@@ -17,6 +17,7 @@ internal class CameraCapacityTrial(
         val frameRate: Double, val decoderCount: Int, val audible: Boolean,
     )
     private var requestedAt = startMs
+    private var armedUntil: Long? = null
     private var since: Evidence? = null
     private var prior: Evidence? = null
     private var baseline: Evidence? = null
@@ -32,7 +33,19 @@ internal class CameraCapacityTrial(
         if (result == null) result = reason
     }
 
-    fun timedOut(now: Long) = now - requestedAt >= TIMEOUT_MS
+    // A scheduled cut has already passed admission. Give it its measured
+    // runway once, then give verified motion its own uninterrupted hold.
+    fun armed(now: Long, remainingMs: Long) {
+        if (result != null || measuring || armedUntil != null || now < requestedAt || timedOut(now)) return
+        armedUntil = now + remainingMs.coerceIn(0L, MAX_CUT_MS) + PRESENTATION_GRACE_MS
+        waitingFor = "CUT_NOT_PRESENTED"
+    }
+
+    fun timedOut(now: Long): Boolean {
+        val start = since?.now
+        if (start != null) return now - start >= HOLD_MS + PRESENTATION_GRACE_MS
+        return now - requestedAt >= TIMEOUT_MS && now >= (armedUntil ?: 0L)
+    }
 
     fun sample(v: Evidence, fault: String? = null) {
         if (result != null) return
@@ -57,7 +70,10 @@ internal class CameraCapacityTrial(
         val first = since
         if (first == null) {
             if (v.generation > 0 && v.moving270 == goal && v.ptsUs >= 0 &&
-                v.frameRate.isFinite() && v.frameRate > 0) since = v
+                v.frameRate.isFinite() && v.frameRate > 0) {
+                since = v
+                waitingFor = "INCOMPLETE_HOLD"
+            }
             return
         }
         if (v.generation != first.generation || v.moving270 != goal) return finish("PREVIEW_LOST")
@@ -70,6 +86,7 @@ internal class CameraCapacityTrial(
             return finish("BELOW_RATE")
         best++
         requestedAt = v.now
+        armedUntil = null
         since = null
         waitingFor = "NO_VERIFIED_270P"
         if (best == ceiling) finish("AVAILABLE_LIMIT")
@@ -78,5 +95,7 @@ internal class CameraCapacityTrial(
     companion object {
         const val HOLD_MS = 8_000L
         const val TIMEOUT_MS = 45_000L
+        private const val MAX_CUT_MS = 8_000L
+        private const val PRESENTATION_GRACE_MS = 2_000L
     }
 }

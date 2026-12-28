@@ -21,6 +21,12 @@ internal fun SmartDirectorOptions(app: AppState) {
             app.setDirectorView(view, it)
         }
     }
+    Text("Visible onboards · ${app.settings.directorVisibleLimit}", style = Type.footnote)
+    PlayerSheetTabs((1..9).map(Int::toString), app.settings.directorVisibleLimit.toString(),
+        { app.settings.updateDirectorVisibleLimit(it.toInt()) }, tvNavigation = app.isTv,
+        focusPanel = "Visible onboards")
+    Text("Manual feeds stay on screen. Hidden previews and the main feed do not count toward this limit.",
+        style = Type.footnote)
     if (app.settings.diagnosticLogging || mode == DirectorMode.SHADOW) {
         PlayerSwitchRow("Director diagnostics only", mode == DirectorMode.SHADOW) { shadow ->
             app.setDirectorMode(if (shadow) DirectorMode.SHADOW else DirectorMode.AUTO)

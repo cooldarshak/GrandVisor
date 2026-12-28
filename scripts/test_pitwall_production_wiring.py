@@ -1249,7 +1249,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("candidate?.release()",batch)
         self.assertIn("BATCH_STAGED_RELEASE_FAILED",batch)
         committed=remove.split("private fun removeCommitted(",1)[1]
-        self.assertLess(committed.index("tile.feed.release()"),committed.index("survivor.feed=prepared"))
+        self.assertIn("val outgoing = directorGroup ?: listOf(tile)",committed)
+        removal = committed.split("for (removed in outgoing)",1)[1].split("preparedSurvivor?.let",1)[0]
+        self.assertLess(removal.index("removed.feed.release()"),removal.index("tiles.remove(removed)"))
+        self.assertLess(committed.index("removed.feed.release()"),committed.index("survivor.feed=prepared"))
+        self.assertLess(committed.index("if (directorGroup != null && !keepFiniteHost) return"),
+                        committed.index("stopProtectedCompositionPresentation("))
         self.assertLess(committed.index("survivor.feed.release()"),committed.index("survivor.feed=prepared"))
         self.assertIn("remaining.channel==channel&&!castingActive&&!castBusy&&!castPlaybackHandedOff",remove)
         self.assertLess(remove.index("if (stillSingle() && playOfferEpoch.owns(ticket) && api === owner"),remove.index("sessions.remove(remaining.contentId)"))
@@ -2486,7 +2491,7 @@ class ProductionWiringTests(unittest.TestCase):
         layout = contents("app/src/main/java/app/grandvisor/Layouts.kt")
         workflow = contents(".github/workflows/android-debug-apk.yml")
         self.assertIn("if (mode.isF1Style) return reservedF1Map(", layout)
-        self.assertIn("val reserved = reservedF1Map(mode, n, feeds.w, feeds.h, landscape)", layout)
+        self.assertIn("val reserved = reservedF1Map(mode, n, feeds.w, feeds.h, landscape, visibleOnboards)", layout)
         self.assertIn("width * 0.75f", layout)
         self.assertIn("height * 0.75f", layout)
         isolated = workflow.split("  android_unit_proof:", 1)[1].split("  build:", 1)[0]

@@ -268,7 +268,9 @@ sink position, with one decoder and no reported frame losses, underruns,
 sink errors, presentation breaks or codec/track changes. Frames and clocks
 must achieve at least 90% of the expected progression. Missing evidence,
 an unavailable rendition, a failed transfer or a missed safe cut is an
-inconclusive capacity limit. A stage times out after 45 seconds. The best
+inconclusive capacity limit. Preparation has a 45-second limit. A cut armed before the deadline gets
+its scheduled runway once, capped at eight seconds, plus two seconds for
+presentation. Verified motion then gets its full eight-second hold. The best
 completed stage is a lower bound for that particular workload. It does
 not measure audible sound at the speakers or individual camera pixels.
 
@@ -317,3 +319,76 @@ verification open on each owner, separately for live and replay. Measure
 detection, preparation, submission, useful hold time, picture continuity and
 programme sound. Report fresh network adds separately even if every prepared
 promotion is fast.
+
+## Follow-up to the 161 phone recording
+
+### Visible onboards and layout
+
+In **Race data → Overtakes → Smart Director**, **Visible onboards** controls
+the number of driver windows Director may fill alongside the main feed.
+The initial limit is four on a phone and six on TV. Choose one through nine.
+Manual onboards use display space and stay under viewer control. Reducing the
+limit can retire a whole automatic pair together. The playback owner still
+enforces its decoder, authorization and headroom limits. Hidden previews
+use decoder space only. Raising the display limit cannot increase capacity.
+
+Both **Map + wrap** and **Map + columns** use one side column for one through
+four visible driver onboards. Adding the fifth opens the bottom row in
+Map + wrap or a second side column in Map + columns. Removing the fifth
+returns to one column. The main picture, auxiliary channels, hidden previews,
+map and tower do not trigger expansion. For example, main plus four drivers
+is still one column. The map and tower retain dedicated space when enabled.
+An automatic, crowded Main + strip or TV view can use columns without
+rewriting a saved layout or changing a manually arranged scene.
+
+### Camera changes and reproduction
+
+The phone recording reached ten visible feeds with F1 Live at 1080p and
+silent onboards at a mixture of 270p and 540p. The old removal check compared
+those installed sources with inherited requests. It repeatedly rejected
+compatible scenes. The fixture in `director-161-closures.csv` stores selection
+number, relative time, event category and outgoing window mask for the
+633 rejected removals. No account data, offers or media are needed.
+`Director161RegressionTest` evaluates each row against the original installed
+scene. The negative control uses inherited 1080p requests. The corrected
+path uses the actual Director choices bound to that generation. It also
+checks suppression across repeated incompatible requests and re-evaluation
+when the scene changes. This replays decisions, not hardware playback.
+
+* Check an expired battle followed by a pit entry. A hidden, moving, still
+  authorized source can take the outgoing slot in one publication. Otherwise
+  the expired windows close first. A retained programme can use the normal
+  manual removal path if the resolution check declines. It must never take
+  a stop-and-restart fallback.
+* Check a predicted pass, confirmed pass and battle with only one free slot.
+  If both sides are missing, wait for both. If one is already visible, add
+  the other. Check two simultaneous pit entries during a cold battle. An
+  authorized waiting entrant gets priority over an unrelated ordinary cut.
+  Compare DIRECTOR_PIT_FIELD, DIRECTOR_VIEW_DETECTED, DIRECTOR_CAMERA_SUBMITTED
+  and DIRECTOR_RELEASE. Check the programme and any pinned feeds throughout.
+* For a cold clear HLS replay, check earlyAudio in ARCHIVE_VOD_STARTUP_PHASES.
+  A single programme may start its audio playlist alongside video setup when
+  the offers agree. The normal transport scope, DRM and timeline checks
+  still apply. Measure time through moving video and advancing programme
+  audio. Overlapping phase durations must not be added together.
+* Check firstMovingFrameTiming with the total input-to-confirmed-motion
+  interval. It separates queue arming, the Media3 metadata callback, texture
+  latch, EGL submission and the next advancing frame. A missing or out-of-order
+  interval stays unknown. The callback does not prove decoder completion.
+  An earlier local cut requires exact group, queue and reserve checks. A
+  cache miss must fall through to the prepared cut without another read
+  for the earlier group. Separate fresh requests from moving promotions.
+
+### Checks by playback owner
+
+| Owner | Clear | Authorized protected |
+| --- | --- | --- |
+| Phone | Check replay hide, replacement, local cut and startup. Check live changes against published windows only. | Check rolling live and replay additions and removal with both the secure host and audio owner retained. |
+| Android TV | Repeat the four-to-five crossing with the map and tower. Check remote focus, dropped frames and starvation under conservative decoder budgets. | Verify secure-window retirement on an eligible rolling composition. A fixed or unqualified owner must retain its current programme. |
+| GrandVisor Cast | Check both sender composition and confirmed paired receiver windows. Include a fixed receiver map when crossing five. | Require receiver authorization, installed layout and presentation receipts. The receiver may decline a new source. |
+| Google Cast | On a sender-composed route compare the sender log with actual TV output. | Standalone protected receivers still lack the required window controls and remain deferred. |
+
+Run live and replay separately wherever available. Watch for continuous main
+picture and sound, one video decoder on composed routes, no underruns and
+no gaps above 100 ms. Physical output, fresh-add latency and sustained 270p
+capacity require new device evidence.

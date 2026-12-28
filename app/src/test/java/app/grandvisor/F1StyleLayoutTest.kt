@@ -55,6 +55,55 @@ class F1StyleLayoutTest {
                     }
                 }
     }
+    @Test fun mapLayoutsExpandOnlyAtTheFifthVisibleOnboardAndCollapseAtFour() {
+        for ((width,height) in listOf(1280f to 597f,1280f to 720f,1920f to 1080f,1080f to 2316f)) {
+            for (count in listOf(1,2,3,4,5,6,7,8,9,5,4)) {
+                for (tower in listOf(false,true)) for (map in listOf(false,true)) {
+                    fun plan(mode: LayoutMode) = Layouts.withF1Panels(mode,count+1,width,height,tower,map,
+                        width * 0.27f,100f)
+                    val wrap = plan(LayoutMode.F1_MAP_WRAP)
+                    val columns = plan(LayoutMode.F1_MAP_COLUMNS)
+                    val side = columns.slots.drop(1)
+                    assertEquals(if (count > 4) 2 else 1,side.map { it.x }.distinct().size)
+                    val main = wrap.slots.first()
+                    val bottom = wrap.slots.drop(1).filter { it.y >= main.y + main.h && it.x < main.x + main.w }
+                    if (count <= 4) assertEquals(wrap,columns) else assertTrue(bottom.isNotEmpty())
+                    for (layout in listOf(wrap,columns)) {
+                        assertEquals(count+1,layout.slots.size)
+                        layout.slots.forEachIndexed { i, slot ->
+                            assertFalse(layout.tower.overlaps(slot))
+                            assertFalse(layout.map.overlaps(slot))
+                            assertTrue(slot.w > 0 && slot.x >= -0.01f && slot.y >= -0.01f)
+                            assertTrue(slot.x+slot.w <= layout.feeds.w+0.01f && slot.y+slot.h <= layout.feeds.h+0.01f)
+                            assertTrue(layout.slots.drop(i+1).none { Area(slot.x,slot.y,slot.w,slot.h).overlaps(it) })
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(LayoutMode.FEATURED,Layouts.directorLayout(LayoutMode.FEATURED,4,true))
+        assertEquals(LayoutMode.F1_MAP_COLUMNS,Layouts.directorLayout(LayoutMode.FEATURED,5,true))
+        assertEquals(LayoutMode.TV,Layouts.directorLayout(LayoutMode.TV,5,false))
+        assertEquals(LayoutMode.F1_MAP_WRAP,Layouts.directorLayout(LayoutMode.F1_MAP_WRAP,9,true))
+    }
+
+    @Test fun fifthOnboardThresholdExcludesProgrammeAuxiliaryFeedsAndFixedReceiverMap() {
+        val area = Area(5f,7f,1344f,1080f)
+        val map = Area(990f,7f,359f,210f)
+        for (mode in listOf(LayoutMode.F1_MAP_WRAP,LayoutMode.F1_MAP_COLUMNS)) {
+            for (count in listOf(4,5,9,5,4)) {
+                val slots = Layouts.pairedRail(mode,count + 2,count,area,true,map)
+                assertEquals(count + 2,slots.size)
+                assertTrue(Layouts.restoredSlotsFit(slots,area,listOf(map)))
+                val side = slots.drop(1)
+                assertEquals(count <= 4,side.map { it.x }.distinct().size == 1)
+                val main = slots.first()
+                val below = side.any { it.y >= main.y + main.h && it.x < main.x + main.w }
+                assertEquals(count > 4 && mode == LayoutMode.F1_MAP_WRAP,below)
+            }
+        }
+    }
+
     @Test fun presetTopologiesRemainDistinctWithEightFeeds() {
         val stack = Layouts.place(LayoutMode.F1_STACK, 8, 1210f, 720f)
         val wrap = Layouts.place(LayoutMode.F1_WRAP_SEVEN, 8, 1210f, 720f)

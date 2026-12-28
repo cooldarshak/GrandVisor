@@ -1121,7 +1121,7 @@ internal fun ViewerLayers(
             // Keep the broadcast TV composition visible while the timing endpoint is connecting.
             // A blank reserved sidebar looked like a broken layout and hid the actual failure state.
             val tvPlan = app.combinedOverlayPlan
-            if (mountHud && !laptop && (app.layoutMode == LayoutMode.TV || app.layoutMode.isF1Style) && tvPlan != null) {
+            if (mountHud && !laptop && (app.layoutMode == LayoutMode.TV || app.panelLayout.isF1Style) && tvPlan != null) {
                 val status = app.mapStatus ?: "Waiting for timing data…"
                 if (app.towerOpen && (app.timing == null || app.timing?.laps?.isEmpty() == true)) {
                     val spot = app.towerSpot

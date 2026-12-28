@@ -31,6 +31,15 @@ internal object ArchiveCameraChange {
         }
     }
 
+    // Unlike a manual host handoff, Director may only remove silent
+    // secondary cameras. Both the secure video and audio owners must survive.
+    fun directorSurvivors(installed: List<Int>, retiring: Set<Int>, host: Int?, programme: Int?): List<Int>? {
+        if (host == null || programme == null || host == programme || installed.size !in 3..8 ||
+            installed.distinct().size != installed.size || host !in installed || programme !in installed ||
+            retiring.isEmpty() || !installed.containsAll(retiring) || host in retiring || programme in retiring) return null
+        return installed.filterNot(retiring::contains)
+    }
+
     /** A removal may prepare against the installed atlas only when the
      * programme survives or an aligned, independently playable successor
      * has been identified. A video-only host cannot supply its own audio. */
@@ -228,8 +237,9 @@ internal object ArchiveCameraChange {
     // the exact generation, clock, lease and common IDR after the proof.
     fun earlierLocalProofAllowed(cutUs:Long, positionMs:Long, readUs:Long, speed:Float,
                                  bufferedMs:Long, feeds:Int):Boolean {
-        if (feeds !in 1..8 || readUs<0L || positionMs<0L || !indexedCutsAllowed(speed)) return false
-        val reserve = if (feeds==1) 4_000L else 8_000L
+        if (feeds !in 1..HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS || readUs<0L || positionMs<0L ||
+            !indexedCutsAllowed(speed)) return false
+        val reserve = when { feeds == 1 -> 4_000L; feeds > 8 -> 12_000L; else -> 8_000L }
         if (bufferedMs < reserve*maxOf(1f,speed)) return false
         val proofUs = kotlin.math.ceil((if (feeds==1) 150_000.0 else 350_000.0)*speed).toLong()
         return cutUs - switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs),speed,readUs) > proofUs
@@ -329,6 +339,15 @@ internal object ArchiveCameraChange {
             }
             throw failure
         }
+    }
+
+    // The video worker limit is capped by feed count. The existing primary
+    // audio lane is independent, including when a single programme is starting.
+    fun <T, U : Any> commonStartupAudio(variants: List<T>, competing: Int, thermal: Int, resolve: (T) -> U?): U? {
+        if (variants.isEmpty() || competing != 0 || thermal !in 0..2) return null
+        val first = resolve(variants.first()) ?: return null
+        for (index in 1 until variants.size) if (resolve(variants[index]) != first) return null
+        return first
     }
 
     // Never reduce the incumbent's lane. Limit new requests on the

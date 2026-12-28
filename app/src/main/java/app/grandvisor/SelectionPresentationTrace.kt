@@ -80,6 +80,8 @@ internal class SelectionPresentationTrace(
     private var candidateEpoch = -1L
     private var candidatePtsUs = -1L
     private var candidateNs = -1L
+    private var candidateFrame: SceneCodecTimestampCorrelation.FrameIdentity? = null
+    private var firstMovingFrame: SceneCodecTimestampCorrelation.FrameIdentity? = null
     // A local texture can present the staged scene while the host is still
     // committing it. Track this time separately. It never satisfies motion,
     // continuity or publication gates, even when the operation succeeds.
@@ -333,10 +335,12 @@ internal class SelectionPresentationTrace(
             candidateAtlas = atlas
             candidateEpoch = identity.generation
             candidateNs = nowNs
+            candidateFrame = identity
             candidateGapNs = clippedGapNs
         } else if (identity.ptsUs > candidatePtsUs && firstMovingNs == null) {
             actionStages.end(PlanAActionTrace.Stage.EGL_MOTION_CONFIRMATION,PlanAActionTrace.End.COMPLETE)
             firstMovingNs = candidateNs
+            firstMovingFrame = candidateFrame
             confirmedMovingNs = nowNs
             firstMovingEpoch = candidateEpoch
             firstMovingPtsUs = candidatePtsUs
@@ -431,6 +435,22 @@ internal class SelectionPresentationTrace(
                     .put("firstMs",fromTap(it)).put("confirmedMs",fromTap(avcConfirmedNs))
                     .put("textureMs",fromTap(avcTextureNs)).put("generation",avcGeneration).put("latestProgrammeUs",avcMediaUs)
                     .put("sources",org.json.JSONArray(requested.toList()))
+            } ?: JSONObject.NULL)
+            // Use the identity that actually advanced in this requested
+            // layout. A promoted frame may already have been decoded at tap.
+            .put("firstMovingFrameTiming",firstMovingFrame?.let { frame ->
+                val armed = cameraQueue?.optLong("armedFromTapNs",-1L)?.takeIf { it >= 0L }?.plus(startNs)
+                val callback = frame.callbackNs.takeIf { it > 0 && it <= frame.latchNs }
+                val latch = frame.latchNs.takeIf { it > 0 && it <= (firstMovingNs ?: 0L) }
+                fun elapsed(a: Long?, b: Long?): Any =
+                    if (a == null || b == null || b < a) JSONObject.NULL else (b-a)/1e6
+                JSONObject().put("tapToArmMs",elapsed(startNs,armed))
+                    .put("armToCodecCallbackMs",elapsed(armed,callback))
+                    .put("callbackToLatchMs",elapsed(callback,latch))
+                    .put("latchToPresentationMs",elapsed(latch,firstMovingNs))
+                    .put("presentationToConfirmationMs",elapsed(firstMovingNs,confirmedMovingNs))
+                    .put("codecBeforeInput",callback?.let { it < startNs } ?: JSONObject.NULL)
+                    .put("scope",if (textureEvidence == true) "MEDIA3_METADATA_TO_SWAP" else "MEDIA3_METADATA_TO_EGL")
             } ?: JSONObject.NULL)
             .put("firstMovingRequestedAtlasEglMs", fromTap(firstMovingNs))
             .put("confirmedMovingRequestedAtlasEglMs", fromTap(confirmedMovingNs))

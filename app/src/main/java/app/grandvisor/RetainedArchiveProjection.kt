@@ -165,7 +165,7 @@ internal object RetainedArchiveProjection {
      * cameras append. All source identities must be disjoint and installed. */
     fun exchangeSlot(visible: List<Int>, hidden: List<Int>, outgoing: List<Int>, incoming: List<Int>,
                      sourceCount: Int): List<Int>? {
-        if (sourceCount !in 2..8 || outgoing.isEmpty() || incoming.isEmpty() ||
+        if (sourceCount !in 2..app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS || outgoing.isEmpty() || incoming.isEmpty() ||
             outgoing.size >= visible.size || outgoing.distinct().size != outgoing.size ||
             incoming.distinct().size != incoming.size || !visible.containsAll(outgoing) ||
             !hidden.containsAll(incoming)) return null

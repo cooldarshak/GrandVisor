@@ -25,13 +25,16 @@ internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) 
         attempted.clear()
     }
 
+    fun hasRoom(limit: Int, now: Long): Boolean {
+        if (jobs.size >= minOf(workers, limit)) return false
+        attempted.entries.removeAll { now - it.value !in 0 until PickerWarmSelectionPolicy.PICKER_BUDGET_MS }
+        return attempted.size < workers * 2
+    }
+
     fun submit(scope: CoroutineScope, key: K, now: Long, limit: Int,
                failed: (Exception) -> Unit, run: suspend () -> Unit): Boolean {
         val budget = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
-        attempted.entries.removeAll { now - it.value !in 0 until budget }
-        if (key in jobs || jobs.size >= minOf(workers, limit) || key in attempted) return false
-        // Only a small rotating set of hints in one budget, even on noisy timing.
-        if (attempted.size >= workers * 2) return false
+        if (!hasRoom(limit,now) || key in jobs || key in attempted) return false
         attempted[key] = now
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {

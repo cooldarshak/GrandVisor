@@ -53,6 +53,25 @@ class CameraCapacityTrialTest {
         assertEquals("SOURCE_UNAVAILABLE",test.result)
     }
 
+    @Test fun lateArmedSecondCutGetsItsEntireHoldWithoutRenewableGrace() {
+        val test = trial()
+        repeat(33) { test.sample(at(it*250L)) }
+        repeat(179) { test.sample(at(8250L+it*250L)) }
+        test.armed(52831,2419)
+        assertFalse(test.timedOut(53468))
+        for (t in 53000L..55000L step 250) test.sample(at(t))
+        for (t in 55250L..63000L step 250) test.sample(at(t,2))
+        assertEquals(1,test.best)
+        test.sample(at(63250,2))
+        assertEquals(2,test.best)
+        assertNull(test.result)
+        assertTrue(test.timedOut(108250))
+        val missing = trial()
+        missing.armed(44831,2419)
+        missing.armed(48000,8000)
+        assertTrue(missing.timedOut(49250))
+    }
+
     @Test fun continuousButSlowOutputCannotPass() {
         val test = trial()
         repeat(33) { test.sample(at(it*250L).copy(frames=it*5)) }

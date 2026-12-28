@@ -454,6 +454,15 @@ class Settings(context: Context) {
         prefs.edit().putString("smartDirectorMode", mode.name).apply()
     }
 
+    internal var directorVisibleLimit by mutableStateOf(
+        prefs.getInt("directorVisibleLimit", if (planJTvDevice) 6 else 4).coerceIn(1,9))
+        private set
+
+    internal fun updateDirectorVisibleLimit(count: Int) {
+        directorVisibleLimit = count.coerceIn(1,9)
+        prefs.edit().putInt("directorVisibleLimit", directorVisibleLimit).apply()
+    }
+
     internal var directorViews by mutableStateOf(
         prefs.getStringSet("smartDirectorViews", null)?.let { names ->
             DirectorView.entries.filter { it.name in names }.toSet()

@@ -54,6 +54,14 @@ internal object CameraDemand {
             (previous[label] == height || label in incoming && height in setOf(270,360))
     }
 
+    // These heights belong to a particular installed atlas. Director-owned
+    // renditions are intentional, so normal preview upgrades must ignore them.
+    fun directorHeights(previous: Map<String,Int>, targets: Map<String,Int>, actual: Map<String,Int>,
+                        pinned: Set<String>, ceiling: (String) -> Int) = actual.filter { (label, height) ->
+        height > 0 && label !in pinned && height <= ceiling(label) &&
+            (targets[label]?.let { height <= it } ?: (previous[label] == height))
+    }
+
     data class Phase(val intervalMs: Long, val delayMs: Long, val targetMs: Long)
     fun phase(cutsUs: List<Long>, positionMs: Long, bucket: Int, random: kotlin.random.Random): Phase? {
         val edges = cutsUs.map { it / 1000L }.distinct().sorted()

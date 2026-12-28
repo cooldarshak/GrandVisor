@@ -365,6 +365,7 @@ class SelectionPresentationTraceTest {
             trace.stagedSwap(scene.sourceRevision,frame(i),frame(i).latchNs)
         val before = trace.report("IN_PROGRESS")
         assertEquals(0L,before.getLong("qualifiedEglFrames"))
+        assertTrue(before.isNull("firstMovingFrameTiming"))
         val info = before.getJSONObject("stagedEgl")
         assertEquals(3,info.getInt("uniqueFrames"))
         assertEquals(20.0,info.getDouble("maxGapMs"),0.0)
@@ -376,6 +377,13 @@ class SelectionPresentationTraceTest {
         val after = trace.report("MOVING_REQUESTED_ATLAS")
         assertEquals(61.0,after.getDouble("firstMovingRequestedAtlasEglMs"),0.0)
         assertEquals(81.0,after.getDouble("confirmedMovingRequestedAtlasEglMs"),0.0)
+        val timing = after.getJSONObject("firstMovingFrameTiming")
+        assertTrue(timing.isNull("tapToArmMs"))
+        assertTrue(timing.isNull("armToCodecCallbackMs"))
+        assertEquals(61.0,timing.getDouble("callbackToLatchMs"),0.0)
+        assertEquals(0.0,timing.getDouble("latchToPresentationMs"),0.0)
+        assertEquals(20.0,timing.getDouble("presentationToConfirmationMs"),0.0)
+        assertFalse(timing.getBoolean("codecBeforeInput"))
         assertEquals(60.0,after.getJSONObject("stagedEgl").getDouble("firstToPublishedSwapMs"),0.0)
     }
 }

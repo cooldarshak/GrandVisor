@@ -208,6 +208,19 @@ class ArchiveCameraChangeTest {
         assertEquals(2154.0,rows.getJSONObject(1).getDouble("minimumWaitMs"),0.0)
     }
 
+    @Test fun coldProgrammeCanOverlapOneUnambiguousAudioPlaylistAtOneVideoWorker() {
+        fun audio(vararg variants: String?, competing: Int = 0, thermal: Int = 0) =
+            ArchiveCameraChange.commonStartupAudio(variants.toList(),competing,thermal) { it }
+        assertEquals("en",audio("en"))
+        assertEquals("en",audio("en","en","en"))
+        assertNull(audio("en","fr"))
+        assertNull(audio(null,"en"))
+        assertNull(audio("en",null))
+        assertNull(audio("en",competing=1))
+        assertNull(audio("en",thermal=3))
+        assertNull(audio())
+    }
+
     @Test fun newlyResidentProbeStillRequiresReserveAndFreshRendererEvidence() {
         fun can(read:Long=1_429_860_000L,buffer:Long=8_000L,feeds:Int=4,speed:Float=1f) =
             ArchiveCameraChange.earlierLocalProofAllowed(1_430_400_000L,1_429_283L,read,speed,buffer,feeds)
@@ -218,6 +231,12 @@ class ArchiveCameraChangeTest {
         assertFalse(can(speed=2f))
         assertTrue(can(buffer=4000,feeds=1))
         assertFalse(can(buffer=3999,feeds=1))
+        for (count in 9..10) {
+            assertFalse(can(buffer=11999,feeds=count))
+            assertTrue(can(buffer=12000,feeds=count))
+            assertFalse(can(buffer=12000,feeds=count,read=1_430_000_000L))
+        }
+        assertFalse(can(buffer=20000,feeds=11))
     }
 
     @Test fun earlierCacheOnlyProbeMustReproveOrUsePreparedFallback() = runBlocking<Unit> {

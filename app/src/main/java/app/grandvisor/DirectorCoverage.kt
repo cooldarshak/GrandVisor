@@ -27,6 +27,11 @@ internal enum class DirectorView(val title: String, val defaultOn: Boolean, val 
 internal data class DirectorControlEvent(val utc: Long, val driver: String?, val message: String,
                                          val others: List<String> = emptyList())
 internal data class DirectorShot(val view: DirectorView, val drivers: List<String>, val utc: Long, val detail: String = view.title) {
+    val hasParticipants get() = when (view) {
+        DirectorView.CLOSE_BATTLES, DirectorView.OVERTAKES, DirectorView.BATTLE_PAIR,
+        DirectorView.PIT_EXIT, DirectorView.RESTART -> drivers.size >= 2 && drivers[0] != drivers[1]
+        else -> drivers.isNotEmpty()
+    }
     fun sameEvent(other: DirectorShot) = view == other.view && utc == other.utc && drivers == other.drivers
 }
 
@@ -74,6 +79,10 @@ internal class DirectorShotPresentation {
 /** A rejected projection may be retried once the UI or output becomes eligible. */
 internal class DirectorRetirementRetry {
     private var epoch = Long.MIN_VALUE
+    data class Scene(val revision: Long, val projection: Long, val output: Long,
+                     val qualities: List<Triple<Int,Int,Boolean>>)
+    private var refusedScene: Scene? = null
+    private val incompatible = linkedSetOf<Set<Int>>()
     private val attempts = mutableMapOf<Set<Int>, Long>()
     private val blocked = mutableMapOf<Set<Int>, String>()
 
@@ -82,6 +91,8 @@ internal class DirectorRetirementRetry {
             epoch = clockEpoch
             attempts.clear()
             blocked.clear()
+            refusedScene = null
+            incompatible.clear()
         }
     }
 
@@ -91,8 +102,22 @@ internal class DirectorRetirementRetry {
         return blocked.put(tileIds, reason) != reason
     }
 
-    fun allow(clockEpoch: Long, tileIds: Set<Int>, nowMs: Long): Boolean {
+    fun incompatible(clockEpoch: Long, tileIds: Set<Int>, scene: Scene) {
         advance(clockEpoch)
+        if (scene != refusedScene) incompatible.clear()
+        refusedScene = scene
+        if (incompatible.size == 32) incompatible.remove(incompatible.first())
+        incompatible.add(tileIds.toSet())
+    }
+
+    fun allow(clockEpoch: Long, tileIds: Set<Int>, nowMs: Long, scene: Scene? = null): Boolean {
+        advance(clockEpoch)
+        if (refusedScene != null && scene != refusedScene) {
+            incompatible.clear()
+            attempts.clear()
+            refusedScene = null
+        }
+        if (tileIds in incompatible) return false
         attempts.entries.removeAll { (_, prior) -> nowMs - prior !in 0L until RETRY_MS }
         val resumed = blocked.remove(tileIds) != null
         if (!resumed && tileIds in attempts) return false
@@ -474,6 +499,63 @@ internal fun <T : Any> directorMovingBatch(candidates: List<Pair<DirectorShot,Li
         if (resident.isNotEmpty()) return resident
     }
     return collect { true }
+}
+
+/** Admit a complete event or leave room for the next one. A moving
+ * attacker cannot turn a cold two-driver cut into a one-driver promotion.
+ * A camera shared by two battles is prepared and counted only once. */
+internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
+                                         canBatch: Boolean, prepared: (T) -> Boolean,
+                                         advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> {
+    if (freeSlots <= 0) return emptyList()
+    fun rank(cameras: List<T>) = when {
+        cameras.all(ready) -> 3
+        cameras.all { ready(it) || advancing(it) } -> 2
+        cameras.all { ready(it) || advancing(it) || prepared(it) } -> 1
+        else -> 0
+    }
+    val used = linkedSetOf<T>()
+    val result = mutableListOf<Pair<DirectorShot,List<T>>>()
+    val ranked = candidates.filter { it.second.isNotEmpty() && it.second.size <= freeSlots }
+        .groupBy { rank(it.second) }
+    val tier = ranked.keys.maxOrNull() ?: return emptyList()
+    for ((shot,cameras) in ranked.getValue(tier)) {
+        val missing = cameras.filterNot(used::contains)
+        if (missing.isEmpty() || used.size + missing.size > freeSlots) continue
+        used.addAll(missing)
+        result.add(shot to missing)
+        if (!canBatch || used.size == freeSlots) break
+    }
+    return result
+}
+
+/** A lower user limit retires complete camera groups. Connected battles
+ * share their middle driver, so never evict one half of either battle. */
+internal fun directorOverflow(limit: Int, visible: Int, groups: List<List<String>>): Set<String> {
+    if (visible <= limit) return emptySet()
+    val clusters = mutableListOf<MutableSet<String>>()
+    for (group in groups) {
+        val matches = clusters.filter { it.any(group::contains) }
+        val cluster = matches.firstOrNull() ?: linkedSetOf<String>().also(clusters::add)
+        cluster.addAll(group)
+        for (other in matches.drop(1)) {
+            cluster.addAll(other)
+            clusters.remove(other)
+        }
+    }
+    val retire = linkedSetOf<String>()
+    for (group in clusters.asReversed()) {
+        if (visible - retire.size <= limit) break
+        retire.addAll(group)
+    }
+    return retire
+}
+
+internal data class DirectorCapacity(val visibleLimit: Int, val visible: Int, val installed: Int,
+                                     val physicalLimit: Int, val hidden: Int) {
+    val visibleRoom get() = (visibleLimit - visible).coerceAtLeast(0)
+    val free get() = minOf(visibleRoom, (physicalLimit - installed).coerceAtLeast(0))
+    val previewRoom get() = (physicalLimit - installed - hidden).coerceAtLeast(0)
 }
 
 /** Automatic onboards may use spare decoder tiles. Manual tiles, an audio

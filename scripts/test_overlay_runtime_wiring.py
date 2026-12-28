@@ -82,7 +82,8 @@ class LiveOverlayWiringTest(unittest.TestCase):
         # Cast receivers, baked outputs and phones keep the session interval.
         self.assertIn(
             "delay(if (app.isTv && bakedTree == null && !app.castPlaybackHandedOff && !app.castingActive) "
-            "app.tvHudPacing.towerMs(sampleInterval, System.nanoTime()) else sampleInterval)",
+            "app.tvHudPacing.towerMs(sampleInterval, System.nanoTime(), "
+            "app.constrainedTv && (app.mapMode != MapMode.OFF || app.tiles.size > 1)) else sampleInterval)",
             " ".join(tower.split()),
         )
         self.assertIn("currentTiming === source", tower)

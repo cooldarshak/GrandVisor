@@ -36,9 +36,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 internal val F1PresetModes = listOf(LayoutMode.F1_STACK, LayoutMode.F1_WRAP_FOUR,
-    LayoutMode.F1_WRAP_SEVEN, LayoutMode.F1_DOUBLE_SEVEN, LayoutMode.F1_GRID_FOUR, LayoutMode.F1_MAP_GRID)
+    LayoutMode.F1_WRAP_SEVEN, LayoutMode.F1_DOUBLE_SEVEN, LayoutMode.F1_GRID_FOUR, LayoutMode.F1_MAP_GRID,
+    LayoutMode.F1_MAP_WRAP, LayoutMode.F1_MAP_COLUMNS)
 
 internal fun layoutHint(mode: LayoutMode) = when (mode) {
+    LayoutMode.F1_MAP_WRAP -> "One column through four onboards. A fifth opens a row below the main feed."
+    LayoutMode.F1_MAP_COLUMNS -> "One column through four onboards. A fifth opens two columns below the map."
     LayoutMode.F1_STACK -> "Main feed, vertical onboard strip and optional map slot. Designed for 4 feeds."
     LayoutMode.F1_WRAP_FOUR -> "Main feed with onboards at the right and below. Designed for 5 feeds."
     LayoutMode.F1_WRAP_SEVEN -> "Main feed, tall side strip and bottom row. Designed for 8 feeds."
@@ -194,7 +197,7 @@ internal fun F1PresetGallery(app: AppState) {
                         app.towerOpen, app.mapMode == MapMode.TRACK, chosen, Modifier.fillMaxWidth().height(70.dp))
                     Text(mode.label, style = UiType.subhead.copy(color = UiInk.primary),
                         modifier = Modifier.padding(top = 8.dp))
-                    Text("Suggested: $preferred feeds", style = UiType.caption)
+                    Text(if (mode.adaptiveRail) "Expands at 5 onboards" else "Suggested: $preferred feeds", style = UiType.caption)
                 }
             }
         }

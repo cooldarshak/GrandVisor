@@ -1206,7 +1206,7 @@ internal class HevcArchiveVodSession(
                 val ordinary = nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup,
                     currentClock.queuedCutsUs, currentClock.rendererReadUs, currentClock.queuedParentsUs)
                 val earlier = if (progressiveAdaptiveDelivery && localProgressiveEnabled)
-                    currentClock.queuedParentsUs.asSequence().map(::segmentAt).distinct()
+                    currentClock.queuedParentsUs.asSequence().map(::segmentAt).distinct().sorted()
                         .filter { it >= minimumGroup && groups[it].startUs in currentClock.queuedParentsUs }
                         .firstNotNullOfOrNull { number ->
                             val group = groups[number]
