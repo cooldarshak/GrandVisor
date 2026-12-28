@@ -700,10 +700,17 @@ internal class HevcArchiveVodSession(
     // Keep the immutable geometry once; each fragment still independently
     // validates its HEVC initialization, sync picture and sample timing.
     internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
-                                  codec: String, current: () -> Boolean): String {
+                                  codec: String, current: () -> Boolean,
+                                  retainedLabels: Set<String>? = null): String {
         val candidate = OnboardPreview.source(report) ?: return "INITIALIZATION"
         if (closed || !adaptiveVideoEligible || reservedAtlasSlots != null || !current()) return "EXPIRED"
-        return OnboardPreview.preflight(sourceTiles, candidate, height, fps.toDouble(), frameRate,
+        // A rotation replaces a masked slot. Preflight the intended survivor
+        // set instead of testing an extra, never-requested eleventh source.
+        val retained = if (retainedLabels == null) sourceTiles else {
+            if (retainedLabels.isEmpty() || !sourceLabels.containsAll(retainedLabels)) return "EXPIRED"
+            sourceTiles.filterIndexed { i, _ -> sourceLabels[i] in retainedLabels }
+        }
+        return OnboardPreview.preflight(retained, candidate, height, fps.toDouble(), frameRate,
             { w,h -> w <= maximumOutputWidth &&
                 HevcArchiveDecoderCapability.supportsExactClearAtlas(codec,w,h,frameRate,sourceTiles.first().sps) },
             { !closed && current() })

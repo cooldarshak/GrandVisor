@@ -236,6 +236,9 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
     private var continuationAudioBaseline: JSONObject? = null
     private var videoDecoderSerial = 0L
+    private var previewUnderruns = 0L
+    private var previewTrackEvents = 0L
+    private var previewSinkErrors = 0L
     private var receiverDecoderName: String? = null
     private var receiverSourceAllocations: Media3SourceAllocationLedger? = null
     private var unretiredTimelineOwner: ExoPlayer? = null
@@ -550,7 +553,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
-            .put("pitwallNativeDirectorPreparation", 1)
+            .put("pitwallNativeDirectorPreparation", 1).put("pitwallPreviewMask", 1)
             .put("pitwallNativeAtlasLimit", NativeCastFeedLimit.CURRENT)
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
@@ -1321,6 +1324,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 if (!ownsCandidate()) return@launch
+                // A speculative fill may only take the aligned queued cut above.
+                // Never reach the seek, silence or replacement-player fallback.
+                require(!candidateMetadata.has("pitwallPreviewSources")) {
+                    "No uninterrupted receiver cut for this preview group"
+                }
                 require(!automaticCamera || automaticProgrammeReady()) { "The TV programme lost its replacement buffer reserve" }
                 retainedGrant?.let {
                     require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
@@ -1407,7 +1415,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private data class ReplayContinuation(val owner: ExoPlayer, val atlas: InstalledAtlasDescriptor,
-                                          val model: VideoScene, val expectedVideo: Format, val resized: Boolean = false)
+                                          val model: VideoScene, val expectedVideo: Format, val resized: Boolean = false,
+                                          val installed: VideoScene = model)
 
     private fun matchesRelayVideo(expected: Format, actual: Format): Boolean =
         actual.id == expected.id && actual.sampleMimeType == expected.sampleMimeType && actual.codecs == expected.codecs &&
@@ -1465,7 +1474,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                 secureOutput != secure || authorization !== widevine || receiverCadence?.receiverEnvelope !== envelope ||
                 !fence.canReinstallInput(currentAtlas)) return null
         }
-        return ReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows), format, resized)
+        val drawn = atlas.scene(next.width, next.height, next.windows)
+        val installed = metadata.optJSONObject("pitwallPreviewSources")?.let { sources ->
+            require(metadata.optBoolean("pitwallAutomaticCamera") && connection?.secureSession != null)
+            val full = CastSceneProtocol.decode(sources)
+            app.grandvisor.cast.CastSceneTransitionPolicy.requireMask(full,next,metadata.getInt("pitwallAudio"))
+            atlas.scene(full.width, full.height, full.windows)
+        } ?: drawn
+        return ReplayContinuation(owner, atlas, drawn, format, resized, installed)
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -1546,7 +1562,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         val correlation = requireNotNull(sceneCodecCorrelation)
         correlation.atlasFence.install(continuation.atlas, continuation.model, awaitTimeline = verifyPositionMs != null)
-        installedScene = continuation.model
+        installedScene = continuation.installed
         scene = continuation.model
     }
 
@@ -2181,9 +2197,21 @@ class PitwallReceiverActivity : ComponentActivity() {
                 receiverAudioDecoders = (receiverAudioDecoders - 1).coerceAtLeast(0)
                 updateReceiverMemoryOwner()
             }
+            override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,
+                config: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
+                if (player === next) previewTrackEvents++
+            }
+            override fun onAudioTrackReleased(eventTime: AnalyticsListener.EventTime,
+                config: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
+                if (player === next) previewTrackEvents++
+            }
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                if (player === next) previewSinkErrors++
+            }
             override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
                                          bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
                 if (player !== next) return
+                previewUnderruns++
                 val owner = playbackOf(eventTime)
                 if (owner != null && owner == playbackId() && pendingAuthorization != null)
                     cancelOptionalReplayWarmup("AUDIO_UNDERRUN")
@@ -2787,6 +2815,21 @@ class PitwallReceiverActivity : ComponentActivity() {
                         put("decoderReceipt", ReceiverDecoderReceipt(id,timingState.clockEpoch,generation,
                             android.os.SystemClock.elapsedRealtime(),decoderCount,
                             counters.renderedOutputBufferCount,counters.droppedBufferCount).json())
+                    }
+                    val correlation = sceneCodecCorrelation
+                    val descriptor = correlation?.atlasFence?.installedDescriptor()
+                    if (correlation != null && descriptor != null && current != null &&
+                        connection?.secureSession != null && nativeProgrammeAudio && renderingReported) {
+                        val sink = receiverProgrammeTrace?.snapshot()
+                        put("previewSample",JSONObject()
+                            .put("revision",descriptor.sourceRevision)
+                            .put("ptsUs",correlation.atlasFence.installedSubmissionUs(descriptor) ?: -1L)
+                            .put("fps",descriptor.frameRate.takeIf { it.isFinite() } ?: 0.0)
+                            .put("audioUs",sink?.optLong("positionUs",-1L) ?: -1L)
+                            .put("audible",current.isPlaying && current.volume > 0f && confirmedNativeAudio != null)
+                            .put("dropsAudio",previewUnderruns).put("sinkErrors",previewSinkErrors)
+                            .put("trackEvents",previewTrackEvents).put("breaks",correlation.outputBreaks)
+                            .put("decoderSerial",videoDecoderSerial))
                     }
                     val nativeHandoff = playData?.optJSONObject("metadata")?.optJSONObject("custom")
                         ?.optBoolean("pitwallHandoffNative") == true

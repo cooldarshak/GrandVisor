@@ -26,6 +26,16 @@ internal object CastSceneTransitionPolicy {
         return !next.sameEncodedAtlasAs(previous)
     }
 
+    /** Install every authorized identity while drawing the original windows only.
+     * A retained update can reveal a hidden source but cannot change its binding. */
+    fun requireMask(all: VideoScene, visible: VideoScene, programme: Int) {
+        all.quads()
+        require(all.windows.size == all.sources && visible.windows.size < all.sources)
+        require(all.windows.map { it.source }.toSet() == (0 until all.sources).toSet())
+        require(visible.windows.distinctBy { it.source }.size == visible.windows.size)
+        requireRetained(all,visible,all,programme)
+    }
+
     /** A native relay may veil installed cameras while a replacement prepares. */
     fun requireRetained(previous: VideoScene, next: VideoScene, installed: VideoScene, programmeSource: Int) {
         next.quads()

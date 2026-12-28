@@ -1,0 +1,82 @@
+package app.grandvisor
+
+/**
+ * Run only against a real, authorized composition. The caller provides a
+ * measured count from the installed generation, never the number requested.
+ * A changed source set, stale counter or discontinuity cannot pass a step.
+ */
+internal class CameraCapacityTrial(
+    val ceiling: Int, startMs: Long, val output: MovingCameraPool.Output,
+    val owner: Any, val epoch: Long, val contentId: Long, val sourceIds: List<Int>,
+) {
+    init { require(ceiling > 0) }
+    data class Evidence(
+        val now: Long, val generation: Long, val moving270: Int, val frames: Int,
+        val ptsUs: Long, val audioMs: Long, val drops: Int, val underruns: Long,
+        val audioErrors: Long, val breaks: Long, val decoderEvents: Long, val trackEvents: Long,
+        val frameRate: Double, val decoderCount: Int, val audible: Boolean,
+    )
+    private var requestedAt = startMs
+    private var since: Evidence? = null
+    private var prior: Evidence? = null
+    private var baseline: Evidence? = null
+    var best = 0
+        private set
+    val goal get() = best + 1
+    var result: String? = null
+        private set
+    var waitingFor = "NO_VERIFIED_270P"
+    val measuring get() = since != null
+
+    fun finish(reason: String) {
+        if (result == null) result = reason
+    }
+
+    fun timedOut(now: Long) = now - requestedAt >= TIMEOUT_MS
+
+    fun sample(v: Evidence, fault: String? = null) {
+        if (result != null) return
+        val base = baseline ?: v.also { baseline = it }
+        val old = prior
+        prior = v
+        val reason = when {
+            v.decoderCount != 1 -> "DECODER_COUNT"
+            !v.audible -> "PROGRAMME_AUDIO"
+            v.frames < 0 || v.drops < 0 || v.audioMs < 0 || v.underruns < 0 || v.audioErrors < 0 ||
+                v.breaks < 0 || v.decoderEvents < 0 || v.trackEvents < 0 -> "NO_COUNTERS"
+            v.underruns != base.underruns || v.audioErrors != base.audioErrors -> "AUDIO"
+            v.decoderEvents != base.decoderEvents || v.trackEvents != base.trackEvents -> "OWNER_CHANGED"
+            v.breaks != base.breaks -> "PRESENTATION_GAP"
+            v.drops != base.drops -> "FRAME_DROPS"
+            old != null && v.now - old.now !in 1..1_500 -> "MISSING_SAMPLE"
+            fault != null -> fault
+            else -> null
+        }
+        if (reason != null) return finish(reason)
+        if (timedOut(v.now)) return finish(waitingFor)
+        val first = since
+        if (first == null) {
+            if (v.generation > 0 && v.moving270 == goal && v.ptsUs >= 0 &&
+                v.frameRate.isFinite() && v.frameRate > 0) since = v
+            return
+        }
+        if (v.generation != first.generation || v.moving270 != goal) return finish("PREVIEW_LOST")
+        if (old == null || v.ptsUs <= old.ptsUs || v.frames <= old.frames || v.audioMs <= old.audioMs)
+            return finish("CLOCK_STALLED")
+        val elapsed = v.now-first.now
+        if (elapsed < HOLD_MS) return
+        if (v.frames-first.frames < v.frameRate*elapsed*0.9/1000 ||
+            v.ptsUs-first.ptsUs < elapsed*900 || v.audioMs-first.audioMs < elapsed*0.9)
+            return finish("BELOW_RATE")
+        best++
+        requestedAt = v.now
+        since = null
+        waitingFor = "NO_VERIFIED_270P"
+        if (best == ceiling) finish("AVAILABLE_LIMIT")
+    }
+
+    companion object {
+        const val HOLD_MS = 8_000L
+        const val TIMEOUT_MS = 45_000L
+    }
+}

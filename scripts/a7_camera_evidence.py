@@ -68,6 +68,7 @@ class DirectorCoverage:
         self.fields = []
         self.open_actions = {}
         self.preflight = set()
+        self.readiness = {}
 
     def observe(self, line):
         # The summary can be lost at log rotation. A raw rejection is
@@ -82,6 +83,22 @@ class DirectorCoverage:
                 self.open_actions[key] = origin[1] if origin else None
             elif self.open_actions.get(key) and "stage=PREFLIGHT " in line:
                 self.preflight.add(key)
+            return
+        if "DIRECTOR_READINESS " in line:
+            fields = dict(re.findall(r"\b(\w+)=([\w,]+)",line.split("DIRECTOR_READINESS ",1)[1]))
+            owner = self.owner.search(line)
+            names = ("epoch","eventUtc","view","drivers","driver","route","protected","live","remote","state")
+            if not all(name in fields for name in names):
+                return
+            if fields["state"] not in {"VISIBLE","MOVING","COMPRESSED","NO_OFFER","NOT_MOVING","UNKNOWN"}:
+                return
+            drivers = frozenset(fields["drivers"].split(","))
+            if fields["driver"] not in drivers:
+                return
+            route = "/".join(fields[name] for name in ("route","protected","live","remote"))
+            key = (owner[1] if owner else None,fields["epoch"],fields["eventUtc"],fields["view"],
+                   drivers,fields["driver"],route)
+            self.readiness.setdefault(key, (fields["state"],fields.get("height")))
             return
         marker = self.event.search(line)
         if not marker:
@@ -113,6 +130,24 @@ class DirectorCoverage:
             elif drivers:
                 ledger = self.detected if kind == "VIEW_DETECTED" else self.submitted
                 ledger.add((key, drivers))
+
+    def ready_summary(self):
+        if not self.readiness:
+            return None
+        rows = defaultdict(Counter)
+        for key, (state,height) in self.readiness.items():
+            for group in ("all", key[-1]):
+                row = rows[group]
+                row[state] += 1
+                if state == "MOVING" and height == "270":
+                    row["moving270"] += 1
+                if state != "VISIBLE":
+                    row["requested"] += 1
+        for row in rows.values():
+            denominator = row["requested"]
+            row["movingPercent"] = round(100*row["MOVING"]/denominator, 2) if denominator else None
+        return {"groups": dict(rows), "groupOrder": "route/protected/live/remote",
+                "unit": "driver per detected event, excluding already visible drivers"}
 
     def summary(self):
         by_view = defaultdict(Counter)
@@ -153,6 +188,7 @@ def report(source):
     groups = defaultdict(list)
     counts = Counter()
     trials = Counter()
+    capacity = []
     flags = set()
     span_fields = ("drops", "outputBreaks", "underruns", "audioErrors", "videoEvents",
                    "audioEvents", "betweenDrops", "betweenBreaks", "betweenUnderruns",
@@ -162,6 +198,10 @@ def report(source):
         if "GrandVisorDirector:" in line or line.startswith("DIRECTOR_") or (
                 "SELECTION_BEGIN " in line or "SELECTION_ERROR " in line):
             director.observe(line)
+        if "A7_CAPACITY stage=END " in line:
+            fields = dict(re.findall(r"(\w+)=([\w]+)",line.split("A7_CAPACITY stage=END ",1)[1]))
+            if all(fields.get(k,"").isdigit() for k in ("best","ceiling")) and fields.get("reason"):
+                capacity.append(dict(fields, best=int(fields["best"]),ceiling=int(fields["ceiling"])))
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -209,6 +249,8 @@ def report(source):
             counts["malformed"] += 1
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
             "directorCoverage": director.summary(),
+            "movingAtDetection": director.ready_summary(),
+            "capacityRuns": capacity or None,
             "otherRecords": dict(counts), "phoneCheck": dict(trials) or None,
             "observedSessionFlags": sorted(flags) if counts["sessionSamples"] else None}
 

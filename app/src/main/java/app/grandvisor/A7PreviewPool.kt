@@ -64,6 +64,7 @@ internal object A7PreviewPool {
     suspend fun inspect(channel: Channel, stream: PlayInfo, position: Long,
                         cache: FiniteArchiveMetadataReuse.Scope, factory: MediaOriginRecovery.Factory,
                         archive: HevcArchiveVodSession, codec: String, ceiling: Int, exactHeight: Int? = null,
+                        retainedLabels: Set<String>? = null, onResult: (String) -> Unit = {},
                         valid: () -> Boolean): Offer? = withContext(Dispatchers.IO) {
         val url=stream.authorizedHlsCandidateUrl ?: stream.url
         for (height in exactHeight?.let { listOf(it) } ?: listOf(270,360,540)) {
@@ -76,13 +77,14 @@ internal object A7PreviewPool {
                 capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height,
                     stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,height,
                     inspectRendition={ report,fps ->
-                        check=archive.previewPreflight(report,height,fps,codec,::current)
+                        check=archive.previewPreflight(report,height,fps,codec,::current,retainedLabels)
                         check=="PREFLIGHT"
                     },stillCurrent=::current)
                 if (check=="PREFLIGHT" && current()) return@withContext Offer(channel,stream,height)
             } catch (cancel: CancellationException) { throw cancel }
               catch (_: Exception) { check="UNAVAILABLE" }
             finally {
+                onResult(check)
                 capture.reset()
                 receipt.retireReads()
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",

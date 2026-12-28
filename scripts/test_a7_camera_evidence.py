@@ -4,6 +4,27 @@ from a7_camera_evidence import report
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_first_readiness_preserves_unavailable_and_separates_routes(self):
+        shared = "DIRECTOR_READINESS view=OVERTAKES epoch=2 eventUtc=100 drivers=4,81 "
+        phone = shared + "route=PHONE protected=false live=false remote=false "
+        tv = shared + "route=GRANDVISOR protected=true live=true remote=true "
+        rows = [phone+"driver=4 state=COMPRESSED",phone+"driver=4 state=MOVING height=270",
+                phone+"driver=81 state=MOVING height=270",tv+"driver=4 state=VISIBLE",
+                tv+"driver=81 state=NO_OFFER",tv+"driver=1 state=MOVING height=270"]
+        groups = report(rows)["movingAtDetection"]["groups"]
+        self.assertEqual(groups["all"]["requested"],3)
+        self.assertEqual(groups["all"]["movingPercent"],33.33)
+        self.assertEqual(groups["all"]["moving270"],1)
+        self.assertEqual(groups["PHONE/false/false/false"]["movingPercent"],50)
+        self.assertEqual(groups["GRANDVISOR/true/true/true"]["movingPercent"],0)
+        self.assertIsNone(report([tv+"driver=4 state=VISIBLE"])["movingAtDetection"]["groups"]["all"]["movingPercent"])
+        self.assertIsNone(report([])["movingAtDetection"])
+
+    def test_capacity_requires_completed_run(self):
+        rows = ["A7_CAPACITY stage=PASS goal=5","A7_CAPACITY stage=END best=3 ceiling=9 reason=SOURCE_UNAVAILABLE"]
+        self.assertIsNone(report(rows[:1])["capacityRuns"])
+        self.assertEqual(report(rows)["capacityRuns"][0]["best"],3)
+
     def test_ambiguous_and_unconfirmed_stay_in_denominator(self):
         def row(known, category, ms, steady):
             return "SELECTION_RESULT " + json.dumps({

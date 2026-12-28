@@ -3553,12 +3553,19 @@ private fun LayoutSheet(app: AppState) {
                     val diagnosticContext=androidx.compose.ui.platform.LocalContext.current
                     Text(ShizukuDiagnostics.status,style=UiType.footnote)
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
-                    if (!app.isTv && !PlanRProductionBenchmark.running) {
+                    if (!PlanRProductionBenchmark.running) {
+                        PlayerSecondaryButton(if (app.testingPreviewCapacity) "Stop preview test" else "Test 270p preview capacity") {
+                            app.togglePreviewCapacity()
+                        }
+                        Text("Use one audible broadcast at 1× with Smart Director off. This downloads real onboards, adds one hidden preview per step and checks playback for 8 seconds. Reopen here to stop.",style=UiType.footnote)
+                        Text(app.cameraCapacityStatus,style=UiType.footnote)
+                    }
+                    if (!app.isTv && !PlanRProductionBenchmark.running && !app.testingPreviewCapacity) {
                         PlayerSecondaryButton("Check A7 with real onboards") { app.runA7PhoneCheck() }
                         Text("Start with one audible HEVC replay at 1× and Smart Director off. Leave the picker untouched. This adds one preview and up to four random onboards. They stay on screen.",style=UiType.footnote)
                         Text(app.a7Status,style=UiType.footnote)
                     }
-                    if(!PlanRProductionBenchmark.running){
+                    if(!PlanRProductionBenchmark.running && !app.testingPreviewCapacity){
                         PlayerSecondaryButton("Run automatic Plan A2 Rust benchmark"){PlanRProductionBenchmark.startA2(app)}
                         Text("Start with one audible recorded replay feed at 1×, Track map and tower enabled. Compares the ordinary path with eligible Rust candidates, using matched replay windows and actual activation logs. Keep the network and layout unchanged; physical picture verification remains separate.",style=UiType.footnote)
                         PlayerSecondaryButton("Run focused Plan A3 Rust candidate screen"){PlanRProductionBenchmark.startA3(app)}

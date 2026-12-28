@@ -52,6 +52,20 @@ class CastSceneTransitionPolicyTest {
         assertFalse(CastSceneTransitionPolicy.valid(original, next, true))
     }
 
+    @Test fun maskedReceiverRequiresCompleteIdentityAndVisibleProgramme() {
+        val all = scene(1920,2160)
+        val base = all.copy(windows = all.windows.take(1))
+        CastSceneTransitionPolicy.requireMask(all,base,0)
+        assertThrows(IllegalArgumentException::class.java) { CastSceneTransitionPolicy.requireMask(all,base,1) }
+        assertThrows(IllegalArgumentException::class.java) { CastSceneTransitionPolicy.requireMask(base,base,0) }
+        assertThrows(IllegalArgumentException::class.java) {
+            CastSceneTransitionPolicy.requireMask(all,base.copy(windows=listOf(base.windows.first().copy(id=34))),0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CastSceneTransitionPolicy.requireMask(all,base.copy(atlasHeight=1080),0)
+        }
+    }
+
     @Test fun retainedLayoutHidesAndRestoresOnlyInstalledWindowsWithTheProgrammeVisible() {
         val installed = scene(1920, 2160)
         val programme = installed.windows.first()

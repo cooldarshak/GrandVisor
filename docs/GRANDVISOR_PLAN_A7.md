@@ -236,3 +236,84 @@ Of 52 absent cameras, 47 had confirmed motion, zero finished in under 700 ms
 and two finished in under 1,000 ms. In 50 of the 52 the first observed
 unread boundary was at least 700 ms away. These are historical observations
 from different recordings. They provide no timing result for this candidate.
+
+## Adaptive onboard pool and capacity check after candidate 160
+
+This experiment uses real onboards from the signed-in event. The generated
+A7 timing experiment, the existing on-screen A7 check and this hidden
+capacity check answer different questions.
+
+### Run the capacity check
+
+1. Enable diagnostic logging. In **Settings → Advanced → Camera preparation**,
+   set **Maximum preparation** to **Moving cameras** and enable **Small camera
+   previews**. Select single-decoder playback. Turn off Smart Director for
+   the capacity run so it cannot change the visible group.
+2. Start an eligible HEVC replay at 1× with audible F1 Live. Keep map and
+   tower in their normal positions. Wait for playback to settle. For native
+   GrandVisor Cast update both ends and enable logging on the TV too. The
+   receiver needs a running native composition with a confirmed audio source.
+3. Select **Layout → Diagnostics → Show advanced diagnostics → Test 270p
+   preview capacity**. The sheet closes. The test uses mobile data or Wi-Fi.
+   Keep playback running. Reopen the same page to stop it or read the result.
+4. Start a separate run with Smart Director enabled to measure how often the
+   needed driver was already moving at detection. Include a pair and a pit
+   sequence, and keep the diagnostic log from the device that owns playback.
+   Run `python3 scripts/a7_camera_evidence.py <log-or-zip>` on the export.
+
+Each stage asks for one more masked onboard. Only actual 270p sources in
+the installed picture count. The test needs at least eight seconds of
+advancing submitted picture timestamps, rendered video buffers and audio
+sink position, with one decoder and no reported frame losses, underruns,
+sink errors, presentation breaks or codec/track changes. Frames and clocks
+must achieve at least 90% of the expected progression. Missing evidence,
+an unavailable rendition, a failed transfer or a missed safe cut is an
+inconclusive capacity limit. A stage times out after 45 seconds. The best
+completed stage is a lower bound for that particular workload. It does
+not measure audible sound at the speakers or individual camera pixels.
+
+### Production scheduling
+
+1. When no event is predicted, rotate through authorized onboards and include
+   favourites. The active media and user selection have priority.
+2. Begin with one hidden source. Increase the target after five seconds of
+   sustained output at the current load. Discard the proof after a clock,
+   player or output change. Back off on regressions. The test result applies
+   only to the current owner.
+3. The adaptive clear path can exceed four masked cameras. The HEVC planner
+   admits at most ten total sources including all visible feeds. Nine
+   hidden cameras is an upper bound with one visible source. A diagnostic
+   request cannot waive decoder, memory, format or entitlement checks.
+4. Use spare network capacity for a bounded compressed tier at the next
+   unread media window. Retire stale reads on playback, session or network
+   changes. A cache hit supplies bytes and confers no presentation evidence.
+5. Rank current pits, both drivers in an active or predicted pair and
+   approaching pit entries before filler. Try to replace a low-priority
+   slot before the current lease expires, retaining the old picture until
+   an admitted cut. A busy main player can delay a refill.
+6. Emit DIRECTOR_READINESS before admission. The denominator includes each
+   distinct driver needed per event, excluding those already visible.
+   Count unavailable, unverified and compressed requests in that denominator.
+   Count only already moving requests in the numerator. Keep the submitted
+   pair metric separate.
+7. Preserve visible source heights, audio ownership and decoder capacity.
+   Require the existing authorization, timestamp and renderer checks for
+   promotion. No test seeks the programme or requests a second decoder.
+
+### Route limits and required physical evidence
+
+| Playback owner | Clear | Authorized protected |
+| --- | --- | --- |
+| Android phone | Adaptive finite HEVC can run the ladder. Live can check published media windows. | Rolling playback can reuse qualified, already installed temporary cameras. No speculative Media3 source replacement. |
+| Native Android TV | Same adaptive path with input and health checks. Low-memory and fixed-decoder sets keep conservative admission. | Existing secure composition can retain eligible temporary cameras. No secure surface readback. |
+| GrandVisor Cast | Sender-composed playback uses sender counters. A compatible paired native receiver can stage an aligned, masked continuation with its own counters. | Native continuation also requires the receiver's existing grant to cover the selection, the same programme and a safe queued cut. |
+| Google Cast | Sender-composed playback can use the adaptive sender path. A sender receipt cannot verify TV scanout. | A standalone receiver provides no secure hidden-window API or per-source decoder evidence. Preserve the existing route. |
+
+A receiver can decline every optional candidate. Older receivers, direct
+players, incompatible video, insufficient buffer and outputs without verified
+counters cannot qualify. An unavailable test cannot establish zero hardware
+capacity. The app must never start an unprotected substitute. Keep physical
+verification open on each owner, separately for live and replay. Measure
+detection, preparation, submission, useful hold time, picture continuity and
+programme sound. Report fresh network adds separately even if every prepared
+promotion is fast.
