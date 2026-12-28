@@ -338,7 +338,10 @@ four visible driver onboards. Adding the fifth opens the bottom row in
 Map + wrap or a second side column in Map + columns. Removing the fifth
 returns to one column. The main picture, auxiliary channels, hidden previews,
 map and tower do not trigger expansion. For example, main plus four drivers
-is still one column. The map and tower retain dedicated space when enabled.
+is still one column. The tower retains its own space. The track starts over
+the broadcast logo on the main picture, just as in Main + strip. Move or
+resize it freely. Its saved position is specific to the layout and orientation.
+Showing or hiding the track leaves every video rectangle unchanged.
 An automatic, crowded Main + strip or TV view can use columns without
 rewriting a saved layout or changing a manually arranged scene.
 
@@ -413,7 +416,9 @@ establish a hardware ceiling.
    zero the programme reclaims the side column. With the test tower width
    of 633.7 pixels on a 2316 × 1080 screen it measures 1682 × 946. At five,
    Map + wrap moves the main picture to the top and puts cameras below it.
-   Map + columns divides the side column. A fixed receiver map stays reserved.
+   Map + columns divides the side column. The track floats on the
+   receiver as well. Check dragging and restoring the map in both layouts.
+   An explicitly reserved pit panel still has its own space.
 3. **Visible cameras.** A pending automatic camera reserves capacity. Count
    it toward the fifth-camera transition after first picture submission.
    Keep hidden and manual camera accounting separate. A paired receiver

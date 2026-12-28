@@ -1108,7 +1108,7 @@ internal fun ViewerLayers(
                     val area = if (spot.w > 0f && spot.h > 0f) Area(spot.x, spot.y, spot.w, spot.h) else tvPlan.tower
                     TvOverlayPending(null, area, status, app.timingDiagnostics, app.tvDecoderDiagnostic)
                 }
-                if (app.mapMode == MapMode.TRACK && tvPlan.map.w > 0f && tvPlan.map.h > 0f &&
+                if (!app.trackLogoAnchored && app.mapMode == MapMode.TRACK && tvPlan.map.w > 0f && tvPlan.map.h > 0f &&
                     (app.timing == null || (app.timing?.outline?.size ?: 0) < 8)
                 ) {
                     TvOverlayPending("TRACK MAP", tvPlan.map, status, app.timingDiagnostics, app.tvDecoderDiagnostic)
@@ -1259,18 +1259,17 @@ internal fun BakedPresentationCanvas(app: AppState, window: android.view.Window,
 }
 
 /**
- * While arranging, a finger on the track map's line moves the map, a second finger resizes and
- * turns it. Seen before the feeds see it (the Initial pass), and only claimed once it's a drag,
- * so a touch anywhere else in the map's box reaches the feed underneath.
+ * A finger on the circuit moves the map and a second finger resizes or rotates it.
+ * Claim only an actual drag so taps can still reach a driver or feed underneath.
  */
 private fun Modifier.mapGestures(app: AppState, density: androidx.compose.ui.unit.Density): Modifier {
     if (app.mapLocked) return this
     // The map's window: the regular one in Track or Pit style, or laptop mode's own.
     val circle = !app.laptopActive && app.mapMode == MapMode.PIT
     val window = app.laptopActive || app.mapMode.inWindow
-    // Floating overlay mode is independently movable; it must not depend on the feed layout's
-    // Snap/Free arranging toggle. Docked mode remains fixed.
-    val lineGestures = (app.arranging || app.combinedOverlaysFloating) &&
+    // The adaptive layouts dock the tower while the logo map moves independently.
+    val freeLogoMap = app.trackLogoAnchored && app.panelLayout.adaptiveRail
+    val lineGestures = freeLogoMap || (app.arranging || app.combinedOverlaysFloating) &&
         !(app.combinedOverlaysDocked && !app.trackLogoAnchored)
     val trackHandles = !circle && window &&
         shouldShowMapControls(app.isTv || app.layoutMode == LayoutMode.TV, app.arranging,
@@ -3919,7 +3918,10 @@ private fun MapSheet(app: AppState) {
             )
             Text(
                 when (app.mapMode) {
-                    MapMode.TRACK -> "The circuit over the feeds. Unlock the layout to drag it by the track line or its move grip, pinch or twist it. Tap a feed, then a car, to swap in that car's onboard. Hold a car to see where a stop now would put it."
+                    MapMode.TRACK -> (if (app.trackLogoAnchored && app.panelLayout.adaptiveRail)
+                        "The map starts over the F1 TV logo. Drag the circuit to move it, pinch to resize or twist to rotate. On TV, use the Move and Resize controls."
+                    else "The circuit over the feeds. Unlock the layout to drag it by the track line or its move grip, pinch or twist it.") +
+                        " Tap a feed, then a car, to swap in that car's onboard. Hold a car to see where a stop now would put it."
                     MapMode.EDGE -> "The lap laid around the edge of the screen, the finish at the top. Tap a feed, then a car, to swap in that car's onboard. Hold a car to see where a stop now would put it."
                     MapMode.PIT -> "The circle of doom: the lap as a circle in time at the leader's pace, the finish at the top and the pit lane inside. Tap a car for every gap to it and the stretch a stop now would drop it back."
                     MapMode.OFF -> "No map."
@@ -3988,7 +3990,12 @@ private fun MapSheet(app: AppState) {
                                 style = UiType.footnote, modifier = Modifier.padding(12.dp))
                     }
                     Text(
-                        if (app.mapMode == MapMode.TRACK) "Locked, the map stays put while you arrange the feeds under it. Kept clear, the feeds make room for it instead of lying under it."
+                        if (app.trackLogoAnchored && app.panelLayout.adaptiveRail) {
+                            if (app.isTv) "Unlock the map and use the move or resize handle with the remote."
+                            else "Unlock the map to drag the circuit, pinch to resize or twist to rotate. You can leave the feed layout locked."
+                        } else if (app.trackLogoAnchored)
+                            "Lock the map to keep it in place while you arrange the feeds."
+                        else if (app.mapMode == MapMode.TRACK) "Locked, the map stays put while you arrange the feeds under it. Kept clear, the feeds make room for it instead of lying under it."
                         else "Unlock the layout to drag the circle or pinch to resize it. Locked, it stays put while you arrange the feeds under it. Kept clear, the feeds make room for it instead of lying under it.",
                         style = UiType.footnote,
                         modifier = Modifier.padding(top = 8.dp),

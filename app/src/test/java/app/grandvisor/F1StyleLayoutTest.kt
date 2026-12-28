@@ -55,6 +55,28 @@ class F1StyleLayoutTest {
                     }
                 }
     }
+    @Test fun adaptiveOnboardLayoutsPutTrackOverProgrammeLogoWithoutMovingAnyFeed() {
+        for (mode in listOf(LayoutMode.F1_MAP_WRAP, LayoutMode.F1_MAP_COLUMNS)) {
+            assertTrue(mode.adaptiveRail)
+            assertFalse(mode.usesMapSlot)
+            for ((w, h) in listOf(1280f to 597f, 1920f to 1080f, 1080f to 2316f))
+                for (tower in listOf(false, true)) for (dedicated in listOf(false, true)) for (n in 1..10) {
+                    fun plan(track: Boolean) = Layouts.withF1Panels(mode, n, w, h, tower, track,
+                        w * 0.27f, 100f, dedicatedMapAllowed = dedicated)
+                    val off = plan(false)
+                    val on = plan(true)
+                    val main = off.slots.first()
+                    assertEquals(Area(0f, 0f, 0f, 0f), off.map)
+                    assertEquals(off.copy(map = Layouts.logoMapOver(main)), on)
+                    assertTrue(on.map.overlaps(main))
+                    assertFalse(on.map.overlaps(on.tower))
+                    assertTrue(on.slots.drop(1).none { on.map.overlaps(it) })
+                }
+        }
+        assertTrue(LayoutMode.F1_STACK.usesMapSlot)
+        assertTrue(LayoutMode.F1_MAP_GRID.usesMapSlot)
+    }
+
     @Test fun mapLayoutsExpandOnlyAtTheFifthVisibleOnboardAndCollapseAtFour() {
         for ((width,height) in listOf(1280f to 597f,1280f to 720f,1920f to 1080f,1080f to 2316f)) {
             for (count in listOf(1,2,3,4,5,6,7,8,9,5,4)) {
@@ -72,7 +94,7 @@ class F1StyleLayoutTest {
                         assertEquals(count+1,layout.slots.size)
                         layout.slots.forEachIndexed { i, slot ->
                             assertFalse(layout.tower.overlaps(slot))
-                            assertFalse(layout.map.overlaps(slot))
+                            assertEquals(map && i == 0,layout.map.overlaps(slot))
                             assertTrue(slot.w > 0 && slot.x >= -0.01f && slot.y >= -0.01f)
                             assertTrue(slot.x+slot.w <= layout.feeds.w+0.01f && slot.y+slot.h <= layout.feeds.h+0.01f)
                             assertTrue(layout.slots.drop(i+1).none { Area(slot.x,slot.y,slot.w,slot.h).overlaps(it) })
@@ -87,7 +109,22 @@ class F1StyleLayoutTest {
         assertEquals(LayoutMode.F1_MAP_WRAP,Layouts.directorLayout(LayoutMode.F1_MAP_WRAP,9,true))
     }
 
-    @Test fun fifthOnboardThresholdExcludesProgrammeAuxiliaryFeedsAndFixedReceiverMap() {
+    @Test fun pairedTrackOverlayLeavesTheRailIntactWithAuxiliaryFeeds() {
+        val area = Area(5f, 7f, 1344f, 1080f)
+        for (mode in listOf(LayoutMode.F1_MAP_WRAP, LayoutMode.F1_MAP_COLUMNS)) {
+            for (count in listOf(0, 1, 4, 5, 8, 4)) {
+                val total = count + 2 // Programme and an auxiliary feed do not count as onboards.
+                val off = Layouts.pairedRail(mode, total, count, area, false, null)
+                val on = Layouts.pairedRail(mode, total, count, area, true, null)
+                assertEquals(off, on)
+                assertEquals(total, on.size)
+                assertTrue(Layouts.restoredSlotsFit(on, area, emptyList()))
+                assertEquals(count <= 4, on.drop(1).map { it.x }.distinct().size == 1)
+            }
+        }
+    }
+
+    @Test fun fifthOnboardThresholdExcludesProgrammeAuxiliaryFeedsAndFixedReceiverPitMap() {
         val area = Area(5f,7f,1344f,1080f)
         val map = Area(990f,7f,359f,210f)
         for (mode in listOf(LayoutMode.F1_MAP_WRAP,LayoutMode.F1_MAP_COLUMNS)) {

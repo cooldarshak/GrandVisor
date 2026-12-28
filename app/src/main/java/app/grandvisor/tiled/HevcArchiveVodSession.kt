@@ -1961,9 +1961,10 @@ internal class HevcArchiveVodSession(
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
         // A previous early swap may reserve the parent before the clock
         // reaches it. Retry its later verified IDRs even in that interval.
-        val fence = maxOf(missed.startUs, localVideoSplice.reservedThroughUs,
+        // An unreserved cut still ahead of both clocks has not been missed.
+        val fence = maxOf(localVideoSplice.reservedThroughUs,
             ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs))
-        if (fence >= missed.endUs) return null
+        if (fence !in missed.startUs until missed.endUs) return null
         val group = groups.getOrNull(missed.group) ?: return null
         if (group.startUs + group.durationUs != missed.endUs || missed.startUs < group.startUs) return null
         // Search the missed parent explicitly, including when the clock still

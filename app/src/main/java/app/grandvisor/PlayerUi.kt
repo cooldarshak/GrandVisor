@@ -40,8 +40,8 @@ internal val F1PresetModes = listOf(LayoutMode.F1_STACK, LayoutMode.F1_WRAP_FOUR
     LayoutMode.F1_MAP_WRAP, LayoutMode.F1_MAP_COLUMNS)
 
 internal fun layoutHint(mode: LayoutMode) = when (mode) {
-    LayoutMode.F1_MAP_WRAP -> "One column through four onboards. A fifth opens a row below the main feed."
-    LayoutMode.F1_MAP_COLUMNS -> "One column through four onboards. A fifth opens two columns below the map."
+    LayoutMode.F1_MAP_WRAP -> "The fifth onboard opens a row below the main feed. The map floats over the F1 TV logo."
+    LayoutMode.F1_MAP_COLUMNS -> "The fifth onboard splits the side strip into two columns. The map floats over the F1 TV logo."
     LayoutMode.F1_STACK -> "Main feed, vertical onboard strip and optional map slot. Designed for 4 feeds."
     LayoutMode.F1_WRAP_FOUR -> "Main feed with onboards at the right and below. Designed for 5 feeds."
     LayoutMode.F1_WRAP_SEVEN -> "Main feed, tall side strip and bottom row. Designed for 8 feeds."

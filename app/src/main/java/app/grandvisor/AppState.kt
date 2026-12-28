@@ -7093,9 +7093,9 @@ class AppState(
             directorCoverageFeeds.isEmpty() && directorPitFeeds.isEmpty()) return layoutMode
         return Layouts.directorLayout(layoutMode, visibleOnboardCount(), true)
     }
-    val trackLogoAnchored get() = !laptopActive && mapMode == MapMode.TRACK && !panelLayout.adaptiveRail &&
+    val trackLogoAnchored get() = !laptopActive && mapMode == MapMode.TRACK &&
         (layoutMode == LayoutMode.FEATURED || layoutMode == LayoutMode.GRID || tvLandscapeLayout ||
-            layoutMode.isF1Style && !layoutMode.usesMapSlot)
+            panelLayout.let { it.isF1Style && !it.usesMapSlot })
     val activeMapPanel get() = when {
         laptopActive -> laptopMapPanel
         trackLogoAnchored -> logoMapPanel
@@ -19359,7 +19359,7 @@ class AppState(
         val count = visibleOnboardCount() + additions.size
         val mode = Layouts.directorLayout(layoutMode,count,true)
         val map = currentReservedMap()
-        val slots = if (mode.adaptiveRail) Layouts.pairedRail(mode, windows.size, count, area, mapMode.inWindow, map)
+        val slots = if (mode.adaptiveRail) Layouts.pairedRail(mode, windows.size, count, area, map != null, map)
         else Layouts.place(mode,windows.size,area.w,area.h,base.width > base.height)
             .map { it.copy(x = it.x + area.x, y = it.y + area.y) }
         if (slots.size != windows.size || !Layouts.restoredSlotsFit(slots, area,
@@ -22768,7 +22768,7 @@ class AppState(
         val panel=activeMapPanel
         val outline=timing?.outline
         if(canvasW<=0f||canvasH<=0f||outline==null||outline.size<4||!panel.placed||
-            mapMode!=MapMode.TRACK||laptopActive||mapReserve||
+            mapMode != MapMode.TRACK || laptopActive || (mapReserve && !trackLogoAnchored) ||
             combinedOverlaysDocked&&!trackLogoAnchored&&layoutMode!=LayoutMode.TV) {
             report.put("result","NOT_EXERCISED_LAYOUT_OR_TRACK_UNAVAILABLE")
             return

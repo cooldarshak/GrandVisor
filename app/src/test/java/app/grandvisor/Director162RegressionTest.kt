@@ -88,7 +88,9 @@ class Director162RegressionTest {
                     val p = plan(n)
                     val main = p.slots.first()
                     val others = p.slots.drop(1)
-                    assertTrue(p.slots.none { p.map.overlaps(it) || p.tower.overlaps(it) })
+                    assertEquals(Layouts.logoMapOver(main), p.map)
+                    assertTrue(others.none { p.map.overlaps(it) })
+                    assertTrue(p.slots.none { p.tower.overlaps(it) })
                     if (n == 0) assertEquals(full,main)
                     else if (n <= 4) assertEquals(1,others.map { it.x }.distinct().size)
                     else if (mode == LayoutMode.F1_MAP_WRAP) {
