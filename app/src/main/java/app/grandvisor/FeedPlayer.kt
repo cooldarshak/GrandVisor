@@ -2852,9 +2852,13 @@ class FeedPlayer(
      * No protected session, external route or second player is admitted. */
     internal fun adaptiveDecoderFits(next: HevcArchiveVodSession): Boolean {
         val limits = outputCadence.archiveLimits ?: return false
+        val active = archiveSceneSession ?: return false
         return archiveVideoGraph?.adaptiveVideoEligible == true && next.adaptiveVideoEligible &&
             limits.codec == activeVideoDecoderName && next.codedWidth in 1..limits.width &&
-            next.codedHeight in 1..limits.height && next.supportsAdaptiveOutput(limits.codec, player.playbackParameters.speed)
+            next.codedHeight in 1..limits.height &&
+            AdaptiveCodecEnvelope.permitsHevcCropTransition(active.width to active.height,
+                active.codedWidth to active.codedHeight, next.width to next.height, next.codedWidth to next.codedHeight) &&
+            next.supportsAdaptiveOutput(limits.codec, player.playbackParameters.speed)
     }
 
     internal fun canRetainArchiveDecoder(next: HevcArchiveVodSession, programme: String, adaptiveSplice: Boolean = false): Boolean {

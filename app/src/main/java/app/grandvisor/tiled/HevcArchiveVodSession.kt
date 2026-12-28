@@ -426,7 +426,7 @@ internal class HevcArchiveVodSession(
         if(elapsed<=0)return declined("CLOCK_UNAVAILABLE")
         if (committedSeek.get() != null) return declined("SEEK_PENDING")
         val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads.get()
-        val mode = if (cold && programmeReads == 0) ArchiveCameraChange.ProofOverlap.FETCH
+        val mode = if (cold && programmeReads == 0 && audioUri in stableAudioUris) ArchiveCameraChange.ProofOverlap.FETCH
             else if (cold) ArchiveCameraChange.ProofOverlap.REUSE_ONLY
             else ArchiveCameraChange.proofOverlap(clock,elapsed,programmeReads,sourceInputs.singleOrNull()?.label,clockLabel)
         if (mode == ArchiveCameraChange.ProofOverlap.NONE) return
@@ -462,7 +462,8 @@ internal class HevcArchiveVodSession(
                 }
                 // Mandatory programme audio may open after choosing the
                 // candidate. Keep overlap useful without opening new I/O.
-                val workerReuseOnly = reuseOnly || cold && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0
+                val workerReuseOnly = reuseOnly || cold && (audioUri !in stableAudioUris ||
+                    app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0)
                 val networkScope = if (workerReuseOnly) fragmentNetworkScope() ?: return@start null else null
                 val transferOwner = if (workerReuseOnly) finiteReuse?.activeTransfers() ?: return@start null else null
                 val reservation=SpeculativeMemoryAdmission.process.tryReserve(charge,
@@ -1272,7 +1273,7 @@ internal class HevcArchiveVodSession(
                         available, estimate, reserve, clock.speed, sourceInputs.size - hits,
                         programmeReads, observedEarlierCut)) ||
                     ArchiveCameraChange.canProbePartlyCachedCut(available, estimate, reserve, clock.speed,
-                        sourceInputs.size, hits ?: 0, workers, programmeReads))
+                        sourceInputs.size, hits ?: 0, workers, programmeReads, observedEarlierCut))
                 val skip = predictedMiss && !probe
                 actionTrace?.switchTiming?.forecast(spec.group,hits,sourceInputs.size,workers,estimate,available,skip,
                     currentClock.recentReadMs,probe)

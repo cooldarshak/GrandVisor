@@ -54,6 +54,11 @@ class A7PhoneTest {
         assertTrue(A7PreviewPool.preferIndexedParent(986,25945,1f,true))
         assertFalse(A7PreviewPool.preferIndexedParent(986,25945,1f,false))
         assertFalse(A7PreviewPool.preferIndexedParent(350,25945,1f,true))
+        assertTrue(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 300))
+        assertFalse(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, recentReadMs = 300))
+        assertFalse(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 500))
+        assertFalse(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 300,
+            programmeReads = 1))
         val gate=ArchiveCameraReadAhead()
         fun render(elapsed:Long):Boolean {
             gate.output(elapsed)
@@ -158,9 +163,19 @@ class A7PhoneTest {
         assertFalse(A7PreviewPool.covers(pool, listOf(2, 5)))
         assertFalse(A7PreviewPool.covers(pool, listOf(4, 4)))
         assertFalse(A7PreviewPool.covers(pool, emptyList()))
-        assertEquals(3_000L, A7PreviewPool.horizonMs(0L))
-        assertEquals(3_800L, A7PreviewPool.horizonMs(1300L))
+        assertEquals(3_350L, A7PreviewPool.horizonMs(0L))
+        assertEquals(4_150L, A7PreviewPool.horizonMs(1300L))
         assertEquals(5_000L, A7PreviewPool.horizonMs(Long.MAX_VALUE))
+    }
+
+    @Test fun forecastOrderWinsAndIdleSlotsKeepChanging() {
+        val catalogue = listOf("5", "10", "12", "6", "87", "44")
+        val favourites = setOf("5", "10")
+        assertEquals(listOf("6", "12", "5", "10"), A7PreviewPool.rankedChannels(catalogue,
+            listOf("6", "12"), favourites, 0) { it }.take(4))
+        assertEquals(listOf("5", "10"), A7PreviewPool.rankedChannels(catalogue, emptyList(), favourites, 0) { it }.take(2))
+        assertEquals(listOf("5", "87"), A7PreviewPool.rankedChannels(catalogue, emptyList(), favourites, 4) { it }.take(2))
+        assertEquals(listOf("12", "6"), A7PreviewPool.rankedChannels(catalogue, emptyList(), emptySet(), 2) { it }.take(2))
     }
 
     @Test fun suffixRequiresExactIdentityAndOneStrongValidator() {
@@ -218,6 +233,7 @@ class A7PhoneTest {
         assertTrue(A7PhoneEvidence.summarize(report).isNull("under700"))
         val evidence = A7PhoneEvidence.summarize(report.put("confirmedMovingRequestedAtlasEglMs", 690))
         assertFalse(evidence.getBoolean("under700"))
+        assertTrue(evidence.getBoolean("under1000"))
         assertEquals(700.0, evidence.getDouble("confirmedMs"), 0.0)
         assertEquals(2L, evidence.getLong("videoDecoderEvents"))
         assertFalse(evidence.getBoolean("sameProgramme"))

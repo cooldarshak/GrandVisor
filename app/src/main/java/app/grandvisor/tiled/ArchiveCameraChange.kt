@@ -414,7 +414,8 @@ internal object ArchiveCameraChange {
     // candidate by one dispatch or cache lookup. Use one foreground probe
     // when missing lanes fit a single wave and the programme has reserve.
     fun canProbePartlyCachedCut(availableMs: Long, forecastMs: Long, reserveMs: Long, speed: Float,
-                              feeds: Int, hits: Int, workers: Int, programmeReads: Int): Boolean {
+                              feeds: Int, hits: Int, workers: Int, programmeReads: Int,
+                              hasQueuedCut: Boolean = false): Boolean {
         val missing = feeds - hits
         // A half-resident expansion can also be one wave. A wider
         // attempt may spend only idle lanes, with enough headroom for
@@ -427,7 +428,10 @@ internal object ArchiveCameraChange {
         // misses. Try one bounded wave on otherwise idle lanes when the
         // exact target is mostly resident. The live cut watcher still owns
         // cancellation and publication requires an independent proof.
-        val measuredNearCut = availableMs in QUEUE_LEAD_MS until 550L &&
+        // Available time already excludes the queue lead. An observed
+        // unread entry can use a shorter, bounded foreground probe.
+        val minimumRunway = if (hasQueuedCut) QUEUE_LEAD_MS / 2 else QUEUE_LEAD_MS
+        val measuredNearCut = availableMs in minimumRunway until 550L &&
             programmeReads == 0 && excess in 1L..QUEUE_LEAD_MS
         return speed == 1f && reserveMs >= 12_000L && (narrow || wide) &&
             feeds in 2..8 && hits >= (feeds + 1) / 2 && missing <= workers &&

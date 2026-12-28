@@ -77,6 +77,17 @@ class ArchiveCameraChangeTest {
         assertFalse(probe(reserveMs = 4_000))
         assertFalse(probe(queued = false))
     }
+
+    @Test fun anUnreadCutWithTwoMissingLanesCanUseTheRemainingRunway() {
+        // #156 Alonso had 342 ms after deducting the renderer lead.
+        fun probe(queued: Boolean = true, workers: Int = 4, busy: Int = 0, reserveMs: Long = 16_000) =
+            ArchiveCameraChange.canProbePartlyCachedCut(342, 624, reserveMs, 1f, 5, 3, workers, busy, queued)
+        assertTrue(probe())
+        assertFalse(probe(queued = false))
+        assertFalse(probe(workers = 1))
+        assertFalse(probe(busy = 1))
+        assertFalse(probe(reserveMs = 8_000))
+    }
     @Test fun reachedFirstGopStillProvesTheNextCutWhileTheOldTailIsLoading() {
         val group = 331L
         val firstGopEnd = 1_908_480_000L

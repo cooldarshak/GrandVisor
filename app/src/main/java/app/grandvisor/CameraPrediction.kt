@@ -46,7 +46,10 @@ internal class CameraPrediction(private val options: OvertakeOptions) {
         last = through
         upcoming = candidates.filter { it.utc in (displayed+1)..through && it.view in views }
             .distinctBy { Triple(it.view,it.drivers,it.utc) }
-            .sortedByDescending { it.view.priority }.take(4)
+            // Reserve the first preparation lane for an imminent pit visit.
+            // Visible Director decisions continue to use the event priorities.
+            .sortedWith(compareByDescending<DirectorShot> { it.view == DirectorView.PIT_STOPS }
+                .thenByDescending { it.view.priority }).take(4)
         return upcoming.firstOrNull()
     }
 }

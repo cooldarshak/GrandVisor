@@ -6,6 +6,12 @@ import app.grandvisor.tiled.HevcArchiveAtlasPlan
  * the current coded picture and the hardware maximum within the atlas budget.
  * Probe only at configuration time. Each candidate must pass the rate check. */
 internal object AdaptiveCodecEnvelope {
+    // Media3 rejects a display-size change when HEVC reports the same coded
+    // size on both formats. Check the proved SPS geometry before queue claim.
+    fun permitsHevcCropTransition(activeDisplay: Pair<Int, Int>, activeCoded: Pair<Int, Int>,
+                                  nextDisplay: Pair<Int, Int>, nextCoded: Pair<Int, Int>): Boolean =
+        activeCoded != nextCoded || activeDisplay == nextDisplay
+
     // Media3 can omit the frame rate on a sideloaded DASH representation.
     // The prepared archive knows it from the track timescale and sample duration.
     fun playbackRate(streamRates: Sequence<Float>, archiveRate: Double?): Double? {

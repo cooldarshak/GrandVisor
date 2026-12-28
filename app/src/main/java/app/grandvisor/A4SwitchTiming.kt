@@ -104,6 +104,12 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private var avcPickerSnapshot: JSONObject? = null
     private var verifiedReadinessAtActivation: JSONObject? = null
 
+    @Synchronized fun movingPickerAtActivation() {
+        if (verifiedReadinessAtActivation != null) return
+        verifiedReadinessAtActivation = JSONObject().put("state", "MOVING").put("candidateWaitMs", 0L)
+            .put("retainedVerified", true).put("warmReady", false)
+    }
+
     @Synchronized fun pickerSupplyAtActivation(lanes: List<Supply>?,
                                                warmReady: Boolean, retained: Boolean, waitMs: Double) {
         if (!waitMs.isFinite() || waitMs <= 0 || verifiedReadinessAtActivation != null) return

@@ -19,14 +19,18 @@ internal object A7PreviewPool {
     fun supportedCapacity(slots: Int, television: Boolean, constrained: Boolean, spareCells: Int): Int =
         if (!television) slots else if (constrained || spareCells < 1) 0 else minOf(slots, 1)
 
-    fun rankedChannels(available: List<Channel>, predicted: Set<String>, favourites: Set<String>): List<Channel> =
-        available.sortedBy { channel ->
-            when (channel.racingNumber?.toString()) {
-                in predicted -> 0
-                in favourites -> 1
-                else -> 2
-            }
+    fun <T> rankedChannels(available: List<T>, drivers: List<String>, favourites: Set<String>,
+                           cursor: Int, driverOf: (T) -> String?): List<T> {
+        if (available.isEmpty()) return emptyList()
+        val priority = drivers.distinct().withIndex().associate { it.value to it.index }
+        val start = cursor.mod(available.size)
+        val rotated = available.drop(start) + available.take(start)
+        val favourite = rotated.firstOrNull { driverOf(it) in favourites && driverOf(it) !in priority }
+        return rotated.sortedBy { channel ->
+            val driver = driverOf(channel)
+            priority[driver] ?: if (channel == favourite) priority.size else priority.size + 1
         }
+    }
 
     fun slots(room: Int, visible: Int, reserveMs: Long, stable: Boolean, pressure: Boolean): Int {
         if (!stable || pressure || visible < 1 || reserveMs < PickerPredecode.MIN_BUFFER_MS) return 0
@@ -38,13 +42,16 @@ internal object A7PreviewPool {
     // Read the current, independently indexed parent if only the incoming
     // camera is missing. A historical network estimate is a fallback and
     // cannot authorize a cut. The renderer and loader recheck both clocks.
-    fun preferIndexedParent(waitMs:Long, reserveMs:Long, speed:Float, resident:Boolean): Boolean =
-        resident && reserveMs >= PickerPredecode.MIN_BUFFER_MS && speed==1f &&
-            waitMs > app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS
+    fun preferIndexedParent(waitMs: Long, reserveMs: Long, speed: Float, resident: Boolean,
+                            queued: Boolean = false, recentReadMs: Long = 0L, programmeReads: Int = 0): Boolean {
+        val runway = waitMs - app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS
+        return reserveMs >= PickerPredecode.MIN_BUFFER_MS && speed == 1f && runway > 0L &&
+            (resident || queued && programmeReads == 0 && recentReadMs in 1L..runway)
+    }
 
     fun horizonMs(recentReadMs: Long): Long =
-        (PickerWarmSelectionPolicy.PICKER_BUDGET_MS + recentReadMs.coerceIn(500L, MAX_LEAD_MS / 2))
-            .coerceAtMost(MAX_LEAD_MS)
+        (PickerWarmSelectionPolicy.PICKER_BUDGET_MS + recentReadMs.coerceIn(500L, MAX_LEAD_MS / 2) +
+            app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS).coerceAtMost(MAX_LEAD_MS)
 
     fun <T> covers(pool: List<T>, selected: List<T>): Boolean =
         selected.isNotEmpty() && selected.distinct().size == selected.size && pool.containsAll(selected)

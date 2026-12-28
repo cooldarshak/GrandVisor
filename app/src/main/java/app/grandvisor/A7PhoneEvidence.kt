@@ -75,6 +75,7 @@ internal object A7PhoneEvidence {
         return JSONObject().put("confirmedMs", elapsed ?: JSONObject.NULL)
             .put("clock", if (director || pick == null) "TRACE_TO_SECOND_EGL" else "APPLY_TO_SECOND_EGL")
             .put("under700", elapsed?.let { it < 700.0 } ?: JSONObject.NULL)
+            .put("under1000", elapsed?.let { it < 1_000.0 } ?: JSONObject.NULL)
             .put("samePlayer", same(video,lastVideo))
             .put("sameProgramme", same(audio,lastAudio))
             .put("decoderCountAtStart", start?.opt("activeVideoDecoders") ?: JSONObject.NULL)
@@ -89,9 +90,10 @@ internal object A7PhoneEvidence {
             .also { result ->
                 val continuous = steadyProgramme(report,result) &&
                     report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0
+                val fresh = continuous && result.optString("category") == "FRESH_NETWORK"
                 result.put("continuityObserved",continuous)
-                    .put("freshUnder700WithContinuity",result.optString("category")=="FRESH_NETWORK" &&
-                        elapsed != null && elapsed < 700.0 && continuous)
+                    .put("freshUnder700WithContinuity", fresh && elapsed != null && elapsed < 700.0)
+                    .put("freshUnder1000WithContinuity", fresh && elapsed != null && elapsed < 1_000.0)
             }
     }
 }

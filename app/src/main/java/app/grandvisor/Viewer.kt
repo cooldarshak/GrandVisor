@@ -778,7 +778,22 @@ internal fun ViewerLayers(
     // Only HUD ownership changes. The video composition and its player
     // remain outside the renderer generation and keep their stable keys.
     val localEligible=!controllerOnly && captureOverlay==null && captureOwnership==null && !app.castingActive && !app.externalDisplayActive && !app.castPlaybackHandedOff && app.bakedCastSession==null
-    val mount=if(localEligible)rememberPlanJMount(app.settings,true)else null
+    val openingProgramme = app.tiles.singleOrNull()?.takeIf { it.audible && it.channel.hasBroadcastGraphics }
+    val gateHudStartup = localEligible && !app.isLive && !app.inPip && !app.laptopActive &&
+        openingProgramme != null && !PlanJBenchmarkRequest.running && !PlanRBenchmarkRequest.running
+    var hudStarted by remember(app, app.tiles.firstOrNull()?.contentId) { mutableStateOf(false) }
+    val firstProgrammeFrame = openingProgramme?.feed?.hasRenderedFirstFrame == true
+    LaunchedEffect(gateHudStartup, firstProgrammeFrame, hudStarted) {
+        if (gateHudStartup && firstProgrammeFrame && !hudStarted) {
+            // Let the first picture reach the window before allocating the
+            // map and tower renderers. Keep the HUD mounted through later edits.
+            androidx.compose.runtime.withFrameNanos { }
+            hudStarted = true
+        }
+    }
+    val mountHud = !gateHudStartup || hudStarted || !app.playing
+    val hudTiming = if (mountHud) app.timing else null
+    val mount=if(localEligible && mountHud)rememberPlanJMount(app.settings,true)else null
     val localScene=if(mount!=null && (mount.selection.vector!=null || app.settings.diagnosticLogging || mount.transitional)){
         var retry by remember(app,mount){mutableStateOf(0)}
         val scene=remember(app,mount,retry){PlanJScene(mount.selection,app.settings,mount.transitional,mount.attempt)}
@@ -857,13 +872,13 @@ internal fun ViewerLayers(
     // map metadata. One clock publishes motion and metadata atomically on seek.
     val visibleOnboards = if (app.inPip || app.timing==null) 0 else
         app.tiles.count { !it.protectedCompositionHidden && it.channel.racingNumber != null }
-    val hasLegacyHudClockConsumer = !app.inPip && (app.laptopActive || app.mapMode != MapMode.OFF ||
+    val hasLegacyHudClockConsumer = mountHud && !app.inPip && (app.laptopActive || app.mapMode != MapMode.OFF ||
         app.towerOpen || visibleOnboards>0 || app.radioOpen && !controllerOnly && app.timing != null)
     // Legacy controls normally keep independent draw clocks. While a local
     // replay is paused share the event-driven HUD clock, including seek wakeups.
     val pausedHud = profile == null && hasLegacyHudClockConsumer && !app.playing && !app.isLive &&
         !app.castingActive && !app.castPlaybackHandedOff && app.hudLocalClockPlayer != null
-    val localTvHud = app.isTv && localEligible && profile == null && !app.inPip &&
+    val localTvHud = mountHud && app.isTv && localEligible && profile == null && !app.inPip &&
         app.hudLocalClockPlayer != null && shouldShareTvReplayHudClock(
             mapVisible = app.mapMode != MapMode.OFF || app.laptopActive,
             towerVisible = app.towerOpen || app.laptopActive,
@@ -1083,14 +1098,14 @@ internal fun ViewerLayers(
                     }
                 }
             }
-            if (app.trackLogoAnchored && app.towerOpen) app.timing?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
+            if (app.trackLogoAnchored && app.towerOpen) hudTiming?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
                 // Keep the tracker visible and movable over the sidebar as well as over video.
                 Box(ControlCluster.zIndex(5e8f)) {
                     ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             }
             // Above every tile (their z grows by one per touch), below the controls.
-            app.timing?.let { timing ->
+            hudTiming?.let { timing ->
                 AnimatedVisibility(!laptop && combinedGeometry==null, ControlCluster.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
                     if(transition.isRunning)BakedUnknownLayer()
                     if(combinedGeometry==null)when (app.mapMode) {
@@ -1106,7 +1121,7 @@ internal fun ViewerLayers(
             // Keep the broadcast TV composition visible while the timing endpoint is connecting.
             // A blank reserved sidebar looked like a broken layout and hid the actual failure state.
             val tvPlan = app.combinedOverlayPlan
-            if (!laptop && (app.layoutMode == LayoutMode.TV || app.layoutMode.isF1Style) && tvPlan != null) {
+            if (mountHud && !laptop && (app.layoutMode == LayoutMode.TV || app.layoutMode.isF1Style) && tvPlan != null) {
                 val status = app.mapStatus ?: "Waiting for timing data…"
                 if (app.towerOpen && (app.timing == null || app.timing?.laps?.isEmpty() == true)) {
                     val spot = app.towerSpot
@@ -1131,7 +1146,7 @@ internal fun ViewerLayers(
             }
         }
         // Laptop mode has the tower below the hinge already.
-        if (combinedGeometry==null && app.towerOpen && !app.laptopActive && !app.trackLogoAnchored) app.timing?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
+        if (combinedGeometry==null && app.towerOpen && !app.laptopActive && !app.trackLogoAnchored) hudTiming?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
             if (app.combinedOverlayPlan != null) {
                 // The tower is outside mapGestures so dragging it cannot accidentally grab the
                 // circuit underneath. Apply the same transforms as the feed/map canvas instead.
@@ -1162,7 +1177,7 @@ internal fun ViewerLayers(
             )
         }
 
-        if (!app.arranging && !app.externalDisplayActive && (!controllerOnly || captureOverlay != null)) {
+        if (mountHud && !app.arranging && !app.externalDisplayActive && (!controllerOnly || captureOverlay != null)) {
             val topClear = cutouts.filter { it.top <= 0 && it.bottom > 0 }.maxOfOrNull { it.bottom } ?: 0
             val safeTop = with(density) { topClear.toDp() } + if (app.chromeVisible) 70.dp else 12.dp
             OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).zIndex(CHROME_Z)

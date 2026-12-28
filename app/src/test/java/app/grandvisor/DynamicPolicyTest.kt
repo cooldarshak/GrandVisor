@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DynamicPolicyTest {
+    @Test fun adaptiveHevcKeepsTheDecoderOnAnIncompatibleSameSizeCropChange() {
+        val decoded = 1920 to 1088
+        assertFalse(AdaptiveCodecEnvelope.permitsHevcCropTransition(1920 to 1080, decoded, 1280 to 720, decoded))
+        assertTrue(AdaptiveCodecEnvelope.permitsHevcCropTransition(1920 to 1080, decoded, 1920 to 1080, decoded))
+        assertTrue(AdaptiveCodecEnvelope.permitsHevcCropTransition(1920 to 1080, decoded, 1280 to 720, 1280 to 768))
+    }
+
     @Test fun missingMedia3RateUsesPreparedArchiveForOnboardCapacity() {
         val rate = requireNotNull(AdaptiveCodecEnvelope.playbackRate(sequenceOf(-1f), 50.0))
         val size = AdaptiveCodecEnvelope.choose(1920, 1080, 4096, 16, 16,
