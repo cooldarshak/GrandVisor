@@ -34,6 +34,32 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def installed_digest(temp):
+    """Read the installed file on Android. Retry transport failures only."""
+    base, = adb("shell", "pm", "path", PACKAGE).splitlines()
+    require(re.fullmatch(r"package:/data/app/(?:[A-Za-z0-9_.=+~-]+/)+base\.apk", base),
+            "Missing base APK")
+    path = base.removeprefix("package:")
+    for attempt in range(2):
+        try:
+            line = adb("shell", "sha256sum", path, timeout=60)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 0:
+                time.sleep(1)
+            continue
+        fields = line.split()
+        require(len(fields) == 2 and fields[1] == path and re.fullmatch(r"[0-9a-f]{64}", fields[0]),
+                "Invalid installed APK digest response")
+        return fields[0]
+
+    # Older images can lack sha256sum. A failed pull must never leave a
+    # partial file that can be mistaken for a successful verification.
+    with tempfile.TemporaryDirectory(dir=temp) as tmp:
+        installed = Path(tmp) / "installed.apk"
+        adb("pull", path, str(installed), timeout=120)
+        return digest(installed)
+
+
 def hierarchy():
     # Never persist UI contents or logcat with the public receipt.
     path = "/data/local/tmp/grandvisor-smoke.xml"
@@ -231,12 +257,7 @@ def smoke(report, temp):
     report["stage"] = "install"
     require("Success" in adb("install", str(apk), timeout=120).splitlines(), "Installation failed")
     report["stage"] = "installed-bytes"
-    base, = adb("shell", "pm", "path", PACKAGE).splitlines()
-    require(base.startswith("package:/data/app/") and base.endswith("/base.apk"), "Missing base APK")
-    with tempfile.TemporaryDirectory(dir=temp) as tmp:
-        installed = Path(tmp) / "installed.apk"
-        adb("pull", base.removeprefix("package:"), str(installed), timeout=120)
-        report["installedSha256"] = digest(installed)
+    report["installedSha256"] = installed_digest(temp)
     package = adb("shell", "dumpsys", "package", PACKAGE)
     intent = ("-a", "android.intent.action.MAIN", "-c", "android.intent.category." + report["category"],
               "-p", PACKAGE)

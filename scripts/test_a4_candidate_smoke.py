@@ -1,4 +1,6 @@
+import hashlib
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -28,6 +30,42 @@ def screen(focus=None, expanded=False):
 
 
 class CandidateInput(unittest.TestCase):
+    def test_installed_digest_uses_the_package_manager_path_and_never_retries_a_mismatch(self):
+        path = "/data/app/~~abc==/app.grandvisor-x_Y9==/base.apk"
+        receipt = "1" * 64
+        failed = subprocess.CalledProcessError(1, "adb")
+        with patch.object(smoke.time, "sleep"), patch.object(smoke, "adb", side_effect=[
+                "package:" + path, failed, receipt + "  " + path]) as adb:
+            self.assertEqual(receipt, smoke.installed_digest(None))
+            self.assertEqual(adb.call_args_list[1:], [call("shell", "sha256sum", path, timeout=60)] * 2)
+        with self.assertRaisesRegex(RuntimeError, "Installed APK mismatch"):
+            smoke.check_install(dict(component=smoke.PACKAGE + "/.MainActivity", versionName="1.0.42",
+                versionCode=100042, apk="grandvisor-tv-1.0.42.apk", installedSha256=receipt,
+                expectedSha256="a"*64, downloadedSha256="a"*64))
+        for response in ("bad", receipt + "  /data/app/other/base.apk", receipt + "  " + path + " extra"):
+            with patch.object(smoke, "adb", side_effect=["package:" + path, response]) as adb:
+                with self.assertRaisesRegex(RuntimeError, "Invalid installed APK"):
+                    smoke.installed_digest(None)
+                self.assertEqual(2, adb.call_count)
+
+    def test_installed_digest_fallback_still_requires_a_complete_pull(self):
+        path = "/data/app/app.grandvisor-demo/base.apk"
+        def bridge(*args, timeout=20):
+            if args[0] == "pull":
+                Path(args[2]).write_bytes(b"candidate")
+                if broken:
+                    raise subprocess.CalledProcessError(1, "adb")
+            elif args[1] == "pm":
+                return "package:" + path
+            else:
+                raise subprocess.TimeoutExpired("adb", timeout)
+        with patch.object(smoke, "adb", side_effect=bridge), patch.object(smoke.time, "sleep"):
+            broken = False
+            self.assertEqual(hashlib.sha256(b"candidate").hexdigest(), smoke.installed_digest(None))
+            broken = True
+            with self.assertRaises(subprocess.CalledProcessError):
+                smoke.installed_digest(None)
+
     def test_only_unambiguous_enabled_app_action_is_eligible(self):
         tree = screen()
         target = smoke.action(tree, smoke.FORM_LINK)
