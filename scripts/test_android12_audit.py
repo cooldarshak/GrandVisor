@@ -54,6 +54,11 @@ class Android12AuditTest(unittest.TestCase):
         self.assertEqual(5, len(REVIEWED_GUARDS["Transcriber.kt"]))
         self.assertEqual(2, len(REVIEWED_GUARDS["HudPanelSurface.kt"]))
         self.assertEqual(3, len(REVIEWED_GUARDS["OverlayRawMarkerView.kt"]))
+        catch_up = next(h for h in records if h["path"] == MAIN_PREFIX+"CatchUpCodecAdapter.kt"
+                        and h["category"] == "api_guard")
+        self.assertEqual((">=", 34), (catch_up["operator"], catch_up["api"]))
+        wrong_api = dict(catch_up, source=catch_up["source"].replace(">=34", ">=33"), api=33)
+        self.assertFalse(review_guards([wrong_api if h is catch_up else h for h in records])["complete"])
         guard = next(h for h in records if h["category"] == "api_guard")
         self.assertFalse(review_guards(records + [guard.copy()])["complete"])
         extra = scan_text(MAIN_PREFIX + "New.kt", "if (Build.VERSION.SDK_INT >= 35) newer()")
