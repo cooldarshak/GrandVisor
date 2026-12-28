@@ -257,6 +257,25 @@ class FeedPlayer(
     // An AVC standby can own an authorized item without starting another
     // playlist loader. Only an ordinary playback role may wake that item.
     private var avcLoadPending = false
+
+    // A paused, failed Director cut must release the rejected graph immediately,
+    // without starting a playlist loader for every parked camera. Only the
+    // original playlist entry, when selected for local playback, can resume.
+    private var pausedRollbackUid: Any? = null
+
+    private fun wakePausedRollback() {
+        val uid = pausedRollbackUid ?: return
+        val local = playerOrNull ?: return
+        if (memoryOwnerRetired || local.isReleased || remotePlaybackSuspended ||
+            !local.playWhenReady || (!videoOn && !audioTrackEnabled)) return
+        pausedRollbackUid = null
+        val timeline = local.currentTimeline
+        if (local.playbackState != Player.STATE_IDLE || parkedForArchive || avcLease != null ||
+            archiveVodSession != null || protectedLiveDashSource != null ||
+            timeline.periodCount != 1 || timeline.getUidOfPeriod(0) != uid) return
+        prepareOrdinarySource()
+    }
+
     private fun wakeAvcStandby() {
         if (!avcLoadPending || avcLease != null || memoryOwnerRetired || remotePlaybackSuspended) return
         val local = playerOrNull ?: return
@@ -1830,7 +1849,12 @@ class FeedPlayer(
                 playbackEvent("caption-tracks", "count=${availableCaptionTracks.size} languages=${availableCaptionTracks.joinToString { it.language }}")
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) wakePausedRollback()
+            }
+
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) pausedRollbackUid = null
                 manifestObserver?.invoke(player.currentManifest)
                 if (DiagnosticLogs.recording && archiveStartupAtMs != null && !timeline.isEmpty) {
                     archiveVodSession?.startupStage("MEDIA3_MERGED_TIMELINE_CALLBACK")
@@ -2608,6 +2632,7 @@ class FeedPlayer(
         if (enabled) wakeAvcStandby()
         if (enabled == videoOn) return
         videoOn = enabled
+        if (enabled) wakePausedRollback()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled)
             .build()
@@ -3654,7 +3679,8 @@ class FeedPlayer(
     }
 
     /** Restores this player's original feed and releases its bounded composed-media window. */
-    fun stopProtectedComposedPlayback(positionMs: Long? = null, playWhenReady: Boolean = true, enableVideo: Boolean = initialVideoEnabled) {
+    fun stopProtectedComposedPlayback(positionMs: Long? = null, playWhenReady: Boolean = true,
+                                      enableVideo: Boolean = initialVideoEnabled, deferPausedRollback: Boolean = false) {
         archiveForwardBuffers.unbindProduction()
         archiveBufferSourceToken = null
         archiveBufferScheduler = null
@@ -3679,6 +3705,13 @@ class FeedPlayer(
             ?: initialStartPositionMs.takeIf { it != C.TIME_UNSET }
         var primaryFailure:Throwable?=null
         try {
+            pausedRollbackUid = null
+            val defer = deferPausedRollback && !playWhenReady && !remotePlaybackSuspended
+            if (defer) {
+                player.playWhenReady = false
+                // setMediaItem on an already prepared player immediately loads.
+                player.stop()
+            }
             if (restorePositionMs == null) {
                 player.setMediaItem(originalMediaItem)
             } else {
@@ -3691,7 +3724,10 @@ class FeedPlayer(
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enableVideo || remotePlaybackSuspended)
                 .build()
             player.playWhenReady = playWhenReady && !remotePlaybackSuspended
-            prepareOrdinarySource()
+            if (defer && player.currentTimeline.periodCount == 1) {
+                pausedRollbackUid = player.currentTimeline.getUidOfPeriod(0)
+                playbackEvent("rollback-parked", "reason=PAUSED_DIRECTOR")
+            } else prepareOrdinarySource()
         } catch(failure:Throwable) {
             primaryFailure=failure
             // The previous composed owner cannot be claimed installed after
@@ -3769,7 +3805,10 @@ class FeedPlayer(
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !audible)
                 .build()
         }
-        if (audible) wakeAvcStandby()
+        if (audible) {
+            wakeAvcStandby()
+            wakePausedRollback()
+        }
         player.volume = if (audible && !muteOutput) 1f else 0f
     }
 
@@ -3895,6 +3934,7 @@ class FeedPlayer(
             return
         }
         avcLease = null
+        pausedRollbackUid = null
         if (isDescriptorOnly) {
             initializePlayer = null
             deferredClearOrdinarySource = false

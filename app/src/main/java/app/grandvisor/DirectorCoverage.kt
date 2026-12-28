@@ -2,6 +2,8 @@ package app.grandvisor
 
 import kotlin.math.abs
 
+private const val DIRECTOR_PASS_MS = 12_000L
+
 internal enum class DirectorView(val title: String, val defaultOn: Boolean, val priority: Int) {
     OVERTAKES("Confirmed overtakes", true, 80),
     CLOSE_BATTLES("Close battles", true, 30),
@@ -243,7 +245,7 @@ internal class DirectorCoverage {
                 DirectorView.INCIDENT -> age > INCIDENT_MS &&
                     (age > MAX_STOP_MS || shot.drivers.none { it in incidentSince })
                 DirectorView.CLOSE_BATTLES, DirectorView.OVERTAKES ->
-                    if (shot.drivers.size == 1) age > SmartDirector.MAX_AGE_MS else age > PASS_MS && !contested
+                    if (shot.drivers.size == 1) age > SmartDirector.MAX_AGE_MS else age > DIRECTOR_PASS_MS && !contested
                 else -> age > SmartDirector.MAX_AGE_MS
             }
         }
@@ -330,7 +332,6 @@ internal class DirectorCoverage {
     }
 
     private companion object {
-        const val PASS_MS = 12_000L
         const val INCIDENT_MS = 20_000L
         const val MAX_STOP_MS = 60_000L
     }
@@ -447,6 +448,30 @@ internal class DirectorCoverage {
 }
 
 
+/** Detection lists are newest-first for the notice. Using that order for
+ * admission too lets a series of passes keep overtaking an older waiting pair.
+ * Preserve event priority, complete a visible pair first, then serve the oldest
+ * still-active contest. No expired event is reintroduced here. */
+internal fun Iterable<DirectorShot>.directorAdmissionOrder(installed: Set<String>): List<DirectorShot> =
+    sortedWith(compareByDescending<DirectorShot> { it.view.priority }
+        .thenByDescending { shot -> shot.drivers.any(installed::contains) && shot.drivers.any { it !in installed } }
+        .thenBy { shot ->
+            when (shot.view) {
+                DirectorView.OVERTAKES, DirectorView.BATTLE_PAIR, DirectorView.CLOSE_BATTLES -> shot.utc
+                else -> 0L
+            }
+        })
+
+/** Two confirmed passes with a common car can use one composition change.
+ * Require at least half the confirmed-pass window left for both. A late,
+ * unrelated or tentative shot must never hold the first pair hostage. */
+private fun togetherOnOneCut(first: DirectorShot, next: DirectorShot, utc: Long): Boolean =
+    first.view == DirectorView.OVERTAKES && next.view == DirectorView.OVERTAKES &&
+        first.drivers.size == 2 && next.drivers.size == 2 &&
+        utc - first.utc in 0L..DIRECTOR_PASS_MS / 2 &&
+        utc - next.utc in 0L..DIRECTOR_PASS_MS / 2 &&
+        first.drivers.any(next.drivers::contains)
+
 /** Rank only shots that would make an actual, fully authorized layout change. */
 internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, installed: Set<String>, freeSlots: Int,
                                                allowPartial: Boolean = false, offer: (String) -> T?): List<Pair<DirectorShot, List<T>>> {
@@ -506,6 +531,11 @@ internal fun <T : Any> directorMovingBatch(candidates: List<Pair<DirectorShot,Li
  * A camera shared by two battles is prepared and counted only once. */
 internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
                                          canBatch: Boolean, prepared: (T) -> Boolean,
+                                         advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> =
+    directorWholeShots(candidates, freeSlots, canBatch, null, prepared, advancing, ready)
+
+internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
+                                         canBatch: Boolean, programmeUtc: Long?, prepared: (T) -> Boolean,
                                          advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> {
     if (freeSlots <= 0) return emptyList()
     fun rank(cameras: List<T>) = when {
@@ -520,13 +550,15 @@ internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,Lis
         .groupBy { rank(it.second) }
     val tier = ranked.keys.maxOrNull() ?: return emptyList()
     for ((shot,cameras) in ranked.getValue(tier)) {
+        if (tier < 3 && result.isNotEmpty() &&
+            (programmeUtc == null || !togetherOnOneCut(result.first().first, shot, programmeUtc))) continue
         val missing = cameras.filterNot(used::contains)
         if (missing.isEmpty() || used.size + missing.size > freeSlots) continue
         used.addAll(missing)
         result.add(shot to missing)
-        // Only coalesce already installed windows. Otherwise an unrelated
-        // shot expiring during preflight would also cancel this whole pair.
-        if (!canBatch || tier < 3 || used.size == freeSlots) break
+        // At most two connected passes (three distinct cameras) can share
+        // preflight. Already installed windows need no extra media or decode.
+        if (!canBatch || used.size == freeSlots || tier < 3 && (programmeUtc == null || result.size == 2)) break
     }
     return result
 }

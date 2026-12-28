@@ -146,11 +146,7 @@ class F1HlsFeedCaptureTest {
         } finally { foreground.reset(); warm.reset(); cache.clear() }
     }
 
-    @Test fun incomingPreviewReusesItsAdvertisedSmallTrackAndKeepsProgrammeAndExplicitPins() = runBlocking<Unit> {
-        val dir = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
-        assumeTrue("HEVC picker fixtures are not configured",dir != null)
-        val root = "https://media.test/f1/"
-        val master = root + "master.m3u8"
+    private fun installFixtureHevcDecoder(): String {
         // Robolectric starts without an accelerated HEVC decoder. Expose a
         // declared decoder to the real Android size/rate preflight and also
         // verify that a different active decoder cannot borrow its capability.
@@ -169,6 +165,15 @@ class F1HlsFeedCaptureTest {
             .setCapabilities(caps).build()
         org.robolectric.shadows.ShadowMediaCodecList.addCodec(codec)
         HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
+        return decoder
+    }
+
+    @Test fun incomingPreviewReusesItsAdvertisedSmallTrackAndKeepsProgrammeAndExplicitPins() = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
+        assumeTrue("HEVC picker fixtures are not configured",dir != null)
+        val root = "https://media.test/f1/"
+        val master = root + "master.m3u8"
+        val decoder = installFixtureHevcDecoder()
         try {
             assertTrue("fixture capacity",HevcArchiveDecoderCapability.supportsClearAtlas(1024,960,25.0,decoder))
             for (scenario in listOf("preview","pin","rate","geometry","decoder")) {
@@ -221,6 +226,44 @@ class F1HlsFeedCaptureTest {
                     assertEquals(scenario,if (scenario == "preview") 0 else 1,net.requested.count { it == root+"video.m3u8" })
                     assertEquals(1,net.requested.count { it == "https://media.test/f0/video.m3u8" })
                 } finally { capture.reset(); cache.clear() }
+            }
+        } finally {
+            org.robolectric.shadows.ShadowMediaCodecList.reset()
+            HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
+        }
+    }
+
+    @Test fun coldRestartRetriesOnlyInheritedCamerasAfterInspectingTheActualCodedSize() = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
+        assumeTrue("HEVC picker fixtures are not configured",dir != null)
+        // A one-column decoder cannot hold four padded 1024×640 pictures.
+        // Keep the programme and one manual pin, then fit two 512×320s.
+        val files = network(4, annexBFile = File(dir!!, "feed_aligned_programme.hevc")).files.toMutableMap()
+        val low = network(4, annexBFile = File(dir, "feed_aligned_onboard.hevc")).files
+        for (i in 0 until 4) {
+            val root = "https://media.test/f$i/"
+            val master = root + "master.m3u8"
+            for ((url,data) in low) if (url.startsWith(root) && url != master)
+                files[root + "small/" + url.removePrefix(root)] = data
+            files[master] = (files.getValue(master).decodeToString() + low.getValue(master).decodeToString()
+                .substringAfter("#EXTM3U\n").replace("video.m3u8","small/video.m3u8")).toByteArray()
+        }
+        installFixtureHevcDecoder()
+        try {
+            for (width in listOf(1024,2048)) {
+                val net = Network(files)
+                val reader = F1HlsFeedCapture(net.factory, maximumOutputWidth = width)
+                try {
+                    val desired = feeds(4).associate { it.label to 540 }
+                    reader.prepareVod(feeds(4),100,"channel-0",preferredHeight=540,
+                        preferredHeights=desired, exactHeights=mapOf("channel-0" to 540,"channel-2" to 540),
+                        coldFitOnboards=desired.keys).use { session ->
+                        val target = if (width == 1024) 270 else 540
+                        assertEquals(listOf(540,target,540,target), feeds(4).map { session.actualSourceDimensions[it.label]?.second })
+                        assertEquals(if (width == 1024) 2 else 0,net.requested.count { "/small/video.m3u8" in it })
+                        assertTrue(net.requested.none { "/f0/small/" in it || "/f2/small/" in it })
+                    }
+                } finally { reader.reset() }
             }
         } finally {
             org.robolectric.shadows.ShadowMediaCodecList.reset()

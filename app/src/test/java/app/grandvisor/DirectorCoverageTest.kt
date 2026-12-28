@@ -117,6 +117,38 @@ class DirectorCoverageTest {
         assertEquals(9, directorClearSceneCeiling(12, 9, true))
     }
 
+    @Test fun aBurstOfPassesCannotStarveAnOlderWaitingPairOrOverrideAnIncident() {
+        val first = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
+        val latest = DirectorShot(DirectorView.OVERTAKES, listOf("27","16"), 6_400L)
+        val halfVisible = DirectorShot(DirectorView.OVERTAKES,listOf("10","16"), 3_000L)
+        val battle = DirectorShot(DirectorView.BATTLE_PAIR,listOf("10","44"), 500L)
+        val incident = DirectorShot(DirectorView.INCIDENT,listOf("5"), 7_000L)
+        val input = listOf(latest, halfVisible, first, battle, incident)
+        assertEquals(listOf(incident, first, halfVisible, latest, battle), input.directorAdmissionOrder(emptySet()))
+        assertEquals(listOf(incident, halfVisible, first, latest, battle), input.directorAdmissionOrder(setOf("10")))
+        assertEquals(listOf(latest,halfVisible,first,battle,incident), input)
+    }
+
+    @Test fun twoRecentPassesCanShareOneCutWithoutSplittingPairsOrWaitingForColdSiblings() {
+        val a = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
+        val b = DirectorShot(DirectorView.OVERTAKES, listOf("44","16"), 1_500L)
+        val c = DirectorShot(DirectorView.OVERTAKES, listOf("10","16"), 2_800L)
+        val unrelated = DirectorShot(DirectorView.OVERTAKES, listOf("1","81"), 1_200L)
+        fun select(slots: Int, at: Long = 3_000L, installed: Set<String> = emptySet(),
+                   prepared: Set<String> = emptySet(), batch: Boolean = true) =
+            directorWholeShots(
+                directorCameraCandidates(listOf(a,unrelated,b,c),installed,slots) { it },
+                slots, canBatch = batch, programmeUtc = at, prepared = prepared::contains,
+                advancing = { false }, ready = { false })
+        assertEquals(listOf(a to listOf("23","16"), b to listOf("44")),select(6))
+        assertEquals(listOf(a to listOf("23"), b to listOf("44")),select(2,installed=setOf("16")))
+        assertEquals(listOf(a to listOf("23","16")),select(2))
+        assertTrue(select(1).isEmpty())
+        assertEquals(listOf(a),select(3, at = 7_001L).map { it.first })
+        assertEquals(listOf(a),select(3, batch = false).map { it.first })
+        assertEquals(listOf(b),select(3, prepared = setOf("44","16")).map { it.first })
+    }
+
     @Test fun overlappingConfirmedPassesStayEligibleIndependently() {
         val source = timing(emptyMap())
         val director = DirectorCoverage()

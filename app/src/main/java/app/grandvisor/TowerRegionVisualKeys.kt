@@ -1,5 +1,12 @@
 package app.grandvisor
 
+/** Keep the offscreen row surface while isolating rapidly changing gear and
+ * speed commands inside it. The capture and full-redraw paths keep their
+ * existing painter contracts. */
+internal fun retainTowerFieldCommands(
+    television: Boolean, rowOffscreen: Boolean, bakedOwned: Boolean, fullRedraw: Boolean,
+): Boolean = (television || rowOffscreen) && !bakedOwned && !fullRedraw
+
 /**
  * One canonical dependency list for the three separately retained tower
  * display lists. A change in only one region must not re-record the others.

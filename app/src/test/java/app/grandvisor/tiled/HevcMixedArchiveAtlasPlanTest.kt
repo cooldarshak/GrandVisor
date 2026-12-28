@@ -188,6 +188,22 @@ class HevcMixedArchiveAtlasPlanTest {
         val programme = picture(3,1920,1080)
         val onboard = picture(1,480,270)
         assertNull(HevcMixedArchiveAtlasPlan.choose(List(4) { programme }))
+        val medium = picture(2,960,540)
+        // #168. Five and six sources require room for repeat cells.
+        // The ten-source case has small cameras before four larger ones.
+        for (set in listOf(
+            listOf(programme, medium, medium, onboard, medium),
+            listOf(programme, medium, medium, onboard, onboard, medium),
+            listOf(medium,onboard,medium,onboard,onboard,onboard,medium,medium,medium,medium),
+        )) {
+            val plan = requireNotNull(HevcMixedArchiveAtlasPlan.choose(set))
+            assertEquals(if (set.size < 7) 25 else 30, plan.cells.size)
+            assertEquals(set.map { it.sps.displayHeight }, plan.sourceRects.map { it.height })
+            assertEquals(set.indices.toSet(), plan.cells.map { it.feedIndex }.toSet())
+            assertFalse(plan.searchBudgetLimited)
+            assertTrue(plan.codedWidth <= 4096 && plan.codedHeight <= 2176)
+            assertNull(HevcMixedArchiveAtlasPlan.choose(set, outputEligible = { _,_ -> false }))
+        }
         for (count in 1..9) {
             val sources = listOf(programme) + List(count) { onboard }
             val result = requireNotNull(HevcMixedArchiveAtlasPlan.choose(sources)) { "Missing layout for $count cameras" }

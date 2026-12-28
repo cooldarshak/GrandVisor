@@ -10,6 +10,35 @@ import org.junit.Test
 import org.json.JSONObject
 
 class A7PhoneTest {
+    @Test fun cleanupKeepsWorkingRenditionsWithoutUpgradingDirectorCameras() {
+        val installed = mapOf("main" to 1080,"fixed" to 540,"other" to 540,
+            "one" to 270,"two" to 270,"three" to 270)
+        val desired = mapOf("main" to 1080,"fixed" to 540,"one" to 1080,"two" to 1080)
+        fun reduce(next: Map<String,Int>, same: Boolean = true, programme: String? = "main") =
+            CameraDemand.retirementHeights(installed,next,setOf("fixed"),programme,same)
+        assertEquals(installed - setOf("other","three"), reduce(desired))
+        assertEquals(mapOf("main" to 1080, "one" to 270),reduce(mapOf("main" to 0,"one" to 0)))
+        assertTrue(reduce(desired, false).isEmpty())
+        assertTrue(reduce(desired, programme = "other").isEmpty())
+        assertTrue(reduce(desired + ("fixed" to 1080)).isEmpty())
+        assertTrue(reduce(desired + ("main" to 720)).isEmpty())
+        assertTrue(reduce(desired + ("absent" to 1080)).isEmpty())
+        assertTrue(reduce(installed).isEmpty())
+        assertTrue(reduce(mapOf("main" to 1080)).isEmpty())
+    }
+
+    @Test fun coldAtlasRetryProtectsProgrammeHostAndEveryPin() {
+        val desired = listOf("main","host","one","two").associateWith { 1080 }
+        fun eligible(next: Map<String,Int>, programme: String? = "main") =
+            CameraDemand.coldFitCandidates(next,desired.keys,setOf("one"),programme,"host")
+        assertEquals(setOf("two"),eligible(desired))
+        assertTrue(eligible(desired, null).isEmpty())
+        assertTrue(eligible(desired - "main").isEmpty())
+        assertTrue(eligible(desired + ("one" to 540)).isEmpty())
+        assertTrue(eligible(desired - "two").isEmpty())
+        assertTrue(eligible(desired + ("three" to 1080)).isEmpty())
+    }
+
     @Test fun prioritizeIntentThenUpcomingPitsAndViewportWithSharedLimits() {
         val plan = CameraDemand.plan(listOf(1,2,3,4,5,6,7),setOf(2),listOf(4,4),3,
             listOf(2,6,1,5,7),listOf(CameraDemand.Hint(1,200),CameraDemand.Hint(5,300,true),

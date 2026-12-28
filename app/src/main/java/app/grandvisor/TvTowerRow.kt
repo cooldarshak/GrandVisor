@@ -60,6 +60,10 @@ internal class TowerRemoteSelection {
  * A change in one driver's row must not invalidate every other Canvas merely
  * to carry the tower sample's timestamp. */
 internal class TowerRowDrawClock(initial:Long?){
+    // All rows draw on one panel's UI thread. Share its histograms so
+    // twenty drivers cannot flush forty separate reports in the same frame.
+    val recordProbe = OverlayPerformanceProbe("tower-region-record")
+    val replayProbe = OverlayPerformanceProbe("tower-region-replay")
     @Volatile private var stamp=initial
     fun update(value:Long?){stamp=value}
     fun read():Long?=stamp
@@ -129,13 +133,15 @@ internal fun TvTowerRow(
     Box(feedback.then(accessibility).clipToBounds()) {
         if(renderContent) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    // A telemetry tick should invalidate two small labels on a local TV,
-    // rather than re-recording the driver's name, gaps and lap times.
+    // Speed/gear changes invalidate only two labels on the retained row,
+    // including when the row is hosted by the embedded HWUI tower.
+    val fullRedraw = LocalPlanIHudOptions.current.fullTowerRedraw
     val split = OverlayAtlasExperiment.splitTowerCommands ||
-        television && !bakedOwned && LocalPlanJScene.current?.vector == null
+        retainTowerFieldCommands(television, rowOffscreen, bakedOwned, fullRedraw)
     val retained = remember(number, split) { RetainedTowerRowLayers(split) }
-    val recordProbe = remember { OverlayPerformanceProbe("tower-region-record") }
-    val replayProbe = remember { OverlayPerformanceProbe("tower-region-replay") }
+    val panel = drawClock ?: remember { TowerRowDrawClock(null) }
+    val recordProbe = panel.recordProbe
+    val replayProbe = panel.replayProbe
     DisposableEffect(retained) { onDispose { retained.discard() } }
     val currentDensity = LocalDensity.current
     // A tower sample can be republished while this driver's fields stay identical. Keep the
@@ -176,7 +182,6 @@ internal fun TvTowerRow(
     // 86.8% tower-only app deadline misses (43.5% in the Build 582 baseline) and
     // substantially longer RenderThread command flushing. Recheck on device.
     // Retain the independent snapshot-deduplication fix from Build 583.
-    val fullRedraw=LocalPlanIHudOptions.current.fullTowerRedraw
     val planJ=LocalPlanJScene.current
     val hostedProof=LocalPlanJHostedDrawProof.current
     Canvas(Modifier.fillMaxSize()
@@ -238,7 +243,7 @@ internal fun TvTowerRow(
                 }
             }
         }
-        // On hardware, changedRegions=0 means all three RenderNodes were
+        // On hardware, changedRegions=0 means all RenderNodes were
         // replayed with NO Kotlin text measuring or per-sector draw commands.
         val endNs = if (drawSample || traceActive) System.nanoTime() else 0L
         val elapsed = endNs - startedNs

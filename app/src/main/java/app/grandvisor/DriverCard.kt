@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import app.grandvisor.scene.LocalBakedViewerRevisions
 import app.grandvisor.scene.BakedVisualOwner
 import app.grandvisor.scene.BakedTrackedText
 import app.grandvisor.scene.rememberBakedVisualOwner
@@ -300,15 +301,31 @@ internal fun OnboardBadgeContent(
     val font = (if (compact) 10f else 13f) * scale / SpeedReadoutScale.DEFAULT
     val miniFont = font * (if (compact) 0.82f else 0.88f)
     val gap = if (compact) 2.dp else 5.dp
-    val expected=buildMap<String,String>{
-        position?.let{put("position",it.toString())}
-        put("number",number);put("name",shownName)
-        lapClock?.let{put("lap",it.first)}
-        gapText?.let{put("gap",it)}
-        speedText?.let{put("speed",it)}
+    // A new lap tenth changes text, not the type styles of six labels.
+    val positionStyle = remember(miniFont) {
+        digits.copy(color = Color.Black, fontSize = miniFont.sp, fontWeight = FontWeight.Bold)
     }
-    val visual=rememberBakedVisualOwner(bakedRole,listOf(number,shownName,position,lapClock,gapText,speedText,
-        sectorData?.take(3)?.map{it?.pace},team,scale,compact,opacity,showSectors,font,miniFont,gap),expected)
+    val nameStyle = remember(font) { digits.copy(fontSize = font.sp, fontWeight = FontWeight.Bold) }
+    val numberStyle = remember(nameStyle, team) { nameStyle.copy(color = team) }
+    val speedStyle = remember(miniFont) { digits.copy(fontSize = miniFont.sp) }
+    val gapStyle = remember(compact, miniFont) {
+        digits.copy(fontSize = (if (compact) miniFont * 0.78f else miniFont).sp,
+            color = Color.White.copy(alpha = 0.8f))
+    }
+    // Local badges can update at 10 Hz for each onboard. Construct the
+    // revision payload only for the Cast recorder that consumes it.
+    val visual = if (bakedRole != null && LocalBakedViewerRevisions.current != null) {
+        val expected = buildMap<String, String> {
+            position?.let { put("position", it.toString()) }
+            put("number", number)
+            put("name", shownName)
+            lapClock?.let { put("lap", it.first) }
+            gapText?.let { put("gap", it) }
+            speedText?.let { put("speed", it) }
+        }
+        rememberBakedVisualOwner(bakedRole, listOf(number, shownName, position, lapClock, gapText, speedText,
+            sectorData?.take(3)?.map { it?.pace }, team, scale, compact, opacity, showSectors, font, miniFont, gap), expected)
+    } else null
     Column(
         modifier.bakedVisualOwner(visual).clearAndSetSemantics { contentDescription = summary }
             .clip(RoundedCornerShape(5.dp * scale))
@@ -321,33 +338,28 @@ internal fun OnboardBadgeContent(
                 .background(team))
             Spacer(Modifier.width(gap))
             position?.let { pos ->
-                BakedTrackedText(visual,"position","$pos", style = digits.copy(color = Color.Black,
-                    fontSize = miniFont.sp, fontWeight = FontWeight.Bold),
+                BakedTrackedText(visual,"position","$pos", style = positionStyle,
                     maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(2.dp))
                         .background(Color.White).padding(horizontal = 2.dp * scale))
                 Spacer(Modifier.width(gap))
             }
-            BakedTrackedText(visual,"number",number, style = digits.copy(color = team, fontSize = font.sp,
-                fontWeight = FontWeight.Bold), maxLines = 1)
+            BakedTrackedText(visual,"number",number, style = numberStyle, maxLines = 1)
             Spacer(Modifier.width(gap))
-            BakedTrackedText(visual,"name",shownName, style = digits.copy(fontSize = font.sp,
-                fontWeight = FontWeight.Bold), maxLines = 1,
+            BakedTrackedText(visual,"name",shownName, style = nameStyle, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(gap))
             lapClock?.let { (value, colour) ->
-                BakedTrackedText(visual,"lap",value, style = digits.copy(color = colour, fontSize = miniFont.sp),
+                val lapStyle = remember(speedStyle, colour) { speedStyle.copy(color = colour) }
+                BakedTrackedText(visual,"lap",value, style = lapStyle,
                     maxLines = 1)
                 Spacer(Modifier.width(gap))
             }
             gapText?.let { value ->
-                BakedTrackedText(visual,"gap",value, style = digits.copy(
-                    fontSize = (if (compact) miniFont * 0.78f else miniFont).sp,
-                    color = Color.White.copy(alpha = 0.8f)), maxLines = 1)
+                BakedTrackedText(visual,"gap",value, style = gapStyle, maxLines = 1)
                 Spacer(Modifier.width(gap))
             }
             speedText?.let { value ->
-                BakedTrackedText(visual,"speed",value, style = digits.copy(fontSize = miniFont.sp,
-                    fontWeight = FontWeight.SemiBold), maxLines = 1)
+                BakedTrackedText(visual,"speed",value, style = speedStyle, maxLines = 1)
             }
         }
         // Three genuine timing-sector colours: yellow, personal-best green, session-best

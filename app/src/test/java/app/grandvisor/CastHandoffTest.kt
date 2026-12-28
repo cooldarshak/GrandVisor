@@ -60,6 +60,38 @@ class CastHandoffTest {
         assertTrue(controller.canRetainPresentation(2, true, 2, true, secure or buffers))
         assertFalse(controller.canRetainPresentation(2, true, 3, true, secure or buffers))
     }
+    @Test fun pausedDirectorRollbackStaysIdleUntilTheSelectedProgrammeResumes() {
+        val feed = FeedPlayer(RuntimeEnvironment.getApplication(),
+            PlayInfo("https://127.0.0.1:1/unused.m3u8", null, "HLS"), "", "", "Pitwall-test", false, true, "en")
+        try {
+            feed.stopProtectedComposedPlayback(5905787L, playWhenReady = false, enableVideo = false,
+                deferPausedRollback = true)
+            feed.setAudible(false)
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, feed.player.playbackState)
+            assertEquals(5905787L, feed.player.currentPosition)
+            feed.player.playWhenReady = true
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, feed.player.playbackState)
+            feed.keepVideo()
+            assertEquals(androidx.media3.common.Player.STATE_BUFFERING, feed.player.playbackState)
+            feed.stopProtectedComposedPlayback(5905787L, playWhenReady = false, enableVideo = true,
+                deferPausedRollback = true)
+            feed.player.playWhenReady = true
+            assertEquals(androidx.media3.common.Player.STATE_BUFFERING, feed.player.playbackState)
+        } finally { feed.release() }
+    }
+
+    @Test fun replacingAParkedDirectorItemDoesNotPrepareTheReplacement() {
+        val feed = FeedPlayer(RuntimeEnvironment.getApplication(),
+            PlayInfo("https://127.0.0.1:1/unused.m3u8", null, "HLS"), "", "", "Pitwall-test", false, true, "en")
+        try {
+            feed.stopProtectedComposedPlayback(1234L, playWhenReady = false, enableVideo = true,
+                deferPausedRollback = true)
+            feed.player.setMediaItem(androidx.media3.common.MediaItem.fromUri("https://127.0.0.1:1/new.m3u8"))
+            feed.player.playWhenReady = true
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, feed.player.playbackState)
+        } finally { feed.release() }
+    }
+
     @Test fun handoffDisablesActualMedia3TracksAndBudgetOrAudioChangesCannotReactivateThem() {
         val feed = FeedPlayer(RuntimeEnvironment.getApplication(),
             PlayInfo("https://127.0.0.1:1/unused.mpd", null, "DASH"), "", "", "Pitwall-test", false, true, "en")

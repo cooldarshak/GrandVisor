@@ -217,7 +217,7 @@ jobs:
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*Director161RegressionTest' --tests '*Director162RegressionTest' --tests '*F1StyleLayoutTest' \
-            --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
+            --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastHandoffTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*PitWindowTest' --tests '*CastTimingSeekGenerationTest' \
             --tests '*OvertakeEngineTest' --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
@@ -246,6 +246,15 @@ jobs:
               "maskedReceiverRequiresCompleteIdentityAndVisibleProgramme",
               "growsOnlyAfterMeasuredMotionAndBacksOffOnDrops",
               "requiresEightSecondsAtEachDistinctInstalledCount",
+              "coldRestartRetriesOnlyInheritedCamerasAfterInspectingTheActualCodedSize",
+              "cleanupKeepsWorkingRenditionsWithoutUpgradingDirectorCameras",
+              "coldAtlasRetryProtectsProgrammeHostAndEveryPin",
+              "fullProgrammeWithOneToNineSmallOnboardsFitsObservedTilePartitions",
+              "twoRecentPassesCanShareOneCutWithoutSplittingPairsOrWaitingForColdSiblings",
+              "aBurstOfPassesCannotStarveAnOlderWaitingPairOrOverrideAnIncident",
+              "pausedDirectorRollbackStaysIdleUntilTheSelectedProgrammeResumes",
+              "replacingAParkedDirectorItemDoesNotPrepareTheReplacement",
+              "retainedLocalAndReceiverTowerKeepTelemetryIndependentWithoutChangingBakedCapture",
               "incomingPreviewReusesItsAdvertisedSmallTrackAndKeepsProgrammeAndExplicitPins",
               "prioritizeIntentThenUpcomingPitsAndViewportWithSharedLimits",
               "useOnlyAdvertisedPreviewHeightsWithinThePermittedRange",

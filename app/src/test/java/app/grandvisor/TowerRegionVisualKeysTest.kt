@@ -106,6 +106,21 @@ class TowerRegionVisualKeysTest {
         TowerRowText.prepare(driver.tla, state, speed, gear, Settings.KMH),
         tyre, highlighted, 2f, 1f
     )
+    @Test fun retainedLocalAndReceiverTowerKeepTelemetryIndependentWithoutChangingBakedCapture() {
+        for (tv in listOf(false, true)) for (offscreen in listOf(false, true)) {
+            assertEquals(tv || offscreen, retainTowerFieldCommands(tv, offscreen, false, false))
+            assertFalse(retainTowerFieldCommands(tv, offscreen, true, false))
+            assertFalse(retainTowerFieldCommands(tv, offscreen, false, true))
+        }
+        val original = keys().commandGroups()
+        val telemetry = keys(speed = 265, gear = 6).commandGroups()
+        val selected = keys(highlighted = true).commandGroups()
+        val lap = keys(state = state.copy(ahead = "+5.790")).commandGroups()
+        val tyre = keys(tyre = Tyre("MEDIUM", 66)).commandGroups()
+        for ((update, slot) in listOf(telemetry to 2, selected to 0, lap to 3, tyre to 5))
+            assertEquals(listOf(slot), original.indices.filter { original[it] != update[it] })
+    }
+
     @Test fun retainedCommandExperimentLimitsSpeedAndGearToTelemetry() {
         val original = keys().commandGroups()
         val telemetry = keys(speed = 271, gear = 8).commandGroups()

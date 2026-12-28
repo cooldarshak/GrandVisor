@@ -70,3 +70,20 @@ A separate generated two-tile test swept 5,472 combinations of synthetic output 
 ## Stop conditions
 
 Any programme stall, incorrect camera, failed seek, audio break, new video decoder or thermal regression disqualifies the result. If no early swap is seen, inspect the rejection counters before changing policy. Do not weaken the reserve, reference or authorization checks to increase coverage. Target at least 100 fresh samples per device and route before making a percentile claim. Report network preparation separately from presentation time.
+
+## Longer build 168 session and regression checks
+
+The second Samsung session spans eleven rotated files. Exclude the earlier diagnostic capture and the repeated context headers. Of 150 completed events, 107 showed all requested cameras together at least once. Three further pit observations ended in a discontinuity. Complete sets were observed for 48/80 battle pairs, 30/38 confirmed passes, 7/8 close battles, 16/18 pit stops, 4/4 pit exits and 2/2 incidents. These are app window observations. They do not establish panel scanout or full-event coverage.
+
+Of the detailed Director records, one absent camera reached confirmed motion in 40 of 58 attempts with a median of 1,870.8 ms among successes. Only one of those 40 took under 700 ms. The 61 completed edits with no incoming camera took a median 38.1 ms. Keep these populations separate. Absence from the installed atlas cannot establish a network download. The export had 175 result summaries and 174 detailed records.
+
+| Failure pattern | Change and check |
+| --- | --- |
+| 35 deferred retirements and nine failed preflights on smaller selections | Keep exact installed sizes for surviving cameras on the same owner. Preserve the programme and manual overrides. After a cold restart, try the requested size first. If the coded picture fails to fit, try lower advertised sizes only for eligible inherited onboards. An unsuccessful preflight with an intact owner must allow later pit exits. |
+| 15 rejected five- or six-camera drafts | A 3 × 3 programme with three 2 × 2 onboards and one or two single cells can need a 5 × 5 output. Use the 32-cell limit on the actual grid. Try larger blocks first for equal cell sizes. Keep source identity, tile order within each source, device admission and secure playback checks. |
+| Seven native rejections on nine-camera edits | Account for retained output slices and reusable input descriptors separately in the bounded mixed case. Keep the aggregate output size, segment duration and input limits. Synthetic 5, 6 and 9 camera direct and progressive fixtures matched for 8,928 individual visible source frames including timestamps. |
+| Paused Director edit immediately before the target picture | Release any rejected composition. Defer local fallback loads while paused. Wake only the selected, unchanged ordinary source after play. Test offline, reconnect and resume plus replacing the item before resume. |
+| Competing events | Complete a partially visible pair before opening another contest at equal priority. A maximum of two related recent passes at equal readiness can share a cut. Check that one cold sibling does not delay a ready event. |
+| 14,424 of 40,634 app frames over deadline | Split the speed and gear redraw from stable row text, pool per-tower measurements and reduce badge allocations. Repeat identical map, tower and Director windows on physical phone and TV. |
+
+Run scripts/a7_camera_evidence.py on a single capture. Compare directorEndedEvents with directorCoverage. The first counts complete event windows, including cameras already shown. The second counts discrete camera requests and submissions. Interrupted events have their own count. The automation cannot certify sound, display continuity or end-to-end latency on a physical receiver.

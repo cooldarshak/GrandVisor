@@ -65,9 +65,11 @@ internal object HevcMixedArchiveAtlasPlan {
         if (sources.size !in 1..MAX_GRID_SOURCES || maximumWidth <= 0 || maximumHeight <= 0) return null
         if (sources.size > MAX_CLEAR_FEEDS && (!gridTrial ||
                 sources.drop(1).any { it.sps.displayHeight != 270 || it.sps.displayWidth != 480 })) return null
-        // <=6 retains the proven 24-cell search space; only extended feeds
-        // are permitted to enumerate a maximum of 32 independent source cells.
-        val maximumCells = if (sources.size > 6) 32 else 24
+        // A 3×3 programme, three 2×2 onboards and two 1×1 onboards
+        // occupy 23 cells but need a 5×5 output. Count filler against the
+        // same 32-cell ceiling as a nine-camera scene. Never relax codec,
+        // picture or reference validation to accommodate another feed.
+        val maximumCells = 32
         val ctb = sources.first().sps.ctbSize
         if (ctb <= 0 || sources.any { it.sps.ctbSize != ctb }) return null
         val all = sources.mapIndexed { index, source ->
@@ -114,9 +116,15 @@ internal object HevcMixedArchiveAtlasPlan {
         // or 640x384. If all cells match, permutations of the single-cell
         // onboards cannot improve the packing. Try each legal shape once.
         val unit = availableTiles.first()
-        val regularGrid = gridTrial && all.drop(1).all { it.tiles.size == 1 } &&
-            availableTiles.all { it.ctbsWide == unit.ctbsWide && it.ctbsHigh == unit.ctbsHigh &&
-                it.pixelsWide == unit.ctbsWide * ctb && it.pixelsHigh == unit.ctbsHigh * ctb }
+        val sameCell = availableTiles.all { it.ctbsWide == unit.ctbsWide && it.ctbsHigh == unit.ctbsHigh &&
+            it.pixelsWide == unit.ctbsWide * ctb && it.pixelsHigh == unit.ctbsHigh * ctb }
+        val regularGrid = gridTrial && sameCell && all.drop(1).all { it.tiles.size == 1 }
+        // A small onboard early in source order can consume the entire
+        // search budget before the six larger pictures find a rectangle.
+        // Place larger blocks first but leave cell and crop IDs in source order.
+        val order = if (sameCell && !regularGrid && sources.size >= 5)
+            all.indices.sortedByDescending { all[it].tiles.size }.toIntArray()
+        else IntArray(all.size) { it }
         val minimumCells = all.sumOf { it.tiles.size }
         val minimumColumns = all.maxOf { it.cols }
         val minimumRows = all.maxOf { it.rows }
@@ -125,8 +133,8 @@ internal object HevcMixedArchiveAtlasPlan {
         val remainingColumns = IntArray(all.size + 1)
         val remainingRows = IntArray(all.size + 1)
         for (i in all.indices.reversed()) {
-            remainingColumns[i] = remainingColumns[i + 1] + all[i].cols
-            remainingRows[i] = remainingRows[i + 1] + all[i].rows
+            remainingColumns[i] = remainingColumns[i + 1] + all[order[i]].cols
+            remainingRows[i] = remainingRows[i + 1] + all[order[i]].rows
         }
         // Every output row and column must be established by a real source tile;
         // the filler may repeat a tile only after that geometry is known.
@@ -161,6 +169,12 @@ internal object HevcMixedArchiveAtlasPlan {
         val stopArea = rectangleLowerBound ?: sourceAreaLowerBound
         for ((columns, rows) in candidates) {
             checkCancelled?.invoke()
+            if (sameCell) {
+                val width = columns.toLong() * unit.pixelsWide
+                val height = rows.toLong() * unit.pixelsHigh
+                if (width > maximumWidth || height > maximumHeight) continue
+                if (width * height >= bestArea) break
+            }
             evaluatedShapes++
             val placed = arrayOfNulls<Tile>(columns * rows)
             val rowCtbs = IntArray(rows)
@@ -215,7 +229,7 @@ internal object HevcMixedArchiveAtlasPlan {
             }
 
             fun search(index: Int, width: Int, height: Int, freeColumns: Int, freeRows: Int) {
-                if (bestArea == stopArea) return
+                if (bestArea == stopArea || sameCell && best != null) return
                 if (++attempts > 50_000) return
                 if (attempts and 255 == 0) checkCancelled?.invoke()
                 // Every occupied row/column has fixed coded dimensions; any
@@ -233,7 +247,8 @@ internal object HevcMixedArchiveAtlasPlan {
                     }
                     return
                 }
-                val feed = all[index]
+                val sourceIndex = order[index]
+                val feed = all[sourceIndex]
                 for (top in 0..rows - feed.rows) for (left in 0..columns - feed.cols) {
                     if (feed.tiles.any { tile ->
                         val x = left + tile.col; val y = top + tile.row
@@ -260,11 +275,11 @@ internal object HevcMixedArchiveAtlasPlan {
                             nextHeight += tile.pixelsHigh; nextFreeRows--
                         }
                     }
-                    originX[index] = left
-                    originY[index] = top
+                    originX[sourceIndex] = left
+                    originY[sourceIndex] = top
                     search(index + 1, nextWidth, nextHeight, nextFreeColumns, nextFreeRows)
-                    originX[index] = -1
-                    originY[index] = -1
+                    originX[sourceIndex] = -1
+                    originY[sourceIndex] = -1
                     feed.tiles.forEach { tile -> placed[(top + tile.row) * columns + left + tile.col] = null }
                     for (changedIndex in 0 until columns + rows) {
                         if (changed and (1 shl changedIndex) == 0) continue
@@ -274,7 +289,7 @@ internal object HevcMixedArchiveAtlasPlan {
                     // Only stop after the ordinary legal-grid and device checks
                     // accepted a plan. No later strictly smaller area can exist;
                     // equal-area alternatives were never chosen by this traversal.
-                    if (bestArea == stopArea) return
+                    if (bestArea == stopArea || sameCell && best != null || attempts > 50_000) return
                 }
             }
             if (regularGrid) {

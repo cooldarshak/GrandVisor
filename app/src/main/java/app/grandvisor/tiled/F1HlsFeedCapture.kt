@@ -474,6 +474,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         quickOnboards: Set<String> = emptySet(),
         runningFrameRate: Double? = null,
         gridTrial: Boolean = false,
+        coldFitOnboards: Set<String> = emptySet(),
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -530,7 +531,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     "adaptive=${metadataWorkers.adaptive} limitOwner=KOTLIN shadow=${metadataWorkers.observation}")
             if (preferredHeights.values.any { it > maximumHeight })
                 throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumHeight}p")
-            val independent = quickOnboards.isNotEmpty() || preferredHeights.values.distinct().size > 1
+            val independent = quickOnboards.isNotEmpty() || coldFitOnboards.isNotEmpty() ||
+                preferredHeights.values.distinct().size > 1
             val offersReady = java.util.concurrent.atomic.AtomicLong(prepareStartedMs)
             // Individual quality choices do not depend on another feed's master.
             // Keep the same lane through the variant and its unambiguous init.
@@ -677,7 +679,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
-                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate, gridTrial)
+                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate, gridTrial,
+                coldFitOnboards - exactHeights.keys - clockLabel)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -1098,6 +1101,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         quickOnboards: Set<String>,
         runningFrameRate: Double?,
         gridTrial: Boolean,
+        coldFitOnboards: Set<String>,
     ): FittedVod {
         var offers = perFeed
         var firstFit = true
@@ -1249,6 +1253,30 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             }
             if (conflicting.isNotEmpty()) throw PermanentCaptureException("Incompatible onboard frame rates")
+            if (independent && coldFitOnboards.isNotEmpty() && !triedWideRung && !fits) {
+                triedWideRung = true
+                val alternatives = selected.mapIndexedNotNull { index, offer ->
+                    if (offer.feed.label !in coldFitOnboards) return@mapIndexedNotNull null
+                    val height = offer.format?.height ?: return@mapIndexedNotNull null
+                    val compatible = perFeed[index].filter { other ->
+                        other.format?.let { format -> format.width > 0 && format.height in maxOf(1, minimumHeight) until height &&
+                            (clockRate == null || clockRate <= 0 || format.frameRate <= 0 ||
+                                kotlin.math.abs(format.frameRate - clockRate) <= 0.001f) } == true
+                    }
+                    (initialCameraOffer(compatible, minimumHeight, height) ?:
+                        compatible.minByOrNull { it.format!!.height })?.let { index to it }
+                }
+                if (alternatives.isNotEmpty()) {
+                    val replacements = mapArchiveFeedsBounded(alternatives, concurrency = mediaWorkers(),
+                        refreshLimit = if (dynamic) mediaWorkers else null) { (index, alternate) ->
+                        index to runInterruptible { loadVodPlaylistAndSharedInit(alternate) }
+                    }.toMap()
+                    individual = loaded.mapIndexed { index, lane -> replacements[index] ?: lane }
+                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "COLD_ATLAS_RETRY changed=${alternatives.size} retained=${selected.size - alternatives.size}")
+                    continue
+                }
+            }
             if (independent && perFeed.size in 9..HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS && !triedWideRung) {
                 triedWideRung = true
                 // Retry only the incoming Auto lanes, once, using advertised

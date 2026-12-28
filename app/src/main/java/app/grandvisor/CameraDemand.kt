@@ -54,6 +54,34 @@ internal object CameraDemand {
         }
     }
 
+    /** A removal cannot make the remaining cameras more expensive.
+     * Only a strict subset of this installed scene qualifies. A different
+     * programme, an explicit quality edit or a new source needs a fresh fit. */
+    fun retirementHeights(installed: Map<String, Int>, desired: Map<String, Int>,
+                          pinned: Set<String>, programme: String?, sameOwner: Boolean): Map<String, Int> {
+        if (!sameOwner || programme == null || programme !in desired ||
+            desired.size < 2 || desired.size >= installed.size || !installed.keys.containsAll(desired.keys))
+            return emptyMap()
+        val retained = incumbents(installed, desired, pinned, true)
+        if (retained.size != desired.size || retained.any { (label, height) ->
+                val cap = desired.getValue(label)
+                cap > 0 && height > cap
+            }) return emptyMap()
+        return retained
+    }
+
+    // A cold multi-camera restart may no longer have the old atlas. Keep
+    // the primary and pinned sources exact. Only retry inherited onboards
+    // after the full-height picture failed actual SPS/PPS admission.
+    fun coldFitCandidates(desired: Map<String, Int>, cameras: Set<String>, pinned: Set<String>,
+                          programme: String?, host: String): Set<String> {
+        if (programme == null || programme !in desired || host !in desired ||
+            desired.size !in 3..4 || desired.values.any { it != 1080 }) return emptySet()
+        return desired.keys.filterTo(mutableSetOf()) {
+            it in cameras && it !in pinned && it != host && it != programme
+        }
+    }
+
     // Optional cameras must never trade down a known programme rendition.
     // Leave a genuine user quality change or upgrade to the normal fitter.
     fun retainProgramme(height: Int, requested: Int?, automatic: Boolean, retainedAuto: Boolean,

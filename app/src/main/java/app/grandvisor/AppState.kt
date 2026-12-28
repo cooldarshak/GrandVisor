@@ -13424,7 +13424,10 @@ class AppState(
                 activeClearProjection(host.feed.installedArchiveAtlas)!=null)tiles.toList() else selected
             if(nativeArchiveTiles.isNotEmpty() || retainingRollingForClear)
                 stopProtectedCompositionPresentation(keepSourceVideoDisabled=settings.decoderMode==DecoderMode.SINGLE,
-                    restorePositionOverride=preparedHandoffPosition.takeIf { retainingRollingForClear })
+                    restorePositionOverride=preparedHandoffPosition.takeIf { retainingRollingForClear },
+                    deferPausedRollback = directorAdmission != null && clearHandoff.claimFailed &&
+                        !playing && settings.decoderMode == DecoderMode.SINGLE && !castingActive &&
+                        !castBusy && !castPlaybackHandedOff && !externalDisplayActive && !externalDisplayRequested)
             else {
                 currentSelection.forEach { it.feed.clearProtectedCompositionVideoRole() }
                 applyVideoBudget()
@@ -13544,7 +13547,23 @@ class AppState(
                         val directorEdit = directorAdmission != null && (local || retainedClearSplice) &&
                             preserveProgramme && standby == null && !qualityChange && !exactQualityTrial &&
                             !fixedTclDecoder && !controlledPlaybackExperiment && previousVideoGraph?.adaptiveVideoEligible == true
-                        val automaticLabels = if (directorEdit) selected.filter { tile ->
+                        val programmeLabel = selected.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel
+                        val survivors = CameraDemand.retirementHeights(
+                            previousScene?.actualSourceDimensions.orEmpty().mapValues { it.value.second }, desired,
+                            pinned, programmeLabel, sameOwner = replacingActiveScene && reservedSlots == null &&
+                                !bakedQualityReplacement && !qualityChange && !controlledPlaybackExperiment &&
+                                !exactQualityTrial && standby == null && upgradePreviews.isEmpty() &&
+                                previousScene != null && host.feed.archiveSceneSession === previousScene &&
+                                host.feed.installedArchiveProgrammeLabel == programmeLabel &&
+                                previousVideoGraph?.adaptiveVideoEligible == true)
+                        val coldFit = if (previousScene == null && reservedSlots == null && !qualityChange &&
+                            !controlledPlaybackExperiment && !exactQualityTrial && standby == null &&
+                            !bakedQualityReplacement && diagnosticAnchorMs == null && selected.size in 3..4)
+                            CameraDemand.coldFitCandidates(desired, selected.filter { it.channel.racingNumber != null }
+                                .mapTo(mutableSetOf()) { it.feed.sourceStream.profileLabel }, pinned,
+                                programmeLabel, host.feed.sourceStream.profileLabel)
+                        else emptySet()
+                        val automaticLabels = if (directorEdit && survivors.isEmpty()) selected.filter { tile ->
                             tile.channel.racingNumber != null && !tile.audible &&
                                 (tile.feed.sourceStream.profileLabel !in fixedExisting ||
                                     (directorCoverageFeeds[tile]?.feed === tile.feed || directorPitFeeds[tile]?.feed === tile.feed) &&
@@ -13558,7 +13577,6 @@ class AppState(
                         val incumbentHeights = CameraDemand.incumbents(fixedExisting - scaleOnboards, desired, pinned,
                             (selectionAddition || directorEdit) && previousVideoGraph?.adaptiveVideoEligible == true &&
                                 !exactQualityTrial && !controlledPlaybackExperiment && !fixedTclDecoder)
-                        val programmeLabel = selected.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel
                         val retainedProgramme = programmeLabel?.let { label ->
                             fixedExisting[label]?.takeIf { height ->
                                 CameraDemand.retainProgramme(height,desired[label],
@@ -13570,9 +13588,10 @@ class AppState(
                             standby?.pooled == true -> fixedExisting + standby.previewHeights
                             upgradePreviews.isNotEmpty() -> fixedExisting
                             else -> incumbentHeights + standby?.previewHeights.orEmpty()
-                        } + retainedProgramme
-                        val exactLocalHeights = if (local || directorEdit || retainedClearSplice && standby != null ||
-                            retainedProgramme.isNotEmpty())
+                        } + retainedProgramme + survivors
+                        val exactLocalHeights = if (coldFit.isNotEmpty()) desired - coldFit
+                        else if (local || directorEdit || retainedClearSplice && standby != null ||
+                            retainedProgramme.isNotEmpty() || survivors.isNotEmpty())
                             desired.filter { (label, height) -> height > 0 &&
                                 (label in pinned || exactQualityTrial || qualityChange && selected.size == 1) } + previewHeights
                         else emptyMap()
@@ -13588,8 +13607,10 @@ class AppState(
                         }
                         val allowLocalCompatibleRung = reservedSlots == null && (tvReplaySpeed != null || desired.values.all { it == 0 } ||
                             local && pinned.isEmpty() && selected.size > 4 && desired.values.all { it == 1080 })
+                        if (survivors.isNotEmpty() && DiagnosticLogs.recording)
+                            android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_RETIRE_KEEP_HEIGHTS feeds=${survivors.size} actual=${survivors.values}")
                         val minimumHeight = reservedHeight ?: if (composedQuality == VideoQuality.P1080 &&
-                            !allowLocalCompatibleRung && captureHeights == desired) 1080 else 0
+                            coldFit.isEmpty() && !allowLocalCompatibleRung && captureHeights == desired) 1080 else 0
                         if (captureHeights != desired && local)
                             android.util.Log.i("GrandVisorSingleDecoder",
                                 "LOCAL_CAMERA_HEIGHTS feeds=${selected.size} fixed=${pinned.size} retained=${incumbentHeights.values} targets=${captureHeights.values}")
@@ -13641,6 +13662,7 @@ class AppState(
                         suspend fun prepareCapture() = capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel,
                                 preferredHeight, settings.commentary, if (quickLabels.isEmpty()) minimumHeight else 0, captureHeights,
                                 quickOnboards = quickLabels,
+                                coldFitOnboards = coldFit,
                                 gridTrial = standby?.clock?.persistent == true && testingPreviewCapacity,
                                 runningFrameRate = previousScene?.frameRate?.takeIf { quickLabels.isNotEmpty() && it > 0 },
                                 autoBandwidthBps = compositionBandwidthBudget(selected.map(::qualityFor)),
@@ -14443,7 +14465,9 @@ class AppState(
                             clearHandoff.rejectClaim()
                             retryableFailure = false
                             android.util.Log.w("GrandVisorSingleDecoder",
-                                "CAMERA_HANDOFF result=CLAIMED_OUTPUT_FAILED recovery=AUTHORIZED_FALLBACK")
+                                "CAMERA_HANDOFF result=CLAIMED_OUTPUT_FAILED recovery=AUTHORIZED_FALLBACK " +
+                                    "director=${directorAdmission != null} playing=$playing pip=$inPip " +
+                                    "networkKnown=${DefaultNetworkEpoch.snapshot().known}")
                         }
                         if (directorAdmission != null && clearHandoff.claimFailed)
                             discardUnpublishedSelection?.invoke()
@@ -14748,7 +14772,12 @@ class AppState(
                     retryableFailure=false
                 }
                 decoderMode = settings.decoderMode
-                singleDecoderFailure = failure
+                // A rejected edit is action evidence, not a fault on the
+                // retained decoder. A stale failure blocks all later pit exits.
+                singleDecoderFailure = if (failedAt == "PREFLIGHT" && unpublished &&
+                    retainingPreviousScene && !startup.sourceDecodersTouched &&
+                    !clearHandoff.requiresRecovery && host.feed.playerOrNull?.playerError == null &&
+                    host.feed.hasRenderedFirstFrame && observedActiveVideoDecoders == 1) null else failure
                 recordPlaybackActionError(failedAt, failure.orEmpty())
                 lastCompositionFailure = "$failedAt · ${selected.size} feeds · $failure"
                 // Preserve the failure evidence before restore cancels this capture's ownership.
@@ -16750,7 +16779,8 @@ class AppState(
     fun stopProtectedCompositionPresentation(restorePlayer: Boolean = true, keepSourceVideoDisabled: Boolean = false,
                                                 restoreOnly:Set<Tile>?=null,
                                                 restorePositionOverride:Long?=null,
-                                                preparedDescriptors:Map<Tile,FeedPlayer> = emptyMap()) {
+                                                preparedDescriptors:Map<Tile,FeedPlayer> = emptyMap(),
+                                                deferPausedRollback:Boolean = false) {
         val native = nativeArchiveTiles
         val resumePositionMs = restorePositionOverride ?: if (native.isNotEmpty()) protectedCompositionHost?.feed?.playerOrNull?.currentPosition
             else protectedCompositionAudioMaster?.feed?.playerOrNull?.currentPosition
@@ -16806,7 +16836,8 @@ class AppState(
                     }
                 }
                 if (it in descriptors) it.feed.playerOrNull?.playWhenReady = playing
-                else it.feed.stopProtectedComposedPlayback(resumePositionMs, playing, enableVideo = false)
+                else it.feed.stopProtectedComposedPlayback(resumePositionMs, playing, enableVideo = false,
+                    deferPausedRollback = deferPausedRollback)
                 it.feed.setAudible(it.audible && localProgrammeAudible)
             }
             else protectedCompositionHost?.takeIf{restoreOnly==null||it in restoreOnly}?.feed?.stopProtectedComposedPlayback(
@@ -19593,10 +19624,11 @@ class AppState(
         val candidatesDrivers = eligible.flatMapTo(hashSetOf()) { it.drivers }
         val available = session?.let { nativeDirectorSources(it, candidatesDrivers) }.orEmpty()
         val visibleDrivers = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
-        val candidate = directorCameraCandidates(eligible,
+        val ordered = eligible.directorAdmissionOrder(visibleDrivers)
+        val candidate = directorCameraCandidates(ordered,
             visibleDrivers, minOf(available.size, directorVisibleRoom()), offer = available::get).firstOrNull()
         if (candidate == null) {
-            val cold = eligible.firstOrNull { shot -> shot.drivers.count { it !in visibleDrivers } <= directorVisibleRoom() &&
+            val cold = ordered.firstOrNull { shot -> shot.drivers.count { it !in visibleDrivers } <= directorVisibleRoom() &&
                 shot.drivers.any { it !in visibleDrivers && it !in available } }
             if (cold == null) { directorPendingShot = null; return }
             if (directorPendingShot?.sameEvent(cold) != true) {
@@ -20330,7 +20362,7 @@ class AppState(
             (pendingPits.isEmpty() || shot.view == DirectorView.INCIDENT || shot.view == DirectorView.RESTART ||
                 shot.drivers.any(pendingPits::contains)) &&
                 (directorAttempts.none(shot::sameEvent) || shot.drivers.any { it !in installed && !cooling(shot,it) })
-        }.sortedByDescending { shot -> shot.drivers.any(installed::contains) && shot.drivers.any { it !in installed } }
+        }.directorAdmissionOrder(installed)
         val candidates = eligible.flatMap { shot ->
             directorCameraCandidates(listOf(shot), installed, freeSlots) { driver ->
                 if (driver in pendingDrivers || waiting(shot, driver) || cooling(shot, driver)) return@directorCameraCandidates null
@@ -20349,6 +20381,7 @@ class AppState(
         val preparedCameras = if (canBatch)
             residentDirectorCameras(programme,candidates.flatMap { it.second }) else emptySet()
         val batch = directorWholeShots(candidates, freeSlots, canBatch = canBatch,
+            programmeUtc = utc,
             advancing = { moving[it.first] == it.second },
             prepared = { it.first in preparedCameras }, ready = ::ready)
         val candidate = batch.firstOrNull()
@@ -20532,7 +20565,16 @@ class AppState(
     private fun directorPlaybackWait(programme: Tile?): String = when {
         castBusy -> "CAST_TRANSITION"
         bakedCastSession != null && !canDirectBakedOutput() -> "BAKED_PROGRAMME_NOT_READY"
-        castPlaybackHandedOff || castingActive -> "RECEIVER_EDIT_UNAVAILABLE"
+        cameraPublication != null || directorPublicationSettling() -> "PREVIOUS_EDIT_SETTLING"
+        archiveCompositionStarting -> "CAMERA_PREFLIGHT"
+        benchmarkSeekPending -> "SEEK_PENDING"
+        compositionReleaseGateOwner != null -> "DECODER_RELEASE_PENDING"
+        playbackWork.retryPending -> "PLAYBACK_RETRY"
+        selectionTransitions.pending != null -> "SELECTION_PENDING"
+        busy -> "PLAYER_BUSY"
+        !playing -> "PAUSED"
+        picker != null || tileMenu != null || qualitySheetOpen || arranging -> "CONTROLS_ACTIVE"
+        castPlaybackHandedOff || castingActive && !canDirectBakedOutput() -> "RECEIVER_EDIT_UNAVAILABLE"
         isLive -> "LIVE_CAMERA_TRANSITION_UNAVAILABLE"
         directorAndroidOutput == DirectorAndroidOutput.RETIRING_PRESENTATION -> "WIRELESS_DISPLAY_RETIRING"
         externalDisplayActive && programme?.feed?.sourceStream?.licenseUrl != null && !externalDisplaySecure ->
@@ -20542,7 +20584,8 @@ class AppState(
         protectedRollingSceneActive -> "SECURE_COMPOSITION_EDIT_UNAVAILABLE"
         externalDisplayActive && programme != null && !externalProgrammeFrameReady(programme) ->
             "WIRELESS_AWAITING_PROGRAMME_FRAME"
-        cameraPublication != null || directorPublicationSettling() -> "PREVIOUS_EDIT_SETTLING"
+        programme == null || !programme.channel.hasBroadcastGraphics -> "PROGRAMME_UNAVAILABLE"
+        programme.feed.buffering || programme.feed.recoveringProgramme -> "PROGRAMME_BUFFERING"
         else -> "PLAYBACK_NOT_READY"
     }
 

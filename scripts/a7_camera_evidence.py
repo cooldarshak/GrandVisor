@@ -198,10 +198,31 @@ def report(source):
                    "audioEvents", "betweenDrops", "betweenBreaks", "betweenUnderruns",
                    "unknown", "bufferingSamples", "decoderMismatchSamples", "notPlayingSamples",
                    "inaudibleSamples")
+    context = False
+    ended = defaultdict(list)
+    interrupted = Counter()
     for line in source:
+        # Rotated files can repeat the previous file's observations.
+        if line.startswith("=== PITWALL_CAPTURE ") or line.startswith("=== END CONTEXT"):
+            context = False
+        elif line.startswith("=== CONTEXT FROM PRIOR SEGMENTS"):
+            context = True
+        if context:
+            continue
         if "GrandVisorDirector:" in line or line.startswith("DIRECTOR_") or (
                 "SELECTION_BEGIN " in line or "SELECTION_ERROR " in line):
             director.observe(line)
+        if "DIRECTOR_EVENT_COVERAGE " in line:
+            fields = dict(re.findall(r"\b(\w+)=([\w,]+)", line.split("DIRECTOR_EVENT_COVERAGE ",1)[1]))
+            route = "/".join(fields.get(k, "UNKNOWN") for k in ("route", "protected", "live"))
+            view = fields.get("view")
+            initial = fields.get("firstTogetherMs", "")
+            if not view or not (initial.isdigit() or initial == "null"):
+                counts["malformedDirectorWindows"] += 1
+            elif fields.get("reason") != "ENDED":
+                interrupted[route] += 1
+            else:
+                ended[route, view].append(int(initial) if initial.isdigit() else None)
         if "A7_CAPACITY stage=BLOCKED " in line:
             reason = re.search(r"\breason=([A-Z_]+)", line.split("A7_CAPACITY stage=BLOCKED ", 1)[1])
             blocked[reason[1] if reason else "UNKNOWN"] += 1
@@ -262,15 +283,30 @@ def report(source):
             timing = result.get("switchTiming") or {}
             intent = timing.get("atIntent") or {}
             n = intent.get("incomingCount")
-            if n != 1:
-                counts["batch" if isinstance(n, int) and n > 1 else "zeroOrUnknownIncoming"] += 1
-                continue
             a7 = result.get("a7") or {}
             elapsed = a7.get("confirmedMs") if result.get("outcome") == "MOVING_REQUESTED_ATLAS" else None
             continuity = a7.get("continuityObserved") is True
             boundary = next((b for b in timing.get("boundaries",[]) if b.get("stage") == "INTENT"), {})
             entry = (elapsed, continuity, boundary.get("minimumWaitMs"))
             installed = intent.get("incomingAlreadyInstalled")
+            origin = (result.get("input") or {}).get("source") or ""
+            # A fast close or an installed reveal is not a new camera. Keep
+            # batch latencies separate and never infer a network receipt here.
+            if origin.startswith("DIRECTOR_") and type(n) is int and n >= 0:
+                if n == 0:
+                    groups["directorNoIncoming"].append((elapsed, continuity, None))
+                elif type(installed) is int and 0 <= installed <= n:
+                    if installed == n:
+                        groups["directorInstalled"].append((elapsed, continuity, None))
+                    elif installed > 0:
+                        groups["directorMixedBatch"].append(entry)
+                    else:
+                        groups["directorAbsent" if n == 1 else "directorAbsentBatch"].append(entry)
+                else:
+                    counts["directorUnknownMembership"] += 1
+            if n != 1:
+                counts["batch" if isinstance(n, int) and n > 1 else "zeroOrUnknownIncoming"] += 1
+                continue
             if installed == 1:
                 # Visibility-only changes need no additional coded entry.
                 groups["installed"].append((elapsed, continuity, None))
@@ -286,7 +322,6 @@ def report(source):
                         groups["networkMissing" + stage.title()].append(entry)
             else:
                 counts["unknownMembership"] += 1
-            origin = (result.get("input") or {}).get("source") or ""
             if origin.startswith("DIRECTOR_"):
                 groups["director"].append(entry)
                 if origin == "DIRECTOR_PIT_OPEN":
@@ -295,7 +330,16 @@ def report(source):
                 groups["manualTouch"].append(entry)
         except (ValueError, AttributeError, TypeError):
             counts["malformed"] += 1
+    # End-of-event observations include already visible windows even when
+    # no separate camera submission was requested by that particular view.
+    together = defaultdict(dict)
+    for (route, view), samples in sorted(ended.items()):
+        shown = [v for v in samples if v is not None]
+        together[route][view] = dict(ended=len(samples), shownTogether=len(shown),
+                                     firstTogetherMedianMs=median(shown) if shown else None)
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
+            "directorEndedEvents": dict(together) or None,
+            "directorInterruptedEvents": dict(interrupted) or None,
             "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,
             "decoderStagesByEdit": {k: dict(v) for k, v in recovery.items()} or None,
             "directorCoverage": director.summary(),

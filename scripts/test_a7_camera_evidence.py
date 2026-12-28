@@ -4,6 +4,34 @@ from a7_camera_evidence import report
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_ended_events_account_for_already_open_tiles_and_exclude_discontinuities(self):
+        rows = [f"DIRECTOR_EVENT_COVERAGE view=PIT_STOPS firstTogetherMs={first} reason={reason} "
+                "route=PHONE protected=false live=false" for first,reason in
+                [(0,"ENDED"),(810,"ENDED"),("null","ENDED"),("null","DISCONTINUITY")]]
+        result = report(rows)
+        self.assertEqual(result["directorEndedEvents"]["PHONE/false/false"]["PIT_STOPS"],
+                         dict(ended=3,shownTogether=2,firstTogetherMedianMs=405))
+        self.assertEqual(result["directorInterruptedEvents"], {"PHONE/false/false":1})
+
+    def test_automatic_camera_delay_separates_closes_reveals_and_batches_across_rotation(self):
+        def edit(n, installed, ms):
+            return "SELECTION_RESULT " + json.dumps({
+                "input": {"source": "DIRECTOR_VIEW_BATTLE_PAIR"},
+                "outcome": "MOVING_REQUESTED_ATLAS",
+                "switchTiming": {"atIntent": {"incomingCount": n, "incomingAlreadyInstalled": installed}},
+                "a7": {"confirmedMs": ms, "continuityObserved": True}})
+        result = report([edit(0,0,35),edit(1,1,41),edit(1,0,1871),
+                         "=== CONTEXT FROM PRIOR SEGMENTS ===", edit(1,0,1871),
+                         "=== END CONTEXT ===",edit(2,0,1956),edit(2,1,2312),edit(2,2,45)])
+        groups = result["groups"]
+        self.assertEqual(groups["directorNoIncoming"]["moving"], 1)
+        self.assertEqual(groups["directorInstalled"]["moving"], 2)
+        self.assertEqual(groups["directorAbsent"]["attempts"], 1)
+        self.assertEqual(groups["directorAbsent"]["under700"], 0)
+        self.assertEqual(groups["directorAbsentBatch"]["medianMs"], 1956)
+        self.assertEqual(groups["directorMixedBatch"]["medianMs"], 2312)
+        self.assertNotIn("verifiedNetwork", groups)
+
     def test_capacity_masks_never_count_as_actual_omissions_or_continuity(self):
         result = report([
             "A7_CATCH_UP stage=PREPARED group=379 edit=MANUAL trailN=63 depYes=63 skippedDepYes=62 skipped=62",

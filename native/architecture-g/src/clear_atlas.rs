@@ -21,6 +21,28 @@ const MAX_COLUMNS: usize = 20;
 const MAX_ROWS: usize = 22;
 const MAX_SEGMENT_SLICES: usize = 16_384;
 
+/// Input slice scratch is cleared for each picture. Only output parts are
+/// retained for the fragment. Keep the original aggregate work limit except
+/// for the bounded 32-cell mixed-grid plan over at most 3 x 96 pictures.
+/// Even there, the live descriptor ceiling is unchanged and the combined
+/// parse + rewrite work is at most 18,432 operations per fragment.
+fn check_slice_budget(pictures: usize, inputs: usize, outputs: usize) -> Result<(), Error> {
+    const MIXED_CELLS: usize = 32;
+    const MIXED_PICTURES: usize = 3 * 96;
+    if pictures == 0 || inputs == 0 || outputs == 0 {
+        return Err(Error::Limit);
+    }
+    let retained = outputs.checked_mul(pictures).ok_or(Error::Limit)?;
+    if retained.saturating_add(inputs) > MAX_SEGMENT_SLICES {
+        return Err(Error::Limit);
+    }
+    let mixed = pictures <= MIXED_PICTURES && inputs <= MIXED_CELLS && outputs <= MIXED_CELLS;
+    if !mixed && retained.saturating_add(inputs.saturating_mul(pictures)) > MAX_SEGMENT_SLICES {
+        return Err(Error::Limit);
+    }
+    Ok(())
+}
+
 /// More precise diagnostic outcomes for the optional clear first-unit gate.
 /// These outcomes map to the same decline behavior as `Error::Timing`.
 #[cfg(any(target_os="android",test))]
@@ -132,7 +154,7 @@ pub struct Atlas {
     own_seams: bool,
     output_nal_prefix: usize,
     initialization: Vec<u8>,
-    slices_per_picture: usize,
+    input_slices_per_picture: usize,
 }
 
 pub(crate) enum FragmentOutput<'a> {
@@ -320,8 +342,7 @@ impl Atlas {
             .map_err(|_| Error::Limit)?;
         initialization.resize(size, 0);
         init_request.write(&mut initialization)?;
-        let slices_per_picture = sources.iter().map(|(_, source)| source.tiles.len()).sum::<usize>() +
-            placements.len();
+        let input_slices_per_picture = sources.iter().map(|(_, source)| source.tiles.len()).sum();
         Ok(Self {
             sources: sources.into_iter().map(|(_, source)| source).collect(),
             output: generated.parameters,
@@ -330,7 +351,7 @@ impl Atlas {
             own_seams,
             output_nal_prefix,
             initialization,
-            slices_per_picture,
+            input_slices_per_picture,
         })
     }
 
@@ -393,9 +414,7 @@ impl Atlas {
             return Err(Error::Timing);
         }
         let pictures = reference.samples.len();
-        if pictures.saturating_mul(self.slices_per_picture) > MAX_SEGMENT_SLICES {
-            return Err(Error::Limit);
-        }
+        check_slice_budget(pictures, self.input_slices_per_picture, self.placements.len())?;
         // The aggregate descriptor count was bounded above before reserving.
         // All payload tails still borrow the validated input; no full picture
         // or concatenated payload is materialized.
@@ -693,7 +712,7 @@ impl ProgressiveAtlas<'_>{
         if self.feeds.iter().any(|f|f.layout.as_ref().unwrap().samples.len()!=count){
             return Err(Error::Timing);
         }
-        if count.saturating_mul(self.atlas.slices_per_picture)>MAX_SEGMENT_SLICES{return Err(Error::Limit);}
+        check_slice_budget(count, self.atlas.input_slices_per_picture, self.atlas.placements.len())?;
         let ready = |index: usize| self.feeds.iter().all(|f|
             f.layout.as_ref().unwrap().samples[index].range.end<=f.bytes.len());
         if self.samples.len()>=count || !ready(self.samples.len()){return Ok(());}
@@ -1054,7 +1073,38 @@ fn require_bounded_bytes(chunks: &[&[u8]]) -> Result<(), Error> {
 #[cfg(test)]
 mod progressive_payload_tests {
     use super::{reserve_progressive_payload,ProgressiveFeed,DeliveryError,independent_idr,slice_index,
-        validate_delivery_request,validate_reference_clock,validate_sample_step,validate_window_duration};
+        validate_delivery_request,validate_reference_clock,validate_sample_step,validate_window_duration, Error};
+
+    #[test]
+    fn programme_and_four_or_five_onboards_fit_both_padded_grids() {
+        // 1080p programme, three 540p onboards and one or two at 270p.
+        // A 5x5 or 6x5 packing uses more than 24 placements despite having
+        // only 22 or 23 source tiles. Count every output, including fillers.
+        for small in [1, 2] {
+            let inputs = 9 + 3 * 4 + small;
+            for columns in [5, 6] {
+                assert_eq!(super::check_slice_budget(288, inputs, columns * 5), Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn nine_feed_parent_reuses_input_scratch_and_counts_output_fillers() {
+        // Six 2x2 sources and three 1x1 sources in a 6x5 atlas. Counting
+        // input scratch 288 times incorrectly charged 16,416 descriptors.
+        let inputs = 6 * 4 + 3;
+        let outputs = 6 * 5;
+        assert_eq!(super::check_slice_budget(288, inputs, outputs), Ok(()));
+        assert_eq!(super::check_slice_budget(288, 32, 32), Ok(()));
+        // Longer or wider fragments must still pass the original work cap.
+        for (n, source, output) in [(289, inputs, outputs), (288, 33, 32), (288, 27, 33),
+            (288, 1, 57), (0, 1, 1), (usize::MAX, 2, 2), (1, usize::MAX, 1)]
+        {
+            assert_eq!(super::check_slice_budget(n, source, output), Err(Error::Limit));
+        }
+        assert_eq!(super::check_slice_budget(512, 16, 16), Ok(()));
+        assert_eq!(super::check_slice_budget(513, 16, 16), Err(Error::Limit));
+    }
 
     #[test]
     fn delivery_timing_diagnostics_preserve_each_decline_gate() {
