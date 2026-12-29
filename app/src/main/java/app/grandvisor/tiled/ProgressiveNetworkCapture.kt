@@ -614,7 +614,7 @@ internal fun permanentProgressiveDeliveryDecline(code: Int): Boolean =
     code == 2 || code == 3 || code == 7 || code == 8 || code in 9..14
 
 // Keep typed complete-entity proof failures separate from resource pressure.
-// Codes 16–20 come from Rust AdoptionError and may clear when readers retire.
+// Codes 16–23 come from Rust AdoptionError and may clear when readers retire.
 internal fun progressiveAdoptionDecline(code: Int): String = when (code) {
     1 -> "EXTENT"
     2 -> "UNSUPPORTED"
@@ -629,6 +629,9 @@ internal fun progressiveAdoptionDecline(code: Int): String = when (code) {
     18 -> "ARENA_SLOTS_PINNED"
     19 -> "ARENA_BYTE_LIMIT"
     20 -> "ARENA_UNAVAILABLE"
+    21 -> "ARENA_UNIT_SLOTS_PINNED"
+    22 -> "ARENA_UNIT_BYTE_LIMIT"
+    23 -> "ARENA_PARENT_HANDOFF_BYTE_LIMIT"
     else -> "NATIVE_UNKNOWN_DECLINE"
 }
 

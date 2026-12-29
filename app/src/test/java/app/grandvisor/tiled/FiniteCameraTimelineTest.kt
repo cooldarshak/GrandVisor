@@ -6,6 +6,20 @@ import org.junit.Test
 class FiniteCameraTimelineTest {
     private val duration = 5_760_000L
 
+    @Test fun farFutureTransitionsEnterTheGuardOnlyWhenPlaybackApproaches() {
+        fun last(group: Int) = FiniteCameraTimeline.guardLast(group, 1_250) { it * duration }
+        // Actual #175 preflight anchors for selections 42 and 55.
+        for ((first, conflict) in listOf(251 to 421, 263 to 1196)) {
+            assertTrue(last(first) < conflict)
+            assertTrue(last(conflict - 17) < conflict)
+            assertTrue(last(conflict - 16) >= conflict)
+        }
+        assertEquals(1249, last(1249))
+        assertEquals(1249, last(1240))
+        assertEquals(451, FiniteCameraTimeline.guardLast(0, 500) { it * 200_000L })
+        assertEquals(1, FiniteCameraTimeline.guardLast(0, 2) { it * (Long.MAX_VALUE - 1) })
+    }
+
     @Test fun addingACameraWithAnUnmatched421TransitionIsUnsafeBeforeClaim() {
         // Model a finite replay with seven aligned tracks and two new ones.
         // Sequence offsets are arbitrary per playlist, even for aligned media.

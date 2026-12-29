@@ -28,6 +28,8 @@ import app.grandvisor.scene.rememberBakedVisualOwner
 import app.grandvisor.scene.bakedVisualOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -205,6 +207,27 @@ fun DriverCard(app: AppState, timing: SessionTiming, number: String, name: Strin
 
 
 
+// Store the values the badge can actually draw. Ignore unrelated tower
+// fields, hidden metrics and sub-tenth clock movement. The shared clock
+// is still sampled on every tick, including a seek or pit transition.
+internal data class BadgeSample(val position: Int?, val lapClock: Pair<String, Color>?,
+    val gap: String?, val sectors: List<SectorCell?>?, val kmh: Int?)
+
+internal fun badgeSample(state: CardState?, metrics: Set<OnboardMetric>, kmh: Int?): BadgeSample {
+    val completed = state?.lastLap != null && state.runningMs != null && state.runningMs < LAP_SHOWN_MS
+    val clock = when {
+        OnboardMetric.LAP_TIME !in metrics || state == null -> null
+        state.inPit -> "PIT" to Color.White
+        completed -> state.lastLap!!.time to state.lastLap.pace.color(lap = true)
+        state.runningMs != null -> running(state.runningMs) to Color.White
+        else -> state.lastLap?.let { it.time to it.pace.color(lap = true) }
+    }
+    return BadgeSample(state?.position.takeIf { OnboardMetric.POSITION in metrics }, clock,
+        state?.gap.takeIf { OnboardMetric.GAP in metrics },
+        (if (completed) state?.lapSectors else state?.sectors).takeIf { OnboardMetric.SECTORS in metrics },
+        kmh.takeIf { OnboardMetric.SPEED in metrics })
+}
+
 /**
  * One compact onboard visual, rather than a separate bottom driver card and top speed pill.
  * The lap-state and colour semantics are exactly those of DriverCard above. The sector strip
@@ -228,27 +251,25 @@ fun OnboardInfoBadge(
     val showLap = OnboardMetric.LAP_TIME in metrics
     val showSectors = OnboardMetric.SECTORS in metrics
     if (showSpeed) LaunchedEffect(timing) { app.loadSpeeds(timing) }
-    val now = if (metrics.isEmpty()) 0L else badgeClock?.value ?: rememberMapTime(app)
+    val time = if (metrics.isEmpty()) null else badgeClock ?: rememberMapTimeState(app)
     val needsLapState = showLap || showSectors || OnboardMetric.GAP in metrics || OnboardMetric.POSITION in metrics
-    val state = if (needsLapState) timing.laps[number]?.at(now, includeRunningTime = showLap || showSectors) else null
+    val laps = if (needsLapState) timing.laps[number] else null
+    val speeds = if (showSpeed) timing.speeds[number] else null
+    val sample = remember(time, metrics, laps, speeds) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val now = time?.value ?: 0L
+            badgeSample(laps?.at(now, includeRunningTime = showLap || showSectors),metrics,speeds?.kmhAt(now))
+        }
+    }.value
     val driver = timing.drivers[number]
     val team = driver?.color?.let { Color(it) } ?: Color.White
     val shownName = remember(name, driver?.tla, number, compact) {
         val fullName = (name?.substringAfterLast(' ') ?: driver?.tla ?: number).uppercase()
         if (compact) (driver?.tla ?: fullName.take(3)).uppercase() else fullName
     }
-    val completed = state != null && state.lastLap != null &&
-        state.runningMs != null && state.runningMs < LAP_SHOWN_MS
-    val lapClock = when {
-        !showLap || state == null -> null
-        state.inPit -> "PIT" to Color.White
-        completed -> state.lastLap!!.time to state.lastLap.pace.color(lap = true)
-        state.runningMs != null -> running(state.runningMs) to Color.White
-        else -> state.lastLap?.let { it.time to it.pace.color(lap = true) }
-    }
     val speedText = if (showSpeed) {
         val unit = app.settings.speedUnit
-        val kmh = timing.speeds[number]?.kmhAt(now)
+        val kmh = sample.kmh
         remember(kmh, unit) {
             if (kmh == null) "--" else "${speedIn(kmh, unit)}${if (unit == Settings.KMH) "km/h" else "mph"}"
         }
@@ -260,12 +281,8 @@ fun OnboardInfoBadge(
         else app.speedReadoutScale
     OnboardBadgeContent(
         number = number, shownName = shownName,
-        position = state?.position.takeIf { OnboardMetric.POSITION in metrics },
-        lapClock = lapClock,
-        gapText = state?.gap.takeIf { OnboardMetric.GAP in metrics },
-        speedText = speedText,
-        sectorData = (if (completed) state?.lapSectors else state?.sectors)
-            .takeIf { OnboardMetric.SECTORS in metrics },
+        position = sample.position, lapClock = sample.lapClock,
+        gapText = sample.gap, speedText = speedText, sectorData = sample.sectors,
         team = team, scale = scale, compact = compact, opacity = app.onboardBadgeOpacity,
         modifier = modifier, showSectors = OnboardMetric.SECTORS in metrics,bakedRole=bakedRole,
     )

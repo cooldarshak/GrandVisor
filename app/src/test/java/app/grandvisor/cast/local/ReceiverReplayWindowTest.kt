@@ -226,6 +226,20 @@ class ReceiverReplayWindowTest {
         """.trimIndent().byteInputStream(),
     )
 
+    @Test fun neverWaitForTheWrongReceiverCutOrSpendAlreadyWrittenPcm() {
+        fun wait(staged: Long? = 5_600L, pcm: Long? = 99_001L, cap: Long = 1_920L) =
+            ReceiverReplayWindow.stageWaitMs(staged, 5_600L, 5_000L, 20L, pcm, cap)
+        assertEquals(0L, wait(null))
+        assertEquals(0L, wait(5_480L))
+        assertEquals(0L, wait(5_800L))
+        assertEquals(480L, wait())
+        assertEquals(350L, wait(cap = 350L))
+        assertEquals(580L, wait(pcm = null))
+        assertEquals(0L, wait(pcm = 580_000L))
+        assertEquals(0L, wait(pcm = Long.MAX_VALUE))
+        assertEquals(0L, wait(cap = -1L))
+    }
+
     @Test fun manualMotionRequiresReceiverAuthorityAndTimeForTheExactProgrammeCut() {
         val full = 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
         fun allowed(same: Boolean = true, grant: Boolean = true, buffer: Long = full,

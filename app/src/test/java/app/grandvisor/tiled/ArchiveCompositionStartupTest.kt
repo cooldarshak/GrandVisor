@@ -8,6 +8,26 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun lateGaslyReadRetainsTheTwoRemainingCutsAndOnlyReclaimsLocalMedia() {
+        val start = 1_468_800_000L
+        val end = start + 5_760_000L
+        val clock = ArchiveStartupClock(1_467_938L, 1f, true, upcomingCameraChange = true,
+            queuedCutsUs = listOf(start + 1_920_000L, start + 3_840_000L),
+            queuedParentsUs = listOf(start,end), rendererReadUs = 1_468_500_000L,
+            recentReadMs = 2310, programmeBufferMs = 30_000, ordinaryRecovery = true, programmeFrameRate = 50.0)
+        assertTrue(protectInnerCameraCuts(clock,start,end))
+        assertFalse(protectInnerCameraCuts(clock.copy(queuedCutsUs = listOf(start,end)),start,end))
+        assertFalse(protectInnerCameraCuts(clock.copy(speed = 2f),start,end))
+        assertFalse(protectInnerCameraCuts(clock.copy(recentReadMs = 40),start,end))
+        val late = clock.copy(positionMs = 1_469_774L, rendererReadUs = 1_470_360_000L)
+        assertTrue(reclaimPriorIndex(late,start,end))
+        assertFalse(reclaimPriorIndex(late.copy(reservedThroughUs = start + 3_840_000L),start,end))
+        assertFalse(reclaimPriorIndex(late.copy(rendererReadUs = start + 3_840_000L),start,end))
+        assertEquals(0L,priorCompletionBudgetMs(late,end,true,0))
+        assertEquals(85L,priorCompletionBudgetMs(late,end,true,0,pinnedLocalOnly=true))
+        assertEquals(0L,priorCompletionBudgetMs(late,end,true,1,pinnedLocalOnly=true))
+    }
+
     @Test fun consecutiveBottasEditCanOverlapOnlyTheAdjacentReservedGopWhenTheProgrammeIsIdle() {
         val cut = 2_407_680_000L
         val reserved = 2_405_760_000L

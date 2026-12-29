@@ -32,7 +32,10 @@ class ProgressiveReuseGateTest {
         assertEquals("ARENA_SLOTS_PINNED", progressiveAdoptionDecline(18))
         assertEquals("ARENA_BYTE_LIMIT", progressiveAdoptionDecline(19))
         assertEquals("ARENA_HEADROOM", progressiveAdoptionDecline(17))
-        for (code in 16..20) assertFalse(permanentProgressiveDeliveryDecline(code))
+        assertEquals("ARENA_UNIT_SLOTS_PINNED", progressiveAdoptionDecline(21))
+        assertEquals("ARENA_UNIT_BYTE_LIMIT", progressiveAdoptionDecline(22))
+        assertEquals("ARENA_PARENT_HANDOFF_BYTE_LIMIT", progressiveAdoptionDecline(23))
+        for (code in 16..23) assertFalse(permanentProgressiveDeliveryDecline(code))
     }
 
     @Test fun onlyUnqualifiedPermanentDeclineBeforeAnyLocalUnitRetiresOptionalWorker() {

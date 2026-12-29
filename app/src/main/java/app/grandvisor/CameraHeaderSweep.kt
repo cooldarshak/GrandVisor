@@ -49,7 +49,8 @@ internal class CameraHeaderSweep {
 
     // The limit counts unique drivers. A small separate retry allowance
     // covers an interrupted or partial publication after all first attempts.
-    fun next(now: Long, roster: List<String>, tv:Boolean, limit:Int):List<Ticket> {
+    fun next(now: Long, roster: List<String>, tv:Boolean, limit:Int,
+             priority: List<String> = emptyList()):List<Ticket> {
         if (!due(now) || limit <= 0) return emptyList()
         if (roster.isEmpty()) { defer(now,1_000L); return emptyList() }
         val slots = minOf(limit, if (tv) 1 else 2) - pending.size
@@ -58,8 +59,8 @@ internal class CameraHeaderSweep {
         val start = (roster.indexOf(turnAfter) + 1) % roster.size
         val batch = ArrayList<Ticket>(slots)
         if (free > 0) {
-            for (i in roster.indices) {
-                val driver = roster[(start + i) % roster.size]
+            val ordered = priority.filter { it in roster }.distinct() + roster.drop(start) + roster.take(start)
+            for (driver in ordered) {
                 if (driver in pending || driver in settled || driver in misses) continue
                 val ticket = Ticket(driver,false)
                 pending[driver] = ticket

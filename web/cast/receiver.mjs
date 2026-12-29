@@ -1,4 +1,4 @@
-import {quads,fitScene,packTriangles,sameSceneGeometry} from './receiver-model.mjs';
+import {fitScene,packTriangles,sameSceneGeometry} from './receiver-model.mjs';
 import {attachCastScene,ReceiverDrawGate,ReceiverFrameScheduler} from './cast-scene-controller.mjs';
 import {panelBounds,panelKey,paintTimingPanel} from './timing-receiver.mjs';
 import {OvertakePresentation,overtakePlacement} from './overtake-receiver.mjs';
@@ -105,7 +105,7 @@ function renderTiming(fit){
   }
   if(complete)channel?.timingDrawn({version:1,epoch:f.clockEpoch,sequence:f.sequence,geometry:f.geometry,tableId:f.tableId,rows,cars,towerDrawn,mapDrawn});
 }
-let scene=null,geometry=[],reported=false,failed=false,channel=null,loadReady=false;
+let scene=null,mesh=null,reported=false,failed=false,channel=null,loadReady=false;
 let loadEpoch=0, frameSerial=0, uploadedFrame=null, videoCallback=null;
 let layoutRevision=0, uploadedLayout=-1,triangleCount=0,textureWidth=0,textureHeight=0,subImageEnabled=true;
 let fitKey=null,cachedFit=null;
@@ -192,7 +192,7 @@ function render(videoTick=false){
         // Geometry changes only with a validated scene message. Pack into two
         // bounded buffers once rather than uploading each quad each RAF.
         if(uploadedLayout!==layoutRevision){
-          const {positions,uv,count}=packTriangles(geometry);triangleCount=count;
+          const {positions,uv,count}=mesh;triangleCount=count;
           [positions,uv].forEach((values,i)=>{
             gl.bindBuffer(gl.ARRAY_BUFFER,resources.buffers[i]);
             gl.bufferData(gl.ARRAY_BUFFER,values,gl.STATIC_DRAW);
@@ -215,10 +215,12 @@ function render(videoTick=false){
   if(!hasVideoCallback&&scene&&loadReady&&video.readyState>=2&&!video.paused&&!video.ended)requestDraw();
 }
 const context=cast.framework.CastReceiverContext.getInstance();
-channel=attachCastScene(context,cast.framework,video,(next,newLoad)=>{
+channel=attachCastScene(context,cast.framework,video,(next,newLoad,geometry)=>{
   if(newLoad){reported=false;canvas.hidden=true;resetFrameOwner();hudPanels.forEach(hideHud);hideOvertakes(true);}
   if(newLoad||!sameSceneGeometry(scene,next)){
-    geometry=quads(next);layoutRevision++;
+    // Pack while the previous picture is still presented. The first
+    // available video callback only uploads the final mesh for this load.
+    mesh=packTriangles(geometry);layoutRevision++;
   }
   scene=next;
   if(!reported)message('Loading video with the phone layout…');

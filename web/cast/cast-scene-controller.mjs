@@ -69,9 +69,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
        scene.windows[0].width!==scene.width||scene.windows[0].height!==scene.height||
        scene.atlasWidth!==scene.width||scene.atlasHeight!==scene.height))
       throw Error('Baked Cast requires one full picture.');
-    // Validate all actual sample bounds before CAF adopts the load.
-    quads(scene);
-    return scene;
+    // Prepare and verify every sample bound before CAF adopts the load.
+    // Reuse this geometry rather than building it again at the frame edge.
+    return {scene, geometry:quads(scene)};
   };
   manager.setMessageInterceptor(framework.messages.MessageType.LOAD,request=>{
     const data=request.media?.customData;
@@ -80,7 +80,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if(data?.pitwallLicense!=null||data?.pitwallDirect===true)
         throw Error('This feed needs the signed-in GrandVisor TV receiver.');
       const isBaked=data?.pitwallBaked===true;
-      const next=validate(data?.pitwallScene,isBaked);
+      const {scene:next,geometry}=validate(data?.pitwallScene,isBaked);
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
       const handoff=data?.pitwallOutputHandoff===true;
@@ -104,7 +104,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       clockProbeEpoch=-1;clockProbeSequence=0;
       if(descriptor!==undefined)timing.begin(id,request.senderId);
       statsSequence=0;lastStatsMs=-1;lastAdoptionProbeMs=-1;
-      onScene(next,true);
+      onScene(next,true,geometry);
       return request;
     } catch(error){report(error.message,request.senderId,requestedId,sourceByWindow.size>0);return null;}
   });
@@ -155,10 +155,10 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(data.layoutRevision!==undefined&&(!playbackId||!sceneSender||!Number.isSafeInteger(data.layoutRevision)||
             data.layoutRevision<=revision))return;
         if(revision&&data.layoutRevision===undefined)return;
-        const next=validate(data.scene,false);
+        const {scene:next,geometry}=validate(data.scene,false);
         if(next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
-        onScene(next,false);
+        onScene(next,false,geometry);
         if(data.layoutRevision!==undefined)beginMotion(data.layoutRevision,next.windows.length);
       }
     } catch(error){report(error.message,event.senderId,playbackId,sourceByWindow.size>0);}

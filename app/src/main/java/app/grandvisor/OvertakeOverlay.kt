@@ -226,6 +226,8 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
                         currentOptions != signalOptions || currentViews!=views)return@collect
+                    if (!baked && DiagnosticLogs.recording) app.recordDirectorSignals(tick.epoch,
+                        batch?.events?.size ?: 0, batch?.directorEvents?.size ?: 0, shots.size, observeOnly)
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow, pits)
                     if (observeOnly && director) {
                         val coverageShot = shots.firstOrNull()

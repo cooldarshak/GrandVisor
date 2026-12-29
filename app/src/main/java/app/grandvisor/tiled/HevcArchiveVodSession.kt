@@ -278,34 +278,74 @@ internal class HevcArchiveVodSession(
     private val clockLane = sourceInputs.indexOfFirst { it.label == clockLabel }.coerceAtLeast(0)
     @Volatile private var timelineAnchor = 0
 
-    /** The video graph cannot switch period mappings after its single DASH
-     * period is claimed. Inspect metadata for the remaining aligned window
-     * before preflight, including groups the loader will open immediately.
-     * Do not fetch or trust a future map or fragment here. */
+    private data class TimelineWindow(val anchor: Int, val first: Int,
+                                      val barriers: Map<String, Long>)
+    @Volatile private var guardedWindow: TimelineWindow? = null
+
+    /** Admit the current cut and the full loader runway. A discontinuity
+     * many laps later must not veto an otherwise compatible camera now.
+     * The anchor remains fixed for this session, including across seeks. */
     private fun checkForwardTimeline(positionMs: Long, handoff: Boolean) {
         if (sourceInputs.size < 2) return
-        val anchor = segmentAt(ArchiveTimelineSearch.msToUs(positionMs.coerceAtLeast(0)))
-        // A fixed start owns only its current period. An unrelated later
-        // playlist gap cannot invalidate the opening. Every actual read is
-        // checked again, including seeks. A moving handoff instead inherits
-        // the existing decoder and must prove its remaining aligned timeline.
-        val endExclusive = if (handoff) groups.size else anchor + 1
-        for (number in anchor until endExclusive) {
-            checkTimelineGroup(number, anchor, "PREFLIGHT")
+        val anchor = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
+        val last = when {
+            !handoff -> anchor
+            adaptiveVideoEligible -> guardLast(anchor)
+            // A fixed atlas cannot shed an incompatible lane without a restart.
+            else -> groups.lastIndex
         }
+        for (number in anchor..last) checkTimelineGroup(number, anchor, "PREFLIGHT")
         timelineAnchor = anchor
+        if (handoff && app.grandvisor.DiagnosticLogs.recording)
+            android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_TIMELINE_WINDOW first=$anchor last=$last total=${groups.size}")
+    }
+
+    private fun guardLast(first: Int) =
+        FiniteCameraTimeline.guardLast(first, groups.size) { groups[it].startUs }
+
+    private fun timelineConflict(number: Int, anchor: Int, lane: Int): FiniteCameraTimeline.Conflict? {
+        val segment = sourceUnit(number, lane)
+        return FiniteCameraTimeline.conflict(
+            sourceUnit(number, clockLane).relativeDiscontinuitySequence,
+            sourceUnit(anchor, clockLane).relativeDiscontinuitySequence,
+            segment.relativeDiscontinuitySequence, sourceUnit(anchor, lane).relativeDiscontinuitySequence,
+            groups[number].durationUs, segment.durationUs, segment.hasGapTag, segment.initializationSegment != null,
+        )
+    }
+
+    /** Inspect immutable playlist metadata once per playback group. Return
+     * the earliest unsafe time for each affected camera, including hidden
+     * cameras still encoded by the installed session. No media or IO here. */
+    internal fun timelineBarriers(positionMs: Long): Map<String, Long> {
+        if (sourceInputs.size < 2) return emptyMap()
+        val first = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
+        val anchor = timelineAnchor
+        guardedWindow?.takeIf { it.first == first && it.anchor == anchor }?.let { return it.barriers }
+        val last = guardLast(first)
+        val barriers = buildMap<String, Long> {
+            for (i in sourceInputs.indices) for (number in first..last) {
+                if (timelineConflict(number, anchor, i) != null) {
+                    put(sourceInputs[i].label, groups[number].startUs / 1000L)
+                    break
+                }
+            }
+        }
+        guardedWindow = TimelineWindow(anchor, first, barriers)
+        return barriers
+    }
+
+    /** An autonomous HTTP receiver has no local edit loop. Check its
+     * remaining immutable timeline on IO before transferring ownership. */
+    internal fun checkRelayTimeline(positionMs: Long) {
+        if (sourceInputs.size < 2) return
+        val anchor = timelineAnchor
+        val first = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
+        for (number in first..groups.lastIndex) checkTimelineGroup(number, anchor, "RELAY")
     }
 
     private fun checkTimelineGroup(number: Int, anchor: Int, stage: String) {
-        val clock = sourceUnit(number, clockLane)
-        val clockAnchor = sourceUnit(anchor, clockLane).relativeDiscontinuitySequence
         for (i in sourceInputs.indices) {
-            val segment = sourceUnit(number, i)
-            val reason = FiniteCameraTimeline.conflict(
-                clock.relativeDiscontinuitySequence, clockAnchor, segment.relativeDiscontinuitySequence,
-                sourceUnit(anchor, i).relativeDiscontinuitySequence, groups[number].durationUs,
-                segment.durationUs, segment.hasGapTag, segment.initializationSegment != null,
-            ) ?: continue
+            val reason = timelineConflict(number, anchor, i) ?: continue
             // Report only aligned indexes, sequence numbers and timing. A
             // playlist URI or a provider credential must never enter the log.
             val rows = maxOf(0, number - 1)..minOf(groups.lastIndex, number + 1)
@@ -1385,6 +1425,8 @@ internal class HevcArchiveVodSession(
                     fragmentNetworkScope() == null -> "NETWORK_SCOPE"
                     !progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) -> "PARENT_OR_RENDERER_FENCE"
                     localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
+                    protectInnerCameraCuts(sample, group.startUs, group.startUs + group.durationUs) ->
+                        "PRESERVE_UNREAD_IDRS"
                     prior != null && sample.recentReadMs in 1L..1_200L &&
                         group.startUs / 1000L - sample.positionMs >=
                             maxOf(700L, sample.recentReadMs * 5 / 4) + 100L + ArchiveCameraChange.QUEUE_LEAD_MS ->
@@ -1514,6 +1556,18 @@ internal class HevcArchiveVodSession(
         }
         if (prepared == null) throw IOException("No independent camera group could be prepared in time")
         preparedMovingCameraGroup = prepared.group
+        val previous = groups.getOrNull(prepared.group - 1)
+        if (previous != null && lookbackGroup != prepared.group - 1 &&
+            prepared.startUs == groups[prepared.group].startUs &&
+            !usesProgressiveParentResource(prepared.group) && !usesProgressiveParentResource(prepared.group - 1) &&
+            previous.startUs + previous.durationUs == prepared.startUs &&
+            reclaimPriorIndex(currentClock, previous.startUs, prepared.startUs) &&
+            samePeriodAsPrevious(prepared.group) && localCameraInputs(prepared.group - 1)) {
+            lookbackGroup = prepared.group - 1
+            priorRead = null // never wait for a different parent
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "A7_PRIOR group=$lookbackGroup stage=LOCAL_RECHECK")
+        }
         if (lookbackGroup >= 0 && lookbackGroup == prepared.group - 1 &&
             prepared.startUs == groups[prepared.group].startUs &&
             !usesProgressiveParentResource(prepared.group) &&
@@ -2510,6 +2564,7 @@ internal class HevcArchiveVodSession(
         // Queue optional warmup only after transfer; all memory sampling and
         // speculative admission happen on the background worker.
         val transferStarted = System.nanoTime()
+        if (sourceInputs.size > 1) checkTimelineGroup(number, timelineAnchor, "HANDOFF")
         val prepared = synchronized(cacheLock) {
             checkOpen()
             if (productionEpoch != epoch) throw ArchiveWarmupCancelledException()
@@ -2535,6 +2590,7 @@ internal class HevcArchiveVodSession(
     private fun openLocalProgressive(number:Int,epoch:Long,position:Long,length:Long,
         preflight:Boolean=false):ProgressiveCmafLocalRead{
         require(number in groups.indices)
+        if (sourceInputs.size > 1) checkTimelineGroup(number, timelineAnchor, "PROGRESSIVE")
         if(!preflight){
             val candidate=coldPrepared.getAndSet(null)
             if(candidate!=null){
@@ -2646,6 +2702,7 @@ internal class HevcArchiveVodSession(
                                    localEpoch: Long? = null): T {
         require(number in groups.indices) { "Archive segment is outside the finite timeline" }
         if (localEpoch != null && localEpoch != productionEpoch) throw ArchiveWarmupCancelledException()
+        if (sourceInputs.size > 1) checkTimelineGroup(number, timelineAnchor, "DELIVERY")
         preemptUnrelatedWarmup(number)
         val requestEpoch = productionEpoch
         val started = System.nanoTime()
@@ -3763,15 +3820,17 @@ internal class HevcArchiveVodSession(
             // open a network read until regular foreground demand takes over.
             var earlyFlight: FiniteArchiveMetadataReuse.FragmentUsage? = null
             val group = groups[number]
-            val runway = if (!candidate || reuseOnly || cameraDemand.get()?.first?.programmeBufferMs == null) null else {
-                {
-                    val sample = cameraDemand.get()
-                    if (sample == null || closed || aborted.get() || productionEpoch != fetchEpoch ||
-                        cameraGroupBeingPrepared != number || network != fragmentNetworkScope()) 0L
-                    else PickerFragmentTransfer.waitMs(sample.first, (System.nanoTime() - sample.second) / 1_000_000L,
-                        group.startUs, group.durationUs)
-                }
+            fun available(completing: Boolean): Long {
+                val sample = cameraDemand.get() ?: return 0L
+                if (closed || aborted.get() || productionEpoch != fetchEpoch || Thread.currentThread().isInterrupted ||
+                    cameraGroupBeingPrepared != number || network != fragmentNetworkScope() ||
+                    transfers !== finiteReuse?.activeTransfers() || cacheTicket != finiteReuse?.fragmentTicket()) return 0L
+                return PickerFragmentTransfer.waitMs(sample.first, (System.nanoTime() - sample.second) / 1_000_000L,
+                    group.startUs, group.durationUs, completing)
             }
+            val runway: (() -> Long)? = if (!candidate || reuseOnly ||
+                cameraDemand.get()?.first?.programmeBufferMs == null) null else ({ available(false) })
+            val completion: (() -> Long)? = if (runway == null) null else ({ available(true) })
             val joinBudget = when {
                 key == null || hit != null || pickerDelivery != null -> 0L
                 reuseOnly -> 1_200L
@@ -3780,10 +3839,15 @@ internal class HevcArchiveVodSession(
                 else -> 0L
             }
             val progressiveFeed=networkCapture?.feed(i)
-            val joined = pickerDelivery?.bytes ?: if (key != null && joinBudget > 0L)
-                transfers?.join(key, fragmentBudget)?.takeIndexed(joinBudget, runway,
-                    progressiveFeed.takeIf { networkCapture?.indexed == true }) { earlyFlight = it }
-                else null
+            val receiver = if (key != null && hit == null && pickerDelivery == null &&
+                (joinBudget > 0L || (completion?.invoke() ?: 0L) > 0L))
+                transfers?.join(key, fragmentBudget) else null
+            val joined = pickerDelivery?.bytes ?: receiver?.takeIndexed(joinBudget, runway,
+                progressiveFeed.takeIf { networkCapture?.indexed == true }, completion) { earlyFlight = it }
+            if (receiver != null && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_EXACT_JOIN group=$number lane=$i " +
+                    "budgetMs=$joinBudget elapsedMs=${(System.nanoTime() - readStarted)/1_000_000L} " +
+                    "result=${if (joined == null) "FALLBACK" else "VALIDATED"}")
             // The producer stores before withdrawing its flight. If it
             // finished between lookup and subscription, recover that exact
             // entry before starting a second transfer for the same segment.

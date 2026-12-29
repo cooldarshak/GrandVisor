@@ -33,7 +33,7 @@ scheduler.request();oldLayout();assert.equal(rendered,4);assert.equal(scheduled.
 dispatch();assert.equal(rendered,5);
 scheduler.videoFrame();assert.equal(rendered,6);assert.equal(scheduled.size,0);
 assert.equal(videoTicks,2); // Layout and HUD wakes cannot claim a media frame.
-let load,custom,options,accepted,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
+let load,custom,options,accepted,preparedGeometry,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
 let bakedAbsoluteTime=null,bakedSeekableRange=null;
 const video={};
 const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
@@ -42,7 +42,7 @@ const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;
     getAbsoluteTimeForMediaTime:()=>bakedAbsoluteTime,getLiveSeekableRange:()=>bakedSeekableRange}),
   addCustomMessageListener:(ns,cb)=>{assert.equal(ns,NAMESPACE);custom=cb;},
   sendCustomMessage:(ns,sender,message)=>messages.push(message),start:o=>{options=o;}};
-const channel=attachCastScene(context,framework,video,(s,newLoad)=>{accepted=s;if(newLoad)loads++;},(e,keepPicture)=>{
+const channel=attachCastScene(context,framework,video,(s,newLoad,geometry)=>{accepted=s;preparedGeometry=geometry;if(newLoad)loads++;},(e,keepPicture)=>{
   errors.push(e);preservedPictures.push(keepPicture);
 });
 assert.equal(options.mediaElement,video);assert.equal(options.customNamespaces[NAMESPACE],'JSON');
@@ -53,6 +53,7 @@ const scene={version:1,width:1920,height:1080,atlasWidth:2560,atlasHeight:1472,s
 const request={media:{customData:{pitwallScene:scene}}};assert.equal(load(request),request);
 assert.equal(accepted,scene);
 const q=quads(accepted);assert.equal(q.length,4);
+assert.deepEqual(preparedGeometry,q);
 assert.equal(q[0].positions[0],-1);assert.equal(q[0].positions[2],.5); // main on left
 for(const side of q.slice(1))assert.equal(side.positions[0],.5); // all three in right strip
 assert(q[0].texture[1]<.5); // main camera is source 2, lower atlas row, not source zero
@@ -98,6 +99,7 @@ assert.equal(messages.at(-1).playbackId,'load2');
 const changedLayout={type:'scene',playbackId:'load2',scene:moved,layoutRevision:5};
 custom({senderId:'controller',data:changedLayout});
 custom({senderId:'controller',data:{...changedLayout,layoutRevision:4,scene}});
+assert.deepEqual(packCafTriangles(preparedGeometry),packCafTriangles(quads(moved)));
 assert.equal(accepted,moved);
 const beforeLayout=messages.length;
 video.readyState=3;video.paused=false;

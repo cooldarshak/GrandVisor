@@ -129,6 +129,18 @@ class PickerFragmentTransferTest {
         }
     }
 
+    @Test fun progressingFlightSpendsOnlyTheRetryAllowance() {
+        fun remaining(c: ArchiveStartupClock, age: Long = 0) =
+            PickerFragmentTransfer.waitMs(c, age, 1_405_440_000L, key.durationUs, completing = true)
+        assertEquals(1_625L, remaining(clock))
+        assertEquals(120L, remaining(clock.copy(programmeBufferMs = 6_220), 100L))
+        assertEquals(0L, remaining(clock.copy(programmeBufferMs = 6_220), 220L))
+        assertEquals(0L, remaining(clock.copy(rendererReadUs = 1_409_250_000L)))
+        assertEquals(0L, remaining(clock.copy(advancing = false)))
+        assertEquals(0L, remaining(clock.copy(queuedCutsUs = emptyList())))
+        assertEquals(0L, remaining(clock, 1_625L))
+    }
+
     @Test fun deadlineHonoursRendererReserveQueueLeadAndBoundedFallback() {
         fun wait(c: ArchiveStartupClock, age: Long=0L) =
             PickerFragmentTransfer.waitMs(c,age,1_405_440_000L,5_760_000L)

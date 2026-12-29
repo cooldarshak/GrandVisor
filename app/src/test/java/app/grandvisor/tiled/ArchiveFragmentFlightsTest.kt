@@ -35,6 +35,68 @@ class ArchiveFragmentFlightsTest {
         override fun decline() { declines++ }
     }
 
+    @Test fun exactHeaderAndAdvancingBodiesCanUseLimitedRetrySlackFromBuild175() {
+        // #10: the response declared its extent 10ms before fallback, but the
+        // first body arrived another 177ms later. #43 and #47 had body progress.
+        assertTrue(ArchiveFragmentFlights.extensionMs(286_061, 0, 10) > 177)
+        assertTrue(ArchiveFragmentFlights.extensionMs(301_919, 256_000, 30) > 25)
+        assertTrue(ArchiveFragmentFlights.extensionMs(307_314, 307_314 - 22_934, 150) > 387)
+        assertEquals(0L, ArchiveFragmentFlights.extensionMs(307_314, 300_000, 251))
+        assertEquals(0L, ArchiveFragmentFlights.extensionMs(307_314, 310_000, 0))
+        assertEquals(0L, ArchiveFragmentFlights.extensionMs(0, 0, 0))
+    }
+
+    @Test fun validatedCompletionAfterSoftTimeoutKeepsPrivatePrefixAndPublishesExactlyOnce() {
+        val source = checkNotNull(flights.publish(key()))
+        val subscriber = checkNotNull(flights.join(key(), 4))
+        val observer = Prefix()
+        var polls = 0
+        val result = subscriber.takeIndexed(0L, { 0L }, observer, {
+            if (++polls == 1) {
+                source.prefix(bytes, 3, System.nanoTime())
+            } else {
+                source.prefix(bytes, 4, System.nanoTime())
+                source.finish(bytes, missing, "wifi")
+            }
+            300L
+        })
+        assertArrayEquals(bytes, result)
+        assertSame(observer.target, result)
+        assertEquals(listOf(0 to 3, 3 to 1), observer.reads.map { it.first to it.second })
+        assertEquals(0, observer.declines)
+        assertNull(flights.join(key(), 4))
+        assertNull(subscriber.take(0))
+    }
+
+    @Test fun extensionCannotOverrideStaleIdentityExpiryOrQueueDeadline() {
+        for (reason in listOf("network", "failure", "withdrawal", "noProgress", "stale", "deadline", "denied")) {
+            val registry = ArchiveFragmentFlights()
+            val source = checkNotNull(registry.publish(key()))
+            val subscriber = checkNotNull(registry.join(key(), 4))
+            var calls = 0
+            val observer = Prefix()
+            val result = subscriber.takeIndexed(0L, { 0L }, observer, {
+                if (++calls == 1) {
+                    if (reason != "noProgress")
+                        source.prefix(bytes, 3, System.nanoTime() - if (reason == "stale") 1_000_000_000L else 0L)
+                    if (reason == "withdrawal") source.withdraw()
+                } else {
+                    when (reason) {
+                        "network" -> source.finish(bytes, missing, "other")
+                        "failure" -> source.close()
+                        "denied" -> source.finish(bytes, ArchiveResponseFreshness.Outcome.EXPIRED, "wifi")
+                        "deadline" -> source.finish(bytes, missing, "wifi")
+                        else -> fail("Unexpected retry after $reason")
+                    }
+                }
+                if (calls > 1 && reason == "deadline") 0L else 300L
+            })
+            assertNull(result)
+            observer.target?.let { assertArrayEquals(ByteArray(4), it) }
+            registry.clear()
+        }
+    }
+
     @Test fun lateSubscriberUsesTheSamePrivateOwnerBeforeAndAfterValidatedEof() {
         val source = checkNotNull(flights.publish(key()))
         source.prefix(bytes, 2, 110L)

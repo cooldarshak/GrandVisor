@@ -89,6 +89,34 @@ internal data class ArchiveStartupClock(
     val ordinaryRecovery: Boolean = false,
 )
 
+/** A streamed parent is indivisible. If its first timestamp is likely
+ * to pass during the read, keep the same request indexable through its
+ * remaining IDRs. This decides the resource form only, never a cut. */
+internal fun protectInnerCameraCuts(clock: ArchiveStartupClock, startUs: Long, endUs: Long): Boolean {
+    if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
+        clock.positionMs < 0 || clock.rendererReadUs < 0 || startUs !in clock.queuedParentsUs ||
+        clock.recentReadMs <= 0 || startUs <= clock.reservedThroughUs) return false
+    val position = ArchiveTimelineSearch.msToUs(clock.positionMs)
+    val fence = ArchiveCameraChange.switchFenceUs(position, clock.speed, clock.rendererReadUs)
+    if (clock.queuedCutsUs.none { it > maxOf(startUs, fence) && it < endUs }) return false
+    // Estimate against the renderer as well as the playhead. In #175
+    // group 255 only 300 ms of unread data remained with a 2310 ms read.
+    return (startUs - fence) / 1_000L <= clock.recentReadMs.coerceAtMost(6_000L) + 100L
+}
+
+/** A missed probe may finish in the shared fragment cache as the next
+ * parent is being verified. A local index can rescue an earlier cut
+ * without re-opening the network or replacing an active prefix reader. */
+internal fun reclaimPriorIndex(clock: ArchiveStartupClock, startUs: Long, endUs: Long): Boolean {
+    if (!clock.ordinaryRecovery || !clock.upcomingCameraChange || !clock.advancing ||
+        clock.speed != 1f || clock.positionMs < 0 || clock.rendererReadUs < 0 ||
+        clock.programmeFrameRate != 50.0 || endUs !in clock.queuedParentsUs ||
+        endUs - startUs !in 1L..6_000_000L || (clock.programmeBufferMs ?: 0L) < 12_100L) return false
+    val fence = maxOf(startUs, clock.reservedThroughUs, ArchiveCameraChange.switchFenceUs(
+        ArchiveTimelineSearch.msToUs(clock.positionMs), clock.speed, clock.rendererReadUs))
+    return clock.queuedCutsUs.any { it > fence + 85_000L && it < endUs }
+}
+
 /** A complete resource preserves the next edit's inner cuts. For regular
  * edits choose it only if the incoming lanes and programme have a measured
  * transfer window, with separate margins for transfer variance and arming.
@@ -152,7 +180,8 @@ internal fun priorCompletionBudgetMs(clock: ArchiveStartupClock, cutUs: Long, he
         cutUs <= clock.reservedThroughUs || cutUs !in clock.queuedParentsUs) return 0
     val reserve = clock.programmeBufferMs ?: return 0L
     val runway = cutUs / 1_000L - clock.positionMs
-    if (runway > previousParentRunwayUs(cutUs, clock.reservedThroughUs) / 1_000L || reserve < 12_000L) return 0
+    if (reserve < 12_000L || runway > previousParentRunwayUs(cutUs, clock.reservedThroughUs) / 1_000L &&
+        !(pinnedLocalOnly && runway <= 6_000L && reclaimPriorIndex(clock, cutUs - 6_000_000L, cutUs))) return 0
     // No socket wait for a completed lookback. A pinned parent may use the
     // existing short dispatch margin, reserving the renderer's unread lead
     // independently. The actual queue and lease are checked again at arm.

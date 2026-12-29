@@ -208,6 +208,10 @@ mod tests{
                     packet.extend_from_slice(source);
                 }
                 let mut capture = NetworkProgressive::open(&packet, MAX_ATLAS_BYTES, MAX_ATLAS_BYTES).unwrap();
+                let expected = crate::cmaf_input::Fragment::parse(&reference, &Initialization::parse(&init).unwrap()).unwrap();
+                let step = i64::from(expected.samples[0].duration);
+                let duration = step * expected.samples.len() as i64;
+                let mut units = Vec::new();
                 let mut early = 0;
                 for (lane, body) in media.iter().enumerate() {
                     for (index, chunk) in body.chunks(4096).enumerate() {
@@ -217,6 +221,16 @@ mod tests{
                         }).unwrap();
                         if lane == 1 && (index + 1) * 4096 < body.len() {
                             early = pictures;
+                            while pictures > 8 * units.len() {
+                                let ordinal = units.len();
+                                let (unit, clock, cold_init) = capture.delivery_unit(
+                                    ordinal, 2 * 1024 * 1024, -1, duration, step).unwrap();
+                                if ordinal == 0 { assert_eq!(cold_init, init); }
+                                else { assert!(cold_init.is_empty()); }
+                                let first = if ordinal == 0 { 0 } else { 1 + (ordinal - 1) * 8 };
+                                assert_eq!(clock, expected.samples[first].decode_time);
+                                units.push(unit);
+                            }
                         }
                     }
                 }
@@ -225,7 +239,9 @@ mod tests{
                 assert_eq!(result[..4], (init.len() as u32).to_be_bytes());
                 assert_eq!(result[4..4 + init.len()], init);
                 assert_eq!(result[4 + init.len()..], reference);
-                println!("cold=1 canvas={flags} part={part} before_eof={early} matched=true");
+                let queued = units.len();
+                crate::fragment_storage::assert_pinned_prefix(units, result, 4 + init.len(), part + 1);
+                println!("cold=1 canvas={flags} part={part} before_eof={early} matched=true pinned_units={queued}");
             }
         }
     }

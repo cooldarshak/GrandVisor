@@ -586,19 +586,29 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             waiting[index] = exact to registered
                         }
                     }
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    val remaining = minOf(programmeReserveMs - (now - prepareStartedMs),
-                        overlapUntil.get() - now + ArchiveCameraChange.METADATA_OVERLAP_MS)
-                    val slots = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
-                        remaining, app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
-                    while (earlyReads.size < slots && waiting.isNotEmpty()) {
+                    if (waiting.isEmpty()) return registered
+                    // A refreshed programme clock can restore headroom while
+                    // upstream reads are in flight. Don't also subtract elapsed
+                    // time from the superseded startup measurement.
+                    fun remaining() = overlapUntil.get() - android.os.SystemClock.elapsedRealtime() +
+                        ArchiveCameraChange.METADATA_OVERLAP_MS
+                    fun spare() = ArchiveCameraInit.spareRead(workerLimit, active.get(),
+                        app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                        app.grandvisor.MediaOriginRecovery.preparationReads.get(), ownedReads.get(),
+                        remaining(), initialThermalStatus)
+                    val idle = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
+                        remaining(), app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
+                    val slots = if (idle == 0 && spare()) 1 else idle
+                    // Completed reads retain their cancellation handles but no
+                    // longer consume a lane in a multi-camera edit.
+                    while (earlyReads.count { !it.isCompleted } < slots && waiting.isNotEmpty()) {
                         val index = waiting.keys.first()
                         val (lane, pending) = waiting.remove(index)!!
                         earlyReads.add(overlapOwner.launch {
                             val target = window() ?: return@launch
                             if (earlyPrior != null && incoming.size == 1 && target.queueBoundaryMs == target.positionMs &&
                                 runningFrameRate == 50.0 && lane.offer.format?.height == 270 &&
-                                workers - active.get() >= 2 && initialThermalStatus in 0..2 &&
+                                idle > 0 && workers - active.get() >= 2 && initialThermalStatus in 0..2 &&
                                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) {
                                 val optional = overlapOwner.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) priorTask@{
                                     val owner = coroutineContext[kotlinx.coroutines.Job] ?: return@priorTask
@@ -626,7 +636,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             try {
                                 val task = coroutineContext[kotlinx.coroutines.Job]
                                 runInterruptible {
-                                    readEarlyCamera(lane, target, index, null, pending = pending) {
+                                    // Recheck after the Main clock sample. Only the
+                                    // selected camera, never an optional prior, can
+                                    // borrow measured spare capacity.
+                                    readEarlyCamera(lane, target, index, null, pending = pending,
+                                        spareRead = { slots == 1 && spare() }) {
                                         task?.isActive == true && editNetwork == metadataScope()
                                     }
                                 }
@@ -1015,6 +1029,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private fun readEarlyCamera(lane: LoadedVod, target: PickerMediaWindow, index: Int, digest: String?,
                                 replay: FiniteArchiveMetadataReuse.Scope? = null,
                                 pending: ArchiveCameraInit<CameraMap>? = null,
+                                spareRead: () -> Boolean = { false },
                                 admitted: () -> Boolean = { true }) {
         val reuse = replay ?: finiteReuse ?: return
         val playlist = lane.playlist
@@ -1046,7 +1061,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             playlist.discontinuitySequence + segment.relativeDiscontinuitySequence)
         fun current() = !Thread.currentThread().isInterrupted && admitted() && network == metadataScope() &&
             reuse.activeTransfers() === flights && reuse.fragmentTicket() == ticket
-        if (!current() || app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0) return
+        if (!current() || (app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0 && !spareRead())) return
         val estimate = app.grandvisor.PickerWarmSelectionPolicy.earlyBytes(
             segment.byteRangeLength, lane.offer.format.bitrate, segment.durationUs, limit)
         val binding = pending ?: ArchiveCameraInit<CameraMap>().apply { resolve(known) }
@@ -1521,8 +1536,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val offer = chooseIndividual(listOf(ladder), heights, maximumHeight, minimumCaptureHeight).single()
                 offer to runInterruptible { loadMedia(offer) }
             } else null
+            // Rolling clear/CBCS: if a lane has exactly one authorized
+            // variant, another camera's slower master cannot change its
+            // playlist. Carry that response into the common fit by identity.
+            // Alignment and protection still precede any init or media read.
+            val resolved = arrayOfNulls<Pair<Offer,HlsMediaPlaylist>>(feeds.size)
             val selected = independent?.map { it.first } ?: run {
-                val ladders = mapArchiveFeedsBounded(feeds) { feed -> runInterruptible { authorizedOffers(feed) } }
+                val ladders = mapArchiveFeedsBounded(feeds.indices.toList()) { index ->
+                    runInterruptible {
+                        val ladder = authorizedOffers(feeds[index])
+                        ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {
+                            resolved[index] = it to loadMedia(it)
+                        }
+                        ladder
+                    }
+                }
                 stage = "per-feed-hevc-rendition"
                 chooseCommon(ladders, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
                     ?: maximumHeight.takeIf { it <= 1080 },
@@ -1538,7 +1566,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             stage = "video-playlists"
             val playlists = independent?.map { it.second }
-                ?: mapArchiveFeedsBounded(selected) { offer -> runInterruptible { loadMedia(offer) } }
+                ?: mapArchiveFeedsBounded(selected.indices.toList()) { i ->
+                    resolved[i]?.takeIf { it.first === selected[i] }?.second
+                        ?: runInterruptible { loadMedia(selected[i]) }
+                }
             if (!live && allowGrowing) {
                 val evidence = "HLS_ROLLING_CLOCK reference=${growingReference?.label ?: "NONE"} " +
                     "referenceStartUs=${growingReference?.startUs ?: -1L} " +
@@ -2126,11 +2157,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private fun readPrerequisite(uri: Uri, network: Any?, role: A4SwitchTiming.Role,
                                  range: Pair<Long, Long>? = null,
                                  load: () -> CmafHttpReader.Response): CmafHttpReader.Response {
-        if (network == null || finiteReuse == null || metadataScope() != network) return load()
+        fun open() = app.grandvisor.MediaRequestRole.withPrerequisite(load)
+        if (network == null || finiteReuse == null || metadataScope() != network) return open()
         val flights = finiteReuse.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
         val cap = if (role != A4SwitchTiming.Role.INIT) MAX_MANIFEST_BYTES
             else if (speculativeMetadata) 64 * 1024 else MAX_INIT_BYTES
-        return flights.read(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,load = load)
+        return flights.read(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,load = ::open)
     }
 
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,

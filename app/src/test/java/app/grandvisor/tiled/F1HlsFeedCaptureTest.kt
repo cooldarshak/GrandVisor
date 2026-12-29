@@ -747,6 +747,46 @@ class F1HlsFeedCaptureTest {
         } finally { capture.reset() }
     }
 
+    @Test fun distantPeriodAllowsMovingHandoffButCannotBeReadOrRelayed() = runBlocking<Unit> {
+        val original = network(2)
+        val files = original.files.mapValues { (uri, data) ->
+            if (!uri.endsWith("video.m3u8")) data else {
+                val extra = buildString {
+                    for (n in 2..126) {
+                        if (n == 120 && uri.endsWith("f1/video.m3u8")) append("#EXT-X-DISCONTINUITY\n")
+                        append("#EXTINF:1.0,\ns$n.m4s\n")
+                    }
+                }
+                data.decodeToString().replace("#EXTINF:1.0,\ns0.m4s",
+                    "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:1.0,\ns0.m4s")
+                    .replace("#EXT-X-ENDLIST", extra + "#EXT-X-ENDLIST").encodeToByteArray()
+            }
+        }
+        val net = Network(files)
+        val capture = F1HlsFeedCapture(net.factory)
+        try {
+            val session = capture.prepareVod(feeds(2), 100, "channel-0")
+            try {
+                assertTrue(session.adaptiveVideoEligible)
+                session.prepare(100, ArchiveStartupClock(100, 1f, true, upcomingCameraChange = true))
+                assertTrue(session.timelineBarriers(100).isEmpty())
+                val barrier = mapOf("channel-1" to 120_000L)
+                assertEquals(barrier, session.timelineBarriers(29_000))
+                assertEquals(barrier, session.timelineBarriers(120_000))
+                assertTrue(session.timelineBarriers(100).isEmpty())
+                for (attempt in listOf<() -> Unit>({ session.checkRelayTimeline(100) }, { session.segment(120) })) {
+                    try { attempt(); fail("An incompatible period must fail closed") }
+                    catch (failure: ArchiveVodMediaException) {
+                        assertTrue(failure.reason, failure.reason.contains("PERIOD"))
+                        assertFalse(failure.retryable)
+                    }
+                }
+                assertTrue(net.requested.none { it.endsWith("s120.m4s") })
+                assertTrue(session.segment(0).isNotEmpty())
+            } finally { session.close() }
+        } finally { capture.reset() }
+    }
+
     @Test fun unrelatedFutureDiscontinuityAndGapDoNotRejectTheCurrentReplayPeriod() = runBlocking {
         val original = network(2)
         val changed = original.files.mapValues { (uri, data) ->
@@ -986,6 +1026,34 @@ class F1HlsFeedCaptureTest {
             assertTrue(network.requested.none { it.contains("CONTENT/PLAY") || it.contains("license") })
             packaged.zero(); output.zero(); capture.reset()
         }
+    }
+
+    @Test fun singleVariantCommonLiveRungsOverlapButNeverReadAcrossGaps() = runBlocking {
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"hvc1.1.6.L93.B0\",RESOLUTION=960x540\nvideo.m3u8\n"
+        val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n#EXT-X-GAP\n#EXTINF:2,\nv.m4s\n"
+        val net = Network(buildMap {
+            repeat(2) { i ->
+                put("https://media.test/f$i/master.m3u8", master.toByteArray())
+                put("https://media.test/f$i/video.m3u8", video.toByteArray())
+            }
+        })
+        val incomingPlaylist = java.util.concurrent.CountDownLatch(1)
+        net.beforeOpen = { spec ->
+            when (spec.uri.toString()) {
+                "https://media.test/f0/master.m3u8" -> check(incomingPlaylist.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                "https://media.test/f1/video.m3u8" -> incomingPlaylist.countDown()
+            }
+        }
+        val common = feeds(2)
+        val capture = F1HlsFeedCapture(net.factory)
+        try {
+            val result = capture.captureAtPosition("live-common", common, 0, live = true)
+            assertEquals(0L, incomingPlaylist.count)
+            assertTrue(result.detail.orEmpty().contains("gap"))
+            assertEquals(0, result.capturedFeeds)
+            assertEquals(4, net.requested.count { it.endsWith(".m3u8") })
+            assertTrue(net.requested.none { it.endsWith(".m4s") })
+        } finally { capture.reset() }
     }
 
     @Test fun mixedLiveRungsResolveIndependentlyButNoGapCanReachTheDecoder() = runBlocking {

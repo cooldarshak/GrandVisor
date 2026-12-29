@@ -13,12 +13,27 @@ const MAX_FRAGMENT: usize = 64 * 1024 * 1024;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(any(target_os = "android", test))]
 const MAX_LIVE: usize = 12;
-// Twelve ordinary reader backings can remain pinned across an edit. Permit
-// one small early unit and one completed parent (or two overlapping parents)
-// to move from their already charged progressive workspace. No additional
-// bytes are reserved. The same 64 MiB arena and incremental headroom apply.
+// A progressive reader owns its queued prefix until the reader consumes
+// it or verifies the completed parent. A single spare descriptor deadlocks
+// qualification when the reader needs an IDR *and* a continuation to admit
+// a cut. Match ProgressiveCmafLocalRead's one bounded queue process-wide.
+// This moves existing Vecs, never allocates a queue of media buffers. All
+// three lanes share the same hard arena ceiling and incremental headroom.
 #[cfg(any(target_os = "android", test))]
-const MAX_WITH_HANDOFF: usize = MAX_LIVE + 2;
+const MAX_UNITS: usize = 32;
+#[cfg(any(target_os = "android", test))]
+const MAX_UNIT_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(any(target_os = "android", test))]
+const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+// Two completed parents can overlap readers during handoff. Pool their
+// former 2 x 4 MiB allowance so a single larger grid can also finish.
+#[cfg(any(target_os = "android", test))]
+const MAX_HANDOFF_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(any(target_os = "android", test))]
+type Birth = Option<(i64, std::time::Instant)>;
+
+#[cfg(any(target_os = "android", test))]
+enum Lane { Reader, Unit, Handoff }
 
 #[cfg(any(target_os = "android", test))]
 enum Admission {
@@ -36,6 +51,9 @@ pub(crate) enum AdoptionError {
     Slots = 18,
     Bytes = 19,
     Unavailable = 20,
+    UnitSlots = 21,
+    UnitBytes = 22,
+    HandoffBytes = 23,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -121,7 +139,9 @@ struct Arena {
     release_wiped_bytes: u64,
     // Fixed slots follow the unique backing, not each retained JVM view.
     // Includes bounded handoff descriptors. No new per-fragment allocation.
-    birth: [Option<(i64, std::time::Instant)>; MAX_WITH_HANDOFF],
+    birth: [Birth; MAX_LIVE],
+    unit_birth: [Birth; MAX_UNITS],
+    parent_birth: [Birth; 2],
     released_age_ms: u64,
     released_max_age_ms: u64,
     fallback_copies: u64,
@@ -135,7 +155,7 @@ impl Arena {
     fn allocate(&mut self, size: usize) -> Option<i64> { self.allocate_bounded(size, MAX_BYTES) }
     fn allocate_bounded(&mut self, size: usize, limit: usize) -> Option<i64> {
         let limit=limit.min(MAX_BYTES);
-        if size == 0 || size > MAX_FRAGMENT || size > limit || self.live.len() >= MAX_LIVE {
+        if size == 0 || size > MAX_FRAGMENT || size > limit || self.birth.iter().all(Option::is_some) {
             return None;
         }
         let serial = self.serial.checked_add(1)?;
@@ -169,7 +189,7 @@ impl Arena {
         };
         self.serial = serial;
         self.live.insert(serial, bytes);
-        self.record_birth(serial);
+        self.record_birth(serial, Lane::Reader);
         Some(serial)
     }
     fn best_free(&self,size:usize)->Option<usize> {
@@ -289,8 +309,12 @@ impl Arena {
     fn adopt_progressive(&mut self, packet: Vec<u8>, offset: usize, incremental: usize)
         -> Result<i64, AdoptionError> {
         let size = packet.len().saturating_sub(offset);
-        self.adopt_checked(packet.capacity(), packet.len(), offset, size,
-            Admission::Progressive(incremental), || Some(packet))
+        let (capacity, len) = (packet.capacity(), packet.len());
+        let mut pending = Some(packet);
+        let result = self.adopt_checked(capacity, len,
+            offset, size, Admission::Progressive(incremental), || pending.take());
+        if let Some(mut unused) = pending { unused.fill(0); }
+        result
     }
 
     fn reject_adoption(&mut self, reason: AdoptionError) -> Result<i64, AdoptionError> {
@@ -298,24 +322,49 @@ impl Arena {
         Err(reason)
     }
 
+    // Caller holds the arena mutex through both admission and transfer.
+    // Count actual backing capacities (including packet prefix and slack).
+    fn pinned_capacity(&self, slots: &[Birth]) -> usize {
+        slots.iter().flatten().map(|(id, _)| self.live[id].capacity()).sum()
+    }
+
+    fn lane(&self, admission: Admission, offset: usize, capacity: usize) -> Result<Lane, AdoptionError> {
+        if matches!(admission, Admission::Progressive(_)) && offset == 0 {
+            if self.unit_birth.iter().all(Option::is_some) {
+                return Err(AdoptionError::UnitSlots);
+            }
+            if capacity > MAX_UNIT_BYTES ||
+                capacity > MAX_QUEUE_BYTES.saturating_sub(self.pinned_capacity(&self.unit_birth)) {
+                return Err(AdoptionError::UnitBytes);
+            }
+            return Ok(Lane::Unit);
+        }
+        if self.birth.iter().any(Option::is_none) {
+            return Ok(Lane::Reader);
+        }
+        if matches!(admission, Admission::Worker(_)) || self.parent_birth.iter().all(Option::is_some) {
+            return Err(AdoptionError::Slots);
+        }
+        if capacity > MAX_HANDOFF_BYTES.saturating_sub(self.pinned_capacity(&self.parent_birth)) {
+            return Err(AdoptionError::HandoffBytes);
+        }
+        Ok(Lane::Handoff)
+    }
+
     fn adopt_checked(&mut self,capacity:usize,packet_len:usize,offset:usize,size:usize,
                      admission:Admission,take:impl FnOnce()->Option<Vec<u8>>)->Result<i64,AdoptionError> {
-        let (incremental, slots) = match admission {
-            Admission::Worker(headroom) => (headroom, MAX_LIVE),
-            // The last slot is for full validated media, never a queued unit.
-            // The handoff extension is bounded independently of body length.
-            Admission::Progressive(headroom) => (headroom, match (offset, capacity) {
-                (0, n) if n <= 2 * 1024 * 1024 => MAX_WITH_HANDOFF - 1,
-                (1.., n) if n <= 4 * 1024 * 1024 => MAX_WITH_HANDOFF,
-                _ => MAX_LIVE,
-            }),
+        let incremental = match admission {
+            Admission::Worker(headroom) | Admission::Progressive(headroom) => headroom,
         };
         if size == 0 || offset.checked_add(size) != Some(packet_len) || !reusable_capacity(packet_len, capacity) {
             return self.reject_adoption(AdoptionError::InvalidPacket);
         }
         if capacity > MAX_BYTES { return self.reject_adoption(AdoptionError::Bytes); }
         if capacity > incremental { return self.reject_adoption(AdoptionError::Headroom); }
-        if self.live.len() >= slots { return self.reject_adoption(AdoptionError::Slots); }
+        let lane = match self.lane(admission, offset, capacity) {
+            Ok(lane) => lane,
+            Err(error) => return self.reject_adoption(error),
+        };
         let Some(serial) = self.serial.checked_add(1) else {
             return self.reject_adoption(AdoptionError::Unavailable);
         };
@@ -332,7 +381,7 @@ impl Arena {
         self.peak_charged=self.peak_charged.max(self.charged);
         self.serial=serial;
         self.live.insert(serial,bytes);
-        self.record_birth(serial);
+        self.record_birth(serial, lane);
         self.ranges.insert(serial,offset..packet_len);
         self.adopted=self.adopted.saturating_add(1);
         self.adopted_bytes=self.adopted_bytes.saturating_add(size as u64);
@@ -362,7 +411,10 @@ impl Arena {
     }
     fn release(&mut self, id: i64) -> bool {
         let Some(mut bytes) = self.live.remove(&id) else { return false; };
-        if let Some(slot)=self.birth.iter_mut().find(|slot|slot.is_some_and(|(key,_)|key==id)) {
+        let unit = self.unit_birth.iter_mut().find(|slot| slot.is_some_and(|(key,_)| key == id));
+        let is_unit = unit.is_some();
+        if let Some(slot) = unit.or_else(|| self.birth.iter_mut().chain(&mut self.parent_birth)
+            .find(|slot| slot.is_some_and(|(key,_)| key == id))) {
             let (_,born)=slot.take().expect("matched birth");
             let age=Self::age_ms(born,std::time::Instant::now());
             self.released_age_ms=self.released_age_ms.saturating_add(age);
@@ -392,6 +444,11 @@ impl Arena {
         // use the normal bounded cache; active readers remain untouched.
         if id <= self.discard_through {
             self.stale_releases=self.stale_releases.saturating_add(1);
+            self.charged -= bytes.capacity();
+            return true;
+        }
+        // A consumed short prefix must not evict the reusable full atlas.
+        if is_unit {
             self.charged -= bytes.capacity();
             return true;
         }
@@ -430,12 +487,17 @@ impl Arena {
     fn age_ms(born:std::time::Instant,now:std::time::Instant)->u64 {
         u64::try_from(now.saturating_duration_since(born).as_millis()).unwrap_or(u64::MAX)
     }
-    fn record_birth(&mut self,id:i64) {
-        let slot=self.birth.iter_mut().find(|slot|slot.is_none()).expect("live backing limit");
+    fn record_birth(&mut self,id:i64, lane: Lane) {
+        let slots: &mut [Birth] = match lane {
+            Lane::Reader => &mut self.birth,
+            Lane::Unit => &mut self.unit_birth,
+            Lane::Handoff => &mut self.parent_birth,
+        };
+        let slot=slots.iter_mut().find(|slot|slot.is_none()).expect("live backing limit");
         *slot=Some((id,std::time::Instant::now()));
     }
     fn oldest_ages(&self,now:std::time::Instant)->(u64,u64) {
-        self.birth.iter().flatten().fold((0,0),|(live,retired),(id,born)|{
+        self.birth.iter().chain(&self.unit_birth).chain(&self.parent_birth).flatten().fold((0,0),|(live,retired),(id,born)|{
             let age=Self::age_ms(*born,now);
             (live.max(age),if *id<=self.discard_through {retired.max(age)} else {retired})
         })
@@ -548,6 +610,39 @@ pub fn view(id: i64) -> Option<(*mut u8, usize)> {
     let bytes = a.live.get_mut(&id)?;
     let view=match range { Some(r)=>bytes.get_mut(r)?,None=>bytes.as_mut_slice() };
     Some((view.as_mut_ptr(), view.len()))
+}
+
+/// Exercise the same zero-copy transfers as deliveryUnitOwned / finishOwned
+/// with the independent generated fixture and every reader slot occupied.
+#[cfg(test)]
+pub(crate) fn assert_pinned_prefix(units: Vec<Vec<u8>>, packet: Vec<u8>, offset: usize, sequence: u32) {
+    use crate::{bmff::Reader, cmaf_input::{Initialization, Fragment}};
+    let mut a = Arena::default();
+    let readers: Vec<_> = (0..MAX_LIVE).map(|_| a.allocate(64).unwrap()).collect();
+    assert!(units.len() >= 2);
+    let queue: Vec<_> = units.into_iter().map(|unit| {
+        let id = a.adopt_progressive(unit, 0, MAX_UNIT_BYTES).unwrap();
+        assert!(a.mark_viewed(id));
+        id
+    }).collect();
+    let parent = a.adopt_progressive(packet, offset, MAX_BYTES).unwrap();
+    let init = &a.live[&parent][4..offset];
+    let media = &a.live[&parent][offset..];
+    let count = Fragment::parse(media, &Initialization::parse(init).unwrap()).unwrap().samples.len();
+    let descriptor = crate::clear_cmaf::split_parent_headers(init, &media[..100 + count * 16],
+        media.len(), sequence).unwrap();
+    let mut split = Reader::new(&descriptor);
+    assert!(split.u32().unwrap() as usize >= queue.len());
+    let mut cursor = split.u32().unwrap() as usize;
+    for id in &queue {
+        let h = split.u32().unwrap() as usize;
+        let n = split.u32().unwrap() as usize;
+        assert_eq!(&a.live[id][..h], split.take(h).unwrap());
+        assert_eq!(&a.live[id][h..], &media[cursor..cursor+n]);
+        cursor += n;
+    }
+    for id in queue.into_iter().chain([parent]).chain(readers) { assert!(a.release(id)); }
+    assert_eq!(a.charged, 0);
 }
 
 #[cfg(test)]
@@ -682,7 +777,7 @@ mod tests {
         assert_eq!(a.charged, 0);
     }
     #[test]
-    fn full_reader_set_keeps_one_handoff_parent_available_after_a_unit() {
+    fn full_reader_set_admits_moving_prefix_and_parent_without_evicting_a_reader() {
         let mut a = Arena::default();
         let readers: Vec<_> = (0..MAX_LIVE).map(|_| a.allocate(64).unwrap()).collect();
         for id in &readers {
@@ -691,29 +786,77 @@ mod tests {
         }
         assert!(a.allocate(1).is_none());
         assert!(a.adopt(64,64,0,64,MAX_BYTES,||panic!("ordinary worker exceeded limit")).is_none());
-        let unit = a.adopt_progressive(vec![3; 32], 0, 32).unwrap();
-        assert_eq!(a.adopt_progressive(vec![3; 32], 0, 32), Err(AdoptionError::Slots));
-        let bytes = vec![7; 1024];
+        // #175: simultaneous reader pins, an IDR and its first continuation
+        // must all survive before tailFits can authorize an early handoff.
+        // Simulate 32 accepted, unconsumed units while the parent finishes.
+        let units: Vec<_> = (0..MAX_UNITS).map(|n| {
+            let bytes = vec![n as u8; 64 * 1024];
+            let ptr = bytes.as_ptr();
+            let id = a.adopt_progressive(bytes, 0, MAX_BYTES).unwrap();
+            assert!(a.mark_viewed(id));
+            assert_eq!(a.live[&id].as_ptr(), ptr);
+            id
+        }).collect();
+        assert_eq!(a.adopt_progressive(vec![1; 128], 0, 128), Err(AdoptionError::UnitSlots));
+        let bytes = vec![7; 5_098_686];
         let ptr = bytes.as_ptr();
-        let parent = a.adopt_progressive(bytes, 16, 1024).unwrap();
+        let parent = a.adopt_progressive(bytes, 16, MAX_BYTES).unwrap();
         assert_eq!(a.live[&parent].as_ptr(), ptr);
-        assert_eq!(a.ranges[&parent], 16..1024);
-        assert_eq!(a.live.len(), MAX_WITH_HANDOFF);
-        assert_eq!(a.charged, MAX_LIVE * 64 + 32 + 1024);
-        assert_eq!(a.adopt_progressive(vec![7; 1024], 16, 1024), Err(AdoptionError::Slots));
-        assert!(a.release(unit));
-        let next = a.adopt_progressive(vec![9; 1024], 16, 1024).unwrap();
-        assert!(!a.release(unit));
+        assert_eq!(a.ranges[&parent], 16..5_098_686);
+        assert_eq!(a.adopt_progressive(vec![9; 4_004_298], 16, MAX_BYTES), Err(AdoptionError::HandoffBytes));
+        let next = a.adopt_progressive(vec![9; 3_194_013], 16, MAX_BYTES).unwrap();
+        assert_eq!(a.adopt_progressive(vec![1; 128], 16, 128), Err(AdoptionError::Slots));
+        assert_eq!(a.live.len(), MAX_LIVE + MAX_UNITS + 2);
+        assert_eq!(a.charged, MAX_LIVE * 64 + MAX_UNITS * 64 * 1024 + 5_098_686 + 3_194_013);
         a.trim_pressure();
+        assert_eq!(a.retired_pinned(), (a.live.len() as u64, a.charged as u64));
+        for (n, id) in units.into_iter().enumerate() {
+            assert!(a.live[&id].iter().all(|&byte| byte == n as u8));
+            assert!(a.release(id));
+            assert!(!a.release(id));
+        }
         for id in readers {
             assert_eq!(a.live[&id], [0xa5; 64]);
             assert!(a.release(id));
         }
-        assert_eq!(a.live[&parent], [7; 1024]);
+        assert!(a.live[&parent].iter().all(|&byte| byte == 7));
         assert!(a.release(parent));
         assert!(a.release(next));
         assert_eq!(a.charged, 0);
-        assert!(a.birth.iter().all(Option::is_none));
+        assert!(a.birth.iter().chain(&a.unit_birth).chain(&a.parent_birth).all(Option::is_none));
+    }
+
+    #[test]
+    fn queue_accounts_capacity_and_retiring_a_unit_frees_only_its_own_allowance() {
+        let mut a = Arena::default();
+        let mut first = vec![5; MAX_UNIT_BYTES];
+        first.truncate(first.len() - 256);
+        let id = a.adopt_progressive(first, 0, MAX_UNIT_BYTES).unwrap();
+        let second = a.adopt_progressive(vec![6; MAX_UNIT_BYTES], 0, MAX_UNIT_BYTES).unwrap();
+        assert_eq!(a.adopt_progressive(vec![7; 128], 0, 128), Err(AdoptionError::UnitBytes));
+        assert_eq!(a.charged, MAX_QUEUE_BYTES);
+        assert!(a.release(id));
+        assert_eq!(a.adopt_progressive(vec![8; MAX_UNIT_BYTES + 1], 0, MAX_BYTES), Err(AdoptionError::UnitBytes));
+        let replacement = a.adopt_progressive(vec![9; 512], 0, 512).unwrap();
+        let readers: Vec<_> = (0..MAX_LIVE).map(|_| a.allocate(64).unwrap()).collect();
+        assert!(a.allocate(1).is_none());
+        assert!(a.release(second));
+        assert!(a.release(replacement));
+        for id in readers { assert!(a.release(id)); }
+        assert_eq!(a.charged, 0);
+    }
+
+    #[test]
+    fn prefix_retirement_does_not_replace_reusable_full_atlas_backing() {
+        let mut a = Arena { atlas_idle_limit: 1024, ..Arena::default() };
+        let unit = a.adopt_progressive(vec![1; 128], 0, 128).unwrap();
+        let parent = a.adopt_progressive(vec![2; 1024], 16, 1024).unwrap();
+        assert!(a.release(parent));
+        assert!(a.release(unit));
+        assert_eq!(a.atlas_idle.as_ref().unwrap().capacity(), 1024);
+        assert_eq!(a.charged, 1024);
+        a.trim_pressure();
+        assert_eq!(a.charged, 0);
     }
 
     #[test]
@@ -728,7 +871,7 @@ mod tests {
         assert_eq!(a.adopt_progressive(vec![1; 64], 16, 64), Err(AdoptionError::Bytes));
         assert_eq!(a.charged, MAX_BYTES - 63);
         a.charged = original;
-        assert_eq!(a.adopt_progressive(vec![1; 4 * 1024 * 1024 + 1], 16, MAX_BYTES), Err(AdoptionError::Slots));
+        assert_eq!(a.adopt_progressive(vec![1; MAX_HANDOFF_BYTES + 1], 16, MAX_BYTES), Err(AdoptionError::HandoffBytes));
         assert_eq!(a.adopt_rejected, 4);
         for id in readers { assert!(a.release(id)); }
         assert_eq!(a.charged, 0);

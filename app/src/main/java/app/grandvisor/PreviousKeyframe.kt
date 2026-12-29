@@ -83,6 +83,21 @@ internal class RecoveryProofGate<T : Any> {
     }
 }
 
+/** Preserve the deepest failed guard on a normal swap. A later input
+ * poll can see an open B-picture prefix, or be too near the normal cut.
+ * Neither explains why an earlier complete prefix could not be used. */
+internal fun recoveryBlock(previous: String, current: String): String {
+    fun depth(stage: String) = when (stage) {
+        "FENCE_OR_PRESSURE", "ACCESS_UNIT_SIZE" -> 5
+        "BURST_HEADROOM" -> 4
+        "FORMAT_BARRIER", "RENDERER_INACTIVE", "RESERVE_GAP", "RESERVE_POSITION" -> 3
+        "RESERVE_SHORT", "NORMAL_CUT_NEAR" -> 2
+        "NO_CONTIGUOUS_PREFIX" -> 1
+        else -> 0
+    }
+    return if (depth(previous) > depth(current)) previous else current
+}
+
 /** A single camera edit. Only clear composed video reaches this loader.
  * Retain the normal read at cutUs. Use only retained bytes here. Never block the Media3 loader on a network read. */
 internal class CatchUpRequest(
@@ -93,7 +108,15 @@ internal class CatchUpRequest(
     private val proofGate = RecoveryProofGate<RecoveryPictures>()
     @Volatile var plan: RecoveryPictures? = null
         private set
-    @Volatile var outcome = "AWAITING_PARENT"
+    // The codec never writes the loader's terminal result. A late poll
+    // cannot erase a failed proof, even if the worker retired concurrently.
+    @Volatile private var recorded = "AWAITING_PARENT"
+    @Volatile private var blocker: String? = null
+    val outcome: String get() = when (val stage = recorded) {
+        "PREPARED", "BURST_HEADROOM" -> blocker ?: stage
+        else -> stage
+    }
+    private var proofDeclined = false
     @Volatile var maxReady = 0
     @Volatile var swapUs = -1L
     @Volatile var savedUs = 0L
@@ -111,38 +134,46 @@ internal class CatchUpRequest(
     }
 
     fun record(stage:String,details:String="") {
-        outcome = stage
+        if (stage == "BURST_HEADROOM") blocked(stage)
+        recorded = stage
         if (DiagnosticLogs.recording) Log.i("PitwallPlanT",
             "A7_CATCH_UP stage=$stage group=$group cutUs=$cutUs maxDecoded=$maxReady edit=$edit $details")
     }
 
-    @Synchronized fun unavailable() {
-        releasePictures()
-        if (swapUs < 0 && savedUs == 0L) record("PREVIOUS_PARENT_UNAVAILABLE")
+    fun blocked(reason: String) {
+        if (plan != null && swapUs < 0L && savedUs == 0L) blocker = recoveryBlock(outcome, reason)
     }
+
+    // Multiple GOP opens can reach the same failed proof. Retire it once,
+    // preserving the original cause and rejecting any racing worker result.
+    @Synchronized private fun declineProof(reason: String, details: String = "") {
+        if (proofDeclined) return
+        proofDeclined = true
+        releasePictures()
+        if (swapUs < 0L && savedUs == 0L) record(reason, details)
+    }
+
+    fun unavailable() = declineProof("PREVIOUS_PARENT_UNAVAILABLE")
 
     fun prepare(pieces:List<ArchiveGop>,lease:ArchiveFragmentLease, key:RecoveryParents, loader:Boolean) {
         synchronized(this) {
-            if (swapUs >= 0 || savedUs != 0L) return
+            if (proofDeclined || swapUs >= 0 || savedUs != 0L) return
             when (proofGate.enter(key, loader)) {
                 RecoveryProofGate.Action.JOIN -> {
                     plan = proofGate.ready
                     return
                 }
                 RecoveryProofGate.Action.STALE -> {
-                    if (loader) {
-                        plan = null
-                        record("PARENT_CHANGED")
-                    }
+                    if (loader) declineProof("PARENT_CHANGED")
                     return
                 }
                 RecoveryProofGate.Action.BUILD -> Unit
             }
         }
         val previous = pieces.singleOrNull { it.endUs==cutUs }
-            ?: return record("NO_RETAINED_PREVIOUS")
+            ?: return declineProof("NO_RETAINED_PREVIOUS")
         if (previous.size !in 1..(4 shl 20) || source.frameRate != 50.0 ||
-            cutUs-previous.startUs != RecoveryPictures.GROUP_US) return record("UNSUPPORTED_GOP")
+            cutUs-previous.startUs != RecoveryPictures.GROUP_US) return declineProof("UNSUPPORTED_GOP")
         val now=System.nanoTime()
         try {
             val fragment=ByteArray(previous.size)
@@ -151,17 +182,17 @@ internal class CatchUpRequest(
             // Ask Rust to mark disposable pictures over the maximum hidden
             // prefix. The actual reveal can only shorten that prefix.
             val proof=HevcCatchUpProof.inspect(fragment,95,init)
-            val samples=proof.samples ?: return record("RUST_REJECT",proof.reason)
+            val samples=proof.samples ?: return declineProof("RUST_REJECT",proof.reason)
             val sets=HevcClearCmafGridComposer.extractParameterSets(init,samples.first().nalLengthSize)
             val result=RecoveryPictures.build(previous.startUs,proof.media,samples,sets)
-                ?: return record("INVALID_PRELUDE")
+                ?: return declineProof("INVALID_PRELUDE")
             synchronized(this) {
                 if (!proofGate.finish(result)) return
                 record("PREPARED","bytes=${fragment.size} proofUs=${(System.nanoTime()-now)/1000} precomputed=${!loader} disposable=${samples.count{!it.keep}} ${proof.reason}")
                 plan = proofGate.ready
             }
         } catch (e:Exception) {
-            record("PREPARE_DECLINED","cause=${e.javaClass.simpleName}")
+            declineProof("PREPARE_DECLINED","cause=${e.javaClass.simpleName}")
         }
     }
 }
@@ -177,6 +208,25 @@ internal class RecoveryPictures private constructor(
     fun prefix(n:Int):List<Int> {
         require(closedPrefix(n))
         return (0 until n).filter { samples[it].keep }
+    }
+
+    /** A request for two extra decoded pictures may end in the middle
+     * of a three-picture reorder window. Only ask for a reachable closed
+     * prefix, including any newly required references. This is a hint for
+     * ordinary input pacing. The adapter must still see real decoded cover. */
+    fun burstExtension(sent: Int, retained: Int, available: Int, gainUs: Long, rate: Double): Int {
+        if (!closedPrefix(sent)) return 0
+        val minimum = extraPackets(requiredReady(retained, rate), available, gainUs)
+        if (minimum == 0) return 0
+        var references = retained
+        for (extra in 1..minOf(3, samples.size - sent)) {
+            if (gainUs < MIN_GAIN_US + extra * STEP) break
+            if (samples[sent + extra - 1].keep) references++
+            if (extra < minimum || !closedPrefix(sent + extra)) continue
+            val needed = requiredReady(references, rate) ?: break
+            if (needed <= available + extra) return extra
+        }
+        return 0
     }
 
     /**

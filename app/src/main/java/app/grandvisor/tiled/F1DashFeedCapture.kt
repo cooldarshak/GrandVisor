@@ -495,7 +495,9 @@ internal class F1DashFeedCapture(
             actualProtocols[feed.label]=ManifestProtocol.DASH
         }else{
             val requested=Uri.parse(feed.manifestUrl)
-            val response=reader.read(DataSpec(requested),MAX_MANIFEST_BYTES,verifyEnd=true,cacheMetadata=scope!=null)
+            val response = app.grandvisor.MediaRequestRole.withPrerequisite {
+                reader.read(DataSpec(requested),MAX_MANIFEST_BYTES,verifyEnd=true,cacheMetadata=scope!=null)
+            }
             val received=android.os.SystemClock.elapsedRealtime()
             val bytes=response.bytes
             if(bytes.size<8){bytes.fill(0);throw PermanentCaptureException("${feed.label} manifest is too small")}
@@ -620,8 +622,10 @@ internal class F1DashFeedCapture(
                 val key = InitializationKey(group, item.feed.manifestUrl, item.periodIndex,
                     item.period.startMs, representation.format, item.baseUrl, item.initializationUri)
                 if (initializationByLabel[label]?.key != key) runInterruptible {
-                    val bytes = readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
-                        if (positionMs == null) "initialization" else "archive initialization")
+                    val bytes = app.grandvisor.MediaRequestRole.withPrerequisite {
+                        readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
+                            if (positionMs == null) "initialization" else "archive initialization")
+                    }
                     owned[i] = bytes
                     val report = CmafBoxInspector.inspect(bytes)
                     if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)

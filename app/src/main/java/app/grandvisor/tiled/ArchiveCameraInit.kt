@@ -14,7 +14,25 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var open: ((T) -> ArchiveFragmentFlights.Publisher?)? = null
     private var publisher: ArchiveFragmentFlights.Publisher? = null
     private var closed = false
+    private var declaredNs = 0L
+    private var prefixNs = 0L
+    private var exact: ByteArray? = null
+    private var committed = 0
     private var sibling: ArchiveCameraInit<T>? = null
+
+    companion object {
+        /** One selected camera may use a spare transport while its own map loads.
+         * Count outstanding metadata, competing batches and actual programme
+         * transfers. Keep a lane for audio/refill even with healthy reserve. */
+        fun spareRead(capacity: Int, unfinished: Int, programme: Int, preparations: Int, owned: Int,
+                      reserveMs: Long, thermal: Int): Boolean {
+            if (capacity !in 3..8 || unfinished !in 0 until capacity || programme !in 0 until capacity ||
+                preparations !in 0 until capacity || owned < 0 || reserveMs < 12_000L || thermal !in 0..2)
+                return false
+            val charged = maxOf(unfinished, owned) + programme + (preparations - owned).coerceAtLeast(0)
+            return charged + 2 <= capacity
+        }
+    }
 
     // One prior and one normal body can start on the same selected map.
     // Their flights, response owners, cancellation and close are independent.
@@ -30,6 +48,12 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         try {
             verified = init
             if (init != null) publisher = open?.invoke(init)
+            // A fast body can precede its own initialization. Replay its
+            // latest extent only after the selected map has been verified.
+            exact?.let {
+                publisher?.declared(it.size, declaredNs)
+                if (committed > 0) publisher?.prefix(it, committed, prefixNs)
+            }
         } finally {
             ready.countDown()
             sibling?.resolve(init)
@@ -50,19 +74,28 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     // Publish only known extents, after the exact initialization is bound.
     // Early bytes remain private until complete media inspection succeeds.
     fun prefixObserver() = object : ProgressiveReadObserver {
-        private var exact: ByteArray? = null
         override fun buffer(bytes: ByteArray) = Unit
         override fun declaredBuffer(bytes: ByteArray, exactExtent: Boolean) {
-            exact = bytes.takeIf { exactExtent }
+            synchronized(this@ArchiveCameraInit) {
+                if (closed || !exactExtent) return
+                exact = bytes
+                declaredNs = System.nanoTime()
+                publisher?.declared(bytes.size, declaredNs)
+            }
         }
         override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
-            if (bytes === exact) synchronized(this@ArchiveCameraInit) {
-                publisher?.prefix(bytes, offset + count, arrivedAt)
+            synchronized(this@ArchiveCameraInit) {
+                if (bytes !== exact || offset != committed || count <= 0 || count > bytes.size - offset) return
+                committed += count
+                prefixNs = arrivedAt
+                publisher?.prefix(bytes, committed, arrivedAt)
             }
         }
         override fun decline() {
-            exact = null
-            synchronized(this@ArchiveCameraInit) { publisher?.withdraw() }
+            synchronized(this@ArchiveCameraInit) {
+                exact = null
+                publisher?.withdraw()
+            }
         }
     }
 
@@ -79,6 +112,7 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         sibling = null
         open = null
         verified = null
+        exact = null
         ready.countDown()
         publisher?.close()
         publisher = null

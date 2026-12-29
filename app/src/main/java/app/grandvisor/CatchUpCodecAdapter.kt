@@ -120,7 +120,7 @@ internal class CatchUpCodecAdapter(
                 if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0)break
             }
             request.maxReady=maxOf(request.maxReady,ready.size)
-            if(ready.size<RecoveryPictures.MIN_FRAMES) request.outcome="RESERVE_SHORT"
+            if(ready.size<RecoveryPictures.MIN_FRAMES) request.blocked("RESERVE_SHORT")
         }
     }
 
@@ -334,12 +334,12 @@ internal class CatchUpCodecAdapter(
         if (request.savedUs!=0L || request.swapUs>=0) return null
         if (!window.advancing || window.offsetUs<0 || barrier!=0) {
             request.extraPackets = 0
-            request.outcome = if (barrier != 0) "FORMAT_BARRIER" else "RENDERER_INACTIVE"
+            request.blocked(if (barrier != 0) "FORMAT_BARRIER" else "RENDERER_INACTIVE")
             return null
         }
         val shift=window.offsetUs
         val n=history.prefix(data,shift) ?: run {
-            request.outcome="NO_CONTIGUOUS_PREFIX"
+            request.blocked("NO_CONTIGUOUS_PREFIX")
             return null
         }
         // Keep the short expansion through a reordered B-picture pair.
@@ -350,7 +350,7 @@ internal class CatchUpCodecAdapter(
         val lead=reveal-window.rendererUs
         val gain = request.cutUs + shift - reveal
         if (gain < RecoveryPictures.MIN_GAIN_US) {
-            request.outcome = "NORMAL_CUT_NEAR"
+            request.blocked("NORMAL_CUT_NEAR")
             return null
         }
         val source = request.source
@@ -372,22 +372,22 @@ internal class CatchUpCodecAdapter(
             maxOf(RecoveryPictures.DEFAULT_READY, need) else RecoveryPictures.DEFAULT_READY
         sampleReserve(request, target)
         if (barrier!=0) {
-            request.outcome="FORMAT_BARRIER"
+            request.blocked("FORMAT_BARRIER")
             return null
         }
         if(ready.size<RecoveryPictures.MIN_FRAMES || ready.any {
                 it.info.size <= 0 || it.info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv()!=0 }){
-            request.outcome="RESERVE_SHORT"
+            request.blocked("RESERVE_SHORT")
             return null
         }
         var pts=ready.first.info.presentationTimeUs
         if(pts<window.rendererUs || pts>=reveal) {
-            request.outcome="RESERVE_POSITION"
+            request.blocked("RESERVE_POSITION")
             return null
         }
         for(o in ready) {
             if(o.info.presentationTimeUs!=pts || pts>=reveal) {
-                request.outcome="RESERVE_GAP"
+                request.blocked("RESERVE_GAP")
                 return null
             }
             pts+=RecoveryPictures.STEP
@@ -399,22 +399,22 @@ internal class CatchUpCodecAdapter(
         request.maxReady = maxOf(request.maxReady, decoded)
         val cover=minOf(lead,decoded*RecoveryPictures.STEP)
         if(!RecoveryPictures.canFinish(cover,prefix.size,boundedRate)){
-            request.extraPackets = RecoveryPictures.extraPackets(need, decoded, gain)
+            request.extraPackets = data.burstExtension(n, prefix.size, decoded, gain, boundedRate)
             if (!request.burstLogged) {
                 request.burstLogged=true
-                request.record("BURST_HEADROOM","retained=${prefix.size} coverUs=$cover rate=$boundedRate " +
+                request.record("BURST_HEADROOM","pivot=$n retained=${prefix.size} coverUs=$cover rate=$boundedRate gainUs=$gain " +
                     "advertisedFps=$rate neededFrames=$need extraPackets=${request.extraPackets}")
-            } else request.outcome="BURST_HEADROOM"
+            } else request.blocked("BURST_HEADROOM")
             return null
         }
         if ((delegate.getInputBuffer(input)?.capacity() ?: 0)<data.maxBytes) {
-            request.outcome="ACCESS_UNIT_SIZE"
+            request.blocked("ACCESS_UNIT_SIZE")
             return null
         }
         val schedule = data.schedule(n, prefix, lead, cover, reveal - ready.last.info.presentationTimeUs, boundedRate)
         val earliest = base + schedule.first * RecoveryPictures.STEP
         if(request.plan !== data || !request.commit(earliest-shift)) {
-            request.outcome="FENCE_OR_PRESSURE"
+            request.blocked("FENCE_OR_PRESSURE")
             return null
         }
         val run=Run(request,data,base,schedule.packets,n,schedule.first)

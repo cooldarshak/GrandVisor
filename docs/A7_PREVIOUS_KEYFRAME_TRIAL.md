@@ -1,5 +1,29 @@
 # A7 previous keyframe experiment
 
+## Changes after build 175
+
+On the Samsung phone, D started 16 cold additions across two clear replays. Fifteen produced moving pictures and one failed. The median from choice was 3,492.8 ms and the slowest was 10,330.4 ms. The earliest incoming video byte on a successful addition arrived 1,393 ms after the request trace began. The sub-700 ms target remains open. Local execution cannot display a cold camera before the server supplies its first picture and references.
+
+| Finding | Production behavior and regression check |
+| --- | --- |
+| Duplicate reads on edits 10, 43 and 47 | Allow a short bounded extension only for an exact transfer with recent progress and usable time. Recheck the network, window, expiry, size and epoch. Check CAMERA_EXACT_JOIN and per-lane video request IDs. |
+| Edit 30 waited behind an installed edit | Start bounded authorized preparation for the latest selection during publication. Look for A7_PUBLICATION_OVERLAP. Only the existing publication and installed-picture gates can commit playback. |
+| Group 255 missed its start on edit 44 | Preserve the indexed parent when the observed read is likely to miss its first timestamp. A second IDR must still be unread and match both sources. Replay the phone clock with the Gasly test. |
+| Edits 42 and 55 had far-future period conflicts | Validate an adaptive runway covering 90 seconds beyond the current group. Check again at reads and seeks. Retire affected secondary cameras before a conflict. Autonomous relays and fixed handoffs need full forward validation. |
+| Pinned native descriptors blocked early units | Account for the bounded progressive queue and final parents separately under the same aggregate memory and thermal limits. Run the Rust fixture with twelve existing pins. |
+| Camera initialization delayed media | Overlap one selected video read when measured spare capacity permits. Keep the body private until exact initialization proof. An active HTTP/2 origin with saturated request slots may admit one extra required metadata open. |
+| Missing ordinary metadata | Prefer current Director participants within the bounded header pass. Allow one idle phone header with two buffer floors. Preserve unmetered, memory and owner gates. D continues to drain and exclude this work. |
+| Long wait after arming | Recheck a completed local predecessor and allow a bounded hint through a complete reordered prefix. Check the actual decoded reserve, PTS, renderer fence and format again. Report the deepest rejection. |
+| UI deadline misses and interrupted upgrades | Derive visible onboard fields on the shared clock. A yielded upgrade keeps its rung for the next stable window. Inspect A7_UPGRADE target and installed height, programme dimensions and frame deadlines. |
+| No automatic edits in the observation | C warns if automation is off. Compare DIRECTOR_ELIGIBILITY and DIRECTOR_SIGNAL with detection, wait, per-driver requests, submitted frames and the event coverage receipt. Record zero eligible events separately from missed presentations. |
+
+### Acceptance by playback owner
+
+* On Android phone and native TV, run **D** on the same clear HEVC replay with at least eight available cameras. Keep the programme quality and network comparable. Then enable Smart Director and its views, start **C**, add several untouched cameras manually, close the controls and let automatic pairs and simultaneous pit visits play through. Repeat with the map and tower on. Time each camera from choice or detection through the second advancing picture. Keep failed edits in the denominator.
+* Repeat C on authorized clear and protected live and replay routes. Rolling HLS can resolve a unique variant as its master arrives. Protected and live paths still require the aligned published window, key availability and secure output. They cannot use the clear HEVC reference rewrite. Do not open an extra player or decoder to hide a late response.
+* On GrandVisor Cast, check the receiver clock and the first complete edge after submitted audio and video. Test both controller and automatic changes, including an expired candidate. On Google Cast check the active receiver type. For baked output verify the Android composition and the TV separately. The custom CAF package prepares layout before presentation and requires separate receiver deployment. The default CAF player provides no compressed sample queue access. Standalone protected Chromecast stays deferred.
+* Check real output on each destination for advancing programme video, audible programme sound, no underruns, no decoder replacement or count above one, and correct event retirement. The sender alone cannot certify a receiver. Count cold results only with verified new master, playlist, initialization and video receipts for that exact camera. Keep prepared, installed, video-only and unknown cases separate. Use the report's coldByController cohorts. Track p50, p95, failures and the fractions under 700 and 1,000 ms separately for each route.
+
 ## Changes after build 174
 
 The three Test D recordings contained 24 additions. Only 12 required a complete network chain. One of those took 954 ms and none took less than 700 ms. The 561 ms Albon selection used cached headers. These figures describe build 174.

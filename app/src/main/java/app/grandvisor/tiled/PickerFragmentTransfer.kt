@@ -105,7 +105,8 @@ internal class PickerFragmentTransfer(
         /** The target may be an unread internal cut in the current parent.
          * A past parent start is not itself a missed splice. Reserve queue
          * lead and a foreground retry, with six seconds of programme left. */
-        fun waitMs(clock: ArchiveStartupClock, ageMs: Long, startUs: Long, durationUs: Long): Long {
+        fun waitMs(clock: ArchiveStartupClock, ageMs: Long, startUs: Long, durationUs: Long,
+                   completing: Boolean = false): Long {
             val bufferMs = clock.programmeBufferMs ?: return 0L
             if (bufferMs <= 0 || !clock.advancing || !clock.upcomingCameraChange || clock.positionMs < 0 ||
                 !ArchiveCameraChange.indexedCutsAllowed(clock.speed) || ageMs < 0 ||
@@ -118,9 +119,12 @@ internal class PickerFragmentTransfer(
                     last = cut
             if (last / 1_000L <= clock.positionMs || !ArchiveCameraChange.unread(last,clock.rendererReadUs)) return 0L
             val available = ((last / 1000.0 - clock.positionMs) / clock.speed).toLong()
-            val fallback = clock.recentReadMs.coerceIn(500L,1_000L)
+            // Only a matching response with recent progress can spend part of the
+            // retry allowance. Never borrow from playback reserve or the queue guard.
+            val fallback = if (completing) 180L else clock.recentReadMs.coerceIn(500L,1_000L)
+            val cap = if (completing) MAX_WAIT_MS + ArchiveFragmentFlights.MAX_EXTENSION_MS else MAX_WAIT_MS
             return (minOf(reserve, available - ArchiveCameraChange.QUEUE_LEAD_MS - fallback) - ageMs)
-                .coerceIn(0L, MAX_WAIT_MS)
+                .coerceIn(0L, cap)
         }
     }
 }

@@ -30,10 +30,30 @@ internal class ArchiveFragmentFlights {
         private var end = 0
         private var at = 0L
         private var lastReadNs = 0L
+        private var expected = 0
+        private var advancedNs = 0L
+        internal fun declared(size: Int, nowNs: Long) {
+            synchronized(this@ArchiveFragmentFlights) {
+                if (active[key] !== this || size <= 0 || expected != 0) return
+                expected = size
+                advancedNs = nowNs
+            }
+        }
+
+        // Reader holds the registry lock. This only controls how long to
+        // subscribe. It never admits even one byte to playback.
+        internal fun extension(limit: Long): Long {
+            if (active[key] !== this || expected <= 0 || expected > limit ||
+                (key.media.length >= 0 && key.media.length != expected.toLong())) return 0L
+            return extensionMs(expected, end, (System.nanoTime() - advancedNs) / 1_000_000L)
+        }
+
         internal fun prefix(bytes: ByteArray, committed: Int, arrivedAt: Long) {
             synchronized(this@ArchiveFragmentFlights) {
                 if (active[key] !== this || committed <= end || committed > bytes.size ||
-                    (body != null && body !== bytes)) return
+                    (body != null && body !== bytes) || (expected > 0 && expected != bytes.size)) return
+                expected = bytes.size
+                advancedNs = arrivedAt
                 if (committed == bytes.size) {
                     // Hold the last extent until the producer validates it.
                     // The overlap clock ends at the network read, never at
@@ -49,7 +69,7 @@ internal class ArchiveFragmentFlights {
             }
         }
         internal fun withdraw() {
-            synchronized(this@ArchiveFragmentFlights) { body = null }
+            synchronized(this@ArchiveFragmentFlights) { body = null; expected = 0; lastReadNs = 0L }
         }
         internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?): Triple<ByteArray,Int,Long>? {
             val bytes = body ?: return null
@@ -104,11 +124,12 @@ internal class ArchiveFragmentFlights {
 
         fun takeUntil(timeoutMs: Long, runwayMs: (() -> Long)?,
                       onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? =
-            takeIndexed(timeoutMs, runwayMs, null, onEarly)
+            takeIndexed(timeoutMs, runwayMs, null, onEarly = onEarly)
 
         // Only for private indexed reconstruction. The observer cannot publish
         // media before finish validates the exact entity, network and expiry.
         internal fun takeIndexed(timeoutMs: Long, runwayMs: (() -> Long)?, observer: ProgressiveReadObserver?,
+                      completionMs: (() -> Long)? = null,
                       onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? {
             var scratch: ByteArray? = null
             var committed = 0
@@ -117,10 +138,23 @@ internal class ArchiveFragmentFlights {
                     if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
                 } else {
                     val startedNs = System.nanoTime()
+                    var extendedAt = -1L
                     while (true) {
                         val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-                        val budget = minOf(timeoutMs - elapsed, runwayMs?.invoke() ?: timeoutMs)
-                        if (budget <= 0L) return null
+                        var budget = minOf(timeoutMs - elapsed, runwayMs?.invoke() ?: timeoutMs)
+                        if (budget <= 0L || extendedAt >= 0L) {
+                            val remaining = completionMs?.invoke() ?: return null
+                            if (remaining <= 0L) return null
+                            // #175: a usable response finished just 25 ms after a
+                            // timeout. Keep its private observer, owner and receipt
+                            // while recent progress justifies staying with it.
+                            val extension = synchronized(this@ArchiveFragmentFlights) {
+                                if (pending != null) null else source.extension(limit)
+                            } ?: break
+                            if (extendedAt < 0L) extendedAt = minOf(elapsed, timeoutMs)
+                            budget = minOf(remaining, extendedAt + extension - elapsed)
+                            if (budget <= 0L) return null
+                        }
                         if (observer != null) {
                             val prefix = synchronized(this@ArchiveFragmentFlights) {
                                 source.copyPrefix(limit, committed, scratch)
@@ -136,7 +170,8 @@ internal class ArchiveFragmentFlights {
                         }
                         val tick = if (observer == null) RECHECK_MS else PREFIX_RECHECK_MS
                         if (ready.await(minOf(budget, tick), TimeUnit.MILLISECONDS)) {
-                            if ((runwayMs?.invoke() ?: timeoutMs) <= 0L) return null
+                            if ((runwayMs?.invoke() ?: timeoutMs) <= 0L && (completionMs?.invoke() ?: 0L) <= 0L)
+                                return null
                             break
                         }
                     }
@@ -193,9 +228,17 @@ internal class ArchiveFragmentFlights {
         receivers.clear()
     }
 
-    private companion object {
-        const val MAX_FLIGHTS = 16
-        const val RECHECK_MS = 25L
-        const val PREFIX_RECHECK_MS = 6L
+    companion object {
+        internal const val MAX_EXTENSION_MS = 650L
+        internal fun extensionMs(size: Int, received: Int, idleMs: Long): Long = when {
+            size <= 0 || received !in 0..size || idleMs !in 0L..250L -> 0L
+            received == 0 -> 225L
+            received >= size / 2 -> MAX_EXTENSION_MS
+            else -> 450L
+        }
+
+        private const val MAX_FLIGHTS = 16
+        private const val RECHECK_MS = 25L
+        private const val PREFIX_RECHECK_MS = 6L
     }
 }

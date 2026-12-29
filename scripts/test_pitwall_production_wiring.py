@@ -487,7 +487,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("NativeFragmentLease.fromProgressive(id,mediaSize)",stream)
         self.assertIn("fun matches(other: NativeFragmentLease)",lease)
         self.assertIn("a.adopt_progressive(packet, offset, incremental)",arena)
-        self.assertIn("Admission::Progressive(incremental), || Some(packet)",arena)
+        self.assertIn("let mut pending = Some(packet)",arena)
+        self.assertIn("Admission::Progressive(incremental), || pending.take()",arena)
+        self.assertIn("if let Some(mut unused) = pending { unused.fill(0); }",arena)
+        self.assertIn("MAX_QUEUE_BYTES.saturating_sub(self.pinned_capacity(&self.unit_birth))",arena)
         self.assertIn("capacity > MAX_BYTES.saturating_sub(self.charged)",arena)
         self.assertIn("capacity > incremental",arena)
         self.assertNotIn("NativeProgressiveDownload.finish(owned)",stream)
@@ -1301,11 +1304,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("candidate?.release()",batch)
         self.assertIn("BATCH_STAGED_RELEASE_FAILED",batch)
         committed=remove.split("private fun removeCommitted(",1)[1]
-        self.assertIn("val outgoing = directorGroup ?: listOf(tile)",committed)
+        self.assertIn("val outgoing = timelineGroup ?: directorGroup ?: listOf(tile)",committed)
+        self.assertIn("val retainedGroup = timelineGroup != null || directorGroup != null",committed)
+        self.assertIn("directorGroup != null && !ownsDirectorCamera(it)",committed)
+        self.assertIn("survivors.none { it.audible && it === protectedCompositionHost }",committed)
         removal = committed.split("for (removed in outgoing)",1)[1].split("preparedSurvivor?.let",1)[0]
         self.assertLess(removal.index("removed.feed.release()"),removal.index("tiles.remove(removed)"))
         self.assertLess(committed.index("removed.feed.release()"),committed.index("survivor.feed=prepared"))
-        self.assertLess(committed.index("if (directorGroup != null && !keepFiniteHost) return"),
+        self.assertLess(committed.index("if (retainedGroup && !keepFiniteHost) return"),
                         committed.index("stopProtectedCompositionPresentation("))
         self.assertLess(committed.index("survivor.feed.release()"),committed.index("survivor.feed=prepared"))
         self.assertIn("remaining.channel==channel&&!castingActive&&!castBusy&&!castPlaybackHandedOff",remove)

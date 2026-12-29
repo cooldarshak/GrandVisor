@@ -205,7 +205,7 @@ jobs:
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*ArchiveCompositionStartupTest' --tests '*ArchiveSidecarDiscoveryTest' --tests '*ProgressiveCmafLocalReadTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
-            --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' --tests '*ArchiveResponseFreshnessTest' \
+            --tests '*ArchiveFragmentFlightsTest' --tests '*MediaPrerequisiteDispatchTest' --tests '*ProgressiveReuseGateTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' --tests '*ArchiveResponseFreshnessTest' \
             --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
             --tests '*FiniteHlsTimelineTest' --tests '*HevcMixedArchiveAtlasPlanTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \

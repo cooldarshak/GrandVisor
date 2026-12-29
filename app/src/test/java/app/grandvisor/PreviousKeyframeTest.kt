@@ -123,6 +123,51 @@ class PreviousKeyframeTest {
         assertEquals(0, RecoveryPictures.extraPackets(8,7,1_000_000L))
     }
 
+    @Test fun group250NeedsTheWholeReorderedTripletAndFreshDecodedProof() {
+        val pivot = 82
+        val references = data.prefix(pivot).size
+        assertEquals(28, references)
+        assertEquals(11, RecoveryPictures.requiredReady(references, 195.5))
+        assertFalse(data.closedPrefix(84))
+        assertTrue(data.closedPrefix(85))
+        assertEquals(3, data.burstExtension(pivot, references, 9, 280_000L, 195.5))
+        assertEquals(0, data.burstExtension(pivot, references, 9, 219_999L, 195.5))
+        assertEquals(0, data.burstExtension(pivot + 1, references, 9, 280_000L, 195.5))
+        assertEquals(0, data.burstExtension(pivot, references, 7, 280_000L, 195.5))
+        assertEquals(0, data.burstExtension(pivot, references, 9, 280_000L, 140.0))
+        val extended = data.prefix(85)
+        assertEquals(29, extended.size)
+        assertFalse(RecoveryPictures.canFinish(180_000L, extended.size, 195.5))
+        assertTrue(RecoveryPictures.canFinish(220_000L, extended.size, 195.5))
+    }
+
+    @Test fun everyRequestedExtensionIsBoundedClosedAndIncludesNewReferences() {
+        for (sent in 1..96) {
+            if (!data.closedPrefix(sent)) continue
+            val gain = (96 - sent) * RecoveryPictures.STEP
+            for (available in 7..15) for (rate in listOf(90.0, 154.85, 195.5, 260.67)) {
+                val extra = data.burstExtension(sent, data.prefix(sent).size, available, gain, rate)
+                if (extra == 0) continue
+                assertTrue(extra in 1..3)
+                assertTrue(available >= RecoveryPictures.MIN_FRAMES)
+                assertTrue(data.closedPrefix(sent + extra))
+                assertTrue(gain - extra * RecoveryPictures.STEP >= RecoveryPictures.MIN_GAIN_US)
+                assertTrue(RecoveryPictures.canFinish((available + extra) * RecoveryPictures.STEP,
+                    data.prefix(sent + extra).size, rate))
+            }
+        }
+    }
+
+    @Test fun laterPollsCannotEraseEarlierAdmissionFailures() {
+        var reason = recoveryBlock("PREPARED", "BURST_HEADROOM")
+        for (later in listOf("RESERVE_SHORT", "NORMAL_CUT_NEAR", "NO_CONTIGUOUS_PREFIX")) {
+            reason = recoveryBlock(reason, later)
+            assertEquals("BURST_HEADROOM", reason)
+        }
+        assertEquals("FENCE_OR_PRESSURE", recoveryBlock(reason, "FENCE_OR_PRESSURE"))
+        assertEquals("RESERVE_POSITION", recoveryBlock("NO_CONTIGUOUS_PREFIX", "RESERVE_POSITION"))
+    }
+
     @Test fun onlyRepeatedRecentSameSizeBurstEvidenceCanLowerTheDeclaredRate() {
         val history = RecoveryBurstRate()
         fun rate(now:Long = 2_000_000_000L, width:Int = 1920, cap:Double = 155.0) =

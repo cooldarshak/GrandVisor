@@ -89,6 +89,8 @@ internal object PlanRMediaTransport {
         val optionalReceipt: OptionalGroupReceipt? = null,
     ) {
         @Volatile var protocol="unknown"
+        @Volatile var activeHttp2 = false
+        @Volatile var prerequisiteSlot = false
         @Volatile var provider="UNCONFIRMED"
         @Volatile var fallback=false
         @Volatile var callFailure: IOException? = null
@@ -126,6 +128,7 @@ internal object PlanRMediaTransport {
         }
         val http1 get() = h1.value
         val http2 get() = h2.value
+        val prerequisites by lazy { MediaPrerequisiteDispatch(http2) }
         fun retire() {
             if (h1.isInitialized()) h1.value.connectionPool.evictAll()
             if (h2.isInitialized()) h2.value.connectionPool.evictAll()
@@ -258,8 +261,12 @@ internal object PlanRMediaTransport {
                     marker.sample?.tlsEndNs = marker.tlsEndNs
                 }
                 override fun connectionAcquired(call:Call,connection:okhttp3.Connection){
+                    marker.activeHttp2 = connection.protocol() == Protocol.HTTP_2
                     events?.acquired()
                     marker?.sample?.let { it.acquiredConnectionWithoutConnect = it.connectStartNs == 0L }
+                }
+                override fun connectionReleased(call: Call, connection: okhttp3.Connection) {
+                    marker.activeHttp2 = false
                 }
             }
         }
@@ -500,7 +507,15 @@ internal object PlanRMediaTransport {
             fun okHttpSource(client: OkHttpClient): DataSource {
                 val requestMarker = marker
                 val calls = Call.Factory { request ->
-                    val call = MediaResponseCall(client.newCall(request.newBuilder()
+                    val selected = if (trial == null && comparison == null &&
+                        profile == PlanRProductionProfile.STANDARD && role == PlanVRequestRole.MANDATORY &&
+                        MediaRequestRole.prerequisiteOpen()) {
+                        pools.prerequisites.select(request) {
+                            it.request().tag(Marker::class.java)?.activeHttp2 == true
+                        }
+                    } else client
+                    requestMarker.prerequisiteSlot = selected !== client
+                    val call = MediaResponseCall(selected.newCall(request.newBuilder()
                         .tag(Marker::class.java, requestMarker).build()))
                     mediaCall = call
                     PickerReadCancellation.attach(call)
@@ -703,7 +718,7 @@ internal object PlanRMediaTransport {
                     if(marker.connectionEventsObserved)marker.connections?.snapshot()?.let { observed?.recordConnectionEvents(it) }
                     marker.recoveryRequestId?.let { id ->
                         if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlayback",
-                            "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}" +
+                            "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled} prerequisiteSlot=${marker.prerequisiteSlot}" +
                                 " clientAcquireUs=${marker.clientAcquireUs} dnsUs=${durationUs(marker.dnsStartNs,marker.dnsEndNs)}" +
                                 " connectIncludingTlsUs=${durationUs(marker.connectStartNs,marker.connectEndNs)}" +
                                 " tlsUs=${durationUs(marker.tlsStartNs,marker.tlsEndNs)}")

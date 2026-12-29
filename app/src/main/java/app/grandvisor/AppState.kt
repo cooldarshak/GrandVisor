@@ -196,6 +196,7 @@ class AppState(
         val retirement = PlaybackWorkCoordinator.CameraRetirement()
         val qualityUpgrade = PlaybackWorkCoordinator.CameraRetirement()
         val upgradeAttempts = mutableMapOf<String, Int>()
+        var upgradeInFlight: String? = null
         var nextUpgradeMs = 0L
         var retirementRetried = false
         var yieldedToDirector = false
@@ -4292,6 +4293,13 @@ class AppState(
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(!ownsPreparation())throw kotlinx.coroutines.CancellationException("Stale cast source owner")
+                // An autonomous receiver cannot remove an unsafe lane from a
+                // published MPD. Check before releasing the playing owner.
+                val relayPosition = castFramePositionMs
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    session.checkRelayTimeline(relayPosition)
+                }
+                if (!ownsPreparation()) throw kotlinx.coroutines.CancellationException("Stale cast timeline")
                 // The receiver consumes the same validated CMAF bytes. Reuse
                 // the active owner rather than create a competing native arena.
                 session.configureNativeBudget(context)
@@ -8191,7 +8199,8 @@ class AppState(
             browsing || arranging || benchmarkSeekPending || speedHeld || playbackSpeed != 1f || castBusy ||
             !settings.nativeRustStitching || settings.decoderMode != DecoderMode.SINGLE || !api.hasMultiview ||
             PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running || !PlanRProduction.prefetch ||
-            !PlanRProduction.reuse || archiveWorkThermalStatus !in 0..2 || thermal >= 4 || reserve < 6_000L ||
+            !PlanRProduction.reuse || archiveWorkThermalStatus !in 0..2 || thermal >= 4 ||
+            reserve < CameraDemand.idleHeaderFloor(isTv || isLive || protectedRollingSceneActive) ||
             pickerLowRam || roomForFeeds <= 0 || isTv && !tvHudPacing.canStartCamera(System.nanoTime())) {
             idleHeaders.cancel(now)
             idleHeaderWorkers.clear()
@@ -8242,7 +8251,11 @@ class AppState(
         val position = owner.player.currentPosition
         val networkManager = context.getSystemService(android.net.ConnectivityManager::class.java)
         val roster = available.associateBy { it.racingNumber.toString() }
-        val candidates = idleHeaders.next(now,roster.keys.toList(),tv,limit)
+        val detected = if (settings.directorMode == DirectorMode.AUTO)
+            directorPitVisits.map { it.driver } +
+                directorCoverageShots.filter { it.view in settings.directorViews }.flatMap { it.drivers }
+        else emptyList()
+        val candidates = idleHeaders.next(now,roster.keys.toList(),tv,limit,detected)
         for (ticket in candidates) {
             val channel = roster.getValue(ticket.driver)
             val stream = runCatching { session.channelStream(channel,content) }.getOrNull()
@@ -9912,7 +9925,10 @@ class AppState(
         observationEpoch=DiagnosticLogs.benchmarkLogEpoch
         observationFloor=latestSelectionId
         cameraObservation=CameraTrial(CameraTrial.Mode.OBSERVE,cameraOutput(),System.nanoTime())
-        a7Status="Watching up to 30 manual and Director additions. Stop here to save a summary."
+        a7Status=if (settings.directorMode == DirectorMode.AUTO && settings.directorViews.isNotEmpty())
+            "Watching up to 30 manual and Director additions. Stop here to save a summary."
+        else "Watching manual additions. Enable Smart Director and a view to test automatic additions."
+        logDirectorEligibility(android.os.SystemClock.elapsedRealtime(), force = true)
         layoutSheetOpen=false
     }
 
@@ -10099,7 +10115,7 @@ class AppState(
                     publishTrial(run)
                     logCameraSpan("A7_CATCH_RESULT id=$lastId stage=${request?.outcome ?: "NORMAL_CUT"} committed=$used " +
                         "earlySwap=$earlier reserve=${request?.maxReady} skipped=${request?.maskCount} category=$category " +
-                        "ms=$ms fromChoiceMs=$elapsed feeds=${tiles.size} steady=$spanOk under700=$qualified freshUnder1000=$freshUnder1000 screen=${if(isTv) "TV" else "PHONE"} senderOnly=$senderOnly mode=$mode")
+                        "ms=$ms fromChoiceMs=$elapsed coldCamera=${evidence.optBoolean("coldCamera")} feeds=${tiles.size} steady=$spanOk under700=$qualified freshUnder1000=$freshUnder1000 screen=${if(isTv) "TV" else "PHONE"} senderOnly=$senderOnly mode=$mode")
                 }
                 if (elapsed != null) {
                     confirmed++
@@ -10942,6 +10958,8 @@ class AppState(
         val restored = additions.map { (channel, offer) ->
             val hidden = previouslyRemoved.singleOrNull { it.channel == channel } ?: return decline("NOT_INSTALLED")
             if (hidden.offer != offer) return decline("OFFER_CHANGED")
+            if (offer.profileLabel in archive.timelineBarriers(host.feed.player.currentPosition))
+                return decline("TIMELINE_BARRIER")
             if (!retainedPreviewReady(host.feed, hidden, System.nanoTime()))
                 return decline("PREDECODE_EXPIRED")
             hidden
@@ -11192,8 +11210,13 @@ class AppState(
                 invalidateCompositionDiagnostic()
             }) return
         if (upgrade) {
+            // Yielding the maintenance ticket to an edit is not a failed
+            // rendition. Retry the same rung on a later stable clock.
+            val label = projection.upgradeInFlight
+            projection.upgradeInFlight = null
+            CameraDemand.refundUpgrade(projection.upgradeAttempts, label)
             projection.nextUpgradeMs = android.os.SystemClock.elapsedRealtime() + RetainedArchiveProjection.UNDO_MS
-            logCameraSpan("CAMERA_UPGRADE_YIELD generation=${projection.generation}")
+            logCameraSpan("CAMERA_UPGRADE_YIELD generation=${projection.generation} retry=${label != null}")
             return
         }
         if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
@@ -11274,6 +11297,7 @@ class AppState(
         }.toMap()
         val label = CameraDemand.nextUpgrade(targets,projection.upgradeAttempts) ?: return false
         projection.nextUpgradeMs = now + RetainedArchiveProjection.UNDO_MS
+        projection.upgradeInFlight = label
         projection.upgradeAttempts[label] = (projection.upgradeAttempts[label] ?: 0) + 1
         if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
             "A6_PREVIEW_UPGRADE generation=${atlas.generation} height=${wanted[label]} target=${targets[label]} attempt=${projection.upgradeAttempts[label]}")
@@ -11284,6 +11308,7 @@ class AppState(
 
     internal fun updateCameraRecovery() {
         val now = android.os.SystemClock.elapsedRealtime()
+        if (DiagnosticLogs.recording) logDirectorEligibility(now)
         if (now-recoveryCpuAt in 0..199L) return
         val nowNs = System.nanoTime()
         val host = tiles.singleOrNull { it.audible }?.feed ?: leaderTile()?.feed
@@ -11649,8 +11674,10 @@ class AppState(
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (!currentSelection()) return@taskWithJob
-            if (single && !fromStart &&
-                !awaitCameraPublication(::currentSelection)) return@taskWithJob
+            if (single && !fromStart) {
+                if (failures.isEmpty()) prepareWhilePublishing(contentId, offers)
+                if (!awaitCameraPublication(::currentSelection)) return@taskWithJob
+            }
             // A tile closed during a handoff could not project against the old
             // owner. Retry once on the now published binding before rebuilding.
             if (single && allowClearProjection && adds.isEmpty() && !fromStart &&
@@ -13596,6 +13623,7 @@ class AppState(
                             if (upgradePreviews.isNotEmpty() && DiagnosticLogs.recording) {
                                 val installed=upgradePreviews.map { (label,_) -> session.actualSourceDimensions[label]?.second }
                                 android.util.Log.i("PitwallPlanT","A7_UPGRADE previous=${upgradePreviews.values} installed=$installed " +
+                                    "target=$upgradeHeight reached=${installed.singleOrNull() == upgradeHeight} " +
                                     "decoders=$observedActiveVideoDecoders audioUnderruns=${host.feed.observedAudioUnderruns}")
                             }
                             val visible=if (standby != null || expansion?.mask?.changed==true) tiles.toList() else selected
@@ -16578,8 +16606,10 @@ class AppState(
                 }
                 return@task
             }
-            if (!fromStart && requestedMode == DecoderMode.SINGLE &&
-                !awaitCameraPublication(::currentAddition)) return@task
+            if (!fromStart && requestedMode == DecoderMode.SINGLE) {
+                if (failures.isEmpty()) prepareWhilePublishing(contentId, streams.toMap(), directorPit != null)
+                if (!awaitCameraPublication(::currentAddition)) return@task
+            }
             val proposedStreams = tiles.map { it.feed.sourceStream } + streams.map { it.second }
             val programme = tiles.singleOrNull { it.audible }
             val secureOutput = protectedPlaybackOutput()
@@ -18200,6 +18230,67 @@ class AppState(
             (programme.feed.playerOrNull?.isCurrentMediaItemLive != true || programme.feed.wallClockMs() != null)
 
     private val timelineRetry = CameraTimelineRetry()
+
+    // Validate the actual owner again at commit. A coalesced seek can
+    // outlive the original camera splice and target a different mapping.
+    private fun unsafeCameraSeek(targetMs: Long): Boolean {
+        val graph = if (castPlaybackHandedOff) castRelay?.session else {
+            val owner = singleDecoderScenePlayer ?: return false
+            owner.archiveSpliceSeekSource(targetMs) ?: owner.archiveSceneSession
+        } ?: return false
+        if (graph.timelineBarriers(targetMs).isEmpty()) return false
+        recordPlaybackActionError("CAMERA_TIMELINE_SEEK", "Incompatible camera period")
+        message = "The selected feeds are out of sync there. Remove the extra cameras before seeking."
+        return true
+    }
+
+    /** Called by the local, background Cast and private presentation ticks.
+     * Do not trigger a restart or change audio when the owner cannot splice.
+     * If an edit or pause owns this tick we retry on the same media clock. */
+    private fun retireIncompatibleCameras() {
+        if (castPlaybackHandedOff || isLive || !playing || archiveCompositionStarting ||
+            playbackWork.pendingSeek.targetMs != null || selectionTransitions.pending != null ||
+            compositionHandoffOwner != null || compositionReleaseGateOwner != null || cameraPublication != null ||
+            qualityRestartPending || archiveAudioSelectionJob?.isActive == true || busy) return
+        val host = protectedCompositionHost ?: return
+        val owner = singleDecoderScenePlayer ?: return
+        val graph = owner.archiveSceneSession ?: return
+        if (host.feed !== owner || graph.sourceLabels.size < 2 || !graph.adaptiveVideoEligible) return
+        val position = owner.playerOrNull?.currentPosition ?: return
+        val barriers = graph.timelineBarriers(position)
+        if (barriers.isEmpty() || graph.clockLabel in barriers ||
+            runningClearProgramme(host.contentId, confirmedClearCameraOutput(host.contentId)) !== owner) return
+        val programme = tiles.singleOrNull { it.audible } ?: return
+        if (programme.feed.sourceStream.profileLabel in barriers) return
+        val conflict = tiles.filter { it !== host && it !== programme && it.feed.sourceStream.profileLabel in barriers }
+        if (conflict.isEmpty()) {
+            // A projected camera still consumes segments until its actual
+            // graph retirement. Resume a superseded retirement if needed.
+            val hidden = activeClearProjection(owner.installedArchiveAtlas) ?: return
+            if (cameraUndoJob?.isActive != true && hidden.removed.any { it.offer.profileLabel in barriers })
+                scheduleCameraRetirement(host, hidden, resume = true)
+            return
+        }
+        val session = sessions[host.contentId]
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (session != null) for (tile in conflict) {
+            val label = tile.feed.sourceStream.profileLabel
+            timelineRetry.reject(label, timelineScope(programme, label), session, position, barriers.getValue(label), now)
+        }
+        val projected = projectFiniteArchiveSelection(host.contentId, conflict, revealControls = false,
+            allowDirectorOutput = true)
+        if (projected == null && host === programme && !benchmarkSeekPending && !playbackWork.retryPending &&
+            owner.installedArchiveAtlas?.let(::selectionMatchesInstalledAtlas) == true) {
+            // An installed projection may be unavailable for this geometry.
+            // Use only the retained-host path, which cannot stop the programme.
+            removeCommitted(conflict.first(), null, cancelOffer = false, timelineGroup = conflict)
+        }
+        if (conflict.none { it in tiles }) {
+            logCameraSpan("CAMERA_PERIOD_RETIRE count=${conflict.size} positionMs=$position boundaryMs=${barriers.values.minOrNull()}")
+            message = "Removed cameras that go out of sync later in this replay."
+        }
+    }
+
     private fun timelineScope(programme: Tile, label: String) =
         CameraTimelineRetry.Scope(programme.contentId,hudClockEpoch,DefaultNetworkEpoch.snapshot().generation,
             programme.feed.sourceStream.profileLabel, settings.videoQualityForFeed(label).targetHeight,
@@ -19137,7 +19228,7 @@ class AppState(
         directorPitAdmission.requested(batch)
         val trace = cameraInput(programme.contentId, tiles.map { it.channel } + channels, "DIRECTOR_PIT_OPEN")
         if (DiagnosticLogs.recording) batch.forEach { visit ->
-            android.util.Log.i("GrandVisorDirector", "DIRECTOR_PIT_REQUEST driver=${visit.driver} epoch=$epoch enteredUtc=${visit.enteredUtc}")
+            android.util.Log.i("GrandVisorDirector", "DIRECTOR_PIT_REQUEST trace=${trace?.id} driver=${visit.driver} epoch=$epoch enteredUtc=${visit.enteredUtc}")
         }
         addFeeds(programme.contentId, channels, actionTrace = trace, pickerArchive = prepared,
             directorPit = request) { tile ->
@@ -19773,6 +19864,55 @@ class AppState(
     private val directorDetectedAt = mutableMapOf<Triple<DirectorView,List<String>,Long>,Long>()
     private val directorWaitReceipts = linkedMapOf<DirectorShot, String>()
 
+    private var directorStatusDue = 0L
+    private var directorLastSignalMs = -1L
+    private var directorStatusEpoch = -1L
+
+    // A predictor popup is independent of the camera selector. Include
+    // controller state even when the sampler is disabled or timing is absent.
+    private fun logDirectorEligibility(now: Long, force: Boolean = false) {
+        if (!force && now < directorStatusDue) return
+        directorStatusDue = now + 5_000L
+        val mode = settings.directorMode
+        val views = settings.directorViews
+        val output = cameraOutput()
+        val reason = when {
+            a7Job?.isActive == true -> "SCRIPTED_TRIAL"
+            mode != DirectorMode.AUTO -> mode.name
+            views.isEmpty() -> "NO_VIEWS"
+            timing == null -> "NO_TIMING"
+            inPip -> "PIP"
+            !directorPlaybackReady() -> directorPlaybackWait(tiles.singleOrNull { it.audible })
+            !directorLiveProgrammeHasReserve() -> "PROGRAMME_RESERVE"
+            !directorMayStartCamera() -> "CONTROLS_OR_RESERVE"
+            else -> "ELIGIBLE"
+        }
+        val signalAge = if (directorStatusEpoch == hudClockEpoch && directorLastSignalMs >= 0L)
+            now - directorLastSignalMs else -1L
+        android.util.Log.i("GrandVisorDirector","DIRECTOR_ELIGIBILITY mode=$mode reason=$reason epoch=$hudClockEpoch " +
+            "views=${views.joinToString(",")} route=${output.route} protected=${output.protected} live=$isLive " +
+            "samplerAgeMs=$signalAge detected=${directorCoverageShots.size} requested=${directorCoverageRequests.size} " +
+            "submitted=${directorCoverageFeeds.values.count { it.cameraPresentation.hasSubmitted }} " +
+            "pits=${directorPitFeeds.size} decoders=$observedActiveVideoDecoders observing=$observingCameraChanges")
+    }
+
+    internal fun recordDirectorSignals(epoch: Long, alerts: Int, detected: Int, shots: Int, observeOnly: Boolean) {
+        if (epoch != hudClockEpoch || !DiagnosticLogs.recording) return
+        directorStatusEpoch = epoch
+        directorLastSignalMs = android.os.SystemClock.elapsedRealtime()
+        if (alerts == 0 && detected == 0) return
+        val mode = settings.directorMode
+        val reason = when {
+            mode != DirectorMode.AUTO -> mode.name
+            observeOnly -> "OBSERVE_ONLY"
+            detected == 0 -> "ALERT_ONLY"
+            shots == 0 -> "NO_ELIGIBLE_SHOT"
+            else -> "EVALUATED"
+        }
+        android.util.Log.i("GrandVisorDirector","DIRECTOR_SIGNAL epoch=$epoch mode=$mode alerts=$alerts " +
+            "directorEvents=$detected shots=$shots reason=$reason route=${cameraOutput().route}")
+    }
+
     private fun directorPlaybackWait(programme: Tile?): String = when {
         castBusy -> "CAST_TRANSITION"
         bakedCastSession != null && !canDirectBakedOutput() -> "BAKED_PROGRAMME_NOT_READY"
@@ -20190,12 +20330,32 @@ class AppState(
 
     // These lanes have no tiles, players, sound or publication rights. They
     // can keep preparing while an earlier edit owns Media3's single cut.
+    // The old composition can own an unread, irrevocable sample for
+    // seconds. Use that time for authorized compressed reads only. Keep
+    // publication and the installed-picture check fully serialized.
+    private fun prepareWhilePublishing(content: Long, offers: Map<Channel, PlayInfo>, director: Boolean = false) {
+        if (cameraPublication == null || offers.isEmpty() || picker != null || a7Job?.isActive == true ||
+            compositionHandoffOwner != null || compositionReleaseGateOwner != null ||
+            director && settings.directorMode != DirectorMode.AUTO) return
+        val owner = singleDecoderScenePlayer ?: return
+        val level = CameraDemand.pendingLevel(cameraRecovery.level, settings.cameraLevel,
+            owner.playerOrNull?.totalBufferedDuration ?: 0L, isTv || constrainedTv || isTclG09())
+        if (level < CameraLevel.METADATA) return
+        val accepted = prepareParallelCameras(content, offers.keys.toList(), urgent = true,
+            headersOnly = level == CameraLevel.METADATA, publicationOffers = offers, automatic = director)
+        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+            "A7_PUBLICATION_OVERLAP accepted=$accepted director=$director level=$level count=${offers.size} route=${cameraOutput().route}")
+    }
+
     private fun prepareParallelCameras(content: Long, channels: List<Channel>, sheet: FeedPicker? = null,
                                        eventUtc: Map<Channel,Long> = emptyMap(), urgent: Boolean = false,
                                        headersOnly: Boolean = false,
-                                       result: kotlinx.coroutines.CompletableDeferred<Boolean>? = null): Boolean {
+                                       result: kotlinx.coroutines.CompletableDeferred<Boolean>? = null,
+                                       publicationOffers: Map<Channel, PlayInfo>? = null,
+                                       automatic: Boolean = false): Boolean {
         val experiment = result != null
-        val director = sheet == null && !experiment
+        val director = if (publicationOffers != null) automatic else sheet == null && !experiment
+        val limitedHeaders = publicationOffers != null && headersOnly
         val required = if (headersOnly) CameraLevel.METADATA else CameraLevel.COMPRESSED
         if ((a7Job?.isActive == true) != experiment || PlanJBenchmarkRequest.running ||
             channels.isEmpty() || roomForFeeds <= 0 || cameraRecovery.level < required || settings.cameraLevel < required ||
@@ -20203,7 +20363,7 @@ class AppState(
             auth != AuthState.SIGNED_IN || !playing || inPip ||
             !PlanRProduction.prefetch || !PlanRProduction.reuse || !api.hasMultiview ||
             !settings.nativeRustStitching || controlledPlaybackExperiment || PlanRBenchmarkRequest.running ||
-            constrainedTv || pickerLowRam || isTclG09() || isLive || castBusy || castPlaybackHandedOff ||
+            pickerLowRam || (!limitedHeaders && (constrainedTv || isTclG09())) || isLive || castBusy || castPlaybackHandedOff ||
             benchmarkSeekPending || archiveWorkThermalStatus !in 0..2 || thermal >= 4 || avcRetentionUnderPressure ||
             isTv && !tvHudPacing.canStartCamera(System.nanoTime())) return false
         val baked = castingActive && canDirectBakedOutput() && confirmedClearCameraOutput(content)
@@ -20240,7 +20400,9 @@ class AppState(
             idleHeaderWorkers.clear()
         }
         var accepted = false
-        val draft = sheet ?: FeedPicker(content, "Smart Director")
+        val draft = sheet ?: FeedPicker(content, if (director) "Smart Director" else "Selected cameras").apply {
+            publicationOffers?.let { selected.addAll(it.keys) }
+        }
         val position = player.currentPosition
         val agent = userAgent
         val displayed = if (eventUtc.isNotEmpty()) mapTimeMs() ?: return false else 0L
@@ -20252,6 +20414,7 @@ class AppState(
                 pickerMetadataWarm?.channel == channel || promotedPickerWarm?.channel == channel ||
                 pickerLane?.drafts?.any { it.channel == channel } == true) continue
             val stream = runCatching { session.channelStream(channel, content) }.getOrNull() ?: continue
+            if (publicationOffers != null && publicationOffers[channel] != stream) continue
             if (stream.licenseUrl != null || stream.profileGroup != owner.sourceStream.profileGroup ||
                 stream.profileLabel in owner.archiveSceneSession?.sourceLabels.orEmpty() ||
                 ManifestProtocol.fromUrl(stream.url) != ManifestProtocol.HLS || Uri.parse(stream.url).scheme != "https") continue
@@ -20303,6 +20466,7 @@ class AppState(
             }
             if (!parallelCameras.hasRoom(limit,now)) continue
             fun current() = picker === sheet && (!director || settings.directorMode == DirectorMode.AUTO) &&
+                (publicationOffers == null || !isPlaying(content,channel)) &&
                 hudClockEpoch == epoch && playOfferEpoch.owns(permission) && auth == AuthState.SIGNED_IN &&
                 principal === api && principal.entitlement == entitlement && principal.ascendon == token &&
                 principal.hasMultiview && sessions[content] === session && network == DefaultNetworkEpoch.snapshot() &&
@@ -23916,13 +24080,14 @@ class AppState(
     }
 
     private fun removeCommitted(tile:Tile,actionTrace:SelectionPresentationTrace?,preparedSurvivor:Pair<Tile,FeedPlayer>?=null,
-                                cancelOffer:Boolean=true, directorGroup:List<Tile>?=null){
+                                cancelOffer:Boolean=true, directorGroup:List<Tile>?=null, timelineGroup:List<Tile>?=null){
         if(tile !in tiles)return
-        val outgoing = directorGroup ?: listOf(tile)
+        val outgoing = timelineGroup ?: directorGroup ?: listOf(tile)
+        val retainedGroup = timelineGroup != null || directorGroup != null
         val survivors = tiles.filterNot(outgoing::contains)
         val streams = survivors.map { it.feed.sourceStream }
-        val retainedOutput = directorGroup != null && confirmedClearCameraOutput(tile.contentId)
-        if (directorGroup != null && (outgoing.any { !ownsDirectorCamera(it) ||
+        val retainedOutput = retainedGroup && confirmedClearCameraOutput(tile.contentId)
+        if (retainedGroup && (outgoing.any { it !in tiles || (directorGroup != null && !ownsDirectorCamera(it)) ||
                 !canRetainFiniteHost(tile.contentId,streams,it,allowDirectorOutput = retainedOutput) } ||
                 survivors.none { it.audible && it === protectedCompositionHost })) return
         val transition=beginCameraSelection(currentInstalledSceneBinding(),BatchSelectionIntent(outgoing.map { it.id },emptyList()))
@@ -23937,7 +24102,7 @@ class AppState(
             // A preflight also owns the selected set, before a composed host exists. Cancel it
             // when a feed is removed so it cannot hand off a released player afterwards.
             val keepFiniteHost=canRetainFiniteHost(tile.contentId,streams,tile,allowDirectorOutput = retainedOutput)
-            if (directorGroup != null && !keepFiniteHost) return
+            if (retainedGroup && !keepFiniteHost) return
             if(keepFiniteHost){
                 playbackWork.cancelCapture()
                 nativeArchiveTiles=nativeArchiveTiles.filterNot(outgoing::contains)
@@ -24805,6 +24970,10 @@ class AppState(
     }
 
     fun seekTo(targetMs: Long) {
+        if (unsafeCameraSeek(targetMs)) {
+            cancelControlSeek()
+            return
+        }
         invalidateReplayPreviewWork()
         cancelPickerWarmup()
         if (googleTimingLoadId != null) {
@@ -25848,6 +26017,7 @@ class AppState(
         return true
     }
     private fun seekToNow(targetMs: Long) {
+        if (unsafeCameraSeek(targetMs)) return
         val detached = detachedAvcProgramme?.takeIf { directAvcRoute() }
         avcPlaybackEpoch++
         castTimingClockProbe.invalidate()
@@ -26053,6 +26223,7 @@ class AppState(
     private var lastCastSenderDiagnosticMs = 0L
 
     fun syncTick() {
+        retireIncompatibleCameras()
         updateCameraRecovery()
         singleDecoderScenePlayer?.observeSteadyArchiveFreePool(settings.steadyArchiveFreeTrimTrial &&
             !castControllerOnly && !castingActive && !castBusy && !externalDisplayActive)

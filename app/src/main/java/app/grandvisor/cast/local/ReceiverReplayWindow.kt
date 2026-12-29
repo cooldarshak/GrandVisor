@@ -20,6 +20,22 @@ internal object ReceiverReplayWindow {
         (bufferedMs.coerceAtLeast(0L) - app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
             .coerceIn(0L, 1_920L)
 
+    /** The renderer and the audible PCM sink can consume an edge while
+     * the receiver validates a replacement. Never join an obsolete transfer
+     * for a different edge or spend the portion already committed to audio.
+     * Missing PCM is only a preparation estimate. Queueing requires proof. */
+    fun stageWaitMs(stagedMs: Long?, desiredMs: Long, positionMs: Long, schedulingMs: Long,
+                    pcmUs: Long?, capMs: Long): Long {
+        if (stagedMs != desiredMs || positionMs !in 0..REPLAY_LIMIT_MS ||
+            desiredMs !in 0..REPLAY_LIMIT_MS || capMs <= 0 || schedulingMs <= 0) return 0L
+        val delta = desiredMs - positionMs
+        if (delta <= schedulingMs) return 0L
+        val runway = delta - schedulingMs
+        val pcm = pcmUs ?: 0L
+        if (pcm !in 0L until runway * 1_000L) return 0L
+        return minOf(capMs, runway - (pcm + 999L) / 1_000L)
+    }
+
     /** Manual picks may use the paired receiver's bounded two-lane reader
      * only for the same authorized programme and an unread joint cut. The
      * receiver still checks both manifests and the live PCM frontier again. */

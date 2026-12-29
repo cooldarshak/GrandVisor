@@ -188,6 +188,7 @@ def camera_runs(snapshots):
     results = []
     for (mode, route, secure, live, sender, _), rows in sorted(snapshots.items()):
         clocks = defaultdict(list)
+        cold = defaultdict(list)
         totals = []
         for row in rows:
             if not isinstance(row, dict):
@@ -206,9 +207,13 @@ def camera_runs(snapshots):
             duration = row.get("motionMs") if ok else None
             total = row.get("withPreparationMs") if ms(duration) else None
             clocks[operation + "/" + source].append((duration, ok, None))
+            if (source == "FRESH_NETWORK" and row.get("coldCamera") is True and
+                    row.get("prepMs") == 0 and operation in ("PICKER", "DIRECTOR")):
+                cold[operation].append((duration, ok, None))
             totals.append((total if ms(total) and total >= duration else None, ok, None))
         results.append(dict(mode=mode, route=route, secure=secure, live=live, senderOnly=sender,
                             attempts=len(rows), qualifiedWithPreparation=cohort(totals),
+                            coldByController={k: cohort(v) for k, v in sorted(cold.items())},
                             qualifiedBySource={k: cohort(v) for k, v in sorted(clocks.items())}))
     return results
 
@@ -299,7 +304,7 @@ def report(source):
         if "A7_CATCH_RESULT id=" in line:
             fields = dict(re.findall(r"(\w+)=([^\s]+)", line.split("A7_CATCH_RESULT ", 1)[1]))
             mode = fields.get("mode")
-            if mode in ("INDEXED", "PRODUCTION") and fields.get("category") == "FRESH_NETWORK":
+            if mode in ("INDEXED", "PRODUCTION", "COLD") and fields.get("category") == "FRESH_NETWORK":
                 output = ("SENDER" if fields.get("senderOnly") == "true" else
                           "TV" if fields.get("screen") == "TV" else "PHONE")
                 try:
@@ -308,13 +313,13 @@ def report(source):
                     duration = None
                 # Both threshold flags already require a continuous programme.
                 # Use only the recorded flags for qualifying short edits.
-                steady = (ms(duration) and fields.get("steady") == "true" and
+                steady = (output != "SENDER" and ms(duration) and fields.get("steady") == "true" and
                           fields.get("freshUnder1000") == "true" and
                           (duration >= 700 or fields.get("under700") == "true"))
                 verified_choices[mode + "/" + output].append((duration, steady, None))
         if "A7_CATCH_SUMMARY attempts=" in line:
             fields = dict(re.findall(r"(\w+)=(\d+)", line))
-            mode = re.search(r"\bmode=(INDEXED|PRODUCTION|PREPARED|METADATA)\b", line)
+            mode = re.search(r"\bmode=(INDEXED|PRODUCTION|PREPARED|METADATA|COLD)\b", line)
             for key in ("attempts", "committed", "earlier", "fresh", "under700",
                         "under1000", "recoveredUnder1000"):
                 if key in fields:

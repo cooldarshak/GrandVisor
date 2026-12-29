@@ -14,6 +14,43 @@ class ArchiveCameraInitTest {
     private val exact = body.key("selected-init")
     private val flight = ArchiveFragmentFlights.Key(exact, "wifi", "new", 1_000_000)
 
+    @Test fun bodyAheadOfInitPreservesItsExactProgressOnlyAfterBinding() {
+        for (withdrawn in listOf(true, false)) {
+            val registry = ArchiveFragmentFlights()
+            ArchiveCameraInit<String>().use { gate ->
+                assertTrue(gate.attach { registry.publish(flight) })
+                val reader = gate.prefixObserver()
+                val bytes = byteArrayOf(1, 2, 3, 4)
+                reader.declaredBuffer(bytes, true)
+                reader.read(bytes, 0, 3, 1234L)
+                if (withdrawn) reader.decline()
+                assertNull(registry.join(flight, 4))
+                gate.resolve("selected-init")
+                val publisher = checkNotNull(gate.await()).second
+                val prefix = publisher.copyPrefix(4, 0, null)
+                if (withdrawn) assertNull(prefix) else {
+                    assertArrayEquals(byteArrayOf(1, 2, 3, 0), checkNotNull(prefix).first)
+                    assertEquals(1234L, prefix.third)
+                }
+            }
+        }
+    }
+
+    @Test fun parallelInitAndVideoRespectActiveTransportBudgetAndProgrammeReserve() {
+        fun spare(capacity: Int = 5, unfinished: Int = 1, programme: Int = 2,
+                  preparations: Int = 1, owned: Int = 1, reserve: Long = 16_000L, heat: Int = 1) =
+            ArchiveCameraInit.spareRead(capacity, unfinished, programme, preparations, owned, reserve, heat)
+        assertTrue(spare())
+        assertTrue(spare(capacity = 4, programme = 1))
+        assertFalse(spare(capacity = 4))
+        assertFalse(spare(unfinished = 2))
+        assertFalse(spare(owned = 2))
+        assertFalse(spare(preparations = 2))
+        assertFalse(spare(heat = 3))
+        assertFalse(spare(reserve = 11_999))
+        assertFalse(spare(heat = -1))
+    }
+
     @Test fun priorAndNormalCanResolveOneMapBeforeOrAfterStartingTheirSeparateFlights() {
         for (early in listOf(false,true)) {
             val transfers = ArchiveFragmentFlights()

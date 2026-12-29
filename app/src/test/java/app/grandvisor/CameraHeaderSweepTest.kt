@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraHeaderSweepTest {
+    @Test fun prioritizeEligibleDirectorDriversWithoutRepeatingThemOrOpeningExtraSlots() {
+        val sweep = CameraHeaderSweep()
+        val roster = listOf("1","2","3","4")
+        val priority = listOf("99","4","4","2")
+        val first = sweep.next(0,roster,false,2,priority)
+        assertEquals(listOf("4","2"), first.map { it.driver })
+        assertTrue(sweep.next(500,roster,false,2,priority).isEmpty())
+        first.forEach { sweep.finish(it,false,600) }
+        assertEquals(listOf("3","1"),sweep.next(700,roster,false,2,priority).map { it.driver })
+        val levels = CameraLevel.MOVING
+        assertEquals(CameraLevel.OFF,CameraDemand.pendingLevel(levels,levels,5999L,false))
+        assertEquals(CameraLevel.METADATA,CameraDemand.pendingLevel(levels,levels,6000L,false))
+        assertEquals(CameraLevel.METADATA,CameraDemand.pendingLevel(levels,levels,18000L,true))
+        assertEquals(CameraLevel.COMPRESSED,CameraDemand.pendingLevel(levels,levels,12000L,false))
+        assertEquals(CameraLevel.OFF,CameraDemand.pendingLevel(levels,CameraLevel.OFF,12000L,false))
+    }
+
+    @Test fun foregroundYieldRestoresTheHigherUpgradeWithoutResettingSiblingFailures() {
+        val attempts = mutableMapOf("x" to 1,"y" to 2)
+        val offers = listOf(640 to 360,960 to 540,1920 to 1080)
+        CameraDemand.refundUpgrade(attempts,"x")
+        assertEquals(540,CameraDemand.upgradeHeight(270,offers,1080,6,attempts["x"] ?: 0))
+        assertEquals(2,attempts["y"])
+        assertNull(CameraDemand.upgradeHeight(270,offers,1080,6,attempts.getValue("y")))
+    }
+
     @Test fun programmeOnlyPassBoundsTrafficAndRotatesTvCameras() {
         val roster = (1..23).map { it.toString() }
         val phone = CameraHeaderSweep()

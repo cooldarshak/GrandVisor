@@ -20,6 +20,20 @@ class CameraEvidenceTest(unittest.TestCase):
             self.assertEqual(3 if local else 0,exp["qualifiedWithPreparation"]["moving"])
         self.assertEqual(1,data["otherRecords"]["malformedExperiment"])
 
+    def test_cold_manual_and_director_need_their_own_network_proof(self):
+        pick = dict(controller="DIRECTOR", category="FRESH_NETWORK", motionMs=610, prepMs=0,
+                    withPreparationMs=610, coldCamera=True, steady=True, verified=True)
+        rows = [pick, dict(pick, coldCamera=False), dict(pick, prepMs=12),
+                dict(pick, controller="PICKER", motionMs=3493, withPreparationMs=3493)]
+        def log(route):
+            return "A7_EXPERIMENT " + json.dumps(dict(mode="OBSERVE", route=route, run=3,
+                    secure=False, live=False, remote=False, picks=rows))
+        for trial in report([log("PHONE"), log("GOOGLE")])["experiments"]:
+            groups = trial["coldByController"]
+            self.assertEqual(1, groups["DIRECTOR"]["attempts"])
+            self.assertEqual(int(trial["route"] == "PHONE"), groups["DIRECTOR"]["under700Continuous"])
+            self.assertEqual(0, groups["PICKER"]["under700Continuous"])
+
     def test_cold_requires_matched_post_selection_receipts_and_excludes_preparation(self):
         def pick(proven, prep=0):
             return dict(controller="PICKER",category="FRESH_NETWORK",motionMs=550,
@@ -47,13 +61,20 @@ class CameraEvidenceTest(unittest.TestCase):
                        sample(340,category="MOVING"), sample("null"), sample(671,"PRODUCTION"),
                        sample(490,route="screen=PHONE senderOnly=true"),
                        "=== CONTEXT FROM PRIOR SEGMENTS", sample(304), "=== END CONTEXT",
-                       summary, summary+" mode=INDEXED", summary+" mode=PRODUCTION"])
+                       summary, summary+" mode=INDEXED", summary+" mode=PRODUCTION",
+                       sample(3493,"COLD",qualified="false"), sample("null","COLD"),
+                       summary+" mode=COLD"])
         rows = data["freshChoiceToMotionMs"]
         self.assertEqual(rows["INDEXED/TV"]["attempts"],4)
         self.assertEqual(rows["INDEXED/TV"]["unconfirmed"],1)
         self.assertEqual(rows["INDEXED/TV"]["under700Continuous"],0)
         self.assertEqual(rows["INDEXED/TV"]["under1000Continuous"],1)
         self.assertEqual(rows["INDEXED/SENDER"]["attempts"],1)
+        self.assertEqual(rows["INDEXED/SENDER"]["under700Continuous"],0)
+        self.assertEqual(rows["COLD/TV"]["attempts"],2)
+        self.assertEqual(rows["COLD/TV"]["unconfirmed"],1)
+        self.assertEqual(rows["COLD/TV"]["under700Continuous"],0)
+        self.assertEqual(data["trialsByMode"]["COLD"]["attempts"],8)
         self.assertEqual(rows["PRODUCTION/TV"]["under700Continuous"],1)
         self.assertEqual(data["trialsByMode"]["LEGACY"]["attempts"],8)
         self.assertEqual(data["trialsByMode"]["PRODUCTION"]["attempts"],8)

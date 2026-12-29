@@ -1330,8 +1330,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                         val leadMs = schedulingLeadMs(priorPlayer)
                         var queuedCut = firstCut
                         val waitStartedMs = android.os.SystemClock.elapsedRealtime()
-                        val runwayMs = firstCut.programmePositionMs - requested.positionMs - leadMs
-                        val waitMs = if (automaticCamera) runwayMs else minOf(REPLACEMENT_NEAR_CUT_MS, runwayMs)
+                        fun waitForEdge(staged: Long?, edgeMs: Long, capMs: Long): Long {
+                            val ageMs = (edgeMs - requested.positionMs).coerceIn(0L, 1_920L)
+                            val pcmUs = receiverProgrammeTrace?.cutPcmLeadUs(System.nanoTime(), ageMs * 1_000_000L)
+                            return ReceiverReplayWindow.stageWaitMs(staged, edgeMs, requested.positionMs, leadMs, pcmUs, capMs)
+                        }
+                        val waitMs = waitForEdge(stagedMotionMs, firstCut.programmePositionMs,
+                            if (automaticCamera) ReceiverReplayWindow.automaticCutWindowMs(priorPlayer.totalBufferedDuration)
+                            else REPLACEMENT_NEAR_CUT_MS)
                         if (waitMs > 0L && !cache.coversCut(reusableTimeline.manifest, replayOrigin, queuedCut.programmePositionMs, programme)) {
                             // Keep playing while the existing LAN warmup finishes. Never wait through the cut.
                             withTimeoutOrNull(waitMs) { startupJob?.join() }
@@ -1344,21 +1350,26 @@ class PitwallReceiverActivity : ComponentActivity() {
                         val refreshed = alignedCut(reusableTimeline, requested.positionMs, programme)
                         val priorStage = stagedMotionMs
                         if (refreshed != null && priorStage != null &&
-                            refreshed.programmePositionMs > priorStage &&
-                            reusableTimeline === initialTimeline && startupJob?.isCompleted == true &&
-                            startupJob?.isCancelled == false && !candidate.explicitlySought &&
+                            refreshed.programmePositionMs != priorStage &&
+                            reusableTimeline === initialTimeline && !candidate.explicitlySought &&
                             requested.playing && requested.speed == 1f && priorPlayer.isPlaying &&
                             finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
                             automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme) &&
                             (automaticCamera || ReceiverReplayWindow.manualMotionReady(true, true, priorPlayer.totalBufferedDuration,
                                 refreshed.programmePositionMs - requested.positionMs, leadMs))) {
                             val spentMs = android.os.SystemClock.elapsedRealtime() - waitStartedMs
-                            val availableMs = minOf(REPLACEMENT_NEAR_CUT_MS - spentMs,
-                                refreshed.programmePositionMs - requested.positionMs - leadMs)
+                            val availableMs = waitForEdge(refreshed.programmePositionMs,
+                                refreshed.programmePositionMs, REPLACEMENT_NEAR_CUT_MS - spentMs)
                             if (availableMs > 0L) {
                                 try {
                                     val factory = relayDataFactory(nextBody, preflight = true, startupMedia = true)
                                     withTimeoutOrNull(availableMs) {
+                                        // The old edge is no longer the first writable cut. Cancel
+                                        // only this candidate's LAN work. Join before reclaiming its
+                                        // byte budget. Never cancel the incumbent player or grant.
+                                        startupJob?.cancel()
+                                        startupJob?.join()
+                                        if (!ownsCandidate()) return@withTimeoutOrNull
                                         val budget = withContext(Dispatchers.IO) {
                                             ReceiverReplayStartup.motionBudget(app.grandvisor.tiled.NativeStitchingDeviceBudget
                                                 .sample(applicationContext))

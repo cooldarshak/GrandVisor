@@ -84,6 +84,22 @@ internal object CameraDemand {
         return higher.getOrNull(attempt) ?: higher.firstOrNull()
     }
 
+    fun pendingLevel(recovered: CameraLevel, allowed: CameraLevel, reserve: Long, constrained: Boolean) =
+        minOf(recovered, allowed, when {
+            reserve < 6_000L -> CameraLevel.OFF
+            constrained || reserve < 12_000L -> CameraLevel.METADATA
+            else -> CameraLevel.COMPRESSED
+        })
+
+    fun idleHeaderFloor(constrained: Boolean) =
+        if (constrained) 6_000L else 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+
+    fun refundUpgrade(attempts: MutableMap<String,Int>, label: String?) {
+        if (label == null) return
+        val n = attempts[label] ?: return
+        if (n <= 1) attempts.remove(label) else attempts[label] = n - 1
+    }
+
     fun nextUpgrade(visible: Map<String,Int>, attempts: Map<String,Int>): String? =
         visible.keys.filter { (attempts[it] ?: 0) < 2 }.minByOrNull { attempts[it] ?: 0 }
 

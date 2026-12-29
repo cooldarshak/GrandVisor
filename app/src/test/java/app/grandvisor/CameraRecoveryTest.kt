@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraRecoveryTest {
+    @Test fun badgeOnlyInvalidatesWhenTheDisplayedValuesChange() {
+        val state = CardState(3, emptyList(), emptyList(), 3100L, null, "0.2", false)
+        val all = OnboardMetric.entries.toSet()
+        val first = badgeSample(state,all,123)
+        assertEquals(first,badgeSample(state.copy(runningMs=3199L),all,123))
+        assertNotEquals(first,badgeSample(state.copy(runningMs=3200L),all,123))
+        assertEquals("PIT",badgeSample(state.copy(inPit=true),all,123).lapClock?.first)
+        val position = setOf(OnboardMetric.POSITION)
+        assertEquals(badgeSample(state,position,123),badgeSample(state.copy(runningMs=4500L,gap="2.1"),position,238))
+        assertNotEquals(first,badgeSample(state,all,124))
+    }
+
     @Test fun noPromotionFromOneGoodFrameOrAStaleClock() {
         val gate = CameraRecovery()
         fun step(ms: Long, pressure: String? = null, cap: CameraLevel = CameraLevel.MOVING) =
