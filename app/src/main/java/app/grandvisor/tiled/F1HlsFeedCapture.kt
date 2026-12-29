@@ -142,8 +142,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
                                 private val tvReplaySpeed: Float? = null,
                                 private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null,
-                                private val prepareProtectedPrefixes: () -> Boolean = { false }) {
+                                private val prepareProtectedPrefixes: () -> Boolean = { false },
+                                private val rollingAuthority: RollingFeedAuthority? = null) {
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
+    private data class PreparedOffers(
+        val offers: List<Offer>, val selected: Offer, val playlist: HlsMediaPlaylist, val expiryMs: Long,
+        val window: PublishedMediaWindow,
+    )
+    private class PublishedInput(
+        override val window: PublishedMediaWindow, val handoff: RollingFeedHandoff<PreparedOffers>?,
+    ) : RollingFeedPreparation {
+        override fun close() { handoff?.clear() }
+    }
     private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
                        val reuseExpiresMs:Long=0L,val reuseNetworkScope:Any?=null, val exactResponse:Boolean=true){
         // Local to this exact init object; never persisted across authorization
@@ -1620,7 +1630,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     suspend fun captureAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, live: Boolean = false, followLiveEdge: Boolean = true,
                                   growingReference: GrowingHlsClock.Reference? = null,
-                                  allowGrowing: Boolean = false): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+                                  allowGrowing: Boolean = false,
+                                  published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
         var format: Format? = null
         var stage = "source-manifests"
         val startedMs = android.os.SystemClock.elapsedRealtime()
@@ -1643,14 +1654,34 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumHeight}p")
             val individual = explicit.distinct().size > 1
             val manualHeight = explicit.distinct().singleOrNull()
+            val utc = when {
+                live && !followLiveEdge -> positionMs
+                !live && allowGrowing && growingReference != null ->
+                    Math.addExact(growingReference.startUs / 1000L, positionMs)
+                else -> null
+            }
+            val adopted = if (published.isNotEmpty() && (live || allowGrowing && utc != null))
+                feeds.map { takePublished(it, utc, published) } else emptyList()
+            fun ladder(index: Int) = adopted.getOrNull(index)?.offers ?: authorizedOffers(feeds[index])
+            fun playlist(index: Int, offer: Offer): HlsMediaPlaylist {
+                val prepared = adopted.getOrNull(index)
+                if (prepared != null && prepared.selected === offer &&
+                    android.os.SystemClock.elapsedRealtime() < prepared.expiryMs) {
+                    observeMediaCapability(offer, prepared.playlist)
+                    if (app.grandvisor.DiagnosticLogs.recording)
+                        android.util.Log.i("PitwallPlanT","A6_LIVE_PREPARATION protocol=HLS result=ADOPTED")
+                    return prepared.playlist
+                }
+                return loadMedia(offer)
+            }
             // A mixed-quality live or protected feed can resolve its own video
             // playlist as soon as its authorized master arrives. Retain the
             // cross-feed barrier for common quality and for segment alignment.
             stage = "source-manifests"
-            val independent = if (individual) mapArchiveFeedsBounded(feeds, priority=urgentLanes) { feed ->
-                val ladder = runInterruptible { authorizedOffers(feed) }
-                val offer = chooseIndividual(listOf(ladder), heights, maximumHeight, minimumCaptureHeight).single()
-                offer to runInterruptible { loadMedia(offer) }
+            val independent = if (individual) mapArchiveFeedsBounded(feeds.indices.toList(), priority=urgentLanes) { index ->
+                val offers = runInterruptible { ladder(index) }
+                val offer = chooseIndividual(listOf(offers), heights, maximumHeight, minimumCaptureHeight).single()
+                offer to runInterruptible { playlist(index, offer) }
             } else null
             // Rolling clear/CBCS: if a lane has exactly one authorized
             // variant, another camera's slower master cannot change its
@@ -1660,9 +1691,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val selected = independent?.map { it.first } ?: run {
                 val ladders = mapArchiveFeedsBounded(feeds.indices.toList(),priority=urgentLanes) { index ->
                     runInterruptible {
-                        val ladder = authorizedOffers(feeds[index])
+                        val ladder = ladder(index)
                         ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {
-                            resolved[index] = it to loadMedia(it)
+                            resolved[index] = it to playlist(index, it)
                         }
                         ladder
                     }
@@ -1684,7 +1715,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val playlists = independent?.map { it.second }
                 ?: mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
                     resolved[i]?.takeIf { it.first === selected[i] }?.second
-                        ?: runInterruptible { loadMedia(selected[i]) }
+                        ?: runInterruptible { playlist(i, selected[i]) }
                 }
             if (!live && allowGrowing) {
                 val evidence = "HLS_ROLLING_CLOCK reference=${growingReference?.label ?: "NONE"} " +
@@ -1729,10 +1760,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             val aligned = ArchiveDashSegmentSelector.selectIndexed(windows, targetUs, previousStartUs, 250_000,
                 maximumLeadUs = maximumLeadUs)
-                ?: return@withContext snapshot(group, format, null, 0,
+                ?: return@withContext if (adopted.any { it != null })
+                    captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing)
+                else snapshot(group, format, null, 0,
                     if (previousStartUs == null) CaptureFailure("HLS fragment alignment failure at the archive position", growingOrigin != null) else null,
                     "Waiting for the next aligned HLS archive segment")
             val segments = playlists.zip(aligned).map { (playlist, candidate) -> playlist.segments[candidate.number.toInt()] }
+            if (segments.indices.any { index ->
+                    val prepared = adopted.getOrNull(index) ?: return@any false
+                    val playlist = playlists[index]
+                    if (playlist !== prepared.playlist) return@any false
+                    val segment = segments[index]
+                    val start = Math.addExact(playlist.startTimeUs, segment.relativeStartTimeUs)
+                    start / 1000L < prepared.window.firstMs ||
+                        Math.addExact(start, segment.durationUs) / 1000L > prepared.window.endMs
+                }) return@withContext captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing)
             // EXT-X-DISCONTINUITY-SEQUENCE is local to each media rendition.
             // Comparing raw numbers across different feeds falsely rejected aligned
             // F1 HLS streams. Instead require a synchronized *change* of period
@@ -2283,7 +2325,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,
                       role: A4SwitchTiming.Role = A4SwitchTiming.Role.PROGRAMME,
-                      lane: Int? = null): HlsPlaylist {
+                      lane: Int? = null, preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): HlsPlaylist {
         val key=FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),master)
         val store = preparedProgrammePlaylists
         finiteReuse?.playlistHit(key,speculativeMetadata,metadataScope(),requireNetworkScope=true,includeRaw=store!=null)?.let { hit ->
@@ -2345,7 +2387,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 try {
                     readPrerequisite(uri, acquisitionScope, role) {
                         reader.read(uri, MAX_MANIFEST_BYTES,
-                            speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null,
+                            speculative = speculativeMetadata,
+                            cacheMetadata = finiteReuse!=null || acquisitionScope!=null || preparedResponse!=null,
                             switchRead = actionTrace?.switchTiming?.Read(role, lane=lane))
                     }.also { result = it }
                 } finally {
@@ -2374,6 +2417,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             val parsed=(if (master == null) HlsPlaylistParser() else HlsPlaylistParser(master, null))
                 .parse(response.uri, ByteArrayInputStream(response.bytes))
+            preparedResponse?.invoke(parsed, response.metadataExpiresAtMs)
             if (store != null) {
                 val exact = response.uri == uri && response.metadataFreshness != ArchiveResponseFreshness.Outcome.URI_MISMATCH
                 val finite = parsed is HlsMultivariantPlaylist || parsed is HlsMediaPlaylist && parsed.hasEndTag
@@ -2412,20 +2456,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     /** A channel label is a UI identity, not an authorized manifest identity.
      * Reuse a parsed ladder only for the exact still-selected offer URL. */
-    private fun authorizedOffers(feed: F1DashFeedCapture.Feed, heights: IntRange? = null): List<Offer> {
+    private fun authorizedOffers(feed: F1DashFeedCapture.Feed, heights: IntRange? = null,
+                                 preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): List<Offer> {
         fun fitting(ladder: Ladder): List<Offer> =
             if (heights != null && ladder.remainingMaster != null &&
                 ladder.variants.none { it.format == null || it.format.height in heights })
                 expandAlternative(ladder) else ladder.variants
         val cached = offers[feed.label]
-        if (cached != null && cached.request.manifestUrl == feed.manifestUrl &&
+        if (preparedResponse == null && cached != null && cached.request.manifestUrl == feed.manifestUrl &&
             cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) {
             val current = if (cached.request == feed) cached else Ladder(feed, cached.variants, cached.remainingMaster)
             if (current !== cached) offers[feed.label] = current
             return fitting(current)
         }
         val variants = try {
-            loadOffers(feed)
+            loadOffers(feed, preparedResponse = preparedResponse)
         } catch (ordinary: AvcOnlyHlsOffer) {
             // Only a positive codec rejection permits trying a sibling. Preserve
             // the original source identity for ordinary playback on failure.
@@ -2433,7 +2478,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             for (url in feed.alternativeManifestUrls) {
                 try {
                     val sibling = feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList())
-                    selected = loadOffers(sibling, requireMaster = true)
+                    selected = loadOffers(sibling, requireMaster = true, preparedResponse = preparedResponse)
                     break
                 } catch (_: PermanentCaptureException) {
                     // This master has no usable rendition. Other explicitly
@@ -2476,8 +2521,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         return combined
     }
 
-    private fun loadOffers(feed: F1DashFeedCapture.Feed, requireMaster: Boolean = false): List<Offer> {
-        val playlist = parse(Uri.parse(feed.manifestUrl),role = A4SwitchTiming.Role.MASTER, lane = traceLanes[feed.label])
+    private fun loadOffers(feed: F1DashFeedCapture.Feed, requireMaster: Boolean = false,
+                           preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): List<Offer> {
+        val playlist = parse(Uri.parse(feed.manifestUrl),role = A4SwitchTiming.Role.MASTER,
+            lane = traceLanes[feed.label], preparedResponse = preparedResponse)
         actual[feed.label] = ManifestProtocol.HLS
         android.util.Log.i("GrandVisorPlaybackOffer", "${feed.label}: actualManifest=HLS acquisition=NATIVE_HLS_CMAF")
         return when (playlist) {
@@ -2565,18 +2612,61 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             ?: throw PermanentCaptureException("$label has no available HEVC rendition at or below ${requested}p")
     }
 
-    internal suspend fun publishedWindow(feed: F1DashFeedCapture.Feed): PublishedMediaWindow? =
+    internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed): RollingFeedPreparation? =
         runInterruptible(Dispatchers.IO) {
-            val offers = authorizedOffers(feed)
-            val candidate = chooseCommon(listOf(offers), preferredHeight = autoPreferredHeight,
-                manualHeight = feed.preferredHeight?.takeIf { it > 0 }).singleOrNull() ?: return@runInterruptible null
-            PublishedMediaWindow.hls(loadMedia(candidate))
+            val started = android.os.SystemClock.elapsedRealtime()
+            val authority = rollingAuthority
+            val network = authority?.network()
+            var expiry: Long? = null
+            var direct: HlsMediaPlaylist? = null
+            val offers = authorizedOffers(feed, preparedResponse = { playlist, expires ->
+                expiry = minOf(expiry ?: expires, expires)
+                direct = playlist as? HlsMediaPlaylist
+            })
+            val manual = feed.preferredHeight?.takeIf { it > 0 }
+            if (manual != null && manual > maximumHeight) return@runInterruptible null
+            val selected = chooseCommon(listOf(offers), preferredHeight = autoPreferredHeight,
+                minimumHeight = minimumCaptureHeight, manualHeight = manual).singleOrNull() ?: return@runInterruptible null
+            val masterExpiry = expiry ?: 0L
+            var mediaExpiry: Long? = null
+            val playlist = direct?.takeIf { selected.master == null && it.baseUri == selected.uri.toString() }
+                ?.also { mediaExpiry = masterExpiry }
+                ?: loadMedia(selected) { _, expires -> mediaExpiry = expires }
+            val window = PublishedMediaWindow.hls(playlist) ?: return@runInterruptible null
+            val now = android.os.SystemClock.elapsedRealtime()
+            val deadline = minOf(masterExpiry, mediaExpiry ?: 0L,
+                started + app.grandvisor.PickerWarmSelectionPolicy.PICKER_BUDGET_MS)
+            val handoff = if (authority != null && network != null && deadline > now && network.known &&
+                network == authority.network()) {
+                val prepared = PreparedOffers(offers, selected, playlist, deadline, window)
+                RollingFeedHandoff(feed, authority, network, started, deadline, window, prepared)
+            } else null
+            PublishedInput(window, handoff)
         }
 
-    private fun loadMedia(offer: Offer): HlsMediaPlaylist {
+    private fun takePublished(feed: F1DashFeedCapture.Feed, positionUtcMs: Long?,
+                              published: List<RollingFeedPreparation>): PreparedOffers? {
+        val authority = rollingAuthority ?: return null
+        val network = authority.network()
+        val now = android.os.SystemClock.elapsedRealtime()
+        for (candidate in published.filterIsInstance<PublishedInput>()) {
+            val prepared = candidate.handoff?.take(feed, authority, network, now, positionUtcMs) ?: continue
+            actual[feed.label] = ManifestProtocol.HLS
+            advertised[feed.label] = prepared.offers.mapNotNull { it.format }
+                .map { it.width to it.height }.distinct()
+            val selectedIndex = prepared.offers.indexOfFirst { it === prepared.selected }
+            val rebound = prepared.offers.map { it.copy(feed = it.feed.copy(label = feed.label)) }
+            return prepared.copy(offers = rebound, selected = rebound[selectedIndex])
+        }
+        return null
+    }
+
+    private fun loadMedia(offer: Offer, preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): HlsMediaPlaylist {
         val key = FiniteArchiveMetadataReuse.PlaylistKey(offer.uri.toString(), offer.master)
         val playlist = vodPlaylists[key] ?: run {
-            val parsed = parse(offer.uri, offer.master, A4SwitchTiming.Role.VIDEO_PLAYLIST, traceLanes[offer.feed.label]) as? HlsMediaPlaylist ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
+            val parsed = parse(offer.uri, offer.master, A4SwitchTiming.Role.VIDEO_PLAYLIST,
+                traceLanes[offer.feed.label], preparedResponse) as? HlsMediaPlaylist
+                ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
             if (parsed.hasEndTag) vodPlaylists[key] = parsed
             parsed
         }

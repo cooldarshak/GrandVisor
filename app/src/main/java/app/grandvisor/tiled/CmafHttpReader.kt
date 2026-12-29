@@ -89,8 +89,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
         val startNs = if (traceId != null) System.nanoTime() else 0L
         var openedNs = 0L
         var firstBodyNs = 0L
+        var lastBodyNs = 0L
         var copiedBytes = 0L
         var transferredBytes = 0L
+        var prefixDrainUs = 0L
+        var prefixInlineDrain = false
         var declaredBytes = -1L
         var exactUri: Boolean? = null
         var traceHeaders = ""
@@ -112,6 +115,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
         // Enroll every allocation before any callback, copy or parser can
         // throw. The final result is transferred only after other owners retire.
         val owned=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ByteArray,Boolean>())
+        val asyncPrefix = if (progressive is AsyncClearPrefix && validateClearFraming &&
+            !validateContainerFraming && protectedPrefix == null && planRTrial == null) ProgressiveHttpInput(progressive) else null
         var returned:ByteArray?=null
         var progressiveBorrow:ByteArray?=null
         var protectedBorrow:ByteArray?=null
@@ -124,8 +129,12 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
         fun declare(bytes:ByteArray,exact:Boolean){
             if(progressive!=null){
                 progressiveBorrow=bytes // Even a throwing callback may have retained it.
-                progressive.declaredBuffer(bytes,exact)
+                if (asyncPrefix == null) progressive.declaredBuffer(bytes,exact) else asyncPrefix.declare(bytes,exact)
             }
+        }
+        fun offerProgressive(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
+            if (asyncPrefix == null) progressive?.read(bytes, offset, count, arrivedAt)
+            else asyncPrefix.read(bytes, offset, count, arrivedAt)
         }
         fun offerProtected(bytes:ByteArray,committed:Int){
             if(protectedPrefix!=null){
@@ -136,7 +145,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
         fun declineProgressive(){
             if(progressive==null||declineAttempted)return
             declineAttempted=true
-            progressive.decline()
+            if (asyncPrefix == null) progressive.decline() else asyncPrefix.decline()
             progressiveBorrow=null // Never clear on uncertain retirement.
         }
         fun free(bytes:ByteArray){
@@ -184,7 +193,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             fun observe(buffer:ByteArray,offset:Int,count:Int){
                 switchRead?.received(count)
                 if (traceId != null) {
-                    if (firstBodyNs == 0L) firstBodyNs = System.nanoTime()
+                    lastBodyNs = System.nanoTime()
+                    if (firstBodyNs == 0L) firstBodyNs = lastBodyNs
                     transferredBytes += count.toLong()
                 }
                 try{framing?.accept(buffer,offset,count)}
@@ -213,6 +223,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             else null
             fun response(bytes: ByteArray, copied: Long = 0): Response {
                 check(owned.contains(bytes))
+                if (asyncPrefix != null) {
+                    val waitStart = if (traceId != null) System.nanoTime() else 0L
+                    prefixInlineDrain = asyncPrefix.finish()
+                    if (traceId != null) prefixDrainUs = (System.nanoTime() - waitStart) / 1_000L
+                }
                 val finalUri = source.uri
                 // A missing or redirected final URI is usable for this read only.
                 val exact = finalUri == uri
@@ -278,13 +293,17 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         val arrivedAt=System.nanoTime()
                         observe(exact,readAt,count)
                         flight?.progress(readAt + count, arrivedAt)
-                        progressive?.read(exact,readAt,count,arrivedAt)
+                        offerProgressive(exact,readAt,count,arrivedAt)
                         readAt += count
                         if (earlyIndex && !indexStarted && progressive!=null) {
                             val end=framing?.declaredTerminalMdatExtent
                             if (end!=null && end>readAt) {
                                 indexStarted=true
-                                suffix=PlanRRangeReader.requestSuffix(factory,spec,source,exact.size,end,progressive)
+                                val evidence = PlanRRangeReader.suffixEvidence(spec, source, exact.size)
+                                if (evidence != null) {
+                                    val probe = { PlanRRangeReader.requestSuffix(factory, spec, evidence, exact.size, end, progressive) }
+                                    if (asyncPrefix == null) suffix = probe() else asyncPrefix.afterPrefix(probe)
+                                }
                             }
                         }
                         offerProtected(exact,readAt)
@@ -364,7 +383,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         provisionalCopyBytes+=copied.toLong()
                         val arrivedAt=System.nanoTime()
                         declare(candidate,false)
-                        progressive?.read(candidate,0,total,arrivedAt)
+                        offerProgressive(candidate,0,total,arrivedAt)
                         offerProtected(candidate,total)
                         while(total<candidate.size){
                             if(Thread.currentThread().isInterrupted)
@@ -375,7 +394,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                                 throw PermanentCaptureException("Declared CMAF mdat was truncated or made no progress")
                             val readAt=System.nanoTime()
                             observe(candidate,total,count)
-                            progressive?.read(candidate,total,count,readAt)
+                            offerProgressive(candidate,total,count,readAt)
                             total+=count
                             offerProtected(candidate,total)
                         }
@@ -445,6 +464,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             // borrow must be declined before wiping or replacing it.
             val result=returned.takeIf{primary==null}
             if(result==null||progressiveBorrow!==result)cleanup(::declineProgressive)
+            else asyncPrefix?.cancelSuffix()
             val iterator=owned.iterator()
             while(iterator.hasNext()){
                 val bytes=iterator.next()
@@ -466,11 +486,13 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                 val failure = primary ?: cleanupFailure
                 val openUs = if (openedNs != 0L) (openedNs - startNs) / 1000 else -1
                 val bodyUs = if (firstBodyNs != 0L) (firstBodyNs - startNs) / 1000 else -1
+                val lastBodyUs = if (lastBodyNs != 0L) (lastBodyNs - startNs) / 1000 else -1
                 "id=$traceId result=${failure?.javaClass?.simpleName ?: "OK"} position=${spec.position} " +
                     "requestedBytes=$length limit=$limit declaredBytes=$declaredBytes bytes=$transferredBytes " +
-                    "copiedBytes=$copiedBytes openUs=$openUs firstBodyUs=$bodyUs totalUs=${(System.nanoTime() - startNs) / 1000} " +
+                    "copiedBytes=$copiedBytes openUs=$openUs firstBodyUs=$bodyUs lastBodyUs=$lastBodyUs totalUs=${(System.nanoTime() - startNs) / 1000} " +
                     "speculative=$speculative priority=$recoveryPriority programme=$programmeSegmentGroup " +
-                    "progressive=${progressive != null} exactUri=$exactUri freshness=$traceFreshness " +
+                    "progressive=${progressive != null} asyncPrefix=${asyncPrefix != null} prefixDrainUs=$prefixDrainUs " +
+                    "prefixInlineDrain=$prefixInlineDrain exactUri=$exactUri freshness=$traceFreshness " +
                     "request{${HevcArchiveTrace.headers(spec.httpRequestHeaders.mapValues { listOf(it.value) })}} response{$traceHeaders}"
             }
             if (switchRead != null) {

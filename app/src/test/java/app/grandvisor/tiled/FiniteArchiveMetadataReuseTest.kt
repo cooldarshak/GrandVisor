@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun prebuildCopiesArePrivateAndExpiryDuringTheCopyPreventsAdoption() {
+        var reads = 0
+        var expireOnRecheck = false
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) {
+            if (expireOnRecheck && ++reads > 1) 150L else 100L
+        }
+        val scope = cache.scope("ua", "token", "entitlement")
+        val ticket = requireNotNull(scope.fragmentTicket())
+        val key = FiniteArchiveMetadataReuse.FragmentKey("fixture", 0, 2, "init", 1_000L, 1_000L, 0)
+        val body = byteArrayOf(6, 7)
+        assertTrue(scope.rememberReplayFragment(key, body, 50, 8, ticket, "network", false))
+        val window = PrebuiltCameraCut.Window(ticket, "network", key.startUs, key.durationUs)
+        val input = requireNotNull(scope.prebuiltInputs(listOf(key), window)).single()
+        assertArrayEquals(body, input.bytes)
+        input.bytes.fill(0)
+        assertArrayEquals(body, scope.fragment(key, 8, "network"))
+        expireOnRecheck = true
+        assertNull(scope.prebuiltInputs(listOf(key), window))
+        assertNull(scope.fragment(key, 8, "network"))
+    }
+
     @Test fun strictVideoCopyRequiresScopedFreshExactBytesWithinWorkerReservation() {
         var now = 100L
         val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }

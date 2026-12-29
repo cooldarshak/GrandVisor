@@ -27,10 +27,15 @@ internal class FcastConnection(
         val body = packet.body ?: return
         if (packet.opcode == FcastProtocol.VERSION && direction == "RX") peerConnectionId = diagnosticUuid(body.optString("pitwallTraceId"))
         when (packet.opcode) {
-            FcastProtocol.VERSION, FcastProtocol.INITIAL, FcastProtocol.PLAY, FcastProtocol.RENDERING -> Unit
+            FcastProtocol.VERSION, FcastProtocol.INITIAL, FcastProtocol.PLAY, FcastProtocol.REPLAY_PREPARE,
+            FcastProtocol.RENDERING -> Unit
             else -> return
         }
-        val load = diagnosticUuid(if (packet.opcode == FcastProtocol.PLAY) body.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty() else body.optString("playbackId"))
+        val load = diagnosticUuid(when (packet.opcode) {
+            FcastProtocol.PLAY, FcastProtocol.REPLAY_PREPARE ->
+                body.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty()
+            else -> body.optString("playbackId")
+        })
         runCatching { android.util.Log.i("PitwallCast", "CAST_CONTROL_MILESTONE id=$connectionId peer=$peerConnectionId direction=$direction opcode=${packet.opcode} load=$load elapsedMs=${(System.nanoTime()-startedNs)/1_000_000}") }
     }
     private val startedNs = System.nanoTime()
@@ -39,6 +44,7 @@ internal class FcastConnection(
     @Volatile private var lastRead = -1
     @Volatile private var lastWrite = -1
     @Volatile private var handshakeDone = false
+    private var replayPreparationSupported = false
     // Timing is optional. At most one complete timing batch can be queued
     // or in flight; a burst of chunks cannot consume every control slot.
     private data class Outbound(val packets: List<FcastProtocol.Packet>, val timing: Boolean = false,
@@ -116,6 +122,25 @@ internal class FcastConnection(
     /** A scene publisher can retry the newest layout when the ordered queue is full. */
     fun sendScene(body: JSONObject): Boolean = !closed.get() &&
         outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.SCENE, body)))).isSuccess
+
+    fun observeReplayPreparationCapability(initialBody: JSONObject) {
+        replayPreparationSupported = secureSession != null &&
+            initialBody.optInt(FcastProtocol.REPLAY_PREPARATION_CAPABILITY) == 1
+    }
+
+    val canPrepareReplay get() = replayPreparationSupported && handshakeDone && !closed.get()
+
+    /** Optional preparation never occupies a playback-control slot on failure. */
+    fun sendReplayPreparation(playBody: JSONObject): Boolean = canPrepareReplay &&
+        PairedReplayPreparationKey.parse(playBody) != null &&
+        outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.REPLAY_PREPARE, playBody)))).isSuccess
+
+    fun cancelReplayPreparation(previousId: String, playbackId: String): Boolean {
+        if (!canPrepareReplay) return false
+        val body = JSONObject().put("action", "cancelReplacement")
+            .put("retainedPlaybackId", previousId).put("playbackId", playbackId)
+        return outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.UI_CONTROL, body)))).isSuccess
+    }
 
     /** Admit LOAD and its initial paused intent together. This confirms only
      * local queue acceptance, never receiver preparation or first frame. */

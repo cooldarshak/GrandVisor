@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
@@ -20,6 +21,48 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReceiverReplayWindowTest {
+    @Test fun preparesOneManifestAndOnlyTheExactProgrammeInitializersBeforeFinalPlayback() {
+        val opens = mutableListOf<String?>()
+        val preparedReads = mutableListOf<Uri>()
+        val uri = Uri.parse("https://example.test/manifest.mpd")
+        val manifestBytes = manifestXml().toByteArray()
+        val factory = DataSource.Factory {
+            object : DataSource by ByteArrayDataSource(byteArrayOf(1, 2, 3)) {
+                private var source = ByteArrayDataSource(ByteArray(0))
+
+                override fun open(spec: DataSpec): Long {
+                    opens += spec.uri.lastPathSegment
+                    source = ByteArrayDataSource(if (spec.uri == uri) manifestBytes else byteArrayOf(1, 2, 3))
+                    return source.open(spec)
+                }
+
+                override fun read(bytes: ByteArray, offset: Int, length: Int) = source.read(bytes, offset, length)
+                override fun getUri(): Uri? = source.uri
+                override fun close() = source.close()
+            }
+        }
+        var now = 0L
+        ReceiverReplayStartup { now }.use { cache ->
+            val staged = requireNotNull(cache.prepareManifest(uri, factory, 256_000) { it.dynamic })
+            cache.prepareInitializers(staged, 0, factory)
+            assertEquals(listOf("manifest.mpd", "audio-init.mp4", "init.mp4"), opens)
+            val playback = cache.factory(factory) { preparedReads.add(it) }
+            fun open(url: Uri) {
+                val source = playback.createDataSource()
+                try { source.open(DataSpec.Builder().setUri(url).build()) } finally { source.close() }
+            }
+            open(uri)
+            open(uri)
+            assertEquals(listOf(uri), preparedReads)
+            assertEquals(2, opens.count { it == "manifest.mpd" })
+            assertNotNull(cache.prepareManifest(uri, factory, 256_000) { it.dynamic })
+            now = 750L
+            open(uri)
+            assertEquals(listOf(uri), preparedReads)
+            assertEquals(4, opens.count { it == "manifest.mpd" })
+        }
+    }
+
     @Test fun pairedManifestExposesTheExactProgrammeAndItsSelectionLabel() {
         val manifest = manifest()
         assertTrue(NativeAudioControl.containsProgramme(manifest, 0))
@@ -379,8 +422,10 @@ class ReceiverReplayWindowTest {
     }
 
     private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(
-        Uri.parse("https://example.test/manifest.mpd"),
-        """
+        Uri.parse("https://example.test/manifest.mpd"), manifestXml(videoSecond, audioFirstMs).byteInputStream(),
+    )
+
+    private fun manifestXml(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = """
         <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
              availabilityStartTime="2026-01-01T00:00:00Z" minBufferTime="PT1S">
           <Period start="PT0S">
@@ -405,6 +450,5 @@ class ReceiverReplayWindowTest {
             </AdaptationSet>
           </Period>
         </MPD>
-        """.trimIndent().byteInputStream(),
-    )
+        """.trimIndent()
 }

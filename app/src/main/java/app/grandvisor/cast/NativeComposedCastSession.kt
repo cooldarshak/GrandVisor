@@ -132,7 +132,11 @@ internal class NativeComposedCastSession(
     var protectedOutput = true
         private set
     private var registered=false
-    suspend fun update(phoneClockMs: Long,preparation:Boolean=false): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+    suspend fun update(
+        phoneClockMs: Long,
+        preparation: Boolean = false,
+        published: List<app.grandvisor.tiled.RollingFeedPreparation> = emptyList(),
+    ): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
       gate.withLock {
         check(!closed)
         coroutineContext.ensureActive()
@@ -153,10 +157,11 @@ internal class NativeComposedCastSession(
         val ahead = if (captured&&!preparation) 12_000 else 0L
         preparingProtectedWindow = preparation && nativeRequested
         val snapshot = try {
-            if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds)
+            if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds, published = published)
             else if (live) capture.captureLiveAtPosition(group, feeds,
-                (phoneClockMs - dashClockOffsetMs + ahead).coerceAtLeast(0), (phoneClockMs - hlsClockOffsetMs + ahead).coerceAtLeast(0))
-            else capture.captureAtPosition(group, feeds, (phoneClockMs + ahead).coerceAtLeast(0))
+                (phoneClockMs - dashClockOffsetMs + ahead).coerceAtLeast(0),
+                (phoneClockMs - hlsClockOffsetMs + ahead).coerceAtLeast(0), published = published)
+            else capture.captureAtPosition(group, feeds, (phoneClockMs + ahead).coerceAtLeast(0), published = published)
         } finally {
             preparingProtectedWindow = false
         }

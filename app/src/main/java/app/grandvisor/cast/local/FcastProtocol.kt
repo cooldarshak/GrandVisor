@@ -30,6 +30,9 @@ internal object FcastProtocol {
     const val RENDERING = 129
     const val TIMING = 130
     const val UI_CONTROL = 131
+    // Requires a separately advertised capability on the paired TLS link.
+    const val REPLAY_PREPARE = 132
+    const val REPLAY_PREPARATION_CAPABILITY = "pitwallReplayPreparation"
 
     data class Packet(val opcode: Int, val body: JSONObject? = null)
 

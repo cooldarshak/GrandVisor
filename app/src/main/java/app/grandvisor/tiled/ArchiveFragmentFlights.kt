@@ -24,9 +24,9 @@ internal class ArchiveFragmentFlights {
 
     inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
         internal val waiting = mutableSetOf<Receiver>()
-        // Borrow the exact response only while its producer holds the transfer.
-        // A subscriber copies new bytes under this monitor, then runs native
-        // work on its own worker. No publisher ever waits on the composer.
+        // Copy a committed prefix under the response's private guard. Its
+        // producer may continue appending and unrelated flights keep running.
+        private val prefixCopy = Any()
         private var body: ByteArray? = null
         private var end = 0
         private var at = 0L
@@ -34,6 +34,7 @@ internal class ArchiveFragmentFlights {
         private var expected = 0
         private var advancedNs = 0L
         private var received = 0
+        private var finishing = false
         internal fun declared(size: Int, nowNs: Long) {
             synchronized(this@ArchiveFragmentFlights) {
                 if (active[key] !== this || size <= 0 || expected != 0) return
@@ -52,10 +53,10 @@ internal class ArchiveFragmentFlights {
             }
         }
 
-        // Reader holds the registry lock. This only controls how long to
-        // subscribe. It never admits even one byte to playback.
-        internal fun extension(limit: Long): Long {
-            if (active[key] !== this || expected <= 0 || expected > limit ||
+        // This only controls how long to subscribe. It never admits even
+        // one byte to playback.
+        internal fun extension(limit: Long): Long = synchronized(this@ArchiveFragmentFlights) {
+            if ((!finishing && active[key] !== this) || expected <= 0 || expected > limit ||
                 (key.media.length >= 0 && key.media.length != expected.toLong())) return 0L
             return extensionMs(expected, maxOf(end, received), (System.nanoTime() - advancedNs) / 1_000_000L)
         }
@@ -102,26 +103,64 @@ internal class ArchiveFragmentFlights {
         internal fun boundaryFor(committed:Int):Int =
             if (body!=null && active[key]===this && committed in 1 until mediaEnd) mediaEnd else 0
 
+        internal fun forgetPrefix() {
+            body = null
+            mediaEnd = 0
+            expected = 0
+            received = 0
+            lastReadNs = 0L
+        }
+
         internal fun withdraw() {
-            synchronized(this@ArchiveFragmentFlights) { body = null; mediaEnd=0; expected = 0; received = 0; lastReadNs = 0L }
+            synchronized(this@ArchiveFragmentFlights) { forgetPrefix() }
+            // A failed producer may now wipe its original allocation. Wait
+            // only for a bounded copy already holding this response's guard.
+            synchronized(prefixCopy) { }
         }
-        internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?): Triple<ByteArray,Int,Long>? {
-            val bytes = body ?: return null
-            if (end <= offset || bytes.size > limit || (target != null && target.size != bytes.size)) return null
-            val copy = target ?: ByteArray(bytes.size)
-            bytes.copyInto(copy, offset, offset, end)
-            return Triple(copy, end, at)
-        }
+        internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?, advanced: Semaphore? = null): Triple<ByteArray,Int,Long>? =
+            synchronized(prefixCopy) {
+                val (bytes, committed, arrivedAt) = synchronized(this@ArchiveFragmentFlights) {
+                    advanced?.drainPermits()
+                    if (active[key] !== this) return null
+                    val current = body ?: return null
+                    if (end <= offset || current.size > limit || (target != null && target.size != current.size)) return null
+                    Triple(current, end, at)
+                }
+                val copy = target ?: ByteArray(bytes.size)
+                bytes.copyInto(copy, offset, offset, committed)
+                Triple(copy, committed, arrivedAt)
+            }
         fun finish(bytes: ByteArray?, freshness: ArchiveResponseFreshness.Outcome, network: Any?,
                    early: FiniteArchiveMetadataReuse.EarlyInput? = null) {
-            synchronized(this@ArchiveFragmentFlights) {
-                if (active[key] !== this) return
-                body = null
-                active.remove(key)
-                val eligible = network == key.network && (freshness == ArchiveResponseFreshness.Outcome.FRESH ||
-                    freshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
-                waiting.forEach { it.deliver(if (eligible) bytes else null, early, lastReadNs) }
-                waiting.clear()
+            val completion = synchronized(this@ArchiveFragmentFlights) {
+                if (active[key] !== this) null else {
+                    body = null
+                    active.remove(key)
+                    val eligible = network == key.network && (freshness == ArchiveResponseFreshness.Outcome.FRESH ||
+                        freshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
+                    val subscribers = waiting.toList()
+                    waiting.clear()
+                    finishing = eligible && bytes != null && subscribers.isNotEmpty()
+                    Triple(subscribers, lastReadNs, bytes.takeIf { eligible })
+                }
+            }
+            if (completion == null) {
+                synchronized(prefixCopy) { }
+                return
+            }
+            val (subscribers, arrivedAt, accepted) = completion
+            try {
+                // The producer still owns the complete bytes until finish
+                // returns. Copies and even a racing retirement never run
+                // beneath the registry monitor.
+                subscribers.forEach {
+                    it.deliver(accepted, early, arrivedAt)
+                    it.signalComplete()
+                }
+            } finally {
+                synchronized(this@ArchiveFragmentFlights) { finishing = false }
+                subscribers.forEach { it.signalComplete() }
+                synchronized(prefixCopy) { }
             }
         }
         override fun close() = finish(null, ArchiveResponseFreshness.Outcome.NOT_REQUESTED, null)
@@ -142,22 +181,28 @@ internal class ArchiveFragmentFlights {
 
         private var lastReadNs = 0L
 
+        internal fun signalComplete() { ready.countDown(); signalPrefix() }
+
         internal fun deliver(bytes: ByteArray?, early: FiniteArchiveMetadataReuse.EarlyInput?, arrivedAt: Long) {
-            try {
-                if (bytes != null && bytes.isNotEmpty() && bytes.size <= limit) {
-                    pending = bytes.copyOf()
+            if (bytes == null || bytes.isEmpty() || bytes.size > limit) return
+            if (!synchronized(this@ArchiveFragmentFlights) { this in receivers }) return
+            val copy = bytes.copyOf()
+            val accepted = synchronized(this@ArchiveFragmentFlights) {
+                if (this !in receivers) false else {
+                    pending = copy
                     lastReadNs = arrivedAt
                     earlyInput = early?.takeIf { it.size == bytes.size }
+                    true
                 }
-            } finally { ready.countDown(); signalPrefix() }
+            }
+            if (!accepted) copy.fill(0)
         }
 
-        internal fun retire() {
-            pending?.fill(0)
-            pending = null
+        internal fun retire(): ByteArray? {
+            val released = pending.also { pending = null }
             earlyInput = null
-            ready.countDown()
-            signalPrefix()
+            signalComplete()
+            return released
         }
 
         fun take(timeoutMs: Long, onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? =
@@ -198,11 +243,7 @@ internal class ArchiveFragmentFlights {
                             if (budget <= 0L) return null
                         }
                         if (observer != null) {
-                            val prefix = synchronized(this@ArchiveFragmentFlights) {
-                                // Reset and inspect atomically with respect to new bytes.
-                                advanced.drainPermits()
-                                source.copyPrefix(limit, committed, scratch)
-                            }
+                            val prefix = source.copyPrefix(limit, committed, scratch, advanced)
                             if (prefix != null) {
                                 val (target, end, at) = prefix
                                 scratch = target
@@ -231,29 +272,37 @@ internal class ArchiveFragmentFlights {
                         }
                     }
                 }
-                val validated = synchronized(this@ArchiveFragmentFlights) {
-                    earlyInput?.let {
-                        onEarly?.invoke(FiniteArchiveMetadataReuse.FragmentUsage(it.ticket, it.size,
-                            prefetched = true, early = it, direct = true))
-                    }
-                    pending.also { pending = null }
-                } ?: return null
+                val (validated, early, arrivedAt) = synchronized(this@ArchiveFragmentFlights) {
+                    Triple(pending ?: return null, earlyInput, lastReadNs).also { pending = null }
+                }
+                try {
+                    early?.let { onEarly?.invoke(FiniteArchiveMetadataReuse.FragmentUsage(it.ticket, it.size,
+                        prefetched = true, early = it, direct = true)) }
+                } catch (failure: Throwable) {
+                    validated.fill(0)
+                    throw failure
+                }
+                if (synchronized(this@ArchiveFragmentFlights) { retired }) {
+                    validated.fill(0)
+                    return null
+                }
                 val target = scratch ?: return validated
                 // A redirect, replaced allocation or mismatch cannot qualify a
                 // reconstruction. Preserve the validated complete path.
-                if (lastReadNs == 0L || target.size != validated.size || (0 until committed).any { target[it] != validated[it] })
+                if (arrivedAt == 0L || target.size != validated.size || (0 until committed).any { target[it] != validated[it] })
                     return validated
                 validated.copyInto(target, committed, committed)
                 validated.fill(0)
-                checkNotNull(observer).read(target, committed, target.size - committed, lastReadNs)
+                checkNotNull(observer).read(target, committed, target.size - committed, arrivedAt)
                 scratch = null
                 return target
             } finally {
-                synchronized(this@ArchiveFragmentFlights) {
+                val unused = synchronized(this@ArchiveFragmentFlights) {
                     source.waiting.remove(this)
                     receivers.remove(this)
                     retire()
                 }
+                unused?.fill(0)
                 scratch?.let { try { observer?.decline() } finally { it.fill(0) } }
             }
         }
@@ -283,14 +332,20 @@ internal class ArchiveFragmentFlights {
         }
     }
 
-    @Synchronized fun clear() {
+    fun clear() {
         // Also retire copies delivered before this epoch ended but still
         // waiting for their subscriber. They are no longer active publishers.
-        retired = true
-        active.values.forEach { it.withdraw(); it.waiting.clear() }
-        active.clear()
-        receivers.forEach { it.retire() }
-        receivers.clear()
+        val unused = synchronized(this) {
+            retired = true
+            // The registry retires its private copies only. Each producer
+            // still waits for a borrowed prefix before it can wipe the body.
+            active.values.forEach { it.forgetPrefix(); it.waiting.clear() }
+            active.clear()
+            val unused = receivers.mapNotNull { it.retire() }
+            receivers.clear()
+            unused
+        }
+        unused.forEach { it.fill(0) }
     }
 
     companion object {

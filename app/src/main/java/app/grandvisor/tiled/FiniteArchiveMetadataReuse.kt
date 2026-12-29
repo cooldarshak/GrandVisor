@@ -326,11 +326,13 @@ internal class FiniteArchiveMetadataReuse(
         }
         accountIdle()
     }
-    private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
+    private class FragmentEntry(val bytes:ByteArray,val expires:Long,
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
                                      var undoUntil:Long = 0L, val programme:Boolean = false,
                                      val usage: FragmentUsage, var cameraUntil:Long = 0L, val rolling:Boolean=false) {
         val storedAtNs = System.nanoTime()
+        var copies = 0
+        var retired = false
         fun reserved(now:Long) = undoUntil>now || cameraUntil>now || warmReceipt!=null
     }
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
@@ -665,6 +667,7 @@ internal class FiniteArchiveMetadataReuse(
     }
 
     private var fragmentBytes=0L
+    private var retiringFragmentBytes=0L
     private var peakBytes=0L
     private var promotedBytes=0L
     private var promotedCount=0L
@@ -674,7 +677,28 @@ internal class FiniteArchiveMetadataReuse(
     @Volatile private var mediaAllowed=true
     private fun accountFragments(){
         memoryLedger.record(this,
-            app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,fragmentBytes)
+            app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,fragmentBytes+retiringFragmentBytes)
+    }
+
+    // A private copy can outlive eviction. Keep its immutable source charged
+    // and unwiped until the final copy leaves, then erase outside the cache lock.
+    private fun retireFragment(entry: FragmentEntry) {
+        check(!entry.retired)
+        entry.retired = true
+        if (entry.copies == 0) entry.bytes.fill(0)
+        else retiringFragmentBytes += entry.bytes.size
+    }
+
+    private fun releaseFragmentCopies(entries: List<FragmentEntry>) {
+        val retired = synchronized(this) {
+            entries.filter { --it.copies == 0 && it.retired }
+        }
+        if (retired.isEmpty()) return
+        retired.forEach { it.bytes.fill(0) }
+        synchronized(this) {
+            retiringFragmentBytes -= retired.sumOf { it.bytes.size.toLong() }
+            accountFragments()
+        }
     }
     private var lastDemandBudget=0L
     private var capacityMissMs: Long? = null
@@ -762,7 +786,7 @@ internal class FiniteArchiveMetadataReuse(
         flights.clear()
         flights = ArchiveFragmentFlights()
         mediaEpoch++
-        fragments.values.forEach{it.bytes.fill(0)}
+        fragments.values.forEach(::retireFragment)
         fragments.clear();fragmentBytes=0L;accountFragments()
     }
     private val programmeProofs = ArchiveProgrammeProofs()
@@ -1324,16 +1348,32 @@ internal class FiniteArchiveMetadataReuse(
         // Take only already resident, independently inspected clear bytes.
         // This lookup does not extend leases or record a foreground cache hit.
         internal fun prebuiltInputs(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window):
-            List<PrebuiltCameraCut.Input>? = synchronized(owner) {
-            if (window.scope != fragmentTicket() || !snapshotsEnabled() || keys.isEmpty()) return null
-            val now = owner.nowMs()
-            val entries = keys.map { key ->
-                owner.fragments.entries.firstOrNull { it.key == key }?.value?.takeIf {
-                    it.expires > now && it.networkScope == window.network && it.warmReceipt == null
-                } ?: return null
+            List<PrebuiltCameraCut.Input>? {
+            val entries = synchronized(owner) {
+                if (window.scope != fragmentTicket() || !snapshotsEnabled() || keys.isEmpty()) return null
+                val now = owner.nowMs()
+                val entries = keys.map { key ->
+                    owner.fragments.entries.firstOrNull { it.key == key }?.value?.takeIf {
+                        it.expires > now && it.networkScope == window.network && it.warmReceipt == null
+                    } ?: return null
+                }
+                if (entries.sumOf { it.bytes.size.toLong() } > PrebuiltCameraCut.SOURCE_LIMIT) return null
+                entries.onEach { it.copies++ }
             }
-            if (entries.sumOf { it.bytes.size.toLong() } > PrebuiltCameraCut.SOURCE_LIMIT) return null
-            entries.map { PrebuiltCameraCut.Input(it.bytes.copyOf(), it.usage, it.expires) }
+            val copies = mutableListOf<PrebuiltCameraCut.Input>()
+            var handedOff = false
+            try {
+                entries.forEach { copies.add(PrebuiltCameraCut.Input(it.bytes.copyOf(), it.usage, it.expires)) }
+                handedOff = synchronized(owner) {
+                    val now = owner.nowMs()
+                    window.scope == fragmentTicket() && snapshotsEnabled() &&
+                        entries.all { !it.retired && it.expires > now }
+                }
+                return copies.takeIf { handedOff }
+            } finally {
+                if (!handedOff) copies.forEach { it.bytes.fill(0) }
+                owner.releaseFragmentCopies(entries)
+            }
         }
 
         internal fun avcBodyEpoch(network: Any, ticket: Long, expiresAtMs: Long): AvcBodyEpoch? =
@@ -1668,77 +1708,116 @@ internal class FiniteArchiveMetadataReuse(
         return FragmentHit(bytes, null, epoch, FragmentUsage(mediaEpoch, bytes.size, false))
     }
 
-    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean,rewindFromUs:Long?,
+    private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean,rewindFromUs:Long?,
                                         requireNetworkScope:Boolean,maxCopyBytes:Int):FragmentHit?{
-        if (epoch != generation) {
-            count(Lookup.STALE_SCOPE)
-            return null
-        }
-        if (!mediaAllowed) {
-            count(Lookup.FRAGMENT_PRESSURE_DENIED)
-            return null
-        }
-        prune()
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
-        if (expected == null && !optional) lastDemandBudget=cap
-        // An optional reader's cap limits its private copy. Only demand can
-        // resize the shared foreground cache by selecting a smaller tier.
-        if(!optional && fragmentBytes>cap){
-            // Demand often asks for the oldest prefetched group first. Protect
-            // the authorized hit in access order before enforcing a lower cap.
-            val candidate = fragments.entries.firstOrNull { it.key == key }?.value
-            if (candidate != null && candidate.bytes.size <= cap &&
-                (candidate.networkScope == null || candidate.networkScope == networkScope) &&
-                (candidate.warmReceipt == null || candidate.warmReceipt === expected)) fragments[key]
-            // Trim background data before foreground and checked-picker
-            // entries when a smaller graph requests a lower cache tier.
-            evictOptional(cap, Int.MAX_VALUE, key)
-            evictDemand(cap, Int.MAX_VALUE, key)
-            accountFragments()
+        val candidate=synchronized(this){
+            if (epoch != generation) {
+                count(Lookup.STALE_SCOPE)
+                return null
+            }
+            if (!mediaAllowed) {
+                count(Lookup.FRAGMENT_PRESSURE_DENIED)
+                return null
+            }
+            prune()
+            if (expected == null && !optional) lastDemandBudget=cap
+            // An optional reader's cap limits its private copy. Only demand can
+            // resize the shared foreground cache by selecting a smaller tier.
+            if(!optional && fragmentBytes>cap){
+                // Demand often asks for the oldest prefetched group first. Protect
+                // the authorized hit in access order before enforcing a lower cap.
+                val candidate = fragments.entries.firstOrNull { it.key == key }?.value
+                if (candidate != null && candidate.bytes.size <= cap &&
+                    (candidate.networkScope == null || candidate.networkScope == networkScope) &&
+                    (candidate.warmReceipt == null || candidate.warmReceipt === expected)) fragments[key]
+                // Trim background data before foreground and checked-picker
+                // entries when a smaller graph requests a lower cache tier.
+                evictOptional(cap, Int.MAX_VALUE, key)
+                evictDemand(cap, Int.MAX_VALUE, key)
+                accountFragments()
+            }
+            val resident = fragments[key]
+            // Never allocate a private copy larger than the worker reservation.
+            val eligible = resident?.takeIf {
+                it.bytes.size <= maxCopyBytes && it.bytes.size <= cap &&
+                    (!requireNetworkScope || it.networkScope != null) &&
+                    (it.networkScope == null || it.networkScope == networkScope) &&
+                    (it.warmReceipt == null || it.warmReceipt === expected)
+            }
+            if (eligible == null) {
+                val reason=when {
+                    resident==null -> removalHistory[historyKey(key)]?.reason ?: "NOT_RESIDENT"
+                    resident.networkScope!=null && resident.networkScope!=networkScope -> "NETWORK"
+                    resident.bytes.size > maxCopyBytes || resident.bytes.size > cap -> "COPY_BUDGET"
+                    else -> "PICKER_RECEIPT"
+                }
+                logFragmentLookup(key,null,reason,optional,cap)
+                return null
+            }
+            if (eligible.expires <= nowMs()) {
+                expireFragment(key,eligible)
+                logFragmentLookup(key,null,"EXPIRED",optional,cap)
+                return null
+            }
+            if (eligible.warmReceipt != null) {
+                logFragmentLookup(key,eligible,"HIT",optional,cap)
+                return deliverFragment(epoch,key,eligible,optional,rewindFromUs,eligible.bytes)
+            }
+            eligible.copies++
+            eligible
         }
-        val resident = fragments[key]
-        // Never allocate a private copy larger than the worker reservation.
-        val eligible = resident?.takeIf {
-            it.bytes.size <= maxCopyBytes && it.bytes.size <= cap &&
-                (!requireNetworkScope || it.networkScope != null) &&
-                (it.networkScope == null || it.networkScope == networkScope) &&
-                (it.warmReceipt == null || it.warmReceipt === expected)
+        var output: ByteArray? = null
+        var delivered=false
+        try {
+            val copy=candidate.bytes.copyOf().also { output=it }
+            return synchronized(this) {
+                if (epoch != generation || candidate.retired || !mediaAllowed) {
+                    logFragmentLookup(key,null,"RETIRED_DURING_COPY",optional,cap)
+                    null
+                } else if (candidate.expires <= nowMs()) {
+                    expireFragment(key,candidate)
+                    logFragmentLookup(key,null,"EXPIRED",optional,cap)
+                    null
+                } else {
+                    logFragmentLookup(key,candidate,"HIT",optional,cap)
+                    deliverFragment(epoch,key,candidate,optional,rewindFromUs,copy).also { delivered=true }
+                }
+            }
+        } finally {
+            if (!delivered) output?.fill(0)
+            releaseFragmentCopies(listOf(candidate))
         }
-        // Pruning, trimming and making the private copy can outlast a
-        // short cache lifetime. Credit only bytes actually deliverable.
-        val output = eligible?.takeIf { it.warmReceipt == null }?.bytes?.copyOf()
-        val entry = eligible?.takeIf { nowMs() < it.expires }
-        if (eligible != null && entry == null) {
-            output?.fill(0)
-            fragments.remove(key)
-            removed(key,"EXPIRED")
-            fragmentBytes-=eligible.bytes.size
-            eligible.bytes.fill(0)
-            accountFragments()
-        }
+    }
+
+    private fun expireFragment(key: FragmentKey, entry: FragmentEntry) {
+        fragments.remove(key)
+        removed(key,"EXPIRED")
+        fragmentBytes-=entry.bytes.size
+        retireFragment(entry)
+        accountFragments()
+    }
+
+    private fun logFragmentLookup(key: FragmentKey, entry: FragmentEntry?, reason: String, optional: Boolean, cap: Long) {
         count(if (entry == null) Lookup.FRAGMENT_MISS else Lookup.FRAGMENT_HIT)
         if (app.grandvisor.DiagnosticLogs.recording && removalSerial++ < 1024) {
             val trace = cacheTrace(key)
-            val reason = when {
-                entry!=null -> "HIT"
-                eligible!=null -> "EXPIRED"
-                resident==null -> trace.reason ?: "NOT_RESIDENT"
-                resident.networkScope!=null && resident.networkScope!=networkScope -> "NETWORK"
-                resident.bytes.size > maxCopyBytes || resident.bytes.size > cap -> "COPY_BUDGET"
-                else -> "PICKER_RECEIPT"
-            }
             android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_CACHE_LOOKUP epoch=$mediaEpoch cacheId=${trace.id} reason=$reason startUs=${key.startUs} " +
                     "optional=$optional cap=$cap programme=${entry?.programme} rolling=${entry?.rolling} rollingHits=$rollingHits")
         }
-        if (entry != null && entry.rolling && !optional) rollingHits++
-        if (entry != null && !optional && entry.programme) {
+    }
+
+    private fun deliverFragment(epoch: Long, key: FragmentKey, entry: FragmentEntry, optional: Boolean,
+                                rewindFromUs: Long?, output: ByteArray): FragmentHit {
+        if (entry.rolling && !optional) rollingHits++
+        if (!optional && entry.programme) {
             val now = rewindFromUs ?: cursor(nowMs())
             if (now != null && key.startUs < now - key.durationUs && protectedProgramme(key,entry,now)) rewindHits++
         }
-        if(entry!=null && !optional)
+        if (!optional)
             lookups.addAndGet(Lookup.FRAGMENT_FOREGROUND_READ_BYTES.ordinal,entry.bytes.size.toLong())
-        if(entry?.warmReceipt != null){
+        if(entry.warmReceipt != null){
             lookups.addAndGet(Lookup.FRAGMENT_TRANSFER_BYTES.ordinal,entry.bytes.size.toLong())
             fragments.remove(key)
             removed(key,"PICKER_CONSUMED")
@@ -1749,20 +1828,17 @@ internal class FiniteArchiveMetadataReuse(
         }
         // A lookahead read of another lookahead must not pin it as
         // foreground data once its group is behind the live playhead.
-        if (!optional && entry != null && entry.undoUntil > nowMs()) {
+        if (!optional && entry.undoUntil > nowMs()) {
             undoHits++
             entry.undoUntil=0L
         }
-        if (!optional && entry?.optional == true) {
+        if (!optional && entry.optional == true) {
             promotedBytes+=entry.bytes.size
             promotedCount++
             entry.optional=false
         }
-        return entry?.let {
-            checkNotNull(output)
-            lookups.addAndGet(Lookup.FRAGMENT_COPY_OUT_BYTES.ordinal,output.size.toLong())
-            FragmentHit(output,null,epoch,it.usage)
-        }
+        lookups.addAndGet(Lookup.FRAGMENT_COPY_OUT_BYTES.ordinal,output.size.toLong())
+        return FragmentHit(output,null,epoch,entry.usage)
     }
     // Run on the cleanup dispatcher. Do not invalidate a foreground transfer,
     // the current programme, a camera reservation or any protected rewind.
@@ -1780,7 +1856,7 @@ internal class FiniteArchiveMetadataReuse(
             iterator.remove()
             fragmentBytes -= entry.bytes.size
             dropped += entry.bytes.size
-            entry.bytes.fill(0)
+            retireFragment(entry)
         }
         if (dropped > 0L) accountFragments()
         return dropped
@@ -1793,12 +1869,12 @@ internal class FiniteArchiveMetadataReuse(
         val iterator=fragments.entries.iterator()
         while ((fragmentBytes > room || fragments.size >= slots) && iterator.hasNext()) {
             val (key,entry)=iterator.next()
-            if (key==keep || !entry.optional || entry.reserved(nowMs()) ||
+            if (key==keep || !entry.optional || entry.copies != 0 || entry.reserved(nowMs()) ||
                 protectedProgramme(key,entry,retentionCursor(nowMs()))) continue
             removed(key,"OPTIONAL_EVICTED")
             fragmentBytes-=entry.bytes.size
             iterator.remove()
-            entry.bytes.fill(0)
+            retireFragment(entry)
         }
     }
 
@@ -1813,7 +1889,7 @@ internal class FiniteArchiveMetadataReuse(
 
     private fun cameraVictim(old: FragmentKey, entry: FragmentEntry, target: CameraBody,
                              network: Any?, now: Long, at: Long?) =
-        old.body() != target && !entry.reserved(now) && entry.networkScope == network &&
+        old.body() != target && entry.copies == 0 && !entry.reserved(now) && entry.networkScope == network &&
             old.discontinuity == target.discontinuity && !protectedProgramme(old, entry, at) &&
             (entry.optional || pickerVictim(old, entry, target, network, now))
 
@@ -1829,7 +1905,7 @@ internal class FiniteArchiveMetadataReuse(
             val it=fragments.entries.iterator()
             while ((fragmentBytes>room || fragments.size>=slots) && it.hasNext()) {
                 val (key,entry)=it.next()
-                if ((pass<4 && key==keep) || (pass<=1 && entry.reserved(now))) continue
+                if (entry.copies != 0 || (pass<4 && key==keep) || (pass<=1 && entry.reserved(now))) continue
                 // A smaller tier may fit four programme groups but not five.
                 // Drop the extra future parent before either rewind group,
                 // the playing group, the imminent parent or an undo reservation.
@@ -1857,7 +1933,7 @@ internal class FiniteArchiveMetadataReuse(
                     else -> if (keep==key || room>=0 && slots==Int.MAX_VALUE) "TIER_SHRINK" else "CAPACITY"
                 })
                 fragmentBytes-=entry.bytes.size
-                entry.bytes.fill(0)
+                retireFragment(entry)
                 it.remove()
             }
         }
@@ -1889,10 +1965,12 @@ internal class FiniteArchiveMetadataReuse(
         })
         val expires=minOf(expiresAtMs,receivedAt.coerceAtMost(Long.MAX_VALUE-lifetime)+lifetime)
         if(nowMs()>=expires)return reject("EXPIRED_WAITING")
-        val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
-        val slots=entryLimit(cap)
-        if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return reject("OVERSIZE")
+        val totalCap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
+        if(bytes.size.toLong()>totalCap||bytes.size>8*1024*1024)return reject("OVERSIZE")
         prune()
+        val cap=(totalCap-retiringFragmentBytes).coerceAtLeast(0L)
+        val slots=entryLimit(cap)
+        if (bytes.size.toLong() > cap) return reject("COPY_RETIRING")
         if (warmReceipt != null || optional) {
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
@@ -1917,7 +1995,7 @@ internal class FiniteArchiveMetadataReuse(
                         removed(old,if (earlyReservation) "EARLY_RESERVATION" else "PICKER_RESERVATION")
                         if (!victim.optional) distantReclaimed+=victim.bytes.size
                         fragmentBytes-=victim.bytes.size
-                        victim.bytes.fill(0)
+                        retireFragment(victim)
                     }
                     accountFragments()
                 }
@@ -1930,7 +2008,7 @@ internal class FiniteArchiveMetadataReuse(
                 val it=fragments.entries.iterator()
                 while(it.hasNext() && (fragmentBytes+bytes.size>cap || fragments.size>=slots)){
                     val (old,value)=it.next()
-                    if(value.reserved(nowMs()) || value.networkScope!=networkScope ||
+                    if(value.copies != 0 || value.reserved(nowMs()) || value.networkScope!=networkScope ||
                         old.startUs>positionUs || old.durationUs>positionUs-old.startUs)continue
                     // Do not let a played foreground response occupy the entire
                     // rolling window. Keep ten seconds for rewind, and only age
@@ -1943,12 +2021,12 @@ internal class FiniteArchiveMetadataReuse(
                     }
                     removed(old,"LOOKAHEAD_PLAYED")
                     fragmentBytes-=value.bytes.size
-                    value.bytes.fill(0)
+                    retireFragment(value)
                     it.remove()
                 }
                 if (key.startUs >= positionUs && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                     val distant = fragments.entries.filter { (old, value) ->
-                        value.optional && !value.reserved(nowMs()) && value.networkScope == networkScope &&
+                        value.optional && value.copies == 0 && !value.reserved(nowMs()) && value.networkScope == networkScope &&
                             !protectedProgramme(old,value,positionUs) &&
                             old.discontinuity == key.discontinuity && old.startUs > key.startUs
                     }.sortedByDescending { it.key.startUs }
@@ -1961,7 +2039,7 @@ internal class FiniteArchiveMetadataReuse(
                             fragments.remove(old)
                             removed(old,"CLOSER_LOOKAHEAD")
                             fragmentBytes -= value.bytes.size
-                            value.bytes.fill(0)
+                            retireFragment(value)
                         }
                     }
                 }
@@ -2037,7 +2115,7 @@ internal class FiniteArchiveMetadataReuse(
                 var old: FragmentKey? = null
                 var best = -1
                 for ((candidate, entry) in fragments) {
-                    if (candidate == key || !reclaimable(candidate,entry)) continue
+                    if (candidate == key || entry.copies != 0 || !reclaimable(candidate,entry)) continue
                     val priority = when {
                         candidate.startUs-at <= -10_000_000L-candidate.durationUs -> 4
                         candidate.startUs > key.startUs -> 3
@@ -2057,7 +2135,7 @@ internal class FiniteArchiveMetadataReuse(
                 val victim=fragments.remove(old) ?: break
                 fragmentBytes-=victim.bytes.size
                 if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size
-                victim.bytes.fill(0)
+                retireFragment(victim)
                 if (rotated(old,victim)) {
                     rolling=true
                     removed(old,"LAYOUT_ROTATION")
@@ -2069,14 +2147,19 @@ internal class FiniteArchiveMetadataReuse(
             return reject("EXPIRED_ADMISSION")
         }
         // Replace the same response; never renew its lifetime on a cache hit.
+        if (fragments[key]?.copies?.let { it > 0 } == true) return reject("COPY_IN_PROGRESS")
         val replaced = fragments.remove(key)
         if (replaced != null) {
             removed(key,"REPLACED")
             fragmentBytes-=replaced.bytes.size
-            replaced.bytes.fill(0)
+            retireFragment(replaced)
         }
         evictOptional(cap-bytes.size,slots,key)
         evictDemand(cap-bytes.size,slots,key)
+        if (fragmentBytes + retiringFragmentBytes + bytes.size > totalCap || fragments.size >= slots) {
+            accountFragments()
+            return reject("COPY_LIMIT")
+        }
         val stored=bytes.copyOf()
         if (nowMs()>=expires) {
             stored.fill(0)
@@ -2128,7 +2211,7 @@ internal class FiniteArchiveMetadataReuse(
             val e=expired.next()
             if(e.value.expires<=now){
                 removed(e.key,"EXPIRED")
-                fragmentBytes-=e.value.bytes.size;e.value.bytes.fill(0);expired.remove();changed=true
+                fragmentBytes-=e.value.bytes.size;retireFragment(e.value);expired.remove();changed=true
             }
         }
         if(changed)accountFragments()

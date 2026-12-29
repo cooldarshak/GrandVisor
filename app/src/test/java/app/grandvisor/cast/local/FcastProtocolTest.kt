@@ -52,6 +52,17 @@ class FcastProtocolTest {
         } finally { link.close(); scope.cancel() }
     }
 
+    @Test fun advertisedReplayPreparationOnAnUnpairedLinkDoesNotConsumeControlCapacity() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val link = FcastConnection(scope, Socket(), {}, {})
+        try {
+            link.observeReplayPreparationCapability(JSONObject().put(FcastProtocol.REPLAY_PREPARATION_CAPABILITY, 1))
+            assertFalse(link.canPrepareReplay)
+            repeat(32) { assertFalse(link.cancelReplayPreparation("old", "new")) }
+            repeat(32) { assertTrue(link.sendPlaybackLoad(JSONObject().put("time", it), playing = true)) }
+        } finally { link.close(); scope.cancel() }
+    }
+
     @Test fun readsPublishedLittleEndianSeekAndBodylessPauseEvenWhenTcpSplitsEveryByte() {
         val bytes = byteArrayOf(13, 0, 0, 0, 5) + "{\"time\":120}".toByteArray() + byteArrayOf(1, 0, 0, 0, 2)
         val fragmented = object : InputStream() {

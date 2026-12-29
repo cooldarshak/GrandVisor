@@ -5,9 +5,18 @@ import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -220,10 +229,8 @@ class CmafHttpReaderTest {
                 // Kotlin delegation otherwise inherits the Java default (empty map).
                 override fun getResponseHeaders() = source.responseHeaders
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                    synchronized(registry) {
-                        greatest = maxOf(greatest, publisher.extension(limit))
-                        org.junit.Assert.assertNull(publisher.copyPrefix(limit, 0, null))
-                    }
+                    greatest = maxOf(greatest, publisher.extension(limit))
+                    org.junit.Assert.assertNull(publisher.copyPrefix(limit, 0, null))
                     return source.read(buffer, offset, length)
                 }
             }
@@ -257,6 +264,113 @@ class CmafHttpReaderTest {
         override fun decline(){
             if(!declined)nonZeroAtDecline=owner?.any{it!=0.toByte()}==true
             declined=true
+        }
+    }
+
+    @Test fun clearHttpContinuesThroughEofWhileProgressiveWorkIsBlocked() = checkAsyncPrefix(truncate = false)
+
+    @Test fun truncatedClearHttpCannotWipeWhilePrefixWorkerBorrowsArray() = checkAsyncPrefix(truncate = true)
+
+    @Test fun saturatedPrefixWorkerKeepsTheSameSequenceAndDrainsAfterTheRead() {
+        val pool = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(1))
+        val first = CountDownLatch(1)
+        val occupied = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        val listener = object : AsyncClearPrefix {
+            var consumed = 0
+            override fun buffer(bytes: ByteArray) = Unit
+            override fun arrived(offset: Int, count: Int) = Unit
+            override fun consume(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
+                assertEquals(consumed, offset)
+                consumed += count
+                if (offset == 0) first.countDown()
+            }
+            override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) = Unit
+            override fun decline() = throw AssertionError("Published prefix was retired on worker saturation")
+        }
+        try {
+            val input = ProgressiveHttpInput(listener, pool)
+            input.declare(bytes, true)
+            input.read(bytes, 0, 2, 1L)
+            assertTrue(first.await(2, TimeUnit.SECONDS))
+            pool.execute { occupied.countDown(); unblock.await(3, TimeUnit.SECONDS) }
+            assertTrue(occupied.await(2, TimeUnit.SECONDS))
+            pool.execute { }
+            input.read(bytes, 2, 1, 2L)
+            input.read(bytes, 3, 1, 3L)
+            assertEquals(2, listener.consumed)
+            assertTrue(input.finish())
+            assertEquals(bytes.size, listener.consumed)
+        } finally {
+            unblock.countDown()
+            pool.shutdown()
+            assertTrue(pool.awaitTermination(3, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun checkAsyncPrefix(truncate: Boolean) {
+        val expected = declaredMedia()
+        val bytes = if (truncate) expected.copyOf(expected.size - 1) else expected
+        val processing = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val eof = CountDownLatch(1)
+        val source = BytesSource(bytes, expected.size.toLong())
+        val paced = object : DataSource by source {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (offset > 0) assertTrue(processing.await(3, TimeUnit.SECONDS))
+                return source.read(buffer, offset, length).also { if (it == C.RESULT_END_OF_INPUT) eof.countDown() }
+            }
+        }
+        val listener = object : AsyncClearPrefix {
+            var owner: ByteArray? = null
+            var processed = 0
+            var committed = 0
+            var retired = false
+            override fun buffer(bytes: ByteArray) { owner = bytes }
+            override fun arrived(offset: Int, count: Int) {
+                assertEquals(committed, offset)
+                committed += count
+            }
+            override fun consume(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
+                assertSame(owner, bytes)
+                assertEquals(processed, offset)
+                if (offset == 0) {
+                    processing.countDown()
+                    assertTrue(unblock.await(3, TimeUnit.SECONDS))
+                    assertArrayEquals(expected.copyOfRange(0, count), bytes.copyOfRange(0, count))
+                }
+                processed += count
+            }
+            override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
+                throw AssertionError("Clear HTTP used the synchronous path")
+            }
+            override fun decline() {
+                assertTrue(requireNotNull(owner).any { it != 0.toByte() })
+                retired = true
+            }
+        }
+        val read = FutureTask {
+            CmafHttpReader(DataSource.Factory { paced }).read(DataSpec(uri), expected.size,
+                verifyEnd = true, validateClearFraming = true, progressive = listener)
+        }
+        Thread(read).start()
+        try {
+            assertTrue(eof.await(2, TimeUnit.SECONDS))
+            assertEquals(bytes.size, listener.committed)
+            assertFalse(read.isDone)
+        } finally { unblock.countDown() }
+        if (truncate) {
+            val failure = assertThrows(ExecutionException::class.java) { read.get(3, TimeUnit.SECONDS) }
+            assertTrue(failure.cause is PermanentCaptureException)
+            assertTrue(listener.retired)
+            assertArrayEquals(ByteArray(expected.size), listener.owner)
+        } else {
+            val response = read.get(3, TimeUnit.SECONDS)
+            assertEquals(expected.size, listener.processed)
+            assertSame(listener.owner, response.bytes)
+            assertArrayEquals(expected, response.bytes)
+            assertFalse(listener.retired)
         }
     }
 

@@ -1,8 +1,10 @@
 package app.grandvisor.cast.local
 
 import android.media.MediaFormat
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -68,6 +70,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -76,6 +79,7 @@ import org.json.JSONObject
 private const val MAX_RELAY_MANIFEST_BYTES = 2 * 1024 * 1024
 private const val REPLACEMENT_PICTURE_DEADLINE_MS = 8_000L
 private const val REPLACEMENT_NEAR_CUT_MS = 350L
+private const val EARLY_REPLAY_MANIFEST_BYTES = 256 * 1024
 private val NATIVE_REPLAY_REPRESENTATION = Regex("cast-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}-video")
 
 /** An opt-in foreground TV receiver. Exactly one ExoPlayer/video renderer, irrespective of windows. */
@@ -245,6 +249,28 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var replayStartup: ReceiverReplayStartup? = null
     private var replayStartupExpiry: Job? = null
     private var optionalReplayWarmup: Job? = null
+    private class EarlyReplayPreparation(
+        val key: PairedReplayPreparationKey,
+        val owner: FcastConnection,
+        val incumbent: ExoPlayer,
+        val grant: ReceiverWidevine?,
+        val epoch: Long,
+        val clockEpoch: Long,
+        val network: DefaultNetworkEpochReducer.Snapshot,
+        val startedMs: Long,
+    ) : AutoCloseable {
+        val cache = ReceiverReplayStartup()
+        var manifestReady = false
+        var worker: Job? = null
+        var expiry: Job? = null
+
+        override fun close() {
+            expiry?.cancel()
+            worker?.cancel()
+            cache.close()
+        }
+    }
+    private var earlyReplayPreparation: EarlyReplayPreparation? = null
     private var outputHandoffMuteTicket: String? = null
     private var outputHandoffVolumeTicket: String? = null
     private data class HandoffAlignment(val loadId: String, val ticket: String, val beforeSeekGeneration: Long,
@@ -554,6 +580,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
             .put("pitwallNativeDirectorPreparation", 1)
+            .put(FcastProtocol.REPLAY_PREPARATION_CAPABILITY, 1)
             .put("pitwallNativeAtlasLimit", NativeCastFeedLimit.CURRENT)
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
@@ -622,6 +649,19 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (body != null) play(body)
                     else if (!rejectUnvalidatedPlay(null)) fail("Playback request is missing", "")
                 }
+                FcastProtocol.REPLAY_PREPARE -> {
+                    if (approved && versionReceived && pitwallPeer && body != null) {
+                        // Optional work cannot fail the incumbent or the subsequent PLAY.
+                        try {
+                            stageEarlyReplay(body)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
+                                "CAST_REPLAY_EARLY step=REJECTED type=${failure.javaClass.simpleName}")
+                        }
+                    }
+                }
                 else -> {
                     if (!approved) return
                     when (packet.opcode) {
@@ -630,6 +670,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         FcastProtocol.STOP -> stopPlayback()
                         FcastProtocol.SEEK -> {
                             val target = (number(body, "time", 0.0, 604800.0) * 1000).toLong()
+                            retireEarlyReplay()
                             queuedReplayCut?.let { abortQueuedReplay(it, "Camera change cancelled by a seek") }
                             val pendingLoad=pendingAuthorization
                             if(pendingLoad!=null)pendingLoad.seek(target)
@@ -641,6 +682,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         }
                         FcastProtocol.SET_SPEED -> {
                             val speed = number(body, "speed", 0.25, 4.0).toFloat()
+                            if (speed != 1f) retireEarlyReplay()
                             if (speed != 1f) queuedReplayCut?.let { abortQueuedReplay(it, "Camera change cancelled by a speed change") }
                             desiredSpeed = speed
                             val pendingLoad=pendingAuthorization
@@ -691,6 +733,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                             "cancelReplacement" -> {
                                 val request = body ?: return
                                 val owner = connection?.takeIf { pitwallPeer && it.secureSession != null } ?: return
+                                earlyReplayPreparation?.let { early ->
+                                    if (early.owner === owner && FcastProtocol.matchesReplacementCancellation(
+                                            request, early.key.previousId, early.key.playbackId)) retireEarlyReplay()
+                                }
                                 val candidate = pendingAuthorization
                                 if (candidate != null) {
                                     if (FcastProtocol.matchesReplacementCancellation(request, playbackId(), candidate.id)) {
@@ -728,6 +774,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             }
                             "nativeAudio" -> {
                                 val index = NativeAudioControl.decode(requireNotNull(body), playbackId()) ?: return
+                                retireEarlyReplay()
                                 queuedReplayCut?.let { abortQueuedReplay(it, "Camera change cancelled by a programme audio change") }
                                 if (playData?.optJSONObject("metadata")?.optJSONObject("custom")?.has("pitwallAudio") != true) return
                                 pendingNativeAudio = index
@@ -832,7 +879,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun number(body: JSONObject?, key: String, min: Double, max: Double): Double =
         requireNotNull(body).getDouble(key).also { require(it.isFinite() && it in min..max) { "Invalid $key" } }
 
-    private fun validatePlay(body: JSONObject): ReceiverLicenseRequest? {
+    private fun validatePlay(body: JSONObject, prepareOnly: Boolean = false): ReceiverLicenseRequest? {
         val peer = requireNotNull(connection).socket.inetAddress
         val direct = ReceiverLicenseRequest.direct(body, pitwallPeer)
         if (direct == null) {
@@ -845,7 +892,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         require(body.getString("container").lowercase() in setOf("application/x-mpegurl", "application/vnd.apple.mpegurl", "application/dash+xml", "video/mp4")) { "Unsupported media type" }
         val custom = body.optJSONObject("metadata")?.optJSONObject("custom")
         val requestedScene = custom?.optJSONObject("pitwallScene")
-        if (pitwallPeer) require(requestedScene != null) { "Phone layout is required; raw-atlas fallback is disabled" }
+        if (pitwallPeer && !prepareOnly) require(requestedScene != null) { "Phone layout is required; raw-atlas fallback is disabled" }
         requestedScene?.let {
             require(pitwallPeer) { "GrandVisor layout support was not negotiated" }
             val model = CastSceneProtocol.decode(it)
@@ -866,7 +913,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (custom?.has("pitwallLiveContinuation") == true) {
             val previousLoad = custom.opt("pitwallLiveContinuation") as? String
             val stream = custom.optJSONObject("pitwallStream")
-            require(pitwallPeer && direct == null && requestedScene != null && !custom.has("pitwallReplayContinuation") &&
+            require(pitwallPeer && direct == null && (prepareOnly || requestedScene != null) && !custom.has("pitwallReplayContinuation") &&
                 body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true) &&
                 previousLoad != null && previousLoad.length in 1..80 && stream != null && stream.optBoolean("live") &&
                 stream.optLong("wallClockBaseMs", -1L) in 946684800000L..4102444800000L &&
@@ -875,7 +922,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
         }
         if (custom?.optBoolean("pitwallAutomaticCamera") == true) {
-            require(pitwallPeer && direct == null && requestedScene != null && custom.optInt("pitwallProgrammeChannel", -1) > 0 &&
+            require(pitwallPeer && direct == null && (prepareOnly || requestedScene != null) && custom.optInt("pitwallProgrammeChannel", -1) > 0 &&
                 (custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation"))) {
                 "Automatic cameras require a compatible paired programme continuation"
             }
@@ -935,6 +982,106 @@ class PitwallReceiverActivity : ComponentActivity() {
         desiredPlaying=playing;desiredSpeed=speed;desiredVolume=volume
     }
 
+    private fun retireEarlyReplay() {
+        earlyReplayPreparation?.close()
+        earlyReplayPreparation = null
+    }
+
+    private fun ownsEarlyReplay(early: EarlyReplayPreparation): Boolean =
+        early.owner === connection && early.incumbent === player && early.grant === widevine &&
+            approved && !destroyed && early.key.previousId == playbackId() &&
+            early.network == DefaultNetworkEpoch.snapshot() && early.clockEpoch == timingState.clockEpoch &&
+            SystemClock.elapsedRealtime() - early.startedMs < ReceiverReplayStartup.MAX_AGE_MS
+
+    private fun stageEarlyReplay(body: JSONObject) {
+        val owner = connection?.takeIf { it.secureSession != null } ?: return
+        val current = player?.takeIf { it.isPlaying && it.playerError == null && it.playbackParameters.speed == 1f } ?: return
+        if (!active || !renderingReported || decoderCount != 1 || receiverRetirementUnverified ||
+            pendingAuthorization != null || loadingRequested || queuedReplayCut != null ||
+            current.totalBufferedDuration < 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) return
+        val key = PairedReplayPreparationKey.parse(body) ?: return
+        if (key.previousId != playbackId()) return
+        val previous = streamMetadata() ?: return
+        val metadata = body.getJSONObject("metadata").getJSONObject("custom")
+        if (previous.optLong("contentId", -1L) != key.contentId || previous.optBoolean("live") != key.live ||
+            key.live && (previous.optLong("wallClockBaseMs", -1L) != key.wallClockBaseMs ||
+                !current.isCurrentMediaItemLive || !current.isCurrentMediaItemSeekable) ||
+            !sameQueuedProgramme(metadata, current, key.programme)) return
+        val authorization = validatePlay(body, prepareOnly = true)
+        val grant = widevine
+        if (authorization != key.authorization || if (authorization == null) grant != null
+            else grant?.coversContinuation(authorization) != true) return
+        val account = grant?.continuationAccount(key.contentId)
+        val network = DefaultNetworkEpoch.snapshot()
+        if (earlyReplayPreparation?.let { it.key == key && ownsEarlyReplay(it) } == true) return
+        retireEarlyReplay()
+        val factory = relayDataFactory(body, preflight = true)
+        val early = EarlyReplayPreparation(key, owner, current, grant, loadEpoch, timingState.clockEpoch,
+            network, SystemClock.elapsedRealtime())
+        earlyReplayPreparation = early
+        early.expiry = lifecycleScope.launch {
+            delay(ReceiverReplayStartup.MAX_AGE_MS)
+            if (earlyReplayPreparation === early) retireEarlyReplay()
+        }
+        early.worker = lifecycleScope.launch {
+            try {
+                if (account != null && !account.matchesCurrent(this@PitwallReceiverActivity)) return@launch
+                if (!ownsEarlyReplay(early)) return@launch
+                val manifest = runInterruptible(Dispatchers.IO) {
+                    early.cache.prepareManifest(Uri.parse(key.url), factory, EARLY_REPLAY_MANIFEST_BYTES) { candidate ->
+                        candidate.dynamic == key.live && candidate.periodCount == 1 &&
+                            NativeAudioControl.containsProgramme(candidate, key.programme) &&
+                            nativeRelayVideoFormat(candidate).id == key.representation &&
+                            (authorization != null || isClearReplayManifest(candidate))
+                    }
+                } ?: return@launch
+                if (!ownsEarlyReplay(early)) return@launch
+                early.manifestReady = true
+                if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=STAGED " +
+                    "load=${key.playbackId} live=${key.live} protected=${authorization != null} " +
+                    "elapsedMs=${SystemClock.elapsedRealtime() - early.startedMs}")
+                runInterruptible(Dispatchers.IO) { early.cache.prepareInitializers(manifest, key.programme, factory) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
+                    "CAST_REPLAY_EARLY step=SKIPPED type=${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun adoptEarlyReplay(body: JSONObject): EarlyReplayPreparation? {
+        val early = earlyReplayPreparation ?: return null
+        if (early.epoch != loadEpoch || !ownsEarlyReplay(early) ||
+            early.key != PairedReplayPreparationKey.parse(body)) {
+            retireEarlyReplay()
+            return null
+        }
+        earlyReplayPreparation = null
+        early.expiry?.cancel()
+        return early
+    }
+
+    private fun readyEarlyReplay(early: EarlyReplayPreparation?, grant: ReceiverWidevine?,
+                                 loadStartedMs: Long): EarlyReplayPreparation? {
+        early ?: return null
+        val ready = early.manifestReady && early.grant === grant && ownsEarlyReplay(early)
+        if (!ready) early.close()
+        if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY " +
+            "step=${if (ready) "ATTACHED" else "MISSED"} load=${early.key.playbackId} live=${early.key.live} " +
+            "protected=${early.key.authorization != null} overlapMs=${loadStartedMs - early.startedMs}")
+        return early.takeIf { ready }
+    }
+
+    private fun replayPreflightTransport(factory: DataSource.Factory, early: EarlyReplayPreparation?): DataSource.Factory {
+        early ?: return factory
+        val manifestUri = Uri.parse(early.key.url)
+        return early.cache.factory(factory) { read ->
+            if (read == manifestUri && DiagnosticLogs.recording)
+                Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=MANIFEST_USED load=${early.key.playbackId}")
+        }
+    }
+
     private fun play(body: JSONObject) {
         check(!receiverRetirementUnverified) { "Previous video decoder release was not confirmed; restart the TV receiver." }
         val retainPrevious=active&&player!=null&&renderingReported
@@ -957,6 +1104,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         queuedReplayCut?.let { abortQueuedReplay(it, "Previous camera change superseded") }
         val request = prepared.authorization
         val preflightFactory = prepared.preflightFactory
+        if (!retainPrevious || preflightFactory == null) retireEarlyReplay()
+        val early = adoptEarlyReplay(body)
         if (request == null && preflightFactory == null) {
             stopPlayback()
             beginRequestedLoad(body)
@@ -981,6 +1130,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             (body.optDouble("time",0.0)*1000).toLong(),
             true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
         pendingAuthorization=candidate
+        early?.worker?.let { optionalReplayWarmup = it }
         val continuingNative = retainPrevious && receiverProgrammeSource != null &&
             (candidateMetadata.has("pitwallReplayContinuation") || candidateMetadata.has("pitwallLiveContinuation"))
         receiverProgrammeTrace?.observeCutReadAhead(continuingNative, System.nanoTime())
@@ -993,7 +1143,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         loadingJob=lifecycleScope.launch {
             var owned:ReceiverWidevine?=null
             var retainedGrant: ReceiverWidevine? = null
-            var startup: ReceiverReplayStartup? = null
+            var startup: ReceiverReplayStartup? = early?.cache
             var startupJob: Job? = null
             var accountJob: Job? = null
             var workingTimeline: PreparedReplayTimeline? = null
@@ -1094,8 +1244,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                 val preflightGrant = activeGrant?.takeIf {
                     reusableAccount != null && request != null && it.coversContinuation(request)
                 }
+                val earlyReady = readyEarlyReplay(early, preflightGrant, preparationStartedMs)
+                startup = earlyReady?.cache
                 val initialTimeline = if (replayOrigin != null)
-                    prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer), preflightGrant)
+                    prepareRelayReplayTimeline(nextBody, replayPreflightTransport(requireNotNull(preflightFactory), earlyReady),
+                        requireNotNull(priorPlayer), preflightGrant)
                 else null
                 workingTimeline = initialTimeline
                 val verifiedDash = initialTimeline?.manifest ?: if (preflightFactory != null) {
@@ -1127,7 +1280,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             // above the rebuffer floor. Only exact complete cuts are fetched.
                             automaticCamera && ReceiverReplayWindow.automaticCutWindowMs(priorPlayer.totalBufferedDuration) > 0L ||
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
-                        val cache = ReceiverReplayStartup()
+                        val cache = startup ?: ReceiverReplayStartup()
                         val moving = !candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f
                         val joint = if (moving) alignedCut(initialTimeline, requestedMs, programme) else null
                         val manualMotion = !automaticCamera && joint != null &&
@@ -1152,6 +1305,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                         // candidate. The normal load never waits for this job.
                         startupJob = launch {
                             try {
+                                early?.worker?.cancel()
+                                early?.worker?.join()
                                 if (motionTransport != null) {
                                     val budget = withContext(Dispatchers.IO) {
                                         ReceiverReplayStartup.motionBudget(app.grandvisor.tiled.NativeStitchingDeviceBudget
@@ -1512,9 +1667,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (!retained) fail(error.message?:"TV replacement preparation failed",candidate.id)
                 }
             }finally{
+                early?.worker?.cancel()
                 accountJob?.cancel()
                 startupJob?.cancel()
-                if (optionalReplayWarmup === startupJob) optionalReplayWarmup = null
+                if (optionalReplayWarmup === startupJob || optionalReplayWarmup === early?.worker) optionalReplayWarmup = null
                 startup?.close()
                 owned?.close()
                 workingTimeline?.let { retireReceiverTimeline(it, attachedToPlayer = it === transferredTimeline) }
@@ -2889,6 +3045,10 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun sendPlayback() {
         if (!approved) return
         receiverMemorySnapshot?.invoke()
+        earlyReplayPreparation?.let { early ->
+            if (!ownsEarlyReplay(early) || early.incumbent.playbackState != Player.STATE_READY ||
+                early.incumbent.totalBufferedDuration < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) retireEarlyReplay()
+        }
         pendingAuthorization?.let{pendingLoad->
             val incumbent = retainedLoadRollback?.owner?.takeIf { player === it }
             if (incumbent?.playWhenReady == true && optionalReplayWarmup?.isActive == true) {
@@ -3007,6 +3167,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun cancelOptionalReplayWarmup(reason: String, bufferedMs: Long? = null) {
+        retireEarlyReplay()
         val work = optionalReplayWarmup?.takeIf { it.isActive } ?: return
         optionalReplayWarmup = null
         work.cancel()
@@ -3014,6 +3175,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             "load=${playbackId()} candidate=${pendingAuthorization?.id.orEmpty()} reason=$reason bufferedMs=$bufferedMs")
     }
     private fun stopPlayback() {
+        retireEarlyReplay()
         ++loadEpoch
         loadingRequested = false
         queuedReplayCut?.incumbentCut?.cancel()

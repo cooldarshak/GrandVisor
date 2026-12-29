@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.Period
 import androidx.media3.exoplayer.dash.manifest.Representation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -57,6 +58,8 @@ internal class F1DashFeedCapture(
     private val autoPreferredHeight: Int? = null,
     private val autoBandwidthBps: Long? = null,
     private val prepareProtectedPrefixes: () -> Boolean = { false },
+    private val rollingAuthority: RollingFeedAuthority =
+        RollingFeedAuthority(userAgent, ascendon, entitlement, dataSourceFactory),
 ) : CmafCaptureLifecycle {
     data class Feed(
         val label: String,
@@ -91,7 +94,18 @@ internal class F1DashFeedCapture(
         val baseUrl: String,
         val initializationUri: androidx.media3.exoplayer.dash.manifest.RangedUri,
         val periodDurationUs: Long,
+        val prepared: Boolean = false,
     )
+
+    private class PreparedWindowUnavailable : IOException()
+
+    private class PublishedInput(
+        override val window: PublishedMediaWindow,
+        val availabilityStartMs: Long,
+        val handoff: RollingFeedHandoff<LoadedFeed>,
+    ) : RollingFeedPreparation {
+        override fun close() = handoff.clear()
+    }
 
     private class StaticManifest(
         val manifest: DashManifest, val scope: Any, val expires: Long, val weight: Int,
@@ -170,7 +184,8 @@ internal class F1DashFeedCapture(
      * CDN retries, and composition are intentionally serialized per instance so two polls cannot
      * overwrite a feed's initialization or process one live segment twice.
      */
-    suspend fun captureNext(group: String, feeds: List<Feed>): Snapshot = withContext(Dispatchers.IO) {
+    suspend fun captureNext(group: String, feeds: List<Feed>,
+                            published: List<RollingFeedPreparation> = emptyList()): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
             "Live protected HEVC composition supports two to eight selected feeds"
@@ -181,37 +196,44 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            val selectedWithIndexes = prepareSelected(group, feeds, null)
-            val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
-            val candidateWindows = selectedWithIndexes.map { item -> recentSegments(item) }
-            val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs)
-                ?: throw IOException("Waiting for a common published F1 HEVC segment across selected feeds")
-            val previous = lastCapturedSegmentStartUs
-            if (previous != null && aligned.first().absoluteStartUs <= previous) {
-                return@withContext Snapshot(
+            withSelected(group, feeds, null, published) { selectedWithIndexes, awaitInitialization ->
+                val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
+                val candidateWindows = selectedWithIndexes.map { item -> publishedCandidates(item, recentSegments(item)) }
+                val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs)
+                    ?: if (selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
+                    else throw IOException("Waiting for a common published F1 HEVC segment across selected feeds")
+                val previous = lastCapturedSegmentStartUs
+                if (previous != null && aligned.first().absoluteStartUs <= previous) {
+                    return@withSelected Snapshot(
+                        selectedWidth = chosenSize.first,
+                        selectedHeight = chosenSize.second,
+                        selectedCodecs = selectedWithIndexes.first().representation.format.codecs,
+                        alignedSegmentTimeUs = aligned.first().absoluteStartUs,
+                        capturedFeeds = 0,
+                        compositionStatus = ProtectedHevcLiveComposition.status(group),
+                        actualManifests = actualProtocols.toMap(),
+                        detail = "Waiting for the next F1 segment",
+                    )
+                }
+
+                val overlap = isPublishedAlignment(selectedWithIndexes, aligned)
+                if (!overlap && selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
+                val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = false,
+                    waitForInitialization = awaitInitialization, overlapInitialization = overlap)
+                lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
+
+                Snapshot(
                     selectedWidth = chosenSize.first,
                     selectedHeight = chosenSize.second,
                     selectedCodecs = selectedWithIndexes.first().representation.format.codecs,
                     alignedSegmentTimeUs = aligned.first().absoluteStartUs,
-                    capturedFeeds = 0,
+                    capturedFeeds = media.size,
                     compositionStatus = ProtectedHevcLiveComposition.status(group),
                     actualManifests = actualProtocols.toMap(),
-                    detail = "Waiting for the next F1 segment",
                 )
             }
-
-            val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = false)
-            lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
-
-            Snapshot(
-                selectedWidth = chosenSize.first,
-                selectedHeight = chosenSize.second,
-                selectedCodecs = selectedWithIndexes.first().representation.format.codecs,
-                alignedSegmentTimeUs = aligned.first().absoluteStartUs,
-                capturedFeeds = media.size,
-                compositionStatus = ProtectedHevcLiveComposition.status(group),
-                actualManifests = actualProtocols.toMap(),
-            )
+        } catch (_: PreparedWindowUnavailable) {
+            captureNext(group, feeds)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -237,7 +259,8 @@ internal class F1DashFeedCapture(
     suspend fun captureAtPosition(
         group: String,
         feeds: List<Feed>,
-        playbackPositionMs: Long
+        playbackPositionMs: Long,
+        published: List<RollingFeedPreparation> = emptyList(),
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
@@ -250,48 +273,55 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            val selectedWithIndexes = prepareSelected(group, feeds, playbackPositionMs)
-            val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
-            val candidateWindows = selectedWithIndexes.map { item ->
-                archiveSegmentsNearPosition(item, playbackPositionMs)
-            }
-            val previous = lastCapturedSegmentStartUs
-            val aligned = ArchiveDashSegmentSelector.selectAligned(
-                candidateWindows = candidateWindows.map { window ->
-                    window.map { ArchiveDashSegmentSelector.Candidate(it.number, it.absoluteStartUs) }
-                },
-                targetTimeUs = Math.multiplyExact(playbackPositionMs, 1_000L),
-                previousStartUs = previous,
-                toleranceUs = segmentTimeToleranceUs,
-            )?.map { SegmentCandidate(it.number, it.absoluteStartUs) }
-                ?: return@withContext Snapshot(
+            withSelected(group, feeds, playbackPositionMs, published) { selectedWithIndexes, awaitInitialization ->
+                val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
+                val candidateWindows = selectedWithIndexes.map { item ->
+                    publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs))
+                }
+                val previous = lastCapturedSegmentStartUs
+                val aligned = ArchiveDashSegmentSelector.selectAligned(
+                    candidateWindows = candidateWindows.map { window ->
+                        window.map { ArchiveDashSegmentSelector.Candidate(it.number, it.absoluteStartUs) }
+                    },
+                    targetTimeUs = Math.multiplyExact(playbackPositionMs, 1_000L),
+                    previousStartUs = previous,
+                    toleranceUs = segmentTimeToleranceUs,
+                )?.map { SegmentCandidate(it.number, it.absoluteStartUs) }
+                    ?: if (selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
+                    else return@withSelected Snapshot(
+                        selectedWidth = chosenSize.first,
+                        selectedHeight = chosenSize.second,
+                        selectedCodecs = selectedWithIndexes.first().representation.format.codecs,
+                        alignedSegmentTimeUs = null,
+                        capturedFeeds = 0,
+                        compositionStatus = ProtectedHevcLiveComposition.status(group),
+                        actualManifests = actualProtocols.toMap(),
+                        detail = if (previous == null) "Fragment alignment failure at the current archive position"
+                            else "Waiting for the next contiguous archive segment",
+                        failure = if (previous == null) CaptureFailure("Fragment alignment failure at the current archive position", false) else null,
+                    )
+
+                val overlap = isPublishedAlignment(selectedWithIndexes, aligned)
+                if (!overlap && selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
+                val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = true,
+                    waitForInitialization = awaitInitialization, overlapInitialization = overlap)
+                ProtectedHevcLiveComposition.rejectionReason(group)?.let {
+                    throw PermanentCaptureException("HEVC/CMAF composition rejected: $it")
+                }
+                lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
+
+                Snapshot(
                     selectedWidth = chosenSize.first,
                     selectedHeight = chosenSize.second,
                     selectedCodecs = selectedWithIndexes.first().representation.format.codecs,
-                    alignedSegmentTimeUs = null,
-                    capturedFeeds = 0,
+                    alignedSegmentTimeUs = aligned.first().absoluteStartUs,
+                    capturedFeeds = media.size,
                     compositionStatus = ProtectedHevcLiveComposition.status(group),
                     actualManifests = actualProtocols.toMap(),
-                    detail = if (previous == null) "Fragment alignment failure at the current archive position"
-                        else "Waiting for the next contiguous archive segment",
-                    failure = if (previous == null) CaptureFailure("Fragment alignment failure at the current archive position", false) else null,
                 )
-
-            val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = true)
-            ProtectedHevcLiveComposition.rejectionReason(group)?.let {
-                throw PermanentCaptureException("HEVC/CMAF composition rejected: $it")
             }
-            lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
-
-            Snapshot(
-                selectedWidth = chosenSize.first,
-                selectedHeight = chosenSize.second,
-                selectedCodecs = selectedWithIndexes.first().representation.format.codecs,
-                alignedSegmentTimeUs = aligned.first().absoluteStartUs,
-                capturedFeeds = media.size,
-                compositionStatus = ProtectedHevcLiveComposition.status(group),
-                actualManifests = actualProtocols.toMap(),
-            )
+        } catch (_: PreparedWindowUnavailable) {
+            captureAtPosition(group, feeds, playbackPositionMs)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -353,7 +383,9 @@ internal class F1DashFeedCapture(
         group: String,
         feeds: List<LoadedFeed>,
         aligned: List<SegmentCandidate>,
-        archive: Boolean
+        archive: Boolean,
+        waitForInitialization: suspend () -> Unit,
+        overlapInitialization: Boolean,
     ): List<String> {
         require(feeds.size == aligned.size)
         val owned = arrayOfNulls<ByteArray>(feeds.size)
@@ -364,50 +396,82 @@ internal class F1DashFeedCapture(
         val started = android.os.SystemClock.elapsedRealtime()
         val forecast = SpeculativeMemoryAdmission.process.beginForeground(
             SpeculativeMemoryAdmission.sourceForecast(feeds.size, MAX_MEDIA_FRAGMENT_BYTES))
+        val initializationVerified = java.util.concurrent.atomic.AtomicBoolean()
+        val mediaReadStartedBeforeInitialization = java.util.concurrent.atomic.AtomicBoolean()
         var earlyGroup: ProtectedHevcLiveComposition.AlignedPreparation? = null
         try {
             val captureOwner = kotlinx.coroutines.currentCoroutineContext()
-            val transaction = if (early) withContext(compositionDispatcher) {
-                ProtectedHevcLiveComposition.beginAlignedPreparation(group, feeds.map { it.feed.label },
-                    feeds.map { requireNotNull(initializationByLabel[it.feed.label]).report },
-                    prepareProtectedPrefixes = prepareProtectedPrefixes()) {
-                    captureOwner[kotlinx.coroutines.Job]?.isActive != false
-                }.also { earlyGroup = it }
-            } else null
+            val currentTransaction = java.util.concurrent.atomic.AtomicReference<ProtectedHevcLiveComposition.AlignedPreparation?>()
             // Network requests run concurrently without blocking the global
             // encrypted-composition critical section or video display thread.
-            coroutineScope {
+            val transaction = coroutineScope {
+                suspend fun ready() {
+                    waitForInitialization()
+                    initializationVerified.set(true)
+                    if (early) withContext(compositionDispatcher) {
+                        ProtectedHevcLiveComposition.beginAlignedPreparation(group, feeds.map { it.feed.label },
+                            feeds.map { requireNotNull(initializationByLabel[it.feed.label]).report },
+                            prepareProtectedPrefixes = prepareProtectedPrefixes()) {
+                            captureOwner[kotlinx.coroutines.Job]?.isActive != false
+                        }.also {
+                            earlyGroup = it
+                            currentTransaction.set(it)
+                        }
+                    }
+                }
+                // The media request has its exact authorized range and
+                // published segment here. Keep staged bytes private until
+                // initialization succeeds, including CBCS/sample validation.
+                // Steady-state groups keep their existing early prefix path.
+                val init = if (overlapInitialization && feeds.any {
+                        initializationByLabel[it.feed.label]?.key != initializationKey(group, it)
+                    }) async { ready() }
+                    else {
+                        ready()
+                        null
+                    }
                 feeds.indices.map { index ->
                     async {
                         val feed = feeds[index]
+                        val prefix = if (currentTransaction.get()?.acceptsPrefixes == true ||
+                            init != null && early && prepareProtectedPrefixes()) {
+                            { bytes: ByteArray, committed: Int ->
+                                // Any still-pending network callback can pick up
+                                // validated init without restarting this read.
+                                currentTransaction.get()?.takeIf { it.acceptsPrefixes }
+                                    ?.prefix(feed.feed.label, bytes, committed)
+                                Unit
+                            }
+                        } else null
                         // Transfer the bytes to the indexed owner inside the
                         // interruptible call, before coroutine cancellation can
                         // discard a successfully returned buffer.
                         runInterruptible {
+                            if (!initializationVerified.get()) mediaReadStartedBeforeInitialization.set(true)
                             owned[index] = readBounded(
                                 feed, feed.index.getSegmentUrl(aligned[index].number),
                                 MAX_MEDIA_FRAGMENT_BYTES,
                                 if (archive) "archive media fragment" else "media fragment",
                                 mediaFraming=true,
                                 programmeSegmentGroup=archive,
-                                protectedPrefix=transaction?.takeIf{it.acceptsPrefixes}?.let{tx->{bytes:ByteArray,committed:Int->
-                                    tx.prefix(feed.feed.label,bytes,committed)
-                                }}
+                                protectedPrefix = prefix,
                             )
                         }
+                        init?.await()
                         if (early) inspectors.withPermit {
                             runInterruptible {
                                 val init=initializationByLabel[feed.feed.label]
                                     ?: throw PermanentCaptureException("Source initialization was not captured")
                                 reports[index]=CmafBoxInspector.inspect(requireNotNull(owned[index]),init.report)
                             }
-                            if (transaction != null) withContext(compositionDispatcher) {
-                                transaction.prepare(ProtectedHevcLiveComposition.AlignedMedia(
+                            currentTransaction.get()?.let { verified -> withContext(compositionDispatcher) {
+                                verified.prepare(ProtectedHevcLiveComposition.AlignedMedia(
                                     feed.feed.label, requireNotNull(owned[index]), requireNotNull(reports[index])))
-                            }
+                            } }
                         }
                     }
                 }.awaitAll()
+                currentTransaction.get()
             }
             val fetchMs = android.os.SystemClock.elapsedRealtime() - started
             val composedStarted = android.os.SystemClock.elapsedRealtime()
@@ -442,7 +506,8 @@ internal class F1DashFeedCapture(
             trial?.rollingGroup(reports.count { it!=null })
             android.util.Log.i("GrandVisorSingleDecoder",
                 "DASH_CMAF_CAPTURE feeds=${feeds.size} protection=CBCS " +
-                "archive=$archive ioParallel=true compositionWorker=BELOW_UI_PRIORITY " +
+                "archive=$archive ioParallel=true initReadOverlap=${mediaReadStartedBeforeInitialization.get()} " +
+                "compositionWorker=BELOW_UI_PRIORITY " +
                 "fetchMs=$fetchMs composeMs=$composeMs " +
                 "sourceBytes=${owned.sumOf { it?.size?.toLong() ?: 0L }}")
             return labels
@@ -483,10 +548,11 @@ internal class F1DashFeedCapture(
         compositionDispatcher.close()
     }
 
-    private suspend fun loadFeed(feed: Feed, playbackPositionMs: Long? = null): LoadedFeed = runInterruptible(Dispatchers.IO) {
+    private suspend fun loadFeed(feed: Feed, playbackPositionMs: Long? = null,
+                                 responseExpiry: ((Long) -> Unit)? = null): LoadedFeed = runInterruptible(Dispatchers.IO) {
         val scope=if(app.grandvisor.PlanRProduction.reuse)
             app.grandvisor.PlanRMediaTransport.metadataCacheScope() else null
-        val cached=cachedManifest(feed.manifestUrl,scope)
+        val cached = if (responseExpiry == null) cachedManifest(feed.manifestUrl, scope) else null
         val fresh:StaticManifest?
         val manifest:DashManifest
         if(cached!=null){
@@ -496,7 +562,8 @@ internal class F1DashFeedCapture(
         }else{
             val requested=Uri.parse(feed.manifestUrl)
             val response = app.grandvisor.MediaRequestRole.withPrerequisite {
-                reader.read(DataSpec(requested),MAX_MANIFEST_BYTES,verifyEnd=true,cacheMetadata=scope!=null)
+                reader.read(DataSpec(requested),MAX_MANIFEST_BYTES,verifyEnd=true,
+                    cacheMetadata=scope!=null || responseExpiry!=null)
             }
             val received=android.os.SystemClock.elapsedRealtime()
             val bytes=response.bytes
@@ -512,6 +579,7 @@ internal class F1DashFeedCapture(
                     ManifestProtocol.DASH -> DashManifestParser().parse(response.uri,ByteArrayInputStream(bytes))
                 }
             }finally{bytes.fill(0)}
+            responseExpiry?.invoke(response.metadataExpiresAtMs)
             // Static, explicitly cacheable, exact authorized URI, unchanged
             // trial/account/network. No protected or live metadata is reused.
             fresh=if(scope!=null&&response.metadataTtlMs>0&&response.uri==requested&&!manifest.dynamic&&
@@ -589,75 +657,96 @@ internal class F1DashFeedCapture(
             ?: throw PermanentCaptureException("${loaded.feed.label}: no authorized HEVC rendition at or below ${cap}p")
     }
 
-    /** Only independent feed choices can overlap initialization with other
-     * MPDs. Collect validated results in source order before updating the
-     * composition group. Never publish or retain partial initialization. */
-    private suspend fun prepareSelected(group: String, feeds: List<Feed>, positionMs: Long?): List<LoadedFeed> {
+    private fun initializationKey(group: String, item: LoadedFeed) =
+        InitializationKey(group, item.feed.manifestUrl, item.periodIndex, item.period.startMs,
+            item.representation.format, item.baseUrl, item.initializationUri)
+
+    private fun selectRepresentation(loaded: LoadedFeed, representation: Representation): LoadedFeed {
+        val label = loaded.feed.label
+        return loaded.copy(
+            representation = representation,
+            index = representation.index
+                ?: throw PermanentCaptureException("$label: DASH representation has no in-manifest segment index"),
+            initializationUri = representation.initializationUri
+                ?: throw PermanentCaptureException("$label: DASH representation has no initialization segment"),
+            baseUrl = representation.baseUrls.firstOrNull()?.url
+                ?: throw PermanentCaptureException("$label: DASH representation has no BaseURL"),
+        )
+    }
+
+    /** Resolve the exact representations before aligning published segments.
+     * Independent lanes still start init as their own manifests finish.
+     * Install validated init results in order and wait for all before media validation. */
+    private suspend fun <Result> withSelected(
+        group: String, feeds: List<Feed>, positionMs: Long?, published: List<RollingFeedPreparation>,
+        capture: suspend (List<LoadedFeed>, suspend () -> Unit) -> Result,
+    ): Result = coroutineScope {
         val caps = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
         if (caps.any { it != null && it > maximumVideoHeight })
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
+        val priority = app.grandvisor.CameraDemand.rollingBatch(feeds.size)
+        suspend fun source(feed: Feed): LoadedFeed =
+            takePublished(feed, positionMs, published) ?: loadFeed(feed, positionMs)
         val common = if (caps.distinct().size == 1) {
-            val loaded = mapArchiveFeedsBounded(feeds, priority=app.grandvisor.CameraDemand.rollingBatch(feeds.size)) { loadFeed(it, positionMs) }
+            val loaded = mapArchiveFeedsBounded(feeds, priority=priority) { source(it) }
             val size = chooseCommonHevcSize(loaded, caps.first())
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
-            loaded.map { item -> item to item.representationFor(size.first, size.second) }
+            loaded.map { selectRepresentation(it, it.representationFor(size.first, size.second)) }
         } else null
-        val owned = arrayOfNulls<ByteArray>(feeds.size)
-        val ready = arrayOfNulls<InitState>(feeds.size)
-        try {
-            val selected = mapArchiveFeedsBounded(feeds.indices.toList(),priority=app.grandvisor.CameraDemand.rollingBatch(feeds.size)) { i ->
-                val (loaded, representation) = common?.get(i) ?: loadFeed(feeds[i], positionMs).let {
-                    it to independentRepresentation(it)
-                }
-                val label = loaded.feed.label
-                val item = loaded.copy(
-                    representation = representation,
-                    index = representation.index
-                        ?: throw PermanentCaptureException("$label: DASH representation has no in-manifest segment index"),
-                    initializationUri = representation.initializationUri
-                        ?: throw PermanentCaptureException("$label: DASH representation has no initialization segment"),
-                    baseUrl = representation.baseUrls.firstOrNull()?.url
-                        ?: throw PermanentCaptureException("$label: DASH representation has no BaseURL"),
-                )
-                val key = InitializationKey(group, item.feed.manifestUrl, item.periodIndex,
-                    item.period.startMs, representation.format, item.baseUrl, item.initializationUri)
-                if (initializationByLabel[label]?.key != key) runInterruptible {
-                    val bytes = app.grandvisor.MediaRequestRole.withPrerequisite {
-                        readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
-                            if (positionMs == null) "initialization" else "archive initialization")
+        val resolved = List(feeds.size) { CompletableDeferred<LoadedFeed>() }
+        // Common quality is already final. A fifth lane does not have to
+        // wait for one of the first four init requests to finish to join alignment.
+        common?.forEachIndexed { i, item -> resolved[i].complete(item) }
+        val initialization = async {
+            val owned = arrayOfNulls<ByteArray>(feeds.size)
+            val ready = arrayOfNulls<InitState>(feeds.size)
+            try {
+                val selected = mapArchiveFeedsBounded(feeds.indices.toList(),priority=priority) { i ->
+                    val item = common?.get(i) ?: source(feeds[i]).let {
+                        selectRepresentation(it, independentRepresentation(it)).also { selected ->
+                            resolved[i].complete(selected)
+                        }
                     }
-                    owned[i] = bytes
-                    val report = CmafBoxInspector.inspect(bytes)
-                    if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
-                        throw PermanentCaptureException("$label: invalid CMAF initialization: " +
-                            report.errors.joinToString("; ").take(180))
-                    HevcArchiveTrace.emit("DASH_INIT") {
-                        val format = representation.format
-                        "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
-                            "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
+                    val label = item.feed.label
+                    val key = initializationKey(group, item)
+                    if (initializationByLabel[label]?.key != key) runInterruptible {
+                        val bytes = app.grandvisor.MediaRequestRole.withPrerequisite {
+                            readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
+                                if (positionMs == null) "initialization" else "archive initialization")
+                        }
+                        owned[i] = bytes
+                        val report = CmafBoxInspector.inspect(bytes)
+                        if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
+                            throw PermanentCaptureException("$label: invalid CMAF initialization: " +
+                                report.errors.joinToString("; ").take(180))
+                        HevcArchiveTrace.emit("DASH_INIT") {
+                            val format = item.representation.format
+                            "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
+                                "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
+                        }
+                        ready[i] = InitState(key, report)
                     }
-                    ready[i] = InitState(key, report)
+                    item
                 }
-                item
-            }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (common == null) android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_SOURCE_RENDITIONS " +
-                selected.joinToString(", ") { item ->
-                    val format = item.representation.format
-                    "${item.feed.label}=${format.width}x${format.height}"
-                } + " cbcsGate=REQUIRED decoderCount=ONE")
-            selected.forEachIndexed { i, item ->
-                rememberWidevinePssh(item.representation.format)
-                ready[i]?.let { init ->
-                    ProtectedHevcLiveComposition.recordCmafResponse(group, item.feed.label,
-                        requireNotNull(owned[i]), init.report)
-                    initializationByLabel[item.feed.label] = init
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (common == null) android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_SOURCE_RENDITIONS " +
+                    selected.joinToString(", ") { item ->
+                        val format = item.representation.format
+                        "${item.feed.label}=${format.width}x${format.height}"
+                    } + " cbcsGate=REQUIRED decoderCount=ONE")
+                selected.forEachIndexed { i, item ->
+                    rememberWidevinePssh(item.representation.format)
+                    ready[i]?.let { init ->
+                        ProtectedHevcLiveComposition.recordCmafResponse(group, item.feed.label,
+                            requireNotNull(owned[i]), init.report)
+                        initializationByLabel[item.feed.label] = init
+                    }
                 }
+            } finally {
+                owned.forEach { it?.fill(0) }
             }
-            return selected
-        } finally {
-            owned.forEach { it?.fill(0) }
         }
+        capture(resolved.awaitAll()) { initialization.await() }
     }
 
     private fun chooseCommonHevcSize(feeds: List<LoadedFeed>, manualHeight: Int?): Pair<Int, Int>? {
@@ -710,14 +799,64 @@ internal class F1DashFeedCapture(
     }
 
     /** Probe only authorized indexes. Never read a sample or create another CDM. */
-    internal suspend fun publishedWindow(feed: Feed): PublishedMediaWindow? {
-        val loaded = loadFeed(feed)
+    internal suspend fun preparePublishedFeed(feed: Feed): RollingFeedPreparation? {
+        val started = android.os.SystemClock.elapsedRealtime()
+        val network = rollingAuthority.network()
+        var expiry = 0L
+        val loaded = loadFeed(feed, responseExpiry = { expiry = it })
         val manual = feed.preferredHeight?.takeIf { it > 0 }
         if (manual != null && manual > maximumVideoHeight) return null
         val size = chooseCommonHevcSize(listOf(loaded), manual) ?: return null
         val selected = loaded.representationFor(size.first, size.second)
-        return PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
-            selected.index ?: return null,System.currentTimeMillis())
+        val window = PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
+            selected.index ?: return null,System.currentTimeMillis()) ?: return null
+        val prepared = loaded.takeIf { expiry > android.os.SystemClock.elapsedRealtime() &&
+            network.known && network == rollingAuthority.network() }
+        return PublishedInput(window, loaded.manifest.availabilityStartTimeMs,
+            RollingFeedHandoff(feed, rollingAuthority, network, started, expiry, window, prepared))
+    }
+
+    private fun takePublished(feed: Feed, positionMs: Long?, published: List<RollingFeedPreparation>): LoadedFeed? {
+        if (published.isEmpty()) return null
+        val network = rollingAuthority.network()
+        val now = android.os.SystemClock.elapsedRealtime()
+        for (candidate in published.filterIsInstance<PublishedInput>()) {
+            val utc = positionMs?.let { Math.addExact(candidate.availabilityStartMs, it) }
+            val loaded = candidate.handoff.take(feed, rollingAuthority, network, now, utc) ?: continue
+            if (positionMs != null && positionMs < loaded.period.startMs) continue
+            actualProtocols[feed.label] = ManifestProtocol.DASH
+            advertised[feed.label] = loaded.period.adaptationSets.asSequence()
+                .flatMap { it.representations.asSequence() }.filter(::isHevc)
+                .map { it.format.width to it.format.height }.filter { it.first > 0 && it.second > 0 }
+                .distinct().toList()
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                "A6_LIVE_PREPARATION protocol=DASH result=ADOPTED")
+            return loaded.copy(feed = feed, prepared = true)
+        }
+        return null
+    }
+
+    /** Only fully published dynamic segments can stage media before init. */
+    private fun isPublishedAlignment(feeds: List<LoadedFeed>, aligned: List<SegmentCandidate>): Boolean {
+        val now = System.currentTimeMillis()
+        return feeds.indices.all { i ->
+            val feed = feeds[i]
+            val window = PublishedMediaWindow.dash(feed.manifest, feed.periodIndex, feed.index, now) ?: return@all false
+            isPublished(feed, aligned[i], window)
+        }
+    }
+
+    private fun publishedCandidates(feed: LoadedFeed, candidates: List<SegmentCandidate>): List<SegmentCandidate> {
+        val window = PublishedMediaWindow.dash(feed.manifest, feed.periodIndex, feed.index, System.currentTimeMillis())
+            ?: return candidates
+        return candidates.filter { isPublished(feed, it, window) }
+    }
+
+    private fun isPublished(feed: LoadedFeed, selected: SegmentCandidate, window: PublishedMediaWindow): Boolean {
+        val start = Math.addExact(feed.manifest.availabilityStartTimeMs, selected.absoluteStartUs / 1000L)
+        val length = feed.index.getDurationUs(selected.number, feed.periodDurationUs)
+        return length > 0L && start >= window.firstMs &&
+            Math.addExact(start, Math.addExact(length, 999L) / 1000L) <= window.endMs
     }
 
     private fun recentSegments(feed: LoadedFeed): List<SegmentCandidate> {

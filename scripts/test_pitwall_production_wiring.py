@@ -2257,8 +2257,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("offerProtected(exact,readAt)",reader)
         protected_offer=reader.split("fun offerProtected(",1)[1].split("fun declineProgressive(",1)[0]
         self.assertLess(protected_offer.index("protectedBorrow=bytes"),protected_offer.index("protectedPrefix.invoke(bytes,committed)"))
-        for name in ("F1DashFeedCapture.kt","F1HlsFeedCapture.kt"):
-            self.assertIn("tx.prefix(",contents(prefix+name))
+        self.assertIn("tx.prefix(", contents(prefix + "F1HlsFeedCapture.kt"))
+        dash = contents(prefix + "F1DashFeedCapture.kt")
+        self.assertRegex(dash, r"currentTransaction\.get\(\)\?\.takeIf \{ it\.acceptsPrefixes \}\s*\?\.prefix\(feed\.feed\.label, bytes, committed\)")
         benchmark=contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
         qualification=contents("app/src/main/java/app/grandvisor/PlanRBenchmarkQualification.kt")
         self.assertIn('"protectedProgressiveFragments" to "MEASURED_PROTECTED_NATIVE_PREFIX"',qualification)
@@ -2266,13 +2267,21 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('{key->steadyDelta.optLong(key)}, {key->startupNetwork.optLong(key)}',benchmark)
         self.assertIn("(protectedPrefix!=null||progressive!=null&&validateClearFraming)",reader)
         self.assertIn("declare(candidate,false)",reader)
-        self.assertIn("progressive?.read(candidate,total,count,readAt)",reader)
+        self.assertIn("offerProgressive(candidate,total,count,readAt)",reader)
+        self.assertIn("progressive is AsyncClearPrefix && validateClearFraming",reader)
+        self.assertIn("!validateContainerFraming && protectedPrefix == null",reader)
+        offer = reader.split("fun offerProgressive(", 1)[1].split("fun offerProtected(", 1)[0]
+        self.assertIn("if (asyncPrefix == null) progressive?.read(bytes, offset, count, arrivedAt)", offer)
+        self.assertIn("else asyncPrefix.read(bytes, offset, count, arrivedAt)", offer)
+        response = reader.split("fun response(bytes:", 1)[1].split("if (size > limit)", 1)[0]
+        self.assertLess(response.index("prefixInlineDrain = asyncPrefix.finish()"), response.index("return Response("))
         completed = reader.split("if(extra==C.RESULT_END_OF_INPUT){", 1)[1].split("if(extra!=1", 1)[0]
         self.assertLess(completed.index("verifyDeferred(candidate,candidate.size)"),
                         completed.index("return response(candidate, provisionalCopyBytes)"))
         decline=reader.split("fun declineProgressive(",1)[1].split("fun free(",1)[0]
         self.assertLess(decline.index("declineAttempted=true"),decline.index("progressive.decline()"))
         self.assertLess(decline.index("progressive.decline()"),decline.index("progressiveBorrow=null"))
+        self.assertLess(decline.index("asyncPrefix.decline()"),decline.index("progressiveBorrow=null"))
         cleanup=reader.split("var cleanupFailure:Throwable?",1)[1]
         self.assertLess(cleanup.index("cleanup(::declineProgressive)"),cleanup.index("cleanup{free(bytes)}"))
         self.assertIn("if(result==null||progressiveBorrow!==result)",cleanup)
@@ -2292,11 +2301,21 @@ class ProductionWiringTests(unittest.TestCase):
         for name in ("F1DashFeedCapture.kt","F1HlsFeedCapture.kt"):
             capture=contents(prefix+name)
             self.assertIn("ProtectedHevcLiveComposition.beginAlignedPreparation(group",capture)
-            self.assertIn("transaction.prepare(ProtectedHevcLiveComposition.AlignedMedia(",capture)
             if name=="F1HlsFeedCapture.kt":
+                self.assertIn("transaction.prepare(ProtectedHevcLiveComposition.AlignedMedia(",capture)
                 self.assertIn("if (commitTransaction != null) commitTransaction.commit(alignedMedia)",capture)
             else:
-                self.assertIn("if (transaction != null) transaction.commit(alignedMedia)",capture)
+                aligned=capture.split("private suspend fun captureAlignedMedia(",1)[1].split(
+                    "/** Defensive copy of the selected DASH representation",1)[0]
+                self.assertLess(aligned.index("waitForInitialization()"),
+                                aligned.index("beginAlignedPreparation(group"))
+                self.assertLess(aligned.index("beginAlignedPreparation(group"),
+                                aligned.index("currentTransaction.set(it)"))
+                self.assertLess(aligned.index("owned[index] = readBounded("),aligned.index("init?.await()"))
+                self.assertLess(aligned.index("init?.await()"),aligned.index("CmafBoxInspector.inspect("))
+                self.assertLess(aligned.index("CmafBoxInspector.inspect("),
+                                aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
+                self.assertIn("if (transaction != null) transaction.commit(alignedMedia)",aligned)
             self.assertIn("try { earlyGroup?.close() }",capture)
         hls=contents(prefix+"F1HlsFeedCapture.kt")
         self.assertIn("if (early && (clearOutput == false || coldProtectedInit))",hls)

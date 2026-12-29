@@ -1065,6 +1065,41 @@ class F1HlsFeedCaptureTest {
         } finally { capture.reset() }
     }
 
+    @Test fun rollingHlsCarryThroughApplyUsesFreshAuthorizedMasterAndPlaylistOnce() = runBlocking {
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"hvc1.1.6.L93.B0\",RESOLUTION=960x540\nvideo.m3u8\n"
+        val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n" +
+            "#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nv.m4s\n"
+        val sources = feeds(2)
+        val files = buildMap {
+            repeat(2) { i ->
+                put("https://media.test/f$i/master.m3u8", master.toByteArray())
+                put("https://media.test/f$i/video.m3u8", video.toByteArray())
+            }
+        }
+        val networkEpoch = app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, true, 7)
+        for (directive in listOf("max-age=8", "no-store")) {
+            val net = Network(files, mapOf("Cache-Control" to listOf(directive)))
+            val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) { networkEpoch }
+            val probe = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
+            val prepared = try { requireNotNull(probe.preparePublishedFeed(sources[1])) }
+                finally { probe.reset() }
+            assertEquals(2, net.requested.count { it.contains("/f1/") && it.endsWith(".m3u8") })
+            val apply = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
+            try {
+                val result = apply.captureAtPosition("rolling-handoff", sources, 0L, live = true,
+                    published = listOf(prepared))
+                assertEquals(0, result.capturedFeeds)
+                assertTrue(net.requested.any { it.contains("/f1/") && it.endsWith("/init.mp4") } ||
+                    net.requested.any { it.contains("/f0/") && it.endsWith("/init.mp4") })
+                assertEquals(if (directive == "no-store") 4 else 2,
+                    net.requested.count { it.contains("/f1/") && it.endsWith(".m3u8") })
+            } finally {
+                prepared.close()
+                apply.reset()
+            }
+        }
+    }
+
     @Test fun mixedLiveRungsResolveIndependentlyButNoGapCanReachTheDecoder() = runBlocking {
         val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"hvc1.1.6.L93.B0\",RESOLUTION=960x540\nvideo.m3u8\n"
         val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n#EXT-X-GAP\n#EXTINF:2,\nv.m4s\n"

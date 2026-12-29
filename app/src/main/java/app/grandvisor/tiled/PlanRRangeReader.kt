@@ -233,7 +233,19 @@ internal object PlanRRangeReader {
             header(headers,"ETag").let { it == null || strongTag(it)!=null }
     } catch (_: Exception) { false }
 
-    fun requestSuffix(factory:DataSource.Factory, spec:DataSpec, source:DataSource,
+    internal class SuffixEvidence(val singleBody: Boolean, val tag: String?)
+
+    // Read response metadata on its socket owner. Prefix processing may
+    // continue after the source has moved on to another read or closed.
+    fun suffixEvidence(spec: DataSpec, source: DataSource, total: Int): SuffixEvidence? = try {
+        val status = (source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode ?: -1
+        if (source.uri != spec.uri) null else {
+            val headers = source.responseHeaders
+            SuffixEvidence(singleBody(headers, total, status), suffixIdentity(headers, total, status))
+        }
+    } catch (_: Exception) { null }
+
+    fun requestSuffix(factory:DataSource.Factory, spec:DataSpec, evidence:SuffixEvidence,
                       total:Int, offset:Int, observer:ProgressiveReadObserver):java.util.concurrent.Future<*>? {
         if (total-offset !in 8..4096 || spec.position!=0L || spec.length!=C.LENGTH_UNSET.toLong() ||
             spec.httpMethod!=DataSpec.HTTP_METHOD_GET || spec.httpBody!=null || spec.uri.scheme!="https" ||
@@ -245,15 +257,13 @@ internal object PlanRRangeReader {
                 "A7_SUFFIX result=$reason bytes=${total-offset}")
         }
         return try {
-            val status=(source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode ?: -1
-            if (source.uri!=spec.uri) return null
-            if (singleBody(source.responseHeaders,total,status) && observer.singleBody(offset)) {
+            if (evidence.singleBody && observer.singleBody(offset)) {
                 record("SINGLE_BODY")
                 return null
             }
             if (observer is CameraPrefixObserver ||
                 observer is ProgressiveNetworkCapture.Feed && !observer.allowsSuffixRead()) return null
-            val tag=suffixIdentity(source.responseHeaders,total,status)
+            val tag=evidence.tag
             if (tag==null) {
                 record("NO_STABLE_ENTITY")
                 return null

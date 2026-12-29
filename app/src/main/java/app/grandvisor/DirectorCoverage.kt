@@ -577,16 +577,22 @@ internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,Lis
         }
         // Two related passes can share a media cut only at the same
         // readiness. Never make a ready shot wait for an unrelated read.
-        val wholeResident = pool.filter { (_, cameras) -> cameras.all(prepared) }
-        val resident = when {
-            !canBatch -> emptyList()
-            wholeResident.isNotEmpty() -> wholeResident
-            else -> pool.mapNotNull { (shot, cameras) ->
-                cameras.filter(prepared).takeIf { it.isNotEmpty() }?.let { shot to it }
-            }
+        val resident = pool.mapNotNull { (shot, cameras) ->
+            cameras.filter(prepared).takeIf { it.isNotEmpty() }?.let { shot to it }
         }
-        if (resident.isEmpty() || pool.first().first != resident.first().first &&
-            (urgent.isNotEmpty() || waiting.isNotEmpty())) pool else resident
+        val firstReady = resident.firstOrNull()
+        if (firstReady == null || pool.first().first != firstReady.first &&
+            (urgent.isNotEmpty() || waiting.isNotEmpty())) pool
+        else {
+            // A later whole event may cover all the first event's ready
+            // cameras with the same cut. Otherwise leave the first ready
+            // picture at the head of the queue.
+            val shared = pool.firstOrNull { (shot, cameras) ->
+                (shot == firstReady.first || urgent.isEmpty() && waiting.isEmpty()) &&
+                    cameras.all(prepared) && cameras.containsAll(firstReady.second)
+            }
+            if (shared == null) resident else listOf(shared) + resident.filterNot { it.first == shared.first }
+        }
     }
     val used = linkedSetOf<T>()
     val result = mutableListOf<Pair<DirectorShot,List<T>>>()

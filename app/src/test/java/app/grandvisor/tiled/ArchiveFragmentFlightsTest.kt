@@ -163,6 +163,32 @@ class ArchiveFragmentFlightsTest {
         assertEquals(0, observer.declines)
     }
 
+    @Test fun deliveryCallbackDoesNotBlockAnotherFlightOrReturnAfterRetirement() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }
+        val scope = cache.scope("ua", "auth", "ent")
+        val early = FiniteArchiveMetadataReuse.EarlyInput(checkNotNull(scope.fragmentTicket()), bytes.size)
+        val source = checkNotNull(flights.publish(key()))
+        val receiver = checkNotNull(flights.join(key(), bytes.size.toLong()))
+        val started = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        source.finish(bytes, missing, "wifi", early)
+        val task = FutureTask {
+            receiver.take(1_000) {
+                started.countDown()
+                assertTrue(unblock.await(2, TimeUnit.SECONDS))
+            }
+        }
+        Thread(task).start()
+        try {
+            assertTrue(started.await(1, TimeUnit.SECONDS))
+            val another = FutureTask { checkNotNull(flights.publish(key(label = "another"))).close() }
+            Thread(another).start()
+            another.get(1, TimeUnit.SECONDS)
+            flights.clear()
+        } finally { unblock.countDown() }
+        assertNull(task.get(1, TimeUnit.SECONDS))
+    }
+
     @Test fun provisionalBodiesNeverReachTheAttestedSubscriber() {
         for (reason in listOf("network", "replaced", "cancel", "epoch", "unknownEnd")) {
             val registry = ArchiveFragmentFlights()

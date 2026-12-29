@@ -29,17 +29,19 @@ internal class F1ArchiveFeedCapture(
     private val factory = dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
         app.grandvisor.PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to ascendon, "entitlementtoken" to entitlement)),
         recoveryPriority)
+    private val rollingAuthority = RollingFeedAuthority(userAgent, ascendon, entitlement, dataSourceFactory)
     @Volatile private var programmePriority = false
     private val preparePrefixes = { !programmePriority && prepareProtectedPrefixes() }
     private val dashCapture = if (finiteOnly) null else
         F1DashFeedCapture(userAgent, ascendon, entitlement, dataSourceFactory = factory,
             maximumVideoHeight = maximumHeight, minimumVideoHeight = minimumHeight, autoPreferredHeight = autoPreferredHeight,
-            autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = preparePrefixes)
+            autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = preparePrefixes,
+            rollingAuthority = rollingAuthority)
     private val hlsCapture = if (finiteOnly) null else
         F1HlsFeedCapture(factory, maximumHeight, minimumCaptureHeight = minimumHeight,
             fullPictures = fullPictures, nativeContext = nativeContext, nativeRequested = nativeRequested,
             autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps,
-            prepareProtectedPrefixes = preparePrefixes)
+            prepareProtectedPrefixes = preparePrefixes, rollingAuthority = rollingAuthority)
     private val dash get() = checkNotNull(dashCapture)
     private val hls get() = checkNotNull(hlsCapture)
     private var usingHls = false
@@ -50,11 +52,11 @@ internal class F1ArchiveFeedCapture(
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
 
-    /** Short-lived authorization scope. No manifest, URL, key or picture escapes. */
-    internal suspend fun publishedWindow(feed: F1DashFeedCapture.Feed): PublishedMediaWindow? =
+    /** Timing hint and opaque single-use continuation within an authorized owner. */
+    internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed): RollingFeedPreparation? =
         when (ManifestProtocol.fromUrl(feed.manifestUrl)) {
-            ManifestProtocol.HLS -> hls.publishedWindow(feed)
-            ManifestProtocol.DASH -> dash.publishedWindow(feed)
+            ManifestProtocol.HLS -> hls.preparePublishedFeed(feed)
+            ManifestProtocol.DASH -> dash.preparePublishedFeed(feed)
             else -> null
         }
 
@@ -111,26 +113,30 @@ internal class F1ArchiveFeedCapture(
             })
     }
 
-    suspend fun captureNext(group: String, feeds: List<F1DashFeedCapture.Feed>): F1DashFeedCapture.Snapshot {
+    suspend fun captureNext(group: String, feeds: List<F1DashFeedCapture.Feed>,
+                            published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot {
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
-        if (usingHls) return hls.captureAtPosition(group, feeds, 0, live = true)
-        val snapshot = dash.captureNext(group, feeds)
+        if (usingHls) return hls.captureAtPosition(group, feeds, 0, live = true, published = published)
+        val snapshot = dash.captureNext(group, feeds, published)
         if (snapshot.failure != null && snapshot.actualManifests.values.any { it == ManifestProtocol.HLS } &&
             snapshot.actualManifests.values.none { it == ManifestProtocol.DASH }) {
-            usingHls = true; return hls.captureAtPosition(group, feeds, 0, live = true)
+            usingHls = true; return hls.captureAtPosition(group, feeds, 0, live = true, published = published)
         }
         return snapshot
     }
 
     suspend fun captureLiveAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, dashPositionMs: Long,
-                                      hlsPositionMs: Long): F1DashFeedCapture.Snapshot {
+                                      hlsPositionMs: Long,
+                                      published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot {
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
-        if (usingHls) return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false)
-        val snapshot = dash.captureAtPosition(group, feeds, dashPositionMs)
+        if (usingHls) return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false,
+            published = published)
+        val snapshot = dash.captureAtPosition(group, feeds, dashPositionMs, published)
         if (snapshot.failure != null && snapshot.actualManifests.values.any { it == ManifestProtocol.HLS } &&
             snapshot.actualManifests.values.none { it == ManifestProtocol.DASH }) {
             usingHls = true
-            return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false)
+            return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false,
+                published = published)
         }
         return snapshot
     }
@@ -141,8 +147,9 @@ internal class F1ArchiveFeedCapture(
         feeds: List<F1DashFeedCapture.Feed>,
         clock: app.grandvisor.cast.CastLiveProgrammeClock,
         positionMs: Long,
+        published: List<RollingFeedPreparation> = emptyList(),
     ): F1DashFeedCapture.Snapshot {
-        val snapshot = captureLiveAtPosition(group, feeds, clock.dashPosition(positionMs), clock.hlsPosition(positionMs))
+        val snapshot = captureLiveAtPosition(group, feeds, clock.dashPosition(positionMs), clock.hlsPosition(positionMs), published)
         val protocol = snapshot.actualManifests.values.toSet().singleOrNull() ?: return snapshot.copy(outputTiming = null)
         val sourceWindow = if (protocol == ManifestProtocol.DASH) dashOutputTiming(group, snapshot) else snapshot.outputTiming
         return snapshot.copy(outputTiming = sourceWindow?.let { clock.windowOnProgrammeClock(it, protocol) })
@@ -157,18 +164,19 @@ internal class F1ArchiveFeedCapture(
 
     suspend fun captureAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, playbackPositionMs: Long,
                                   growingReference: GrowingHlsClock.Reference? = null,
-                                  allowGrowing: Boolean = false): F1DashFeedCapture.Snapshot {
+                                  allowGrowing: Boolean = false,
+                                  published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot {
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
         if (usingHls) return hls.captureAtPosition(group, feeds, playbackPositionMs,
-            growingReference = growingReference, allowGrowing = allowGrowing)
-        val snapshot = dash.captureAtPosition(group, feeds, playbackPositionMs)
+            growingReference = growingReference, allowGrowing = allowGrowing, published = published)
+        val snapshot = dash.captureAtPosition(group, feeds, playbackPositionMs, published)
         // Extensionless/redirected HLS responses are identified by their bodies, then reparsed
         // by the HLS parser. This opens no extra F1 playback session.
         if (snapshot.failure != null && snapshot.actualManifests.values.any { it == ManifestProtocol.HLS } &&
             snapshot.actualManifests.values.none { it == ManifestProtocol.DASH }) {
             usingHls = true
             return hls.captureAtPosition(group, feeds, playbackPositionMs,
-                growingReference = growingReference, allowGrowing = allowGrowing)
+                growingReference = growingReference, allowGrowing = allowGrowing, published = published)
         }
         val timing = dashOutputTiming(group, snapshot) ?: return snapshot
         return snapshot.copy(outputTiming = timing)

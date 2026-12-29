@@ -312,7 +312,7 @@ internal class ProgressiveNetworkCapture(
             retirement.finish()
         }
     }
-    internal inner class Feed(private val index:Int):ProgressiveReadObserver {
+    internal inner class Feed(private val index:Int):AsyncClearPrefix {
         // TV may prove an isolated fragment from its existing request. A
         // separate suffix request is still restricted to eligible phones.
         internal fun allowsSuffixRead() = phone
@@ -352,6 +352,10 @@ internal class ProgressiveNetworkCapture(
         override fun buffer(bytes:ByteArray)=register(index,bytes,false)
         override fun declaredBuffer(bytes:ByteArray,exactExtent:Boolean)=register(index,bytes,exactExtent)
         override fun read(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long){
+            arrived(offset,count)
+            consume(bytes,offset,count,arrivedAt)
+        }
+        override fun arrived(offset:Int,count:Int) {
             val now = android.os.SystemClock.elapsedRealtime()
             if (offset == 0) {
                 firstArrivalBytes.set(index, count)
@@ -359,6 +363,8 @@ internal class ProgressiveNetworkCapture(
             }
             arrivalElapsed.set(index, now)
             arrived.set(index,offset+count)
+        }
+        override fun consume(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long) {
             append(index,bytes,offset,count,arrivedAt)
         }
         // A validated cache hit already owns a complete entity. Register it

@@ -10,10 +10,13 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.dash.manifest.DashManifest
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.dash.manifest.Representation
 import app.grandvisor.DiagnosticLogs
 import app.grandvisor.MediaMemoryAccounting
 import app.grandvisor.tiled.CmafHttpReader
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -40,6 +43,30 @@ internal class ReceiverReplayStartup(
                 factory: DataSource.Factory) {
         val resources = startupResources(manifest, originMs, positionMs, programme) ?: return
         fill(resources, factory, MAX_BYTES)
+    }
+
+    /** Stage a parsed offer without touching Media3, its programme clock or DRM. */
+    fun prepareManifest(uri: Uri, factory: DataSource.Factory, limit: Int,
+                        accept: (DashManifest) -> Boolean): DashManifest? {
+        if (!mayStage(uri)) return null
+        val bytes = CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(), limit, verifyEnd = true).bytes
+        var transferred = false
+        try {
+            val manifest = ByteArrayInputStream(bytes).use { DashManifestParser().parse(uri, it) }
+            if (!accept(manifest)) return null
+            val age = if (manifest.dynamic) DYNAMIC_MANIFEST_AGE_MS else MAX_AGE_MS
+            transferred = remember(uri, bytes, age)
+            return manifest.takeIf { transferred }
+        } finally {
+            if (!transferred) bytes.fill(0)
+        }
+    }
+
+    /** These two immutable resources do not depend on the future playhead. */
+    fun prepareInitializers(manifest: DashManifest, programme: Int, factory: DataSource.Factory) {
+        val chosen = startupRepresentations(manifest, programme) ?: return
+        val resources = initializers(chosen) ?: return
+        fill(resources, factory, AUDIO_BYTES + VIDEO_INIT_BYTES)
     }
 
     /** A new joint cut may become necessary while the first exact LAN
@@ -152,19 +179,8 @@ internal class ReceiverReplayStartup(
     private fun startupResources(manifest: DashManifest, originMs: Long, positionMs: Long,
                                  programme: Int): Set<Uri>? {
         if (ReceiverReplayWindow.startPositionMs(manifest, originMs, positionMs) == null) return null
-        val period = manifest.getPeriod(0)
-        val video = period.adaptationSets.single { it.type == C.TRACK_TYPE_VIDEO }.representations.single()
-        val audio = period.adaptationSets.filter { it.type == C.TRACK_TYPE_AUDIO }
-            .flatMap { it.representations }.singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
-            ?: return null
-        val chosen = listOf(audio, video)
-        val resources = LinkedHashSet<Uri>()
-        for (representation in chosen) {
-            val base = representation.baseUrls.singleOrNull()?.url ?: return null
-            val init = representation.initializationUri ?: return null
-            if (init.start != 0L || init.length != C.LENGTH_UNSET.toLong()) return null
-            resources.add(init.resolveUri(base))
-        }
+        val chosen = startupRepresentations(manifest, programme) ?: return null
+        val resources = initializers(chosen) ?: return null
         val periodPositionUs = (positionMs - originMs) * 1_000L
         for (representation in chosen) {
             val base = representation.baseUrls.single().url
@@ -177,11 +193,33 @@ internal class ReceiverReplayStartup(
         return resources
     }
 
+    private fun startupRepresentations(manifest: DashManifest, programme: Int): List<Representation>? {
+        if (manifest.periodCount != 1) return null
+        val period = manifest.getPeriod(0)
+        val video = period.adaptationSets.singleOrNull { it.type == C.TRACK_TYPE_VIDEO }?.representations?.singleOrNull()
+            ?: return null
+        val audio = period.adaptationSets.filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { it.representations }.singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
+            ?: return null
+        return listOf(audio, video)
+    }
+
+    private fun initializers(chosen: List<Representation>): LinkedHashSet<Uri>? {
+        val resources = LinkedHashSet<Uri>()
+        for (representation in chosen) {
+            val base = representation.baseUrls.singleOrNull()?.url ?: return null
+            val init = representation.initializationUri ?: return null
+            if (init.start != 0L || init.length != C.LENGTH_UNSET.toLong()) return null
+            resources.add(init.resolveUri(base))
+        }
+        return resources
+    }
+
     @Synchronized private fun mayStage(uri: Uri) = accepting && !closed && uri !in staged
 
-    @Synchronized private fun remember(uri: Uri, bytes: ByteArray): Boolean {
+    @Synchronized private fun remember(uri: Uri, bytes: ByteArray, ageMs: Long = MAX_AGE_MS): Boolean {
         if (!accepting || closed || bytes.isEmpty() || uri in staged) return false
-        staged[uri] = Entry(bytes, now() + MAX_AGE_MS)
+        staged[uri] = Entry(bytes, now() + ageMs)
         MediaMemoryAccounting.process.record(bytes, MediaMemoryAccounting.Kind.RELAY_EXCLUSIVE, bytes.size.toLong())
         return true
     }
@@ -200,7 +238,7 @@ internal class ReceiverReplayStartup(
         return null
     }
 
-    fun factory(network: DataSource.Factory): DataSource.Factory = DataSource.Factory {
+    fun factory(network: DataSource.Factory, onPreparedRead: (Uri) -> Unit = {}): DataSource.Factory = DataSource.Factory {
         object : DataSource {
             private val listeners = mutableListOf<TransferListener>()
             private var owner: DataSource? = null
@@ -222,8 +260,11 @@ internal class ReceiverReplayStartup(
                     owner = next
                     listeners.forEach(next::addTransferListener)
                     next.open(dataSpec).also {
-                        if (bytes != null && DiagnosticLogs.recording)
-                            android.util.Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_REUSED bytes=$it")
+                        if (bytes != null) {
+                            onPreparedRead(dataSpec.uri)
+                            if (DiagnosticLogs.recording)
+                                android.util.Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_REUSED bytes=$it")
+                        }
                     }
                 } catch (error: Throwable) {
                     try { close() } catch (cleanup: Throwable) { if (error !== cleanup) error.addSuppressed(cleanup) }
@@ -257,6 +298,7 @@ internal class ReceiverReplayStartup(
         private const val MAX_BYTES = 2 * 1024 * 1024
         private const val VIDEO_INIT_BYTES = 128 * 1024
         private const val AUDIO_BYTES = 512 * 1024
+        private const val DYNAMIC_MANIFEST_AGE_MS = 750L
         const val MAX_MOTION_BYTES = 8 * 1024 * 1024
         const val MAX_AGE_MS = 5_000L
 

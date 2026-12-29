@@ -206,6 +206,17 @@ class DirectorCoverageTest {
         assertTrue(directorWholeShots(candidates, 1, true, prepared = { true }, ready = { true }).isEmpty())
     }
 
+    @Test fun firstReadyCameraDoesNotWaitForAnUnrelatedCompleteEvent() {
+        val first = DirectorShot(DirectorView.OVERTAKES, listOf("23", "16"), 1_000L)
+        val next = DirectorShot(DirectorView.OVERTAKES, listOf("10", "44"), 1_500L)
+        val candidates = listOf(first to first.drivers, next to next.drivers)
+        for (batch in listOf(false, true)) {
+            val admitted = directorWholeShots(candidates, 4, canBatch = batch, programmeUtc = 1_600L,
+                prepared = { it != "16" }, ready = { false })
+            assertEquals(first to listOf("23"), admitted.first())
+        }
+    }
+
     @Test fun recoveryKeepsTheFirstPairWholeAndLeavesTheThirdColdLaneForTheNextCut() {
         val first = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
         val second = DirectorShot(DirectorView.OVERTAKES, listOf("44","16"), 1_500L)

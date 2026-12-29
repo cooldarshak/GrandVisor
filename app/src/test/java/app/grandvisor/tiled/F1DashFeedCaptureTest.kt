@@ -99,6 +99,58 @@ class F1DashFeedCaptureTest {
         assertTrue(snapshot.detail.orEmpty().contains("not a DASH manifest"))
     }
 
+    @Test fun exactPublishedDynamicMediaCanOpenWhileInitIsPendingButCannotPublish() = runBlocking {
+        val start = java.time.Instant.now().minusSeconds(60)
+        val manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+            availabilityStartTime="$start" minBufferTime="PT1S" minimumUpdatePeriod="PT1S">
+            <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+            <Representation id="hevc" width="960" height="540" bandwidth="1000000">
+            <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s">
+            <SegmentTimeline><S t="0" d="2" r="5"/></SegmentTimeline>
+            </SegmentTemplate></Representation></AdaptationSet></Period></MPD>""".toByteArray()
+        val initOpened = java.util.concurrent.CountDownLatch(1)
+        val mediaOpened = java.util.concurrent.CountDownLatch(1)
+        val body = java.nio.ByteBuffer.allocate(16).putInt(8).put("moof".toByteArray())
+            .putInt(8).put("mdat".toByteArray()).array()
+        val factory = DataSource.Factory {
+            object : DataSource by ByteArrayDataSource(manifest) {
+                private lateinit var active: ByteArrayDataSource
+                override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                    val bytes = when (requireNotNull(spec.uri.lastPathSegment)) {
+                        "init.mp4" -> {
+                            initOpened.countDown()
+                            check(mediaOpened.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            body // Framed CMAF media deliberately cannot qualify as init.
+                        }
+                        "seg-6.m4s" -> {
+                            check(initOpened.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            mediaOpened.countDown()
+                            body
+                        }
+                        else -> manifest
+                    }
+                    active = ByteArrayDataSource(bytes)
+                    return active.open(spec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    active.read(buffer, offset, length)
+                override fun getUri() = active.uri
+                override fun close() { if (::active.isInitialized) active.close() }
+            }
+        }
+        val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+        try {
+            // More lanes than init workers. Media must not need an init
+            // worker to finish before every rendition can align.
+            val selected = (1..5).map { F1DashFeedCapture.Feed("channel-$it", "https://example.test/f$it.mpd") }
+            val snapshot = capture.captureNext("dynamic", selected)
+            assertEquals(0L, mediaOpened.count)
+            assertNotNull(snapshot.detail, snapshot.failure)
+            assertEquals(0, snapshot.capturedFeeds)
+            assertNull(ProtectedHevcLiveComposition.latestOutputVersion("dynamic"))
+        } finally { capture.reset() }
+    }
+
     @Test fun networkReadCanRetryWithoutLeakingItsSignedUrl() = runBlocking {
         val capture = F1DashFeedCapture("GrandVisor-test", "test-auth", "test-entitlement",
             dataSourceFactory = DataSource.Factory { throw IOException("https://example.test/?token=NEVER_LOG") })
