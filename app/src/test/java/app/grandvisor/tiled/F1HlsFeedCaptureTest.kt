@@ -3242,7 +3242,7 @@ unsupported-video.m3u8
                     kotlinx.coroutines.withTimeout(4000) {
                         while (active.isNotEmpty() && !next.isCompleted) {
                             for ((source,bytes) in active.toMap()) {
-                                if (synchronized(flights) { source.receiver != null }) {
+                                if (synchronized(flights) { source.waiting.isNotEmpty() }) {
                                     source.finish(bytes,ArchiveResponseFreshness.Outcome.MISSING_LIFETIME,network)
                                     active.remove(source)
                                 }
