@@ -253,7 +253,8 @@ internal class SelectionPresentationTrace(
 
     private var checkedScene: VideoScene? = null
     private var requestedVisible = false
-    private data class WindowFrame(val atlas: InstalledAtlasDescriptor, val epoch: Long, val ptsUs: Long, val elapsedNs: Long)
+    private data class WindowFrame(val atlas: InstalledAtlasDescriptor, val epoch: Long, val ptsUs: Long,
+                                   val elapsedNs: Long, val confirmedNs: Long? = null)
     private var matchedWindows: Set<String> = emptySet()
     private val windowCandidates = mutableMapOf<String, WindowFrame>()
     private val firstAdvancingWindows = mutableMapOf<String, WindowFrame>()
@@ -323,7 +324,8 @@ internal class SelectionPresentationTrace(
             val prior = windowCandidates[label]
             if (prior == null || prior.atlas !== atlas || prior.epoch != identity.generation || identity.ptsUs < prior.ptsUs)
                 windowCandidates[label] = WindowFrame(atlas, identity.generation, identity.ptsUs, nowNs)
-            else if (identity.ptsUs > prior.ptsUs) firstAdvancingWindows[label] = prior
+            else if (identity.ptsUs > prior.ptsUs && nowNs >= prior.elapsedNs)
+                firstAdvancingWindows[label] = prior.copy(confirmedNs = nowNs)
         }
         if (!requestedVisible) {
             candidateAtlas = null
@@ -475,6 +477,7 @@ internal class SelectionPresentationTrace(
             .put("firstMovingFrameByFeed", JSONObject().also { receipt ->
                 firstAdvancingWindows.forEach { (label, frame) ->
                     receipt.put(label, JSONObject().put("tapToEglMs", fromTap(frame.elapsedNs))
+                        .put("confirmationMs",fromTap(frame.confirmedNs))
                         .put("handlerToAdvancingSubmissionMs",
                             inputReceipt?.handlerToFrameMs(frame.elapsedNs) ?: JSONObject.NULL)
                         .put("programmePtsUs", frame.ptsUs).put("atlasGeneration", frame.atlas.generation)

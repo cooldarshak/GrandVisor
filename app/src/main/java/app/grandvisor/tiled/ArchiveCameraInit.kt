@@ -18,6 +18,7 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var prefixNs = 0L
     private var exact: ByteArray? = null
     private var committed = 0
+    private var mediaEnd = 0
     private var sibling: ArchiveCameraInit<T>? = null
 
     companion object {
@@ -65,6 +66,7 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
             exact?.let {
                 publisher?.declared(it.size, declaredNs)
                 if (committed > 0) publisher?.prefix(it, committed, prefixNs)
+                if (mediaEnd>committed) publisher?.boundary(it,mediaEnd)
             }
         } finally {
             ready.countDown()
@@ -85,7 +87,17 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
 
     // Publish only known extents, after the exact initialization is bound.
     // Early bytes remain private until complete media inspection succeeds.
-    fun prefixObserver() = object : ProgressiveReadObserver {
+    fun prefixObserver(): ProgressiveReadObserver = object : CameraPrefixObserver {
+        override fun acceptsTail() = synchronized(this@ArchiveCameraInit) { !closed && exact!=null }
+        override fun singleBody(end:Int):Boolean = synchronized(this@ArchiveCameraInit) {
+            val bytes=exact ?: return@synchronized false
+            if (closed || committed<=0 || committed>=end || bytes.size-end !in 32..4096) return@synchronized false
+            mediaEnd=end
+            // This is a candidate boundary only. The receiving native reader
+            // checks the sample table and lifetime independently on its copy.
+            publisher?.boundary(bytes,end)
+            true
+        }
         override fun buffer(bytes: ByteArray) = Unit
         override fun declaredBuffer(bytes: ByteArray, exactExtent: Boolean) {
             synchronized(this@ArchiveCameraInit) {
@@ -106,6 +118,7 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         override fun decline() {
             synchronized(this@ArchiveCameraInit) {
                 exact = null
+                mediaEnd = 0
                 publisher?.withdraw()
             }
         }

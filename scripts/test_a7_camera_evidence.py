@@ -1,9 +1,19 @@
 import json
 import unittest
-from a7_camera_evidence import report
+from a7_camera_evidence import report, camera_runs
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_partial_pairs_do_not_become_whole_edit_or_receiver_evidence(self):
+        rows = [dict(controller="DIRECTOR", laneConfirmationMs=v)
+                for v in ([460, 635], [220, None], [0, False], [5] * 10)]
+        def run(sender):
+            return camera_runs({("OBSERVE", "PHONE", False, False, sender, 7): rows})[0]
+        self.assertEqual(run(False)["multiCameraObservations"],
+                         {"DIRECTOR": dict(edits=2, requested=4, missing=1, lastSideMs=[635, None])})
+        self.assertEqual(run(True)["multiCameraObservations"], {})
+        self.assertEqual(run(False)["qualifiedWithPreparation"]["moving"], 0)
+
     def test_one_press_suite_preserves_final_status_and_omits_untrusted_fields(self):
         def suite(state):
             phases=("COLD","RANGE","METADATA","PREPARED","INDEXED","ORDINARY","GRID","MANUAL","DIRECTOR")

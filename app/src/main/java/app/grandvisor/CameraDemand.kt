@@ -5,6 +5,9 @@ import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
 /** One ordering for the optional camera jobs. The programme and requested
  * foreground edits never acquire a permit here. Callers retain offer checks. */
 internal object CameraDemand {
+    fun ownsWindow(origin:Any?, current:Any?, applied:Any?):Boolean =
+        origin===current || (origin!=null && current==null && applied===origin)
+
     // Rolling HLS and DASH, including receiver production. Keep the
     // programme anchor and the latest addition in the first batch.
     fun rollingPriority(count:Int):Set<Int> =

@@ -164,7 +164,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             else -> factory.createDataSource()
         }
         var suffix:java.util.concurrent.Future<*>?=null
-        val earlyIndex=validateClearFraming && !speculative && protectedPrefix==null &&
+        val earlyIndex=validateClearFraming && (!speculative || progressive is CameraPrefixObserver) &&
+            protectedPrefix==null &&
             !validateContainerFraming && progressive!=null && planRTrial==null
         var indexStarted=false
         var primary:Throwable?=null

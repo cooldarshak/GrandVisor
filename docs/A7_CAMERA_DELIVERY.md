@@ -46,6 +46,12 @@ Run `python3 scripts/a7_camera_evidence.py path/to/export.zip` locally. The scri
 * Compare `CAMERA_CACHE_RESIDENT` rolling stores and eviction reasons, `A7_HEADERS` driver coverage, `A7_DISPATCH` dispatch or decline, `A7_LAYOUT` preparation and reuse, `A7_ASSEMBLY` incumbent rows prepared before the new feed and `A7_CATCH_UP` reconstruction outcomes. Use `A7_TRANSPORT` to inspect each F arm. `deliveryLogCounts` counts log events and can be affected by rotation. An early rewrite is work saved only if it is used and motion improves.
 * Compare identical time windows, feed counts, device, main quality and map/tower settings against #182. Stop expanding preparation if repeated network bytes, resident memory, drops, programme gaps or failed edits increase. The cold control verifies actual missing inputs and request history. A previously read or expired object cannot pass as a new camera.
 
+### Partial edits and ongoing reads
+
+* For a local multi-camera edit, `laneConfirmationMs` follows the order of the added sources. Each value includes the controller delay and two advancing picture observations. A missing observation stays null. `multiCameraObservations` shows incomplete groups separately. Even two individual confirmations cannot establish concurrent movement or main audio continuity.
+* The exact initial download can provide a private media boundary to both phone and TV. The observer must validate the sample table. Only successful completion, initialization identity, network and freshness validation allow delivery. A tentative boundary alone never commits a camera.
+* Live preparation follows the original picker across Apply only for the same selection, owner and valid published window. A different picker or a dismissed selection loses that ownership. Onboards request 540p by default and respect explicit per-feed overrides.
+
 ## Route matrix
 
 | Playback owner | Clear | Authorized protected |

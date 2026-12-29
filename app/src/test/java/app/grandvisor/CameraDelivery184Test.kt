@@ -8,8 +8,90 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.FutureTask
+import app.grandvisor.tiled.PlanRRangeReader
 
 class CameraDelivery184Test {
+    @Test fun earlyBoundarySurvivesAnInitRaceButOnlyValidatedMediaCanComplete() {
+        val body=ByteArray(128) { it.toByte() }
+        val flights=ArchiveFragmentFlights()
+        val media=FiniteArchiveMetadataReuse.FragmentKey("camera",0,128,"i",100,10,0)
+        val key=ArchiveFragmentFlights.Key(media,"net","car",100L)
+        val init=app.grandvisor.tiled.ArchiveCameraInit<String>()
+        assertTrue(init.attach { flights.publish(key) })
+        val read=init.prefixObserver()
+        read.declaredBuffer(body,true)
+        read.read(body,0,32,System.nanoTime())
+        assertFalse(read.singleBody(120))
+        assertTrue(read.singleBody(96))
+        assertNull(flights.join(key,128))
+        init.resolve("map")
+        val (_,producer)=requireNotNull(init.await())
+        val next=requireNotNull(flights.successor(key,128))
+        val boundary=CountDownLatch(1)
+        val sink=object:app.grandvisor.tiled.ProgressiveReadObserver {
+            override fun buffer(bytes:ByteArray) {}
+            override fun read(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long) {
+                assertNotSame(body,bytes)
+                assertArrayEquals(body.copyOfRange(offset,offset+count),bytes.copyOfRange(offset,offset+count))
+            }
+            override fun decline() {}
+            override fun acceptsTail()=true
+            override fun singleBody(end:Int):Boolean {
+                assertEquals(96,end)
+                boundary.countDown()
+                return true
+            }
+        }
+        val task=FutureTask { next.takeIndexed(3000,null,sink) }
+        Thread(task).start()
+        try {
+            assertTrue(boundary.await(2,TimeUnit.SECONDS))
+            assertFalse(task.isDone)
+            read.read(body,32,96,System.nanoTime())
+            producer.finish(body,ArchiveResponseFreshness.Outcome.FRESH,"net")
+            assertArrayEquals(body,task.get(2,TimeUnit.SECONDS))
+        } finally { init.close() }
+    }
+
+    @Test fun individualConfirmationKeepsMissingSidesAndUsesTheActualControllerClock() {
+        val trial=CameraTrial(CameraTrial.Mode.OBSERVE,CameraOutput(CameraOutput.Route.PHONE,false,false,false),1L)
+        val report=JSONObject("""{"id":1,"addedSources":["a","b"],"a7":{},
+            "a6":{"controller":"DIRECTOR","detectionToTraceMs":25},
+            "firstMovingFrameByFeed":{"a":{"tapToEglMs":400,"confirmationMs":435},
+                "b":{"tapToEglMs":550,"confirmationMs":610}}}""")
+        assertEquals(listOf(460.0,635.0),trial.laneMotion(report))
+        report.getJSONObject("firstMovingFrameByFeed").remove("b")
+        assertEquals(listOf(460.0,null),trial.laneMotion(report))
+        trial.record(report,"1,2",0,true,null)
+        val pick=JSONObject(trial.freeze().checkpoint().substringAfter(" ")).getJSONArray("picks").getJSONObject(0)
+        assertTrue(pick.getJSONArray("laneConfirmationMs").isNull(1))
+        report.getJSONObject("a6").put("controller","PICKER")
+        assertTrue(trial.laneMotion(report).isEmpty())
+        report.put("switchTiming",JSONObject("""{"pickerActivation":{"choiceToApplyMs":100,"applyToTraceMs":25}}"""))
+        assertEquals(listOf(560.0,null),trial.laneMotion(report))
+        report.getJSONObject("a7").put("senderOnly",true)
+        assertTrue(trial.laneMotion(report).isEmpty())
+    }
+
+    @Test fun appliedLiveWindowRequiresTheSamePickerOwner() {
+        val origin=Any()
+        assertTrue(CameraDemand.ownsWindow(origin,origin,null))
+        assertTrue(CameraDemand.ownsWindow(origin,null,origin))
+        assertFalse(CameraDemand.ownsWindow(origin,null,null))
+        assertFalse(CameraDemand.ownsWindow(origin,Any(),origin))
+        assertFalse(CameraDemand.ownsWindow(origin,null,Any()))
+    }
+
+    @Test fun strongTagCanUseTheSameExactResponseWithoutAnExtraRequest() {
+        val headers=mapOf("Content-Length" to listOf("128"),"ETag" to listOf("\"abc\""))
+        assertTrue(PlanRRangeReader.singleBody(headers,128,200))
+        assertFalse(PlanRRangeReader.singleBody(headers+("ETag" to listOf("W/\"abc\"")),128,200))
+        assertFalse(PlanRRangeReader.singleBody(headers+("Transfer-Encoding" to listOf("chunked")),128,200))
+    }
+
     @Test fun allOwnersRunOneSequenceWithNoColdProbeOnLiveProtectedOrHandedOffOutputs() {
         val phases=CameraSuite.Phase.entries
         assertEquals("COLD",phases.first().name)

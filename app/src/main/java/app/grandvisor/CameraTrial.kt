@@ -12,6 +12,36 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
                    val early: Boolean?, val qualified: Boolean, val cold: Boolean = false, val history:String="UNKNOWN",
                    val firstByte:Double?=null,val supply:String="UNKNOWN",val dispatch:Double?=null)
     private val rows = ArrayList<Row>()
+    private val laneReceipts=mutableMapOf<Long,List<Double?>>()
+
+    // In the same order as addedSources. A partial pair is useful evidence
+    // but never substitutes for the simultaneous atlas motion measurement.
+    internal fun laneMotion(report:JSONObject):List<Double?> {
+        if (owner.remote || owner.route !in setOf(CameraOutput.Route.PHONE,CameraOutput.Route.TV) ||
+            report.optJSONObject("a7")?.optBoolean("senderOnly")==true) return emptyList()
+        val added=report.optJSONArray("addedSources") ?: return emptyList()
+        if (added.length() !in 1..9) return emptyList()
+        val ctl=report.optJSONObject("a6") ?: return emptyList()
+        val picker=report.optJSONObject("switchTiming")?.optJSONObject("pickerActivation")
+        val delay=when (ctl.optString("controller")) {
+            "DIRECTOR" -> ctl.optDouble("detectionToTraceMs")
+            "PICKER" -> {
+                val choice=picker?.optDouble("choiceToApplyMs") ?: return emptyList()
+                val apply=picker.optDouble("applyToTraceMs")
+                if (choice<0 || apply<0) return emptyList()
+                choice+apply
+            }
+            else -> return emptyList()
+        }
+        if (!delay.isFinite() || delay<0) return emptyList()
+        val windows=report.optJSONObject("firstMovingFrameByFeed")
+        return List(added.length()) { index ->
+            val row=windows?.optJSONObject(added.optString(index))
+            val first=row?.optDouble("tapToEglMs") ?: return@List null
+            val confirmed=row.optDouble("confirmationMs")
+            if (first>=0 && confirmed>=first && (delay+confirmed).isFinite()) delay+confirmed else null
+        }
+    }
     private var receiverCount=0
     private var lastReceiver:Long?=null
     // An acknowledgement of moving layout is useful but cannot prove which
@@ -42,6 +72,8 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         val timing = report.optJSONObject("switchTiming")
         val evidence = report.optJSONObject("a7") ?: return
         val controller = report.optJSONObject("a6")?.optString("controller") ?: "OTHER"
+        val id=report.optLong("id",-1)
+        if (id>=0) laneMotion(report).takeIf { it.isNotEmpty() }?.let { laneReceipts[id]=it }
         val elapsed = evidence.optDouble("confirmedMs").takeIf { it.isFinite() && it >= 0 }?.let { confirmed ->
             if (controller == "DIRECTOR") ReplayAdditions.elapsedFromChoice(
                 confirmed,report.optJSONObject("a6")?.optDouble("detectionToTraceMs"))
@@ -76,7 +108,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
             it.optString("source")=="CACHE" && it.optBoolean("completed") && it.optLong("bytes",0)>0
         }
     }
-    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
+    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows); it.laneReceipts.putAll(laneReceipts); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
 
     fun summary(): String {
         val times = rows.filter { it.qualified }.mapNotNull { it.elapsed }.sorted()
@@ -120,6 +152,9 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         .put("receiverLayouts",receiverCount).put("lastReceiverMs",lastReceiver ?: JSONObject.NULL)
         .put("picks",JSONArray().apply {
             for (r in rows) put(JSONObject().put("id",r.id).put("driver",r.driver).put("controller",r.controller)
+                .put("laneConfirmationMs",laneReceipts[r.id]?.let { lanes ->
+                    JSONArray().apply { lanes.forEach { value -> put(value ?: JSONObject.NULL) } }
+                } ?: JSONObject.NULL)
                 .put("category",r.category).put("outcome",r.status).put("prepMs",r.prepMs)
                 .put("withPreparationMs",r.elapsed?.plus(r.prepMs) ?: JSONObject.NULL)
                 .put("motionMs",r.elapsed ?: JSONObject.NULL).put("steady",r.steady)

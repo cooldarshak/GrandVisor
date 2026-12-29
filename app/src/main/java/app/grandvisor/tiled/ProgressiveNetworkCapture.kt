@@ -22,6 +22,9 @@ internal interface ProgressiveReadObserver {
     fun singleBody(end:Int):Boolean = false
 }
 
+/** Optional reads may pass a measured boundary, never issue range I/O. */
+internal interface CameraPrefixObserver : ProgressiveReadObserver
+
 /** An opt-in clear, finite replay producer using the existing decoder's exact
  * proven geometry. Actual HTTP reads supply monotonically committed prefixes;
  * only a complete, independently matched fragment may reach the cache.
@@ -303,9 +306,12 @@ internal class ProgressiveNetworkCapture(
         }
     }
     internal inner class Feed(private val index:Int):ProgressiveReadObserver {
+        // TV may prove an isolated fragment from its existing request. A
+        // separate suffix request is still restricted to eligible phones.
+        internal fun allowsSuffixRead() = phone
         override fun acceptsTail():Boolean = synchronized(this@ProgressiveNetworkCapture) {
             !retired && trial==null && deliverySink!=null && !deliveryRejected && exactExtents[index] &&
-                arrived.get(index)<(buffers[index]?.size ?: 0) && isCurrent() && phone
+                arrived.get(index)<(buffers[index]?.size ?: 0) && isCurrent()
         }
         override fun singleBody(end:Int) = synchronized(this@ProgressiveNetworkCapture) {
             if (!acceptsTail() || end <= 0 || tails[index]!=null) false else {

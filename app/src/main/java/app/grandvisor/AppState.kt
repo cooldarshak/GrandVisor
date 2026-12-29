@@ -10364,7 +10364,12 @@ class AppState(
             report.optJSONObject("a6")?.optString("controller") !in setOf("DIRECTOR","PICKER") ||
             report.optJSONObject("input")?.optString("source")=="APP_SCRIPTED_HANDLER" && !cameraSuiteRunning ||
             (report.optJSONArray("addedSources")?.length() ?: 0)==0) return
-        run.record(report,"",0,report.optJSONObject("a7")?.optBoolean("continuityObserved")==true,null)
+        val added=report.optJSONArray("addedSources") ?: return
+        val drivers=(0 until added.length().coerceAtMost(9)).joinToString(",") { index ->
+            tiles.singleOrNull { it.feed.sourceStream.profileLabel==added.optString(index) }
+                ?.channel?.racingNumber?.toString() ?: "?"
+        }
+        run.record(report,drivers,0,report.optJSONObject("a7")?.optBoolean("continuityObserved")==true,null)
         publishTrial(run)
         a7Status=run.summary()
         if (run.full) cameraObservation=null
@@ -11292,6 +11297,12 @@ class AppState(
                     avcPrepared.incumbentBytes, avcPrepared.incomingBytes)
             }
         }
+        // Preserve the original owner, publication deadline and permissions
+        // across Apply. A dismissal, changed selection or another sheet must
+        // never inherit a published-window lookup from this picker.
+        if (sheet.live && sheet.removing.isEmpty() && adds.isNotEmpty() &&
+            livePreparedChannels==adds && livePreparedCurrent?.invoke()==true)
+            adoptedLiveSheet=sheet
         // Cached offers can run synchronously on Main.immediate. Transfer
         // the detached lane before dispatch so the closed sheet cannot veto
         // preparation during an earlier cut. A new picker still cancels it.
@@ -20104,7 +20115,7 @@ class AppState(
         val byDriver = channelsFor(programme).groupBy { it.racingNumber?.toString() }
         val limit = CameraReadPolicy.shortlistSize(isTv || thermal >= 3)
         val channels = wanted.asSequence().mapNotNull { byDriver[it]?.singleOrNull() }.take(limit).toList()
-        if (isLive) preparePublishedWindows(programme, channels, hudClockEpoch)
+        if (isLive) preparePublishedWindows(programme, channels, hudClockEpoch, urgent=true)
         else {
             if (settings.directorMode == DirectorMode.AUTO && settings.cameraLevel >= CameraLevel.COMPRESSED &&
                 cameraRecovery.level >= CameraLevel.COMPRESSED && a7Job?.isActive != true) {
@@ -20729,6 +20740,7 @@ class AppState(
     private var predictedShot: DirectorShot? = null
     private var predictedThrough = 0L
     private var livePreparation: Job? = null
+    private var adoptedLiveSheet: FeedPicker? = null
     private var livePreparedAt = 0L
     private var livePreparedChannels: List<Channel> = emptyList()
     private val livePreparedUntil = mutableMapOf<Channel,Long>()
@@ -20738,6 +20750,7 @@ class AppState(
         livePreparation?.cancel()
         livePreparation = null
         livePreparedChannels = emptyList()
+        adoptedLiveSheet = null
         livePreparedCurrent = null
         livePreparedUntil.clear()
     }
@@ -20885,8 +20898,14 @@ class AppState(
         if (streams.size !in 2..10 || streams.any { Uri.parse(it.url).scheme != "https" ||
                 it.profileGroup != programme.feed.sourceStream.profileGroup } ||
             streams.map { it.profileLabel }.distinct().size != streams.size) return
-        val feeds = streams.map { stream -> F1DashFeedCapture.Feed(stream.profileLabel,stream.url,
-            requestedFeedQuality(stream.profileLabel).targetHeight.takeIf { it > 0 }) }
+        // Match the on-board ceiling used by the actual edit. A global
+        // high programme preference does not select a high camera rendition.
+        fun targetHeight(index:Int, label:String):Int? =
+            if (index>=owners.size && channels[index-owners.size].racingNumber!=null &&
+                !settings.hasQualityOverride(label)) 540
+            else requestedFeedQuality(label).targetHeight.takeIf { it>0 }
+        val feeds = streams.mapIndexed { index,stream -> F1DashFeedCapture.Feed(stream.profileLabel,stream.url,
+            targetHeight(index,stream.profileLabel)) }
         fun current() = auth == AuthState.SIGNED_IN && api === principal && api.hasMultiview &&
             principal.ascendon == token && principal.entitlement == entitlement &&
             sessions[programme.contentId] === session && isLive && epoch == hudClockEpoch &&
@@ -20898,11 +20917,12 @@ class AppState(
             cameraRecovery.level >= CameraLevel.METADATA && archiveWorkThermalStatus in 0..2 && thermal < 4 &&
             DefaultNetworkEpoch.snapshot() == network && receiver == castPlaybackHandedOff &&
             localCast == localLoadId && output == externalDisplayGeneration && owners == tiles.map { it.id to it.feed } &&
-            feeds.all { requestedFeedQuality(it.label).targetHeight.takeIf { h -> h > 0 } == it.preferredHeight } &&
-            (shot == null && sheet === picker || shot != null && picker == null &&
+            feeds.indices.all { targetHeight(it,feeds[it].label)==feeds[it].preferredHeight } &&
+            (shot == null && CameraDemand.ownsWindow(sheet,picker,adoptedLiveSheet) || shot != null && picker == null &&
                 settings.directorMode == DirectorMode.AUTO && shot.view in settings.directorViews)
         if (!current()) return
         livePreparation?.cancel()
+        adoptedLiveSheet = null
         livePreparedAt = now
         livePreparedChannels = channels
         livePreparedUntil.clear()

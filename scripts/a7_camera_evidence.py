@@ -193,6 +193,7 @@ def camera_runs(snapshots):
         delivery = defaultdict(list)
         first_bytes = defaultdict(list)
         dispatch = defaultdict(list)
+        sides = defaultdict(list)
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -202,6 +203,11 @@ def camera_runs(snapshots):
                 operation = "OTHER"
             if source not in ("PREPARED", "FRESH_NETWORK", "INSTALLED", "MOVING", "MULTIPLE_OR_REMOVAL"):
                 source = "UNVERIFIED"
+            lanes = row.get("laneConfirmationMs")
+            if (not sender and route in ("PHONE", "TV") and operation != "OTHER" and
+                    isinstance(lanes, list) and 2 <= len(lanes) <= 9 and
+                    all(t is None or ms(t) for t in lanes)):
+                sides[operation].append(lanes)
             history = row.get("history")
             if history not in ("REFETCH", "UNSEEN_IN_EPOCH"):
                 history = "UNKNOWN"
@@ -236,6 +242,11 @@ def camera_runs(snapshots):
                             firstUseByController={k: dict(choiceToMotion=cohort(v),
                                 choiceToRead=cohort(dispatch[k]), choiceToFirstByte=cohort(first_bytes[k]))
                                 for k, v in sorted(delivery.items())},
+                            multiCameraObservations={k: dict(edits=len(groups),
+                                requested=sum(map(len, groups)),
+                                missing=sum(t is None for group in groups for t in group),
+                                lastSideMs=[None if None in group else max(group) for group in groups])
+                                for k, groups in sorted(sides.items())},
                             coldByController={k: cohort(v) for k, v in sorted(cold.items())},
                             qualifiedBySource={k: cohort(v) for k, v in sorted(clocks.items())}))
     return results

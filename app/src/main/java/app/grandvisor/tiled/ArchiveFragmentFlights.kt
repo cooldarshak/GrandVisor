@@ -90,8 +90,20 @@ internal class ArchiveFragmentFlights {
                 waiting.forEach { it.signalPrefix() }
             }
         }
+        private var mediaEnd=0
+        internal fun boundary(bytes:ByteArray, extent:Int) {
+            synchronized(this@ArchiveFragmentFlights) {
+                if (active[key]!==this || body!==bytes || end !in 1 until extent ||
+                    bytes.size-extent !in 32..4096 || mediaEnd!=0) return
+                mediaEnd=extent
+                waiting.forEach { it.signalPrefix() }
+            }
+        }
+        internal fun boundaryFor(committed:Int):Int =
+            if (body!=null && active[key]===this && committed in 1 until mediaEnd) mediaEnd else 0
+
         internal fun withdraw() {
-            synchronized(this@ArchiveFragmentFlights) { body = null; expected = 0; received = 0; lastReadNs = 0L }
+            synchronized(this@ArchiveFragmentFlights) { body = null; mediaEnd=0; expected = 0; received = 0; lastReadNs = 0L }
         }
         internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?): Triple<ByteArray,Int,Long>? {
             val bytes = body ?: return null
@@ -162,6 +174,7 @@ internal class ArchiveFragmentFlights {
                       onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? {
             var scratch: ByteArray? = null
             var committed = 0
+            var boundarySent=false
             try {
                 if (runwayMs == null && observer == null) {
                     if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
@@ -196,8 +209,15 @@ internal class ArchiveFragmentFlights {
                                 if (committed == 0) observer.declaredBuffer(target, true)
                                 observer.read(target, committed, end - committed, at)
                                 committed = end
-                                continue
                             }
+                            if (!boundarySent) {
+                                val extent=synchronized(this@ArchiveFragmentFlights) { source.boundaryFor(committed) }
+                                if (extent!=0 && observer.acceptsTail()) {
+                                    boundarySent=true
+                                    observer.singleBody(extent)
+                                }
+                            }
+                            if (prefix!=null) continue
                         }
                         val tick = minOf(budget, RECHECK_MS)
                         val complete = if (observer == null) ready.await(tick, TimeUnit.MILLISECONDS) else {

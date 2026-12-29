@@ -215,13 +215,13 @@ internal object PlanRRangeReader {
         } catch (_: Unsupported) { null }
     }
 
-    // A missing validator rules out a second HTTP request. The one clear
-    // response can still contain a self-contained, explicitly sized fragment.
+    // A strong validator does not require a second request. Prove the
+    // exact body first. Native code still validates the isolated moof/mdat.
     internal fun singleBody(headers: Map<String,List<String>>, size: Int, status: Int): Boolean = try {
         status == 200 && size > 0 && header(headers,"Content-Length")?.toLongOrNull() == size.toLong() &&
             header(headers,"Content-Encoding")?.equals("identity",true) != false &&
             header(headers,"Content-Range") == null && header(headers,"Transfer-Encoding") == null &&
-            header(headers,"ETag") == null
+            header(headers,"ETag").let { it == null || strongTag(it)!=null }
     } catch (_: Exception) { false }
 
     fun requestSuffix(factory:DataSource.Factory, spec:DataSpec, source:DataSource,
@@ -237,11 +237,16 @@ internal object PlanRRangeReader {
         }
         return try {
             val status=(source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode ?: -1
+            if (source.uri!=spec.uri) return null
+            if (singleBody(source.responseHeaders,total,status) && observer.singleBody(offset)) {
+                record("SINGLE_BODY")
+                return null
+            }
+            if (observer is CameraPrefixObserver ||
+                observer is ProgressiveNetworkCapture.Feed && !observer.allowsSuffixRead()) return null
             val tag=suffixIdentity(source.responseHeaders,total,status)
-            if (tag==null || source.uri!=spec.uri) {
-                if (source.uri == spec.uri && singleBody(source.responseHeaders,total,status) &&
-                    observer.singleBody(offset)) record("SINGLE_BODY")
-                else record("NO_STABLE_ENTITY")
+            if (tag==null) {
+                record("NO_STABLE_ENTITY")
                 return null
             }
             val optional=DataSource.Factory {
