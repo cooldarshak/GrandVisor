@@ -7,6 +7,24 @@ import org.junit.Test
 class DirectorLatencyTest {
     private val pair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("5", "51"), 10_000L)
 
+    @Test fun pairedLiveUsesItsOwnAtlasAndOtherOutputsStayGated() {
+        fun observe(live: Boolean = true, paired: Boolean = false, baked: Boolean = false,
+                    controller: Boolean = true, independent: Boolean = false, rolling: Boolean = false,
+                    editable: Boolean = false) =
+            directorObservesOnly(live, independent, rolling, editable, controller, paired, baked)
+        assertFalse(observe(paired = true))
+        assertTrue(observe())
+        assertTrue(observe(independent = true))
+        assertTrue(observe(baked = true))
+        assertTrue(observe(paired = true, rolling = true))
+        assertTrue(observe(controller = false))
+        assertFalse(observe(controller = false, independent = true))
+        assertFalse(observe(controller = false, rolling = true, editable = true))
+        assertFalse(observe(live = false, paired = true))
+        assertFalse(observe(live = false, baked = true))
+        assertTrue(observe(live = false))
+    }
+
     @Test fun cameraSignalsIncludeNonOvertakeViewsWithoutLoggingEveryTick() {
         val signals = DirectorSignalLog()
         fun sample(epoch: Long = 1L, alerts: Int = 0, moments: Int = 0,

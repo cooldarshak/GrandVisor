@@ -167,6 +167,25 @@ internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: Li
     }
 }
 
+/** Authority for one local-only predecessor index. During preflight the
+ * streaming successor has not even opened yet. The only permissible write
+ * at that point is into an empty, private candidate. Once a fallback exists
+ * it must remain resident. Neither path grants a splice or a network read. */
+internal class CameraPriorIndex(
+    val group: Int, val epoch: Long, val beforeSuccessor: Int?, val network: Any?,
+) {
+    fun canStore(number: Int, currentEpoch: Long, currentNetwork: Any?, prepared: Int?,
+                 retained: Boolean, privateCandidate: Boolean, entries: Int, bytes: Long, size: Long): Boolean {
+        if (group < 0 || group != number || epoch != currentEpoch ||
+            entries !in 0 until ArchiveBufferPolicy.RETAINED_SEGMENTS ||
+            size !in 1L..ArchiveBufferPolicy.MAX_RETAINED_MEDIA_BYTES ||
+            bytes !in 0L..(ArchiveBufferPolicy.MAX_RETAINED_MEDIA_BYTES - size)) return false
+        if (beforeSuccessor == null) return prepared != null && group < prepared && retained
+        return beforeSuccessor > 0 && beforeSuccessor - 1 == group && prepared == null &&
+            network != null && network == currentNetwork && privateCandidate && entries == 0 && bytes == 0L
+    }
+}
+
 /** Budget on the candidate's preparation worker, never the Media3 loader.
  * Leave the full normal queue lead plus 115 ms dispatch margin and 85 ms
  * for local proof. The renderer watermark and programme reserve can veto

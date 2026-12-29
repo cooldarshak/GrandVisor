@@ -14,6 +14,38 @@ class ArchiveCameraInitTest {
     private val exact = body.key("selected-init")
     private val flight = ArchiveFragmentFlights.Key(exact, "wifi", "new", 1_000_000)
 
+    @Test fun earlyCameraExpiryIsRecheckedAtHandoffForKnownAndParallelMaps() {
+        for (mapFirst in listOf(true, false)) {
+            fun handoff(start: Long, finish: Long, current: Boolean, stored: Boolean): ByteArray? {
+                val transfers = ArchiveFragmentFlights()
+                val gate = ArchiveCameraInit<String>()
+                if (mapFirst) gate.resolve("selected-init")
+                assertTrue(gate.attach { transfers.publish(flight) })
+                if (!mapFirst) gate.resolve("selected-init")
+                val source = checkNotNull(gate.await()).second
+                val receiver = checkNotNull(transfers.join(flight, 4))
+                var now = start
+                gate.use {
+                    val result = publishEarlyCameraBeforeExpiry(100L, { now }, { current }, store = { remaining ->
+                        assertTrue(remaining > 0)
+                        assertEquals(100L - start, remaining)
+                        now = finish
+                        stored
+                    }, publish = {
+                        source.finish(byteArrayOf(1,2,3,4), ArchiveResponseFreshness.Outcome.FRESH, "wifi")
+                    })
+                    assertEquals(if (start >= 100) null else stored, result)
+                }
+                return receiver.take(100)
+            }
+            assertNull(handoff(100, 100, current = true, stored = false))
+            assertNull(handoff(99, 100, current = true, stored = true))
+            assertNull(handoff(99, 101, current = true, stored = false))
+            assertNull(handoff(98, 99, current = false, stored = true))
+            assertArrayEquals(byteArrayOf(1,2,3,4), handoff(98, 99, current = true, stored = false))
+        }
+    }
+
     @Test fun bodyAheadOfInitPreservesItsExactProgressOnlyAfterBinding() {
         for (withdrawn in listOf(true, false)) {
             val registry = ArchiveFragmentFlights()

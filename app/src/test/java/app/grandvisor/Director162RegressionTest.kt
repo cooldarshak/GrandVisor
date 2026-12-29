@@ -130,6 +130,18 @@ class Director162RegressionTest {
         }
     }
 
+    @Test fun manualAutoKeepsConfirmedExternalProgrammeButNeverOverridesQualityEdits() {
+        fun keep(height: Int = 1080, requested: Int? = 0, confirmed: Boolean = true, edit: Boolean = false) =
+            CameraDemand.retainProgramme(height, requested, automatic = false,
+                retainedAuto = confirmed, qualityEdit = edit)
+        assertTrue(keep())
+        assertFalse(keep(confirmed = false))
+        assertFalse(keep(edit = true))
+        assertFalse(keep(requested = 540))
+        assertFalse(keep(requested = null))
+        assertFalse(keep(height = 0))
+    }
+
     @Test fun priorityReadAndMainQualitySurviveHighCameraDemand() {
         assertTrue(CameraDemand.retainProgramme(1080,1080,true,false,false))
         assertTrue(CameraDemand.retainProgramme(1080,0,false,true,false))

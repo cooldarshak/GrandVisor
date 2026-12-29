@@ -286,6 +286,24 @@ class PlanA401Test {
         .put("hasMovingRequestedEglEdge", true)
         .put("eglMotionEvidence", "MATCHED_ATLAS_MOTION")
 
+    @Test fun fasterProgrammeReadCannotStandInForTheIncomingCamera() {
+        var time = 0L
+        val timing = A4SwitchTiming(time) { time }
+        val main = timing.Read(A4SwitchTiming.Role.VIDEO, 252, 0)
+        time = 100_000_000L
+        val added = timing.Read(A4SwitchTiming.Role.VIDEO, 252, 6)
+        time = 1_907_000_000L
+        main.finish(100, 252, 0, 0, 523, 525, 1906)
+        time = 1_918_000_000L
+        added.finish(100, 253, 0, 2, 700, 702, 1816)
+        val summary = timing.snapshot().getJSONObject("videoRequestEvidence")
+        assertEquals(1907.0, summary.getDouble("firstCompleteFromIntentMs"), 0.0)
+        val incoming = summary.getJSONObject("byLane").getJSONObject("6")
+        assertEquals(1918.0, incoming.getDouble("firstCompleteFromIntentMs"), 0.0)
+        assertEquals(802.0, incoming.getDouble("firstByteFromIntentMs"), 0.0)
+        assertEquals(1, incoming.getInt("issued"))
+    }
+
     @Test fun switchTimingPreservesParallelReadsAndBothArmAttemptsWithoutScoringAnUnobservedFrame() {
         var time = 11_000_000L
         val trace = A4SwitchTiming(time) { time }

@@ -1183,7 +1183,7 @@ internal class HevcArchiveVodSession(
     // successor runs on IO and must observe real network-worker retirement.
     private val retiringCameraBatch = java.util.concurrent.atomic.AtomicReference<ArchiveFetchBatch<*>?>()
     @Volatile private var cameraGroupBeingPrepared: Int? = null
-    @Volatile private var cameraCacheOnlyGroup: Int? = null
+    @Volatile private var cameraPriorIndex: CameraPriorIndex? = null
     @Volatile private var programmeMediaOpened = false
     private var failedCameraProbe: Int? = null
     // Separate from startupSourceClock: a rearm needs network admission
@@ -1444,27 +1444,33 @@ internal class HevcArchiveVodSession(
                 // If the earlier request has already landed, build its GOP
                 // index before opening the streaming successor. Never close,
                 // wait on or replace a progressive reader to fetch a prior.
+                var priorIndexed = false
                 if (progressiveMoving && prior != null && localCameraInputs(spec.group - 1)) {
                     val budget = priorCompletionBudgetMs(sample, group.startUs, recoveryThermalRoom,
                         app.grandvisor.MediaOriginRecovery.programmeReads.get())
-                    val staged = budget > 0 && try {
+                    val stage = if (budget <= 0L) "NO_BUDGET" else try {
                         kotlinx.coroutines.withTimeoutOrNull(minOf(85L, budget)) {
                             runInterruptible(Dispatchers.IO) {
                                 prepareHandoffAt((groups[spec.group - 1].startUs + 999L) / 1_000L,
-                                    cameraClock = sample, recoveryOnly = true)
+                                    cameraClock = sample, beforeSuccessor = spec.group)
+                                cachedProbeSegment(spec.group - 1)?.use { parent ->
+                                    if (pieces(spec.group - 1, parent).any { it.endUs == group.startUs })
+                                        "INDEXED" else "NO_MATCHING_GOP"
+                                } ?: "MISSING_PARENT"
                             }
-                            true
-                        } == true
+                        } ?: "TIMEOUT"
                     } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) { false }
+                    catch (failure: Exception) { "DECLINED_${failure.javaClass.simpleName}" }
+                    priorIndexed = stage == "INDEXED"
                     if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                        "A7_PRIOR group=${spec.group-1} stage=PROGRESSIVE_PREPARE indexed=$staged")
+                        "A7_PRIOR group=${spec.group-1} stage=PROGRESSIVE_PREPARE indexed=$priorIndexed result=$stage")
                 }
                 // A progressive probe can finish as an indexed whole parent
                 // (no early unit). Keep the exact prior in flight for that
                 // case. Never wait for it if a streaming resource won.
                 if (considerPrior) {
                     when {
+                        priorIndexed -> lookbackGroup = spec.group - 1
                         prior != null -> launchPrior(spec.group, prior, if (progressiveMoving) "STREAM_PROBE" else "INDEXED")
                         programmeBusy -> {
                             deferredPrior.set(DeferredPrior(spec.group, System.nanoTime() + 300_000_000L))
@@ -1736,17 +1742,27 @@ internal class HevcArchiveVodSession(
      * chooses the final handoff clock once; this must not chase it in a loop. */
     internal fun prepareHandoffAt(positionMs: Long, retainForDecoder: Boolean = false,
                                   cameraChange: Boolean = false, cameraClock: ArchiveStartupClock? = null,
-                                  recoveryOnly: Boolean = false) {
+                                  beforeSuccessor: Int? = null) {
         val target = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
         if(coldReady(target,productionEpoch)){
             if(retainForDecoder)startupStage("FINAL_NATIVE_PREFIX_READY")
             return
         }
-        // A different group must use the ordinary exact frozen-target proof.
-        coldPrepared.getAndSet(null)?.let(::closeLocalProgressive)
+        if (beforeSuccessor != null) {
+            // This optional proof cannot close a reader, consume a new
+            // transfer, or displace a previously prepared successor.
+            if (cameraClock == null || retainForDecoder || beforeSuccessor != target + 1 ||
+                beforeSuccessor !in groups.indices || !samePeriodAsPrevious(beforeSuccessor) ||
+                preparedMovingCameraGroup != null || coldPrepared.get() != null ||
+                localProgressive.get() != null || progressiveResource.get() != null ||
+                !localCameraInputs(target)) throw IOException("Prior camera index unavailable")
+        } else {
+            // A different frozen group needs its ordinary exact proof.
+            coldPrepared.getAndSet(null)?.let(::closeLocalProgressive)
+        }
         // Actual frozen demand wins over startup speculation. A matching
         // producer is promoted and joined rather than downloaded twice.
-        val cacheOnly = cameraClock != null && (recoveryOnly || target < (preparedMovingCameraGroup ?: 0))
+        val cacheOnly = cameraClock != null && (beforeSuccessor != null || target < (preparedMovingCameraGroup ?: 0))
         if (!cacheOnly) preemptUnrelatedWarmup(target)
         val epoch = synchronized(cacheLock) { checkOpen(); productionEpoch }
         val started = System.nanoTime()
@@ -1757,7 +1773,8 @@ internal class HevcArchiveVodSession(
             val isCamera = cameraChange || cameraClock != null
             if (isCamera) {
                 awaitRetiringCameraReaders()
-                cameraCacheOnlyGroup = target.takeIf { cacheOnly }
+                cameraPriorIndex = if (cacheOnly)
+                    CameraPriorIndex(target, epoch, beforeSuccessor, fragmentNetworkScope()) else null
                 cameraGroupBeingPrepared = target
                 cameraDemand.set(cameraClock?.let { it to System.nanoTime() })
             }
@@ -1769,7 +1786,7 @@ internal class HevcArchiveVodSession(
                 if (isCamera) {
                     cameraDemand.set(null)
                     cameraGroupBeingPrepared = null
-                    cameraCacheOnlyGroup = null
+                    cameraPriorIndex = null
                 }
             }
         }
@@ -2964,7 +2981,8 @@ internal class HevcArchiveVodSession(
         try {
         try {
             val anchor = number
-            val cacheOnly = cameraCacheOnlyGroup == number
+            val priorIndex = cameraPriorIndex?.takeIf { it.group == number }
+            val cacheOnly = priorIndex != null
             if (!cacheOnly) ahead.cancelUnless(number,epoch)
             val mandatory=receipt==null||receipt.isPromoted()
             val prefetched=if (cacheOnly) null else ahead.take(number,epoch,ArchiveFetchDeadline.remainingNs(requestedAt,System.nanoTime()),
@@ -3390,9 +3408,14 @@ internal class HevcArchiveVodSession(
                         throw java.util.concurrent.TimeoutException("Archive production deadline expired before publication")
                     // The optional nearer proof must never evict the safe
                     // successor and turn a cache miss into a new download.
-                    if (cacheOnly && (preparedMovingCameraGroup?.let { cache.contains(it) } != true ||
-                        cache.size>=ArchiveBufferPolicy.RETAINED_SEGMENTS ||
-                        cache.bytesRetained+outputSize>ArchiveBufferPolicy.MAX_RETAINED_MEDIA_BYTES))
+                    if (priorIndex != null && (cameraPriorIndex !== priorIndex ||
+                        Thread.currentThread().isInterrupted || committedSeek.get() != null ||
+                        !priorIndex.canStore(number, epoch, fragmentNetworkScope(), preparedMovingCameraGroup,
+                            retained = preparedMovingCameraGroup?.let { cache.contains(it) } == true,
+                            privateCandidate = owners.get() == 1 && !baseReleased.get() &&
+                                initialization == null && coldPrepared.get() == null &&
+                                localProgressive.get() == null && progressiveResource.get() == null,
+                            entries = cache.size, bytes = cache.bytesRetained, size = outputSize.toLong())))
                         throw IOException("Keeping prepared camera fallback")
                     check(!requireNativeOutput || !stitchVideo || produced.nativeEpoch != null) {
                         "Production clear multiview must publish verified Rust output"
@@ -3743,7 +3766,7 @@ internal class HevcArchiveVodSession(
                 // changing its bytes. Allow only exact equality with our validated init.
                 val identity = "$i:${map.url}:${map.byteRangeOffset}:${map.byteRangeLength}"
                 if (!compatibleMaps.contains(identity)) {
-                    if (reuseOnly && cameraCacheOnlyGroup==number) throw IOException("Camera initialization changed")
+                    if (reuseOnly && cameraPriorIndex?.group==number) throw IOException("Camera initialization changed")
                     if (reuseOnly) throw ArchiveWarmupCancelledException()
                     val alternate = reader.read(UriUtil.resolveToUri(input.playlist.baseUri, map.url),
                         2 * 1024 * 1024, map.byteRangeOffset, map.byteRangeLength,
@@ -3833,6 +3856,9 @@ internal class HevcArchiveVodSession(
             val completion: (() -> Long)? = if (runway == null) null else ({ available(true) })
             val joinBudget = when {
                 key == null || hit != null || pickerDelivery != null -> 0L
+                // If a local predecessor lost its cache entry, do not spend
+                // the proof window waiting for an unrelated network reader.
+                reuseOnly && cameraPriorIndex?.group == number -> 0L
                 reuseOnly -> 1_200L
                 candidate -> runway?.invoke() ?: ArchiveCameraChange.preparationMs(group.durationUs, 1f)
                 seek?.rewindFromUs != null -> ArchiveBufferPolicy.REWIND_JOIN_MS

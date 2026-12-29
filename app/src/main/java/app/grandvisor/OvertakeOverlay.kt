@@ -150,15 +150,26 @@ private data class DirectorOvertakeSample(
     val preparation: DirectorShot?,
 )
 
+/** A paired TV owns its decoder after handoff. The parked phone's
+ * independent-player capability cannot qualify or veto that receiver. */
+internal fun directorObservesOnly(live: Boolean, independentLive: Boolean, protectedRolling: Boolean,
+                                  editableProtected: Boolean, castController: Boolean,
+                                  pairedAtlas: Boolean, bakedProgramme: Boolean): Boolean = when {
+    protectedRolling && !editableProtected -> true
+    castController -> !pairedAtlas && (live || !bakedProgramme)
+    else -> live && !independentLive && !editableProtected
+}
+
 /** Compose hardware layers in the existing HWUI viewer. No GL context, decoder,
  * or map/tower invalidation is created. Only active cells animate. */
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
                              castController: Boolean = false, presentationDirector: Boolean = false) {
     val editableProtectedComposition = app.canEvaluateProtectedDirector()
-    val observeOnly = app.isLive && !app.canDirectLiveOutput() && !editableProtectedComposition ||
-        castController && !app.canDirectBakedOutput() && !app.canDirectPairedAtlas() ||
-        app.protectedRollingSceneActive && !editableProtectedComposition
+    val observeOnly = directorObservesOnly(app.isLive, app.isLive && !castController && app.canDirectLiveOutput(),
+        app.protectedRollingSceneActive, editableProtectedComposition, castController,
+        pairedAtlas = castController && app.canDirectPairedAtlas(requireLive = app.isLive),
+        bakedProgramme = castController && app.canDirectBakedOutput())
     val setting = app.settings.activeOvertakeOptions
     val o = if (castController || presentationDirector) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && app.settings.directorMode != DirectorMode.OFF

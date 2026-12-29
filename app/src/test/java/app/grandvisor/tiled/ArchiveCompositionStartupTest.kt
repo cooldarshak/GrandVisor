@@ -8,6 +8,35 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun group260CanBeIndexedOnlyInTheEmptyCandidateBefore261Opens() {
+        // #175 trace 31. Five cache hits and three aligned GOPs, but
+        // the old guard demanded that the next group already be pinned.
+        val proof = CameraPriorIndex(260, 0, beforeSuccessor = 261, network = "wifi")
+        fun mayStore(permit: CameraPriorIndex = proof, target: Int = 260, epoch: Long = 0,
+                     scope: String? = "wifi", prepared: Int? = null, pinned: Boolean = false,
+                     privateOwner: Boolean = true, count: Int = 0, bytes: Long = 0L, size: Long = 5_065_902L) =
+            permit.canStore(target, epoch, scope, prepared, pinned, privateOwner, count, bytes, size)
+        assertTrue(mayStore())
+        assertFalse(mayStore(CameraPriorIndex(260, 0, 262, "wifi")))
+        assertFalse(mayStore(target = 259))
+        assertFalse(mayStore(epoch = 1))
+        assertFalse(mayStore(scope = null))
+        assertFalse(mayStore(scope = "cell"))
+        assertFalse(mayStore(prepared = 261))
+        assertFalse(mayStore(privateOwner = false))
+        assertFalse(mayStore(count = 1))
+        assertFalse(mayStore(bytes = 1L))
+        assertFalse(mayStore(size = 0L))
+        assertFalse(mayStore(size = Long.MAX_VALUE))
+        val later = CameraPriorIndex(260, 0, beforeSuccessor = null, network = "wifi")
+        assertFalse(mayStore(later))
+        assertFalse(mayStore(later, prepared = 261))
+        assertFalse(mayStore(later, prepared = 260, pinned = true))
+        assertTrue(mayStore(later, prepared = 261, pinned = true, count = 1, bytes = 2_000L))
+        assertFalse(mayStore(later, prepared = 261, pinned = true, count = ArchiveBufferPolicy.RETAINED_SEGMENTS))
+        assertFalse(mayStore(later, prepared = 261, pinned = true, bytes = Long.MAX_VALUE))
+    }
+
     @Test fun lateGaslyReadRetainsTheTwoRemainingCutsAndOnlyReclaimsLocalMedia() {
         val start = 1_468_800_000L
         val end = start + 5_760_000L

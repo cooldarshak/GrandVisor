@@ -23,6 +23,13 @@ For the fastest moving camera in build 175, edit 12, the master, camera playlist
 
 On the generated 50 fps queue fixtures for 2, 3 and 9 feeds, each configuration moved 830 of 1,476 offered replacements earlier by 20 to 120 ms. The median gain among those 830 was 80 ms. A software decode and picture comparison checks the output. This is a media time saving. Only a playback run can measure the time from an unexpected selection through transfer to visible motion.
 
+### Recovery and rollback checks
+
+* Trace 31 had five input cache hits and three aligned GOPs in group 260. Preflight rejected the local write because the next group, 261, was not yet installed. A local predecessor can now be indexed before its successor only in an empty private candidate on the same network and epoch. Read back the exact lease and check the matching final GOP. A missing entry must not start a network read. Check A7_PRIOR for PROGRESSIVE_PREPARE and its result. For later lookbacks the prepared fallback must still be retained.
+* Check videoRequestEvidence.byLane with the incoming lane's playlist and segment IDs. The overall first completion can be an incumbent read. In edit 14 the incumbent finished at 1,907.84 ms, before the new camera at 1,918.73 ms. Discard expired handoffs even if the bytes were fresh when the first headers arrived.
+* Verify manual Auto quality on confirmed app-rendered external output, and the paired live TV controller with and without negotiated continuation. Withhold automatic cuts on a stalled, unconfirmed or unsupported receiver. Check programme sound, advancing pictures, decoder lifecycle, clock alignment and recovery independently at the receiver.
+* A fully cold pair is a distinct test. One previous-parent network read is permitted when the other inputs are already present. Two missing prior cameras must not be credited as a recovered pair. A verified internal cut or ordinary successor may still display them. Record the time to both cameras.
+
 ### Acceptance by playback owner
 
 * On Android phone and native TV, run **D** on the same clear HEVC replay with at least eight available cameras. Keep the programme quality and network comparable. Then enable Smart Director and its views, start **C**, add several untouched cameras manually, close the controls and let automatic pairs and simultaneous pit visits play through. Repeat with the map and tower on. Time each camera from choice or detection through the second advancing picture. Keep failed edits in the denominator.

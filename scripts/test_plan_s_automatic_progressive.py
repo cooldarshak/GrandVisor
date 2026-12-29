@@ -4,6 +4,18 @@ from pathlib import Path
 R=Path(__file__).resolve().parents[1]/"app/src/main/java/app/grandvisor"
 def src(p): return (R/p).read_text()
 class TestAutomaticProgressive(unittest.TestCase):
+    def test_local_predecessor_can_be_indexed_before_the_successor_opens(self):
+        graph = src("tiled/HevcArchiveVodSession.kt")
+        probe = graph.split("var priorIndexed = false", 1)[1].split("prepareProbe(sample.positionMs", 1)[0]
+        self.assertIn("localCameraInputs(spec.group - 1)", probe)
+        self.assertIn("beforeSuccessor = spec.group", probe)
+        self.assertIn("pieces(spec.group - 1, parent).any { it.endUs == group.startUs }", probe)
+        self.assertLess(probe.index("priorIndexed ->"), probe.index("launchPrior("))
+        self.assertIn("CameraPriorIndex(target, epoch, beforeSuccessor, fragmentNetworkScope())", graph)
+        self.assertIn("reuseOnly=cacheOnly", graph)
+        self.assertIn("!priorIndex.canStore(number, epoch, fragmentNetworkScope()", graph)
+        self.assertIn("cameraPriorIndex !== priorIndex", graph)
+
     def test_graph_flight_survives_through_the_replay_store(self):
         graph = src("tiled/HevcArchiveVodSession.kt").split("val publisher = if (key != null", 1)[1]
         before_finish = graph.split("publisher.finish(bytes,", 1)[0]

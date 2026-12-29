@@ -32,6 +32,20 @@ import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayInputStream
 import kotlin.coroutines.coroutineContext
 
+/** A response can expire during inspection, a cache copy or an ownership check.
+ * Storage is optional. A still-current subscriber may accept a fresh, validated
+ * response even when no space was available in the replay cache. */
+internal inline fun publishEarlyCameraBeforeExpiry(
+    expiresAtMs: Long, nowMs: () -> Long, current: () -> Boolean,
+    store: (remainingMs: Long) -> Boolean, publish: () -> Unit,
+): Boolean? {
+    val now = nowMs()
+    if (expiresAtMs <= now) return null
+    val stored = store(expiresAtMs - now)
+    if (current() && expiresAtMs > nowMs()) publish()
+    return stored
+}
+
 /** Keep archive probing bounded on lower-memory TVs while retaining useful I/O concurrency. */
 internal suspend fun <T, R> mapArchiveFeedsBounded(
     items: List<T>,
@@ -1093,13 +1107,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     f.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
                     !current()) return
                 val expiry = if (response.metadataTtlMs > 0L) response.metadataExpiresAtMs else response.clearMediaUntilMs
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (pending != null && expiry <= now) return
                 val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, body.size)
-                read?.published(early)
-                val stored = expiry > now && reuse.rememberReplayFragment(key, body, expiry - now, budget, ticket,
-                    network, optional = true, expiresAtMs = expiry, early = early)
-                if (current()) publisher.finish(body, response.metadataFreshness, network, early)
+                val stored = publishEarlyCameraBeforeExpiry(expiry, android.os.SystemClock::elapsedRealtime,
+                    ::current, store = { remaining ->
+                        read?.published(early)
+                        reuse.rememberReplayFragment(key, body, remaining, budget, ticket, network,
+                            optional = true, expiresAtMs = expiry, early = early)
+                    }, publish = { publisher.finish(body, response.metadataFreshness, network, early) }) ?: return
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                     "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored parallelInit=${pending != null}")
             } finally {

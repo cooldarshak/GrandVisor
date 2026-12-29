@@ -35,7 +35,13 @@ class ProductionWiringTests(unittest.TestCase):
     def test_live_director_requires_admitted_output_and_a_prepared_camera_window(self):
         overlay = contents("app/src/main/java/app/grandvisor/OvertakeOverlay.kt")
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
-        self.assertIn("val observeOnly = app.isLive && !app.canDirectLiveOutput()", overlay)
+        self.assertIn("val observeOnly = directorObservesOnly(", overlay)
+        self.assertIn("castController && app.canDirectPairedAtlas(requireLive = app.isLive)", overlay)
+        paired = app.split("internal fun canDirectPairedAtlas(", 1)[1].split("private fun clearProgrammeOutputAllowed", 1)[0]
+        for gate in ("!requireLive || session.live", "localNativeLiveContinuationSupported",
+                     "session.liveProgrammeClock() != null", "localRetainedLayoutReceiptSupported",
+                     "localConnection?.secureSession != null", "castPlaybackHandedOff && castSceneConfirmed"):
+            self.assertIn(gate, paired)
         self.assertIn("val director = !baked && app.settings.directorMode != DirectorMode.OFF", overlay)
         self.assertIn("if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc)", overlay)
         self.assertIn("if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)", overlay)
@@ -46,6 +52,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(staged.index("if (positions.size != staged.size)"), staged.index("player.seekTo(position)"))
         reserve = app.split("private fun directorLiveProgrammeHasReserve()", 1)[1].split(
             "private fun directorMayStartCamera()", 1)[0]
+        for proof in ("canDirectPairedAtlas(requireLive = true)", "!api.hasMultiview", "castRemoteBuffering",
+                      "pairedAdvancing(", "pairedPlaybackClock(localLoadId)", "abs(it - clock.utcBaseMs) <= 1L"):
+            self.assertIn(proof, reserve)
         self.assertIn("(sample.bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", reserve)
         self.assertRegex(reserve, r"totalBufferedDuration \?: 0L\) >=\s+PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS")
         self.assertIn("playing && directorLiveProgrammeHasReserve()", app)

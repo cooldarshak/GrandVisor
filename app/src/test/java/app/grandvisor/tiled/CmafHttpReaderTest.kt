@@ -217,6 +217,8 @@ class CmafHttpReaderTest {
             val limit = media.size.toLong()
             var greatest = 0L
             val tracked = object : DataSource by source {
+                // Kotlin delegation otherwise inherits the Java default (empty map).
+                override fun getResponseHeaders() = source.responseHeaders
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                     synchronized(registry) {
                         greatest = maxOf(greatest, publisher.extension(limit))
@@ -228,6 +230,8 @@ class CmafHttpReaderTest {
             val response = CmafHttpReader(DataSource.Factory { tracked }).read(uri, media.size,
                 validateClearFraming = true, cacheMetadata = true, clearFlight = publisher)
             assertArrayEquals(media, response.bytes)
+            if (mode == "no-store") assertEquals(ArchiveResponseFreshness.Outcome.CACHE_CONTROL_DENIED,
+                response.metadataFreshness)
             assertEquals(mode, if (mode == "exact") ArchiveFragmentFlights.MAX_EXTENSION_MS else 0L, greatest)
             val waiting = checkNotNull(registry.join(key, limit))
             publisher.close()

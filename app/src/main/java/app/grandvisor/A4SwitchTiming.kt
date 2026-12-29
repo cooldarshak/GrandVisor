@@ -336,15 +336,26 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
      * count so a zero-I/O projection cannot become a zero-ms network sample. */
     private fun videoRequestEvidence(): JSONObject {
         val transfers = reads.filter { it.optString("role") == "VIDEO" && it.has("requestId") && it.has("beforeUpstreamMs") }
-        val completed = transfers.filter { it.optBoolean("completed") }
-        val firstRequest = transfers.minByOrNull { it.getDouble("beginMs") }
-        return JSONObject().put("issued", transfers.size).put("completed", completed.size)
-            .put("incomplete", transfers.size - completed.size)
-            .put("firstReadFromIntentMs", firstRequest?.optDouble("beginMs") ?: JSONObject.NULL)
-            .put("firstReadAdmissionToDispatchMs", firstRequest?.optLong("beforeUpstreamMs") ?: JSONObject.NULL)
-            .put("firstRequestToBodyMs", firstRequest?.takeIf { it.has("upstreamToFirstByteMs") }
-                ?.optLong("upstreamToFirstByteMs") ?: JSONObject.NULL)
-            .put("firstCompleteFromIntentMs", completed.minOfOrNull { it.getDouble("endMs") } ?: JSONObject.NULL)
+        // The first completed response can belong to the incumbent.
+        // Expose each lane without inferring identity from arrival order.
+        fun summary(transfers: List<JSONObject>): JSONObject {
+            val completed = transfers.filter { it.optBoolean("completed") }
+            val firstRequest = transfers.minByOrNull { it.getDouble("beginMs") }
+            return JSONObject().put("issued", transfers.size).put("completed", completed.size)
+                .put("incomplete", transfers.size - completed.size)
+                .put("firstReadFromIntentMs", firstRequest?.optDouble("beginMs") ?: JSONObject.NULL)
+                .put("firstReadAdmissionToDispatchMs", firstRequest?.optLong("beforeUpstreamMs") ?: JSONObject.NULL)
+                .put("firstRequestToBodyMs", firstRequest?.takeIf { it.has("upstreamToFirstByteMs") }
+                    ?.optLong("upstreamToFirstByteMs") ?: JSONObject.NULL)
+                .put("firstCompleteFromIntentMs", completed.minOfOrNull { it.getDouble("endMs") } ?: JSONObject.NULL)
+                .put("firstByteFromIntentMs", transfers.filter { it.has("upstreamToFirstByteMs") }
+                    .minOfOrNull { it.getDouble("beginMs") + it.getLong("beforeUpstreamMs") +
+                        it.getLong("upstreamToFirstByteMs") } ?: JSONObject.NULL)
+        }
+        val lanes = JSONObject()
+        transfers.filter { it.optInt("lane", -1) >= 0 }.groupBy { it.getInt("lane") }
+            .forEach { (lane, rows) -> lanes.put(lane.toString(), summary(rows)) }
+        return summary(transfers).put("scope", "ALL_VIDEO_LANES").put("byLane", lanes)
             .put("firstVerifiedGroupFromIntentMs", groups.minOfOrNull { it.getDouble("readyMs") } ?: JSONObject.NULL)
     }
 

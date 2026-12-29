@@ -12857,9 +12857,12 @@ class AppState(
                                 !exactQualityTrial && !controlledPlaybackExperiment && !fixedTclDecoder)
                         val retainedProgramme = programmeLabel?.let { label ->
                             fixedExisting[label]?.takeIf { height ->
+                                // A confirmed app-rendered external splice is never local.
+                                // Its existing Auto programme must survive manual edits too.
                                 CameraDemand.retainProgramme(height,desired[label],
-                                    directorAdmission != null || standby != null || upgradePreviews.isNotEmpty(),
-                                    local && retainedClearSplice,qualityChange || exactQualityTrial)
+                                    automatic = directorAdmission != null || standby != null || upgradePreviews.isNotEmpty(),
+                                    retainedAuto = retainedClearSplice,
+                                    qualityEdit = qualityChange || exactQualityTrial)
                             }?.let { mapOf(label to it) }
                         }.orEmpty()
                         val previewHeights = when {
@@ -16283,8 +16286,9 @@ class AppState(
             baked.programmeLabel, tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel)
     }
 
-    internal fun canDirectPairedAtlas(): Boolean = nativeComposedCast?.let { session ->
-        (!session.live || localNativeLiveContinuationSupported && session.liveProgrammeClock() != null) &&
+    internal fun canDirectPairedAtlas(requireLive: Boolean = false): Boolean = nativeComposedCast?.let { session ->
+        (!requireLive || session.live) &&
+            (!session.live || localNativeLiveContinuationSupported && session.liveProgrammeClock() != null) &&
             localChosen && localReady && localRetainedLayoutReceiptSupported &&
             localConnection?.secureSession != null && castPlaybackHandedOff && castSceneConfirmed
     } == true
@@ -19350,6 +19354,10 @@ class AppState(
         val paired = nativeComposedCast?.takeIf { localChosen && castPlaybackHandedOff }
         if (paired != null) {
             if (!paired.live) return true
+            // A negotiated live route can sample events while the receiver
+            // settles. Require current output health before starting a cut.
+            if (!canDirectPairedAtlas(requireLive = true) || !api.hasMultiview || castRemoteBuffering ||
+                !pairedAdvancing(android.os.SystemClock.elapsedRealtime())) return false
             val clock = paired.liveProgrammeClock() ?: return false
             val sample = pairedPlaybackClock(localLoadId) ?: return false
             return sample.wallBaseMs?.let { abs(it - clock.utcBaseMs) <= 1L } == true &&
