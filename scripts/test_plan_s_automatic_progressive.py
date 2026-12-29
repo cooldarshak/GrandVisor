@@ -55,8 +55,11 @@ class TestAutomaticProgressive(unittest.TestCase):
         self.assertIn('if(read.recovering)diagnosticRun?.fault?.noteRetryVerified(faultScope)',src('tiled/HevcArchiveVodSession.kt'))
     def test_no_radio_or_privilege_changes(self):
         n=src('PlanSProgressiveNetwork.kt')
-        for t in ('TRANSPORT_WIFI','TRANSPORT_CELLULAR','NET_CAPABILITY_VALIDATED','activeNetwork'):
+        for t in ('networkHandle','diagnosticTag()', 'NET_CAPABILITY_VALIDATED','activeNetwork'):
             self.assertIn(t,n)
+        for file in ('PlanSProgressiveNetwork.kt', 'PlanJPlaybackEvidence.kt', 'PlanRProductionBenchmark.kt'):
+            for gate in ('hasTransport(', 'TRANSPORT_WIFI', 'TRANSPORT_CELLULAR', 'isActiveNetworkMetered', 'restrictBackgroundStatus'):
+                self.assertNotIn(gate, src(file))
         for t in ('setWifiEnabled','setDataEnabled','bindProcessToNetwork','Runtime.getRuntime().exec','Shizuku.newProcess'):
             self.assertNotIn(t,n)
         self.assertIn('fault.disarm()',src('PlanRProductionBenchmark.kt'))

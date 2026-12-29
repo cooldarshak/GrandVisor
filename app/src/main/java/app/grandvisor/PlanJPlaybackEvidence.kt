@@ -39,7 +39,7 @@ internal object PlanJPlaybackEvidence {
         }
         row.put("feeds",feeds)
         // Snapshot the UI/player on main, then transfer sole ownership to the worker.
-        // System settings and network probes can involve synchronous binder calls.
+        // System settings can involve synchronous binder calls.
         val context = view.context.applicationContext
         withContext(Dispatchers.IO) {
             row
@@ -47,11 +47,7 @@ internal object PlanJPlaybackEvidence {
                 .put("configuredMinHz",android.provider.Settings.System.getString(context.contentResolver,"min_refresh_rate")?:JSONObject.NULL)
                 .put("brightness",android.provider.Settings.System.getInt(context.contentResolver,
                     android.provider.Settings.System.SCREEN_BRIGHTNESS,-1))
-                .put("networkType",runCatching{
-                    val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
-                    val nc=cm?.getNetworkCapabilities(cm.activeNetwork)
-                    when{nc?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)==true->"WIFI";nc?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)==true->"CELLULAR";nc?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)==true->"ETHERNET";else->"UNKNOWN"}
-                }.getOrDefault("UNKNOWN"))
+                .put("networkType",DefaultNetworkEpoch.snapshot().diagnosticTag() ?: "UNKNOWN")
             if (DiagnosticLogs.activePlanJWindowId == captureId)
                 DiagnosticLogs.append(context, "PLAN_J_PLAYBACK $row")
         }

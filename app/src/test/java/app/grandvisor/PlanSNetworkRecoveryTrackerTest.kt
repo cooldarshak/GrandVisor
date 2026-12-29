@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanSNetworkRecoveryTrackerTest {
+    @Test fun diagnosticTagsObserveReconnectionWithoutClassifyingNetworks() {
+        val routes = DefaultNetworkEpochReducer()
+        assertNull(routes.snapshot().diagnosticTag())
+        val first = routes.observed(123456789L).diagnosticTag()
+        assertNotNull(first)
+        assertEquals(first, routes.observed(123456789L).diagnosticTag())
+        routes.unknown()
+        assertNotEquals(first, routes.observed(123456789L).diagnosticTag())
+        assertNotEquals(first, routes.observed(42L).diagnosticTag())
+    }
     @Test fun capturesSameTransportRouteReplacementWithoutExposingRouteId() {
         val tracker=PlanSNetworkRecoveryTracker()
         val owner=Any()

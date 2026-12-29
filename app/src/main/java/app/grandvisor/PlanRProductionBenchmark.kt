@@ -452,13 +452,7 @@ internal object PlanRProductionBenchmark {
             }
         }.getOrNull()
         val transports=JSONArray()
-        if(net!=null)for((type,name) in listOf(
-            android.net.NetworkCapabilities.TRANSPORT_WIFI to "WIFI",
-            android.net.NetworkCapabilities.TRANSPORT_CELLULAR to "CELLULAR",
-            android.net.NetworkCapabilities.TRANSPORT_ETHERNET to "ETHERNET",
-            android.net.NetworkCapabilities.TRANSPORT_VPN to "VPN")){
-            if(net.hasTransport(type))transports.put(name)
-        }
+        if(networkMatches) observedNetwork.diagnosticTag()?.let { transports.put(it) }
         val display=runCatching {
             context.getSystemService(android.hardware.display.DisplayManager::class.java)
                 ?.getDisplay(outputDisplayId ?: android.view.Display.DEFAULT_DISPLAY)

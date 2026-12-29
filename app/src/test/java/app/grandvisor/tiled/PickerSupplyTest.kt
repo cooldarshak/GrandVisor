@@ -23,12 +23,14 @@ class PickerSupplyTest {
             HlsPlaylistParser().parse(Uri.parse(location),text.trimIndent().byteInputStream())
         val master = parse(url, """
             #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS="hvc1.1.6.L93.B0"
+            high
             #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=960x540,CODECS="hvc1.1.6.L93.B0"
             normal
             #EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=480x270,CODECS="hvc1.1.6.L93.B0"
             small
         """) as HlsMultivariantPlaylist
-        val variant = master.variants.single { it.format.height == 270 }.url.toString()
+        val variant = master.variants.single { it.format.height == 540 }.url.toString()
         val playlist = parse(variant, """
             #EXTM3U
             #EXT-X-TARGETDURATION:6
@@ -47,8 +49,8 @@ class PickerSupplyTest {
         val key = FragmentKey("https://fixture.invalid/segment",4,3,
             requireNotNull(scope.scopedInitDigest(init,"wifi")),0,5_760_000,0)
         fun supply(small:Boolean=true, net:String="wifi", start:Long=playlist.startTimeUs,
-                   before:Long=System.nanoTime(), hold:Long=0) =
-            scope.preparedCamera("camera",url,540,small,net,start,5_760_000,before,hold)
+                   before:Long=System.nanoTime(), hold:Long=0, ceiling:Int=1080) =
+            scope.preparedCamera("camera",url,ceiling,small,net,start,5_760_000,before,hold)
         assertEquals(Supply.VIDEO,supply()?.state)
         val before = System.nanoTime()
         fun store(input:FragmentKey) = scope.rememberReplayFragment(input,byteArrayOf(1,2,3),
@@ -58,7 +60,11 @@ class PickerSupplyTest {
         assertNull(supply(net="cellular"))
         assertEquals(Supply.PLAYLIST,supply(small=false)?.state)
         assertEquals(Supply.UNKNOWN,supply(start=playlist.startTimeUs+5_760_000)?.state)
-        assertEquals(270,supply()?.height)
+        assertEquals(540,supply()?.height)
+        assertEquals(540,supply(ceiling=540)?.height)
+        assertEquals(1080,supply(small=false)?.height)
+        assertEquals(270,supply(ceiling=270)?.height)
+        assertEquals(Supply.PLAYLIST,supply(ceiling=270)?.state)
         assertEquals(Supply.RESIDENT,supply(hold=6_000L)?.state)
         now += 4_900L
         assertFalse(store(key.copy(uri = "https://fixture.invalid/other")))
