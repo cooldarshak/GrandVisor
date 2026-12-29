@@ -8202,7 +8202,38 @@ class AppState(
     private val idleHeaders = CameraHeaderSweep()
     private var forecastHeaders: List<String> = emptyList()
 
+    private fun maintainPrebuiltCameraCut(stable: Boolean, reserve: Long) {
+        if (!stable || reserve < 12_000L || !settings.nativeRustStitching ||
+            settings.cameraLevel < CameraLevel.METADATA || !PlanRProduction.reuse ||
+            !api.hasMultiview || auth != AuthState.SIGNED_IN || playbackSpeed != 1f || inPip ||
+            isLive || protectedRollingSceneActive || castPlaybackHandedOff || castBusy ||
+            picker?.selected?.isNotEmpty() == true || archiveCompositionStarting ||
+            selectionTransitions.pending != null || cameraPublication != null || busy || arranging ||
+            benchmarkSeekPending || PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running ||
+            archiveWorkThermalStatus !in 0..2 || thermal >= 4 || avcRetentionUnderPressure ||
+            isTv && !tvHudPacing.canStartCamera(System.nanoTime())) return
+        val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return
+        val owner = runningClearProgramme(programme.contentId,allowDirectorOutput=true) ?: return
+        val graph = owner.archiveVideoGraph ?: return
+        if (observedActiveVideoDecoders != 1 || owner.activeVideoDecoderCount != 1 ||
+            (castingActive || externalDisplayActive) && !confirmedClearCameraOutput(programme.contentId)) return
+        val ownerSession = sessions[programme.contentId] ?: return
+        val permission = playOfferEpoch.ticket()
+        val epoch = hudClockEpoch
+        val display = externalDisplayGeneration
+        val cast = castPreparationGeneration
+        graph.prebuildUpcomingCut(owner.player.currentPosition, reserve) {
+            playing && !benchmarkSeekPending && !castPlaybackHandedOff &&
+                display == externalDisplayGeneration && cast == castPreparationGeneration &&
+                playOfferEpoch.owns(permission) && hudClockEpoch == epoch &&
+                sessions[programme.contentId] === ownerSession && owner.archiveVideoGraph === graph &&
+                !archiveCompositionStarting && !avcRetentionUnderPressure &&
+                picker?.selected?.isNotEmpty() != true && archiveWorkThermalStatus in 0..2
+        }
+    }
+
     private fun maintainCameraHeaders(now: Long, stable: Boolean, reserve: Long) {
+        maintainPrebuiltCameraCut(stable, reserve)
         if (!stable || cameraSuiteRunning && !observingCameraChanges || a7Job?.isActive == true || settings.cameraLevel == CameraLevel.OFF || picker != null ||
             cameraPublication != null || !planA22SelectionSettled || archiveCompositionStarting || busy ||
             browsing || arranging || benchmarkSeekPending || speedHeld || playbackSpeed != 1f || castBusy ||
@@ -8301,6 +8332,11 @@ class AppState(
                         val capture = app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,speculativeMetadata=true)
                         try {
                             val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
+                            progress.spareCut = { bytes, report, rate ->
+                                if (job.isActive && playOfferEpoch.owns(permission) && epoch == hudClockEpoch &&
+                                    network == DefaultNetworkEpoch.snapshot() && owner.archiveVideoGraph === graph)
+                                    graph.observeSpareFormat(bytes, report, rate, progress.averageBitrate)
+                            }
                             val stored = capture.warmMetadata(feed,position,height,progress=progress,
                                 inspectRendition = { report, rate ->
                                     graph.prepareNextGeometry(report, rate, progress.averageBitrate) { job.isActive && epoch==hudClockEpoch }
@@ -9996,10 +10032,17 @@ class AppState(
         val primary=main.feed
         fun sameOwner()=main in tiles && main.feed===primary && main.audible && session!=null &&
             sessions[content]===session && cameraOutput()==suite.output && epoch==hudClockEpoch
-        fun current()=sameOwner() && playing && !mutedAll && playbackSpeed==1f && !inPip &&
-            !benchmarkSeekPending && recording==DiagnosticLogs.benchmarkLogEpoch && DiagnosticLogs.recording &&
-            network==DefaultNetworkEpoch.snapshot() && !PlanRBenchmarkRequest.running && !PlanJBenchmarkRequest.running &&
-            cameraEvidence.interruptionsObserved==initialFaults && (suite.output.remote || observedActiveVideoDecoders<=1)
+        fun stopReason(): String? = when {
+            recording != DiagnosticLogs.benchmarkLogEpoch || !DiagnosticLogs.recording -> "RECORDING_CHANGED"
+            !sameOwner() -> "PLAYBACK_OWNER_CHANGED"
+            !playing || mutedAll || playbackSpeed != 1f || inPip || benchmarkSeekPending -> "PLAYBACK_CHANGED"
+            network != DefaultNetworkEpoch.snapshot() -> "NETWORK_CHANGED"
+            PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running -> "ANOTHER_TEST_STARTED"
+            !suite.output.remote && observedActiveVideoDecoders > 1 -> "EXTRA_VIDEO_DECODER"
+            cameraEvidence.interruptionsObserved != initialFaults -> "CONTINUITY_BREAK"
+            else -> null
+        }
+        fun current() = stopReason() == null
         fun settled()=planA22SelectionSettled && !archiveCompositionStarting && cameraPublication==null &&
             !busy && picker==null
         suspend fun waitFor(ms:Long, test:()->Boolean):Boolean = kotlinx.coroutines.withTimeoutOrNull(ms) {
@@ -10036,6 +10079,15 @@ class AppState(
             child.join()
             return !child.isCancelled
         }
+        fun savePendingObservation() {
+            val run = cameraObservation ?: return
+            val trace = selectionTrace?.takeIf {
+                it.controller in setOf("DIRECTOR","PICKER") && it.contentId == content && it.id > observationFloor
+            } ?: return
+            val pending = trace.report("IN_PROGRESS").optJSONArray("addedSources") ?: return
+            if (pending.length() > 0) run.failed("", "INTERRUPTED", 0L, trace.id, trace.controller)
+        }
+
         suspend fun automaticPicker():String {
             val choices=channelsFor(main).filter { it.racingNumber!=null && it !in suiteUsed &&
                 !isPlaying(content,it) }.distinctBy { it.racingNumber }.shuffled(requireNotNull(suiteRandom))
@@ -10054,13 +10106,15 @@ class AppState(
                 } finally { if (picker===draft) closePicker() }
                 val id=latestSelectionId
                 if (id!=before+1 || !waitFor(15000L) { completedSelection(id)!=null && settled() }) {
-                    cameraObservation?.failed(channel.racingNumber.toString(),"UNCONFIRMED",0L)
+                    cameraObservation?.failed(channel.racingNumber.toString(),"UNCONFIRMED",0L,
+                        id.takeIf { it == before + 1 } ?: -1L)
                     break
                 }
             }
             return cameraObservation?.coverage("PICKER") ?: "Picker evidence unavailable"
         }
         var state="STOPPED"
+        var exitReason: String? = null
         try {
             mode(DirectorMode.OFF)
             suiteRandom=kotlin.random.Random(suite.id)
@@ -10078,21 +10132,28 @@ class AppState(
                     checkpoint("RUNNING")
                     continue
                 }
-                if (!waitFor(15000L,::settled)) break
-                suite.record(step,"RUNNING","Started")
+                suite.record(step,"RUNNING","Waiting for steady playback")
                 checkpoint("RUNNING")
                 suiteTrial=null
+                if (!waitFor(15000L,::settled)) {
+                    exitReason = stopReason() ?: "PLAYBACK_DID_NOT_SETTLE"
+                    break
+                }
+                suite.record(step,"RUNNING","Started")
+                checkpoint("RUNNING")
                 var outcome="OBSERVED"
                 val detail=when (step) {
                     CameraSuite.Phase.GRID -> {
                         inspectPreviewGrid()
-                        if (canTestPreviewGrid) runChild { inspectPreviewGrid(true) }
                         if (!canTestPreviewGrid) outcome="OFFER_ONLY"
+                        else if (!runChild { inspectPreviewGrid(true) }) outcome="NO_SAMPLE"
                         previewGridStatus
                     }
                     CameraSuite.Phase.MANUAL -> {
                         observeCameraChanges()
-                        if (observingCameraChanges) automaticPicker() else "Observation unavailable"
+                        val result = if (observingCameraChanges) automaticPicker() else "Observation unavailable"
+                        if (cameraObservation?.hasAttempts("PICKER") != true) outcome = "NO_SAMPLE"
+                        result
                     }
                     CameraSuite.Phase.DIRECTOR -> {
                         if (!observingCameraChanges) observeCameraChanges()
@@ -10103,11 +10164,13 @@ class AppState(
                             cameraSuiteStatus="Smart Director · ${(until-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)/1000}s remaining"
                             kotlinx.coroutines.delay(1000L)
                         }
-                        if (observingCameraChanges) observeCameraChanges()
+                        // Keep the outstanding action in this run, even if
+                        // retiring Director cameras finalizes it asynchronously.
+                        savePendingObservation()
                         mode(DirectorMode.OFF)
-                        val result=observation?.coverage("DIRECTOR") ?: "No Director evidence"
-                        if (result.startsWith("No ")) outcome="NO_SAMPLE"
-                        result
+                        if (observingCameraChanges) observeCameraChanges()
+                        if (observation?.hasAttempts("DIRECTOR") != true) outcome = "NO_SAMPLE"
+                        observation?.coverage("DIRECTOR") ?: "No Director evidence"
                     }
                     else -> {
                         val experiment=when (step) {
@@ -10120,32 +10183,52 @@ class AppState(
                             runA7PhoneCheck(indexed=step==CameraSuite.Phase.INDEXED,
                                 experiment=experiment,rangeOnly=step==CameraSuite.Phase.RANGE)
                         }
-                        if (!ran || (step!=CameraSuite.Phase.RANGE && (suiteTrial?.count ?: 0)==0)) outcome="NO_SAMPLE"
-                        suiteTrial?.takeIf { it.count>0 }?.coverage() ?: a7Status
+                        val valid = if (step == CameraSuite.Phase.RANGE)
+                            a7Status.lineSequence().any { it.startsWith("Range · RANGE_VERIFIED ") } &&
+                                a7Status.lineSequence().any { it.startsWith("GET · FULL_VERIFIED ") }
+                        else (suiteTrial?.qualifiedCount ?: 0) > 0
+                        if (!ran || !valid) outcome = "NO_SAMPLE"
+                        suiteTrial?.takeIf { it.count>0 }?.summary() ?: a7Status
                     }
                 }
-                suite.record(step,if (current()) outcome else "INTERRUPTED",detail)
+                val interrupted = stopReason()
+                suite.record(step,if (interrupted == null) outcome else "INTERRUPTED",detail)
                 checkpoint("RUNNING")
-                if (!current()) break
-                if (step!=CameraSuite.Phase.DIRECTOR && !clearTestPicks()) break
+                if (interrupted != null) break
+                if (step!=CameraSuite.Phase.DIRECTOR && !clearTestPicks()) {
+                    exitReason = stopReason() ?: "LAYOUT_CLEANUP"
+                    break
+                }
                 if (step==CameraSuite.Phase.DIRECTOR) {
-                    state=if (waitFor(15000L) { settled() && tiles.singleOrNull()===main }) "FINISHED" else "CLEANUP_PENDING"
+                    state = if (waitFor(15000L) { settled() && tiles.singleOrNull() === main }) "FINISHED"
+                    else {
+                        exitReason = stopReason() ?: "LAYOUT_CLEANUP"
+                        "CLEANUP_PENDING"
+                    }
                 }
             }
         } catch (cancel:kotlinx.coroutines.CancellationException) {
             state="CANCELLED"
+            exitReason = "USER_CANCELLED"
             throw cancel
         } catch (failure:Exception) {
             state="ERROR"
+            exitReason = "DIAGNOSTIC_ERROR"
             logCameraSpan("A7_SUITE_ERROR type=${failure.javaClass.simpleName}")
         } finally {
+            val reason = exitReason ?: stopReason() ?: "OBSERVATION_ENDED"
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                     a7Job?.cancel()
                     a7Job?.join()
+                    if (sameOwner()) {
+                        savePendingObservation()
+                        if (settings.cameraTestMode == DirectorMode.AUTO) mode(DirectorMode.OFF)
+                    }
                     cameraObservation?.let { if (recording==DiagnosticLogs.benchmarkLogEpoch) publishTrial(it) }
                     cameraObservation=null
-                    if (sameOwner() && settings.cameraTestMode==DirectorMode.AUTO) mode(DirectorMode.OFF)
+                    if (state != "FINISHED")
+                        suite.interrupted(reason,suiteTrial?.takeIf { it.count > 0 }?.coverage().orEmpty())
                     if (current() && state!="FINISHED" && picker==null && tiles.any { it.channel in suiteUsed })
                         clearTestPicks()
                 }
@@ -10159,7 +10242,7 @@ class AppState(
                     "FINISHED" -> if (cameraEvidence.faults==sampleFaults) "Camera checks finished"
                         else "Camera checks finished · continuity warnings in log"
                     "CLEANUP_PENDING" -> "Camera checks ended · check remaining onboards"
-                    else -> "Camera checks stopped · $state"
+                    else -> "Camera checks stopped · ${reason.lowercase().replace('_',' ')}"
                 }
                 a7Status=suite.summary()
                 checkpoint(state)
@@ -10465,20 +10548,42 @@ class AppState(
                                 mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)),OriginRecoveryPriority.PREPARATION)
                             val capture=app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,speculativeMetadata=true)
                             val job=coroutineContext[Job] ?: return@launch
-                            try {
+                            val invalidation = java.util.concurrent.atomic.AtomicReference<String>()
+                            val finished = try {
                                 kotlinx.coroutines.withTimeoutOrNull(5000L) {
                                     capture.warmMetadata(feed,start,540,progress=progress) {
-                                        job.isActive && epoch==hudClockEpoch && logEpoch==DiagnosticLogs.benchmarkLogEpoch &&
-                                            network==DefaultNetworkEpoch.snapshot() && scopeKey==PlanRMediaTransport.metadataCacheScope() &&
-                                            sessions[content]===session && api===principal && principal.ascendon==token &&
-                                            principal.entitlement==entitlement && principal.hasMultiview && playOfferEpoch.owns(permission) &&
-                                            receipt.isCurrent() && display==externalDisplayGeneration && !benchmarkSeekPending &&
-                                            !owner.recoveringProgramme && playing && !castPlaybackHandedOff &&
-                                            settings.directorMode==DirectorMode.OFF && MediaOriginRecovery.programmeReads.get()==0
+                                        val reason = when {
+                                            !job.isActive -> "JOB_ENDED"
+                                            epoch != hudClockEpoch || benchmarkSeekPending -> "PLAYBACK_WINDOW_CHANGED"
+                                            logEpoch != DiagnosticLogs.benchmarkLogEpoch -> "RECORDING_CHANGED"
+                                            network != DefaultNetworkEpoch.snapshot() ||
+                                                scopeKey != PlanRMediaTransport.metadataCacheScope() -> "NETWORK_CHANGED"
+                                            sessions[content] !== session || api !== principal ||
+                                                principal.ascendon != token || principal.entitlement != entitlement ||
+                                                !principal.hasMultiview || !playOfferEpoch.owns(permission) -> "AUTHORIZATION_CHANGED"
+                                            !receipt.isCurrent() -> "RECEIPT_RETIRED"
+                                            display != externalDisplayGeneration || castPlaybackHandedOff -> "OUTPUT_CHANGED"
+                                            owner.recoveringProgramme || !playing -> "PROGRAMME_NOT_STEADY"
+                                            settings.directorMode != DirectorMode.OFF -> "DIRECTOR_ENABLED"
+                                            MediaOriginRecovery.programmeReads.get() != 0 -> "PROGRAMME_READ_ACTIVE"
+                                            else -> null
+                                        }
+                                        if (reason != null) invalidation.compareAndSet(null,reason)
+                                        reason == null
                                     }
-                                }
+                                    true
+                                } == true
                             } finally { capture.reset() }
-                            progress.rangeResult ?: "Unavailable or stale prefix"
+                            val result = progress.rangeResult
+                            val reason = invalidation.get()
+                            when {
+                                !finished -> "TIMEOUT"
+                                result?.startsWith("STALE") == true ->
+                                    "$result guard=${reason ?: "INTERRUPTED_OR_SCOPE_RETIRED"}"
+                                result != null -> result
+                                reason != null -> "STALE phase=PREREQUISITE guard=$reason"
+                                else -> "PREREQUISITES_UNAVAILABLE"
+                            }
                         } finally { receipt.retireReads() }
                     } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
                     catch (failure:Exception) { "Declined · ${failure.javaClass.simpleName}" }
@@ -10526,6 +10631,7 @@ class AppState(
             var sheet: FeedPicker? = null
             var lastId=initialId
             var prepMs=0L
+            var prepStartedNs: Long? = null
             val results=mutableListOf<String>()
             var attempted = 0
             var confirmed = 0
@@ -10569,7 +10675,12 @@ class AppState(
                 val installed = owner.installedArchiveAtlas ?: return false
                 val membership = tiles.map { it.id }
                 draft.selected.add(channel)
-                notePickerChoice(draft,System.nanoTime())
+                val choiceNs = System.nanoTime()
+                // Include the handoff from completed preparation to the
+                // actual picker choice. Preregistered randomized waits
+                // precede the start of preparation and stay outside this clock.
+                prepMs = prepStartedNs?.let { (choiceNs - it) / 1_000_000L } ?: 0L
+                notePickerChoice(draft,choiceNs)
                 val prior=lastId
                 watchPicked(scripted=true)
                 if (picker!=null || latestSelectionId!=prior+1) return false
@@ -10698,10 +10809,13 @@ class AppState(
                     logCameraSpan("A7_TRIAL attempt=$attempted driver=${channel.racingNumber} bucket=${buckets[index]} " +
                         "intervalMs=${phase?.intervalMs} targetMs=${phase?.targetMs} waitMs=${phase?.delayMs} " +
                         "positionMs=$dispatched nextCutMs=${next?.let { it/1000-dispatched }}")
+                    prepMs = 0L
+                    prepStartedNs = null
                     if (experiment != null && !cold) {
-                        val start=android.os.SystemClock.elapsedRealtime()
+                        val start = System.nanoTime()
+                        prepStartedNs = start
                         val ready=prepareCameraExperiment(content,channel,experiment==CameraTrial.Mode.PREPARED)
-                        prepMs=android.os.SystemClock.elapsedRealtime()-start
+                        prepMs = (System.nanoTime() - start) / 1_000_000L
                         if (!ready || !settled()) {
                             run.failed(channel.racingNumber.toString(),"PREPARATION_DECLINED",prepMs)
                             publishTrial(run)
@@ -10728,7 +10842,9 @@ class AppState(
                 owner.retainCatchUpEvidence=false
                 if (forced) trialGraph.trialPacingUntilMs=0L
                 if (logEpoch==DiagnosticLogs.benchmarkLogEpoch) {
-                    while (run.count < attempted) run.failed(unexpected[run.count].racingNumber.toString(),"UNCONFIRMED",prepMs)
+                    val terminal = if (cameraSuiteRunning) "INTERRUPTED" else "UNCONFIRMED"
+                    while (run.count < attempted) run.failed(unexpected[run.count].racingNumber.toString(),terminal,
+                        prepStartedNs?.let { (System.nanoTime() - it) / 1_000_000L } ?: 0L)
                     publishTrial(run)
                 }
                 if (latestSelectionId == lastId && planA22SelectionSettled) trialGraph.catchUpRequest=null

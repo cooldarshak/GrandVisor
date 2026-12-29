@@ -321,6 +321,59 @@ class ArchiveVideoSpliceTestGop {
         bytes.copyOfRange(offset,offset+n)
     }
 
+    @Test fun predecessorLeaseSurvivesEvictionUntilTheExactLoaderClaimsItsClosedGop() {
+        val cache = BoundedArchiveFragmentCache(maxEntries = 1)
+        val bytes = parent()
+        val index = cuts(bytes)
+        cache.put(2, bytes)
+        val predecessor = app.grandvisor.RecoveryPredecessor { 0L }
+        val lease = requireNotNull(cache.readLease(2))
+        val network = Any()
+        val cutUs = 5_760_000L
+        assertTrue(predecessor.install(3, cutUs, 4, network, lease, index))
+        assertNull(predecessor.take(3, cutUs + 20_000L, 4, network))
+        assertNull(predecessor.take(4, cutUs, 4, network))
+        cache.clear()
+        assertNull(cache.readLease(2))
+        assertTrue(cache.memorySnapshot().retiredPinned > 0)
+        assertSame(lease.storageIdentity, predecessor.identity(3, cutUs, 4, network))
+        requireNotNull(predecessor.take(3, cutUs, 4, network)).use { prior ->
+            assertSame(lease, prior.lease)
+            assertSame(index, prior.index)
+            val last = prior.index.last()
+            val output = ByteArray(last.size)
+            last.read(prior.lease, output, 0, 0, output.size)
+            assertTrue(output.any { it != 0.toByte() })
+            assertNull(predecessor.take(3, cutUs, 4, network))
+        }
+        assertEquals(0L, cache.memorySnapshot().retiredPinned)
+    }
+
+    @Test fun predecessorLeaseExpiresOnSeekNetworkChangeTimeoutAndReplacement() {
+        val bytes = parent()
+        val index = cuts(bytes)
+        val network = Any()
+        var nowMs = 0L
+        var releases = 0
+        val predecessor = app.grandvisor.RecoveryPredecessor { nowMs }
+        fun lease() = ArchiveFragmentLease(bytes.copyOf()) { releases++ }
+        fun hold() = assertTrue(predecessor.install(3, 5_760_000L, 4, network, lease(), index))
+        hold()
+        assertNull(predecessor.take(3, 5_760_000L, 5, network))
+        hold()
+        assertNull(predecessor.take(3, 5_760_000L, 4, Any()))
+        hold()
+        nowMs = 4_000L
+        predecessor.expire(4, network)
+        hold()
+        hold()
+        predecessor.clear()
+        assertEquals(5, releases)
+        assertFalse(predecessor.holding)
+        lease().use { assertFalse(predecessor.install(3, 5_760_000L, 4, network, it, emptyList())) }
+        assertEquals(6, releases)
+    }
+
     @Test fun lawsonEarlySwapReservesParentButAlbonCanUseBothFollowingCuts() {
         val first = 2_183_040_000L
         val end = first + 5_760_000L

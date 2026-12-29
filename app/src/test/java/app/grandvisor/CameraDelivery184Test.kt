@@ -92,6 +92,20 @@ class CameraDelivery184Test {
         assertFalse(PlanRRangeReader.singleBody(headers+("Transfer-Encoding" to listOf("chunked")),128,200))
     }
 
+    @Test fun earlyStopMarksOnlyTheRunningPhaseAndRetainsTheReason() {
+        val suite = CameraSuite(CameraOutput(CameraOutput.Route.PHONE,false,false,false),5)
+        suite.record(CameraSuite.Phase.COLD,"OBSERVED","Four cold trials")
+        suite.record(CameraSuite.Phase.RANGE,"RUNNING","Started")
+        suite.interrupted("CONTINUITY_BREAK","Stopped after first request")
+        val row = JSONObject(suite.checkpoint("STOPPED").substringAfter(" "))
+        val steps = row.getJSONArray("steps")
+        assertEquals("CONTINUITY_BREAK",row.getString("stopReason"))
+        assertEquals("OBSERVED",steps.getJSONObject(0).getString("status"))
+        assertEquals("INTERRUPTED",steps.getJSONObject(1).getString("status"))
+        assertEquals("Stopped after first request",steps.getJSONObject(1).getString("detail"))
+        assertEquals("NOT_RUN",steps.getJSONObject(2).getString("status"))
+    }
+
     @Test fun allOwnersRunOneSequenceWithNoColdProbeOnLiveProtectedOrHandedOffOutputs() {
         val phases=CameraSuite.Phase.entries
         assertEquals("COLD",phases.first().name)

@@ -266,9 +266,13 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("endMs",end).put("completed",true))
     }
 
-    fun metadataHit(role: Role, lane: Int? = null) {
+    fun metadataHit(role: Role, lane: Int? = null) = metadataHit(role, lane, null)
+
+    fun metadataHit(role: Role, lane: Int?, storedAtNs: Long?) {
+        val end = elapsedMs()
         add(reads,64,JSONObject().put("role",role.name).put("lane",lane).put("source","CACHE")
-            .put("endMs",elapsedMs()).put("completed",true))
+            .put("endMs",end).put("completed",true)
+            .put("storedFromTraceMs",storedAtNs?.let { (it - startNs) / 1e6 }?.takeIf { it <= end }))
     }
 
     fun reused(group: Int?, lane: Int, queued: Long, waitMs: Long, bytes: Int, joined: Boolean,

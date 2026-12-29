@@ -255,6 +255,7 @@ class PreviousKeyframeTest {
         val sent = 28
         val prefix = data.prefix(sent)
         val plan = data.schedule(sent, prefix, 280_000, 240_000, 40_000, 225.0)
+        assertEquals(RecoveryPictures.QueueDecision.REPLACE, plan.queue)
         assertEquals(22, plan.first)
         assertEquals((0 until sent).filter { samples[it].keep || samples[it].ptsTick >= plan.first },plan.packets)
         assertEquals((22 until 28).toList(),plan.packets.map { data.order[it] }.filter { it>=22 }.sorted())
@@ -264,10 +265,19 @@ class PreviousKeyframeTest {
         val slower = data.schedule(sent,prefix,280_000,240_000,40_000,80.0)
         assertEquals(sent,slower.first)
         assertEquals(prefix,slower.packets)
+        assertEquals(RecoveryPictures.QueueDecision.BURST_HEADROOM, slower.queue)
         for (gap in listOf(-1L,0L,20_001L,120_000L))
             assertEquals(sent,data.schedule(sent,prefix,280_000,240_000,gap,225.0).first)
         // The last decoder-owned slot is still behind the renderer deadline.
-        assertEquals(sent,data.schedule(sent,prefix,160_000,160_000,20_000,260.0).first)
+        val shortLead = data.schedule(sent,prefix,160_000,160_000,20_000,260.0)
+        assertEquals(sent, shortLead.first)
+        assertEquals(RecoveryPictures.QueueDecision.SHORT_LEAD, shortLead.queue)
+        assertEquals(RecoveryPictures.QueueDecision.NO_OWNED_TAIL,
+            data.schedule(sent,prefix,280_000,240_000,120_000,225.0).queue)
+        assertEquals(RecoveryPictures.QueueDecision.OFF_CLOCK,
+            data.schedule(sent,prefix,280_000,240_000,20_001,225.0).queue)
+        assertEquals(RecoveryPictures.QueueDecision.RESERVE,
+            data.schedule(sent,prefix,400_000,220_000,20_000,225.0).queue)
     }
 
     @Test fun everyPossibleCutRequiresAllPrecedingPresentationTicks() {

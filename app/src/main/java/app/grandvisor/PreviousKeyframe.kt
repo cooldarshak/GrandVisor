@@ -48,6 +48,62 @@ internal class RecoveryParents(val epoch: Long, normal: Any, previous: Any) {
             prefix.get()?.let { it === other.prefix.get() } == true
 }
 
+/** One already indexed predecessor on the pending clear session. The
+ * loader gets the exact immutable lease and index even if its cache entry
+ * has since been retired. Calls are serialized by the session's cache lock. */
+internal class RecoveryPredecessor(private val nowMs: () -> Long) {
+    class Proof(val lease: ArchiveFragmentLease, val index: List<ArchiveGop>) : AutoCloseable {
+        override fun close() = lease.close()
+    }
+    private data class Entry(val successor: Int, val cutUs: Long, val epoch: Long, val network: Any,
+                             val expiresMs: Long, val proof: Proof)
+    private var entry: Entry? = null
+    val holding get() = entry != null
+
+    fun install(successor: Int, cutUs: Long, epoch: Long, network: Any, lease: ArchiveFragmentLease,
+                index: List<ArchiveGop>): Boolean {
+        if (successor <= 0 || cutUs < RecoveryPictures.GROUP_US ||
+            lease.size !in 1..MAX_PARENT_BYTES ||
+            index.count { it.endUs == cutUs && cutUs - it.startUs == RecoveryPictures.GROUP_US } != 1)
+            return false
+        clear()
+        entry = Entry(successor, cutUs, epoch, network, nowMs() + TTL_MS, Proof(lease, index))
+        return true
+    }
+
+    fun expire(epoch: Long, network: Any?) {
+        val current = entry ?: return
+        if (nowMs() >= current.expiresMs || current.epoch != epoch || current.network != network)
+            clear()
+    }
+
+    fun identity(successor: Int, cutUs: Long, epoch: Long, network: Any?): Any? =
+        match(successor, cutUs, epoch, network)?.proof?.lease?.storageIdentity
+
+    fun take(successor: Int, cutUs: Long, epoch: Long, network: Any?): Proof? {
+        val match = match(successor, cutUs, epoch, network) ?: return null
+        entry = null
+        return match.proof
+    }
+
+    private fun match(successor: Int, cutUs: Long, epoch: Long, network: Any?): Entry? {
+        expire(epoch, network)
+        return entry?.takeIf { it.successor == successor && it.cutUs == cutUs }
+    }
+
+    fun clear() {
+        val current = entry
+        entry = null
+        current?.proof?.close()
+    }
+
+    private companion object {
+        const val TTL_MS = 4_000L
+        // One complete indexed parent and no duplicate media allocation.
+        const val MAX_PARENT_BYTES = 24 * 1024 * 1024
+    }
+}
+
 internal class RecoveryProofGate<T : Any> {
     enum class Action { BUILD, JOIN, STALE }
     private var owner: RecoveryParents? = null
@@ -145,6 +201,10 @@ internal class CatchUpRequest(
     fun record(stage:String,details:String="") {
         if (stage == "BURST_HEADROOM") blocked(stage)
         recorded = stage
+        diagnostic(stage, details)
+    }
+
+    fun diagnostic(stage: String, details: String) {
         if (DiagnosticLogs.recording) Log.i("PitwallPlanT",
             "A7_CATCH_UP stage=$stage group=$group cutUs=$cutUs maxDecoded=$maxReady edit=$edit $details")
     }
@@ -162,7 +222,7 @@ internal class CatchUpRequest(
         if (swapUs < 0L && savedUs == 0L) record(reason, details)
     }
 
-    fun unavailable() = declineProof("PREVIOUS_PARENT_UNAVAILABLE")
+    fun unavailable(reason: String = "NO_PARENT") = declineProof("PREVIOUS_PARENT_UNAVAILABLE", "reason=$reason")
 
     fun prepare(pieces:List<ArchiveGop>,lease:ArchiveFragmentLease, key:RecoveryParents, loader:Boolean) {
         synchronized(this) {
@@ -249,24 +309,40 @@ internal class RecoveryPictures private constructor(
      * newly visible non-reference picture and keep decode order intact. Charge
      * the entire burst against the shorter deadline, including reorder slack.
      */
-    class Schedule(val first: Int, val packets: List<Int>)
+    enum class QueueDecision {
+        REPLACE, NO_OWNED_TAIL, OFF_CLOCK, OPEN_PREFIX, NO_OVERLAP, SHORT_LEAD, RESERVE, BURST_HEADROOM
+    }
+
+    class Schedule(val first: Int, val packets: List<Int>, val queue: QueueDecision)
 
     fun schedule(sent: Int, normal: List<Int>, normalLeadUs: Long, coverUs: Long,
                  lastOwnedUsBeforeBoundary: Long, rate: Double): Schedule {
-        val ordinary = Schedule(sent, normal)
-        if (lastOwnedUsBeforeBoundary !in STEP until MAX_OVERLAP * STEP ||
-            lastOwnedUsBeforeBoundary % STEP != 0L || !closedPrefix(sent)) return ordinary
+        fun ordinary(reason: QueueDecision) = Schedule(sent, normal, reason)
+        if (lastOwnedUsBeforeBoundary !in STEP until MAX_OVERLAP * STEP)
+            return ordinary(QueueDecision.NO_OWNED_TAIL)
+        if (lastOwnedUsBeforeBoundary % STEP != 0L) return ordinary(QueueDecision.OFF_CLOCK)
+        if (!closedPrefix(sent)) return ordinary(QueueDecision.OPEN_PREFIX)
         val lastGap = (lastOwnedUsBeforeBoundary / STEP).toInt()
+        var rejection = QueueDecision.NO_OVERLAP
         for (overlap in minOf(MAX_OVERLAP, sent - 1) downTo lastGap + 1) {
             val lead = normalLeadUs - overlap * STEP
-            if (lead !in MIN_FRAMES * STEP..coverUs) continue
+            val blocked = when {
+                lead < MIN_FRAMES * STEP -> QueueDecision.SHORT_LEAD
+                lead > coverUs -> QueueDecision.RESERVE
+                else -> null
+            }
+            if (blocked != null) {
+                if (blocked.ordinal > rejection.ordinal) rejection = blocked
+                continue
+            }
             val first = sent - overlap
             // PTS can be reordered. A sample at decode index first-1 may
             // belong to the visible interval, so filter on the Rust PTS map.
             val packets = (0 until sent).filter { samples[it].keep || order[it] >= first }
-            if (canFinish(lead, packets.size, rate)) return Schedule(first, packets)
+            if (canFinish(lead, packets.size, rate)) return Schedule(first, packets, QueueDecision.REPLACE)
+            rejection = QueueDecision.BURST_HEADROOM
         }
-        return ordinary
+        return ordinary(rejection)
     }
 
     companion object {

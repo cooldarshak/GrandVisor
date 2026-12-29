@@ -181,9 +181,18 @@ internal class HevcArchiveVodSession(
         if (!usesProgressiveParentResource(number) || pending.number != number ||
             !recoveryParent(number, cutUs, pending.epoch, pending.readIdentity) ||
             pending.preparedTransfer(2) == null) return false
-        return cachedProbeSegment(number - 1)?.use { lease ->
-            pieces(number - 1, lease).any { it.endUs == cutUs }
-        } == true
+        return try {
+            synchronized(cacheLock) {
+                recoveryPredecessor.identity(number, cutUs, pending.epoch, fragmentNetworkScope()) != null ||
+                    cachedProbeSegment(number - 1)?.use { lease ->
+                        pieces(number - 1, lease).any { it.endUs == cutUs }
+                    } == true
+            }
+        } catch (_: ArchiveVodMediaException) {
+            // A speculative proof may lose a lease slot to normal playback.
+            // Keep the independently verified progressive cut as fallback.
+            false
+        }
     }
 
     internal fun hasPreparedProgressiveCut(spec: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionUs: Long): Boolean {
@@ -416,6 +425,7 @@ internal class HevcArchiveVodSession(
             if (positionMs >= 0L && (advancing || bufferedMs > 0L))
                 finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs), advancing)
             preparedHandoff.expire()
+            if (recoveryPredecessor.holding) recoveryPredecessor.expire(observedEpoch, fragmentNetworkScope())
             if (advancing && positionMs >= 0L && owners.get() == 1 && !baseReleased.get()) {
                 val before = rewindGroup(positionMs)
                 cache.reserveRewindPair(before)
@@ -487,6 +497,7 @@ internal class HevcArchiveVodSession(
     private val compatibleMaps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cacheLock = Any()
     private val preparedHandoff = ArchivePreparedHandoff(android.os.SystemClock::elapsedRealtime)
+    private val recoveryPredecessor = app.grandvisor.RecoveryPredecessor(android.os.SystemClock::elapsedRealtime)
     private val startupCreatedMs = android.os.SystemClock.elapsedRealtime()
     private val startupTimeline=ArchiveStartupTimeline(startupCreatedMs)
     @Volatile private var startupProbeProducerMs = 0L
@@ -753,7 +764,10 @@ internal class HevcArchiveVodSession(
         }
     }
     internal fun finishPreparedHandoff() {
-        synchronized(cacheLock) { preparedHandoff.clear() }
+        synchronized(cacheLock) {
+            preparedHandoff.clear()
+            recoveryPredecessor.clear()
+        }
         coldPrepared.getAndSet(null)?.let(::closeLocalProgressive)
     }
     /** S-25: a cache presence test is insufficient; the decoder must own a pinned exact lease. */
@@ -827,6 +841,124 @@ internal class HevcArchiveVodSession(
             })
         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
             "A7_LAYOUT result=${if (plan!=null) "PREPARED" else "INCOMPATIBLE"} feeds=${sourceInputs.size+1}")
+    }
+
+    private data class SpareFormat(
+        val bytes: ByteArray, val tile: HevcMixedArchiveAtlasPlan.Source,
+        val clock: Pair<Int, Int>, val network: Any, val ticket: Long, val observedMs: Long,
+    )
+
+    @Volatile private var spareFormat: SpareFormat? = null
+    @Volatile private var lastPrebuildAttemptMs = -1L
+
+    // Use an authorized 540p initialization to describe the empty slot.
+    // Its track or camera ID conveys no rights to the subsequent selection.
+    internal fun observeSpareFormat(bytes: ByteArray, report: CmafBoxInspector.Report,
+                                    rate: Float, averageBitrate: Int?) {
+        val reuse = finiteReuse ?: return
+        val ticket = reuse.fragmentTicket() ?: return
+        val network = fragmentNetworkScope() ?: return
+        if (closed || bytes.size !in 1..128*1024 || rate != 50f ||
+            report.errors.isNotEmpty() || report.tracks.size != 1) return
+        val track = report.tracks.single()
+        val scale = track.timescale ?: return
+        if (track.encrypted || scale <= 0L || scale % 50L != 0L ||
+            validatedInitializations.any { it.tracks.single().timescale != scale }) return
+        val tile = OnboardPreview.source(report)?.copy(advertisedAverageBitrate=averageBitrate) ?: return
+        spareFormat = SpareFormat(bytes.copyOf(), tile, reducePositiveHevcFrameRate(scale, scale / 50),
+            network, ticket, android.os.SystemClock.elapsedRealtime())
+    }
+
+    /** Try the existing queued cut using cache-only inputs and a spare tile.
+     * A graph with a rolling or secure owner cannot supply this clear window. */
+    internal fun prebuildUpcomingCut(positionMs: Long, reserveMs: Long, current: () -> Boolean) {
+        val donor = spareFormat ?: return
+        val context = nativeBudgetContext ?: return
+        val reuse = finiteReuse ?: return
+        val store = reuse.prebuiltCut() ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val epoch = productionEpoch
+        if (closed || sourceInputs.size !in 1..9 || reservedAtlasSlots != null ||
+            !adaptiveVideoEligible || compactTrialBaseline != null ||
+            !pickerPreparationEligible || !recoveryThermalRoom || reserveMs < 12_000L ||
+            committedSeek.get() != null || now - donor.observedMs !in 0L..15_000L ||
+            now - lastPrebuildAttemptMs < 800L || !current()) return
+        val window = nextPickerMediaWindow(positionMs,1f) ?: return
+        val number = segmentAt(window.positionMs*1_000L)
+        val target = prebuiltWindow(number) ?: return
+        if (target.scope != donor.ticket || target.network != donor.network ||
+            target.startUs != window.programmeStartUs || target.durationUs != window.durationUs) return
+        lastPrebuildAttemptMs = now
+        PrebuiltCameraCut.submit {
+            fun valid() = !closed && epoch == productionEpoch && current() &&
+                reuse.fragmentTicket() == donor.ticket && fragmentNetworkScope() == donor.network &&
+                committedSeek.get() == null && recoveryThermalRoom &&
+                app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
+            val start = System.nanoTime()
+            var rows = 0
+            val ready = store.prepare(target) {
+                if (!valid()) return@prepare null
+                val memory = NativeStitchingDeviceBudget.sample(context) ?: return@prepare null
+                if (memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory)) return@prepare null
+                val reservation = SpeculativeMemoryAdmission.process.tryReserve(
+                    2L*PrebuiltCameraCut.SOURCE_LIMIT + 2L*1024*1024,
+                    SpeculativeMemoryAdmission.limit(memory)) ?: return@prepare null
+                var handle = 0L
+                var readyToStore = false
+                var inputs = emptyList<PrebuiltCameraCut.Input>()
+                try {
+                    // The successor uses a composed canvas even if there
+                    // is only a single programme in the incumbent.
+                    val geometry = progressiveGeometry(sourceTiles + donor.tile, 50.0)
+                        ?.copy(fullCodedCanvas = true) ?: return@prepare null
+                    val keys = cameraKeys(number) ?: return@prepare null
+                    inputs = reuse.prebuiltInputs(keys,target) ?: return@prepare null
+                    val sizes = IntArray(inputs.size+1) { i -> inputs.getOrNull(i)?.bytes?.size ?: 1 }
+                    val packet = sourceInitialization.read { inits ->
+                        encodeProgressivePacket(1L, number+1L, donor.clock, geometry,
+                            inits + donor.bytes, ByteArray(0), sizes)
+                    }
+                    try {
+                        if (!valid()) return@prepare null
+                        handle = NativeProgressiveDownload.openStaged(packet, NativeClearArchiveJob.MAX_PACKET,
+                            NativeClearArchiveJob.MAX_PACKET, store.owner, target.startUs, target.durationUs)
+                    } finally { packet.fill(0) }
+                    if (handle <= 0L) return@prepare null
+                    for ((lane,input) in inputs.withIndex()) {
+                        var offset = 0
+                        while (offset < input.bytes.size) {
+                            if (!valid()) return@prepare null
+                            val count = minOf(64*1024, input.bytes.size-offset)
+                            if (NativeProgressiveDownload.push(handle,lane,input.bytes,offset,count) < 0)
+                                return@prepare null
+                            offset += count
+                        }
+                    }
+                    rows = NativeProgressiveDownload.incumbentRows(handle)
+                    if (rows <= 0 || !valid()) return@prepare null
+                    readyToStore = true
+                    Triple(handle,inputs,reservation)
+                } catch (_: RuntimeException) { null }
+                  catch (_: LinkageError) { null }
+                finally {
+                    inputs.forEach { it.bytes.fill(0) }
+                    if (!readyToStore && (handle <= 0L || NativeProgressiveDownload.close(handle)))
+                        reservation.close()
+                }
+            }
+            if (ready && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("PitwallPlanS", "A7_PREBUILD result=STAGED sequence=${number+1} " +
+                    "feeds=${sourceInputs.size+1} rows=$rows precomputeUs=${(System.nanoTime()-start)/1_000}")
+        }
+    }
+
+    private fun prebuiltWindow(number: Int): PrebuiltCameraCut.Window? {
+        val ticket = finiteReuse?.fragmentTicket() ?: return null
+        val network = fragmentNetworkScope() ?: return null
+        val group = groups.getOrNull(number)?.takeIf { it.partIndex == null } ?: return null
+        val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
+        if (!clock.hasProgramDateTime) return null
+        return PrebuiltCameraCut.Window(ticket, network, clock.startTimeUs+group.startUs,group.durationUs)
     }
 
     internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
@@ -932,30 +1064,20 @@ internal class HevcArchiveVodSession(
     // Offered cadence and geometry only propose a cold native candidate.
     // The exact source moof timing, aligned IDR, native initialization and
     // independent output inspection must agree before any early handoff.
-    private fun coldProgressiveCandidate(number:Int):ProgressiveNetworkCapture?{
-        if(compactTrialBaseline!=null||!nativeClear.candidate||reservedAtlasSlots!=null||sourceInputs.size<2)return null
-        val context=nativeBudgetContext?:return null
-        val h=NativeStitchingDeviceBudget.sample(context)?:return null
-        if(h.lowMemory||h.lowRam||NativeStitchingDeviceBudget.observePressure(h))return null
-        val offered=sourceInputs.map{it.format?.frameRate?:return null}
-        val rate=offered.first().toDouble()
-        if(!rate.isFinite()||rate<=0.0||offered.any{kotlin.math.abs(it.toDouble()-rate)>0.0001})return null
-        val tracks=validatedInitializations.map{it.tracks.single()}
-        if(tracks.any{it.encrypted})return null
-        val scale=tracks.first().timescale?:return null
-        if(scale<=0||tracks.any{it.timescale!=scale})return null
-        val step=kotlin.math.round(scale.toDouble()/rate).toLong()
-        if(step<=0||kotlin.math.abs(scale.toDouble()/step-rate)>0.001)return null
-        val rational=reducePositiveHevcFrameRate(scale,step)
-        val sources=sourceTiles
+    private fun progressiveGeometry(sources: List<HevcMixedArchiveAtlasPlan.Source>,
+                                    rate: Double): NativeClearArchiveJob.Geometry? {
         val first=sources.first()
         val mixed=sources.any{it.sps.width!=first.sps.width||it.sps.height!=first.sps.height||
             it.pps.tileColumnWidthsInCtbs!=first.pps.tileColumnWidthsInCtbs||
             it.pps.tileRowHeightsInCtbs!=first.pps.tileRowHeightsInCtbs}
         val candidate=if(mixed)HevcMixedArchiveAtlasPlan.choose(sources,maximumOutputWidth,
             HevcArchiveAtlasPlan.MAX_CODED_HEIGHT){w,hg->HevcArchiveDecoderCapability.supportsClearAtlas(w,hg,rate)}?:return null else null
-        val atlas=if(candidate==null)uniformAtlasPlan?:return null else null
-        val cells=candidate?.cells?:uniformCells
+        val atlas=if(candidate==null)HevcArchiveAtlasPlan.chooseUniform(sources.size,
+            first.sps.width,first.sps.height,first.sps.ctbSize,maximumOutputWidth,
+            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT)?:return null else null
+        val cells=candidate?.cells?:HevcUniformArchiveLayout.cells(requireNotNull(atlas),sources.size,
+            if(first.pps.tilesEnabled)first.pps.numTileColumns else 1,
+            if(first.pps.tilesEnabled)first.pps.numTileRows else 1)
         val width=candidate?.codedWidth?:Math.multiplyExact(first.sps.width,requireNotNull(atlas).columns)
         val height=candidate?.codedHeight?:Math.multiplyExact(first.sps.height,requireNotNull(atlas).rows)
         if(!HevcArchiveDecoderCapability.supportsClearAtlas(width,height,rate))return null
@@ -973,8 +1095,26 @@ internal class HevcArchiveVodSession(
             columns[cell.outputColumn]=w;rows[cell.outputRow]=hh
         }
         if(columns.any{it<=0}||rows.any{it<=0})return null
-        val geometry = NativeClearArchiveJob.Geometry(width, height, columns.toList(), rows.toList(), cells,
+        return NativeClearArchiveJob.Geometry(width, height, columns.toList(), rows.toList(), cells,
             fullCodedCanvas = useFullCodedCanvas)
+    }
+
+    private fun coldProgressiveCandidate(number:Int):ProgressiveNetworkCapture?{
+        if(compactTrialBaseline!=null||!nativeClear.candidate||reservedAtlasSlots!=null||sourceInputs.size<2)return null
+        val context=nativeBudgetContext?:return null
+        val h=NativeStitchingDeviceBudget.sample(context)?:return null
+        if(h.lowMemory||h.lowRam||NativeStitchingDeviceBudget.observePressure(h))return null
+        val offered=sourceInputs.map{it.format?.frameRate?:return null}
+        val rate=offered.first().toDouble()
+        if(!rate.isFinite()||rate<=0.0||offered.any{kotlin.math.abs(it.toDouble()-rate)>0.0001})return null
+        val tracks=validatedInitializations.map{it.tracks.single()}
+        if(tracks.any{it.encrypted})return null
+        val scale=tracks.first().timescale?:return null
+        if(scale<=0||tracks.any{it.timescale!=scale})return null
+        val step=kotlin.math.round(scale.toDouble()/rate).toLong()
+        if(step<=0||kotlin.math.abs(scale.toDouble()/step-rate)>0.001)return null
+        val rational=reducePositiveHevcFrameRate(scale,step)
+        val geometry = progressiveGeometry(sourceTiles, rate) ?: return null
         // The additional progressive arena is separately admitted when the
         // response lengths become known, not by trusting this size forecast.
         val limit=minOf(NativeClearArchiveJob.MAX_PACKET.toLong(),(h.available-h.threshold)/64,h.jvmHeadroom/16).toInt()
@@ -1136,6 +1276,7 @@ internal class HevcArchiveVodSession(
         synchronized(cacheLock) {
             checkOpen()
             preparedHandoff.clear()
+            recoveryPredecessor.clear()
             cache.invalidateLocalDelivery()
             owners.incrementAndGet()
             localDeliveryEpoch++
@@ -1525,12 +1666,18 @@ internal class HevcArchiveVodSession(
             inputsReady = ::localCameraInputs,
             initialForecast = { spec ->
                 val keys = cameraKeys(spec.group)
-                val hits = keys?.let { finiteReuse?.prioritizeCamera(it, reuseBudget(), fragmentNetworkScope())?.size }
+                val local = keys?.let { finiteReuse?.prioritizeCamera(it, reuseBudget(), fragmentNetworkScope()) }
+                val hits = local?.size
                 val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads.get()
                 val workers = ArchiveCameraChange.cameraReadLimit(
                     ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size), currentClock, 0,
                     programmeReads,sourceInputs.size)
-                val estimate = ArchiveCameraChange.forecastMs(sourceInputs.size, hits ?: 0, workers, currentClock.recentReadMs)
+                val observed = fetchOrder.upperForecastMs(
+                    LongArray(sourceInputs.size) { sourceUnit(spec.group,it).byteRangeLength },
+                    IntArray(sourceInputs.size) { sourceInputs[it].format?.bitrate ?: 0 },
+                    groups[spec.group].durationUs, local.orEmpty(), workers.coerceAtLeast(1))
+                val estimate = observed ?: ArchiveCameraChange.forecastMs(
+                    sourceInputs.size, hits ?: 0, workers, currentClock.recentReadMs)
                 val last = ArchiveCameraChange.lastUsableCut(spec, currentClock.queuedCutsUs,
                     currentClock.rendererReadUs) ?: spec.startUs
                 val available = ((last / 1000.0 - currentClock.positionMs) / clock.speed).toLong() -
@@ -1597,7 +1744,13 @@ internal class HevcArchiveVodSession(
         if (prepared == null) throw IOException("No independent camera group could be prepared in time")
         preparedMovingCameraGroup = prepared.group
         val previous = groups.getOrNull(prepared.group - 1)
-        if (previous != null && lookbackGroup != prepared.group - 1 &&
+        val canUsePrior = (currentClock.previousKeyframeTrial || currentClock.ordinaryRecovery) &&
+            prepared.startUs == groups[prepared.group].startUs && recoveryThermalRoom
+        // Prefer the verified proof that is already resident. This path
+        // performs no composition or network reads, even if normal playback
+        // is loading. It does not authorize a particular renderer cut.
+        val retainedPrior = canUsePrior && retainCurrentRecoveryParent(prepared.group, prepared.startUs)
+        if (!retainedPrior && previous != null && lookbackGroup != prepared.group - 1 &&
             prepared.startUs == groups[prepared.group].startUs &&
             !usesProgressiveParentResource(prepared.group) && !usesProgressiveParentResource(prepared.group - 1) &&
             previous.startUs + previous.durationUs == prepared.startUs &&
@@ -1608,10 +1761,8 @@ internal class HevcArchiveVodSession(
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "A7_PRIOR group=$lookbackGroup stage=LOCAL_RECHECK")
         }
-        if (lookbackGroup >= 0 && lookbackGroup == prepared.group - 1 &&
-            prepared.startUs == groups[prepared.group].startUs &&
-            !usesProgressiveParentResource(prepared.group) &&
-            (currentClock.previousKeyframeTrial || currentClock.ordinaryRecovery)) {
+        if (!retainedPrior && lookbackGroup >= 0 && lookbackGroup == prepared.group - 1 && canUsePrior &&
+            !usesProgressiveParentResource(prepared.group)) {
             // Only the overlapping job for this exact prior lane may finish.
             // It is never restarted. Keep the pinned successor as the fallback
             // and require a fresh clock before any local, cache-only proof.
@@ -1665,7 +1816,10 @@ internal class HevcArchiveVodSession(
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs waited=$waited " +
-                    "budgetMs=$budget graceMs=$grace beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000}")
+                    "budgetMs=$budget graceMs=$grace beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000} " +
+                    "programmeReads=${app.grandvisor.MediaOriginRecovery.programmeReads.get()} localInputs=$resident " +
+                    "reserveMs=${currentClock.programmeBufferMs} rendererLeadUs=${prepared.startUs-currentClock.rendererReadUs} " +
+                    "queued=${prepared.startUs in currentClock.queuedParentsUs}")
         }
     }
 
@@ -1842,6 +1996,7 @@ internal class HevcArchiveVodSession(
             }
         }
         var transferred = false
+        var heldPrevious = false
         try {
             synchronized(cacheLock) {
                 if (closed || productionEpoch != epoch || Thread.currentThread().isInterrupted)
@@ -1856,8 +2011,14 @@ internal class HevcArchiveVodSession(
                 if (retainForDecoder && owners.get() == 1 && !baseReleased.get()) {
                     preparedHandoff.install(target, epoch, lease)
                     transferred = true
+                } else if (cacheOnly && (beforeSuccessor ?: preparedMovingCameraGroup) == target + 1) {
+                    val cut = groups[target + 1].startUs
+                    heldPrevious = retainRecoveryParent(target + 1, cut, epoch, lease)
+                    transferred = heldPrevious
                 }
             }
+            if (heldPrevious && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("PitwallPlanT", "A7_PRIOR group=$target stage=PINNED bytes=${lease.size}")
             android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_HANDOFF_PREPARE atlasSession=$atlasDiagnosticSession segment=$target cached=${cached!=null} " +
                 "waitMs=${(System.nanoTime()-started)/1_000_000L} epoch=$epoch bytes=${lease.size} retained=$transferred proof=LEASE_VERIFIED cacheOnly=$cacheOnly")
             if (retainForDecoder) startupStage("FINAL_FRAGMENT_READY")
@@ -1913,6 +2074,7 @@ internal class HevcArchiveVodSession(
                             committedSeek.get()!=null || !videoPrefetchRetired) return@execute
                         val before = cache.memorySnapshot()
                         preparedHandoff.clear()
+                        recoveryPredecessor.clear()
                         cache.clear()
                         gopIndex.clear()
                         val after = cache.memorySnapshot()
@@ -2045,6 +2207,91 @@ internal class HevcArchiveVodSession(
             field = value
         }
 
+    private fun recoveryPriorEligible(number: Int, cutUs: Long, epoch: Long): Boolean {
+        if (closed || baseReleased.get() || epoch != productionEpoch || committedSeek.get() != null ||
+            owners.get() != 1 || !recoveryThermalRoom || !adaptiveVideoEligible || frameRate != 50.0 ||
+            number !in 1 until groups.size || groups[number].startUs != cutUs ||
+            !samePeriodAsPrevious(number)) return false
+        val previous = groups[number - 1]
+        return previous.startUs + previous.durationUs == cutUs
+    }
+
+    /** Called under cacheLock after the previous composed output is indexed.
+     * Transfer the existing lease without copying or preserving an unproved
+     * partial response. The ordinary successor retains its own lease. */
+    private fun retainRecoveryParent(number: Int, cutUs: Long, epoch: Long, lease: ArchiveFragmentLease): Boolean {
+        if (!recoveryPriorEligible(number, cutUs, epoch)) return false
+        val network = fragmentNetworkScope() ?: return false
+        return recoveryPredecessor.install(number, cutUs, epoch, network, lease, pieces(number - 1, lease))
+    }
+
+    private fun retainCurrentRecoveryParent(number: Int, cutUs: Long): Boolean = synchronized(cacheLock) {
+        val epoch = productionEpoch
+        if (!recoveryPriorEligible(number, cutUs, epoch)) return@synchronized false
+        val network = fragmentNetworkScope() ?: return@synchronized false
+        if (recoveryPredecessor.identity(number, cutUs, epoch, network) != null) return@synchronized true
+        val lease = try { cache.readLease(number - 1) } catch (_: ArchiveVodMediaException) { null }
+            ?: return@synchronized false
+        if (retainRecoveryParent(number, cutUs, epoch, lease)) true
+        else { lease.close(); false }
+    }
+
+    internal fun finishUnclaimedRecoveryParent(request: app.grandvisor.CatchUpRequest?) = synchronized(cacheLock) {
+        if (recoveryPredecessor.holding && (request == null || request.source !== this ||
+                recoveryPredecessor.identity(request.group, request.cutUs, productionEpoch,
+                    fragmentNetworkScope()) == null)) recoveryPredecessor.clear()
+    }
+
+    private fun previousRecoveryRead(request: app.grandvisor.CatchUpRequest, epoch: Long,
+                                     loader: Boolean): app.grandvisor.RecoveryPredecessor.Proof? {
+        val number = request.group
+        val cutUs = request.cutUs
+        var failure = "PREVIOUS_NOT_RESIDENT"
+        var supply = "CACHE"
+        val proof = synchronized(cacheLock) {
+            if (request.source !== this || !recoveryPriorEligible(number, cutUs, epoch)) {
+                failure = "PREVIOUS_SCOPE_CHANGED"
+                return@synchronized null
+            }
+            val network = if (recoveryPredecessor.holding) fragmentNetworkScope() else null
+            val pinned = recoveryPredecessor.identity(number, cutUs, epoch, network)
+            if (pinned != null) {
+                // The worker only borrows from the cache. Only the actual
+                // loader consumes the held lease after opening the successor.
+                // A different resident output is never substituted.
+                val currentIdentity = cache.identityAt(number - 1)?.get()
+                if (currentIdentity != null && currentIdentity !== pinned) {
+                    recoveryPredecessor.clear()
+                    failure = "PREVIOUS_IDENTITY_CHANGED"
+                    return@synchronized null
+                }
+                if (loader) {
+                    val retained = recoveryPredecessor.take(number, cutUs, epoch, network)
+                    if (retained != null) {
+                        supply = "PINNED"
+                        return@synchronized retained
+                    }
+                }
+            }
+            val lease = try { cache.readLease(number - 1) }
+            catch (_: ArchiveVodMediaException) { failure = "PREVIOUS_LEASE_LIMIT"; null }
+                ?: return@synchronized null
+            val index = pieces(number - 1, lease)
+            if (index.none { it.endUs == cutUs }) {
+                lease.close()
+                failure = "PREVIOUS_GOP_NOT_INDEXED"
+                return@synchronized null
+            }
+            app.grandvisor.RecoveryPredecessor.Proof(lease, index)
+        }
+        if (loader) {
+            if (proof == null) request.unavailable(failure)
+            else if (app.grandvisor.DiagnosticLogs.recording)
+                request.diagnostic("PREVIOUS_PARENT", "supply=$supply bytes=${proof.lease.size}")
+        }
+        return proof
+    }
+
     /** Race only local proof against Media3's normal claim. Never wait on
      * the worker or transfer a loader lease to it. The opening reader must
      * identify both parent bodies again before the plan can become visible. */
@@ -2084,40 +2331,36 @@ internal class HevcArchiveVodSession(
         val number = request.group
         fun eligible() = request.source === this && recoveryThermalRoom &&
             recoveryParent(number, request.cutUs, epoch, identity)
-        val previous = if (eligible()) cachedProbeSegment(number - 1) else null
-        if (previous == null) {
-            if (loader) request.unavailable()
+        if (!eligible()) {
+            if (loader) request.unavailable("PROGRESSIVE_PARENT_SCOPE")
             return
         }
-        previous.use { lease ->
-            val index = pieces(number - 1, lease)
-            if (!eligible() || index.none { it.endUs == request.cutUs }) {
-                if (loader) request.unavailable()
+        previousRecoveryRead(request, epoch, loader)?.use { prior ->
+            if (!eligible()) {
+                if (loader) request.unavailable("PROGRESSIVE_PARENT_SCOPE")
                 return
             }
-            request.prepare(index, lease, app.grandvisor.RecoveryParents(epoch, identity, lease.storageIdentity), loader)
-            if (!eligible()) request.unavailable()
+            request.prepare(prior.index, prior.lease,
+                app.grandvisor.RecoveryParents(epoch, identity, prior.lease.storageIdentity), loader)
+            if (!eligible()) request.unavailable("PROGRESSIVE_PARENT_SCOPE")
         }
     }
 
     private fun inspectRecovery(request: app.grandvisor.CatchUpRequest, body: ArchiveFragmentLease,
                                 epoch: Long, loader: Boolean) {
         val number = request.group
-        fun inspect(index: Int, prior: ArchiveFragmentLease) {
-            val indexed = pieces(index, prior)
+        fun inspect(indexed: List<ArchiveGop>, prior: ArchiveFragmentLease) {
             if (!loader && indexed.isEmpty()) return
             if (closed || epoch != productionEpoch) {
-                if (loader) request.unavailable()
+                if (loader) request.unavailable("PRODUCTION_EPOCH_CHANGED")
                 return
             }
             request.prepare(indexed, prior, app.grandvisor.RecoveryParents(
                 epoch, body.storageIdentity, prior.storageIdentity), loader)
         }
         if (number > 0 && request.cutUs == groups[number].startUs) {
-            val previous = if (samePeriodAsPrevious(number)) cachedProbeSegment(number - 1) else null
-            if (previous != null) previous.use { inspect(number - 1, it) }
-            else if (loader) request.unavailable()
-        } else inspect(number, body)
+            previousRecoveryRead(request, epoch, loader)?.use { inspect(it.index, it.lease) }
+        } else inspect(pieces(number, body), body)
     }
 
     @Volatile internal var trialPacingUntilMs = 0L
@@ -2574,6 +2817,7 @@ internal class HevcArchiveVodSession(
         synchronized(cacheLock) {
             if (!closed) {
                 preparedHandoff.clear()
+                recoveryPredecessor.clear()
                 cache.invalidateLocalDelivery()
                 localDeliveryEpoch++
                 val localOwner = owners.get() == 1 && !baseReleased.get()
@@ -3083,6 +3327,11 @@ internal class HevcArchiveVodSession(
                 }
                 val capture=networkCapture
                 if (indexedRecovery && earlyReader == null) capture?.prepareIndexed()
+                if (indexedRecovery && capture != null) {
+                    val cut = prebuiltWindow(number)
+                    val store = finiteReuse?.prebuiltCut()
+                    if (cut != null && store != null) capture.adoptPrebuilt(store,cut)
+                }
                 if (indexedRecovery && app.grandvisor.DiagnosticLogs.recording) {
                     val mode = when {
                         capture?.indexed == true -> "INDEXED"
@@ -4059,7 +4308,7 @@ internal class HevcArchiveVodSession(
                 }
                 // Cache bytes enter the progressive owner only after normal
                 // independent source inspection, and never count as a read.
-                if(cachedSource!=null)progressiveFeed?.cached(bytes)
+                if(cachedSource!=null)progressiveFeed?.cached(bytes,hit?.usage)
                 if(reuseKey!=null && response!=null && response.uri==uri &&
                     report.tracks.none{it.encrypted}&&!f.sampleEncryptionBoxPresent&&
                     !f.sampleAuxiliarySizesPresent&&!f.sampleAuxiliaryOffsetsPresent&&
@@ -4320,6 +4569,7 @@ $segments
     internal fun retireAfterPlayerRelease(cleanup: ArchiveSpliceCleanup = ArchiveSpliceCleanup.process) {
         if (!baseReleased.compareAndSet(false, true)) return
         val children = localVideoSplice.closeExcept(null)
+        catchUpRequest = null
         val last = dropOwner()
         val queued = System.nanoTime()
         cleanup.retire { background ->
@@ -4327,7 +4577,10 @@ $segments
             val steps = ArchiveRetirementSteps()
             children.forEach { source -> steps.run { source.close() } }
             steps.run {
-                if (last) shutdown() else synchronized(cacheLock) { preparedHandoff.clear() }
+                if (last) shutdown() else synchronized(cacheLock) {
+                    preparedHandoff.clear()
+                    recoveryPredecessor.clear()
+                }
             }
             val result = try {
                 steps.finish()
@@ -4349,7 +4602,10 @@ $segments
             catchUpRequest = null
             val retirement=ArchiveRetirementSteps()
             localVideoSplice.closeExcept(null).forEach { source -> retirement.run { source.close() } }
-            retirement.run { synchronized(cacheLock) { preparedHandoff.clear() } }
+            retirement.run { synchronized(cacheLock) {
+                preparedHandoff.clear()
+                recoveryPredecessor.clear()
+            } }
             retirement.run { releaseOwner(publishedVideo) }
             retirement.finish()
         }
@@ -4412,6 +4668,7 @@ $segments
             validatedStaticManifest = null
             retirement.run { manifestOwner?.close() }
             retirement.run { preparedHandoff.clear() }
+            retirement.run { recoveryPredecessor.clear() }
             retirement.run { cache.clear() }
             retirement.run { sourceInitialization.close() }
         }
@@ -4490,7 +4747,8 @@ $segments
                                 route.opened(source, number, System.nanoTime())
                             if (source !== owner) {
                                 owner.catchUpRequest?.takeIf { it.source === source && it.group == number }?.let { request ->
-                                    if (spec.position != 0L || spec.length != C.LENGTH_UNSET.toLong()) request.unavailable()
+                                    if (spec.position != 0L || spec.length != C.LENGTH_UNSET.toLong())
+                                        request.unavailable("PROGRESSIVE_PARTIAL_READ")
                                     else source.inspectProgressiveRecovery(request, production, load.readIdentity, loader = true)
                                 }
                             }

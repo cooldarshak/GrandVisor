@@ -4,7 +4,7 @@ Run with one or more plain text or ZIP logs from one test. No extraction,
 authentication material, URLs or raw log lines are written to the report.
 """
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 import json
 from math import ceil, isfinite
 from pathlib import Path
@@ -194,6 +194,8 @@ def camera_runs(snapshots):
         first_bytes = defaultdict(list)
         dispatch = defaultdict(list)
         sides = defaultdict(list)
+        qualifications = Counter()
+        prerequisites = Counter()
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -208,6 +210,15 @@ def camera_runs(snapshots):
                     isinstance(lanes, list) and 2 <= len(lanes) <= 9 and
                     all(t is None or ms(t) for t in lanes)):
                 sides[operation].append(lanes)
+            reason = row.get("qualification")
+            if reason in ("UNCONFIRMED","RECEIVER_UNVERIFIED","NO_MOTION_CLOCK","CONTINUITY_UNVERIFIED",
+                          "PREPARED_BODY_UNVERIFIED","METADATA_ONLY_UNVERIFIED","COLD_UNVERIFIED",
+                          "NETWORK_BODY_UNVERIFIED","VERIFIED"):
+                qualifications[reason] += 1
+            prereqs = row.get("prerequisites")
+            if prereqs in ("CACHE_BEFORE_CHOICE","CACHE_AFTER_CHOICE","CACHE_TIME_UNKNOWN",
+                           "JOINED","READ_REQUIRED","UNVERIFIED"):
+                prerequisites[prereqs] += 1
             history = row.get("history")
             if history not in ("REFETCH", "UNSEEN_IN_EPOCH"):
                 history = "UNKNOWN"
@@ -215,7 +226,8 @@ def camera_runs(snapshots):
             ok = (not sender and row.get("verified") is True and row.get("steady") is True and
                   (mode not in ("COLD", "METADATA") or new_body) and
                   (mode != "PREPARED" or source == "PREPARED") and
-                  (mode != "METADATA" or source == "FRESH_NETWORK") and
+                  (mode != "METADATA" or (source == "FRESH_NETWORK" and
+                                           ("prerequisites" not in row or prereqs == "CACHE_BEFORE_CHOICE"))) and
                   (mode != "COLD" or (source == "FRESH_NETWORK" and row.get("coldCamera") is True and
                                       row.get("prepMs") == 0)))
             duration = row.get("motionMs") if ok else None
@@ -239,6 +251,7 @@ def camera_runs(snapshots):
             totals.append((total if ms(total) and total >= duration else None, ok, None))
         results.append(dict(mode=mode, route=route, secure=secure, live=live, senderOnly=sender,
                             attempts=len(rows), qualifiedWithPreparation=cohort(totals),
+                            qualifications=dict(qualifications), prerequisiteEvidence=dict(prerequisites),
                             firstUseByController={k: dict(choiceToMotion=cohort(v),
                                 choiceToRead=cohort(dispatch[k]), choiceToFirstByte=cohort(first_bytes[k]))
                                 for k, v in sorted(delivery.items())},
@@ -257,6 +270,8 @@ def report(source):
     snapshots = {}
     receiver = {}
     stages = Counter()
+    prebuild = Counter()
+    prebuild_samples = deque(maxlen=32)
     director = DirectorCoverage()
     groups = defaultdict(list)
     counts = Counter()
@@ -302,9 +317,16 @@ def report(source):
                 key=(data["id"],route,data["secure"],data["remote"],data["live"])
                 done=sum(v not in ("NOT_RUN","RUNNING") for v in statuses.values())
                 if key not in suites or (suites[key]["state"]=="RUNNING" and done>=suites[key]["ended"]):
+                    stop_reason = data.get("stopReason")
+                    if stop_reason not in (
+                            "RECORDING_CHANGED","PLAYBACK_OWNER_CHANGED","PLAYBACK_CHANGED","NETWORK_CHANGED",
+                            "ANOTHER_TEST_STARTED","EXTRA_VIDEO_DECODER","CONTINUITY_BREAK",
+                            "PLAYBACK_DID_NOT_SETTLE","LAYOUT_CLEANUP","USER_CANCELLED","OBSERVATION_ENDED",
+                            "DIAGNOSTIC_ERROR"):
+                        stop_reason = None
                     suites[key]=dict(state=state,ended=done,steps=statuses,route=route,
                         secure=key[2],remote=key[3],live=key[4],interruptions=data["interruptions"],
-                        sampleWarnings=data["sampleWarnings"])
+                        sampleWarnings=data["sampleWarnings"],stopReason=stop_reason)
             except (KeyError, ValueError, TypeError):
                 counts["malformedSuite"]+=1
             continue
@@ -338,6 +360,30 @@ def report(source):
                 ("controlAttempt", "A7_TRANSPORT arm=GET "), ("controlVerified", "result=FULL_VERIFIED ")):
             if marker in line:
                 stages[name] += 1
+        if "A7_PREBUILD " in line:
+            fields = dict(re.findall(r"\b(\w+)=(\w+)",line.split("A7_PREBUILD ",1)[1]))
+            result = fields.get("result")
+            timing = "precomputeUs" if result == "STAGED" else "bindUs"
+            if result in ("STAGED","ADOPTED","MISS"):
+                try:
+                    sequence = int(fields["sequence"])
+                    feeds = int(fields["feeds"])
+                    elapsed = int(fields[timing])
+                    if not (0 < sequence <= 2_147_483_647 and 2 <= feeds <= 10 and 0 <= elapsed <= 100_000_000):
+                        raise ValueError
+                    sample = dict(result=result,sequence=sequence,feeds=feeds)
+                    sample[timing] = elapsed
+                    if result == "STAGED":
+                        rows = int(fields["rows"])
+                        if not 1 <= rows <= 96:
+                            raise ValueError
+                        sample["rows"] = rows
+                    prebuild[result] += 1
+                    prebuild_samples.append(sample)
+                except (ValueError,KeyError):
+                    counts["malformedPrebuild"] += 1
+            elif fields.get("retirement") == "UNCONFIRMED":
+                prebuild["UNCONFIRMED_RETIREMENT"] += 1
         if "A7_DISPATCH stage=" in line:
             if "dispatchMs=" in line:
                 stages["dispatch"]+=1
@@ -520,6 +566,7 @@ def report(source):
             "directorInterruptedEvents": dict(interrupted) or None,
             "previousKeyframe": dict(catch_up) or None,
             "deliveryLogCounts": dict(stages) or None,
+            "prebuiltCuts": dict(counts=dict(prebuild),recent=list(prebuild_samples)) if prebuild else None,
             "receiverLayoutOnly": [receiver[k] for k in sorted(receiver)] or None, "priorStages": dict(prior) or None,
             "trialsByMode": {k: dict(v) for k, v in modes.items()} or None,
             "freshChoiceToMotionMs": {k: cohort(v) for k, v in verified_choices.items()} or None,

@@ -5,6 +5,25 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
+    @Test fun measuredDeadlineUsesMissingLanesAndAvailableWorkers() {
+        val forecast = ArchiveFetchOrder(3)
+        val sizes = longArrayOf(900,300,250)
+        val rates = intArrayOf(800,800,800)
+        fun predict(local: Set<Int>, workers: Int) =
+            forecast.upperForecastMs(sizes,rates,1_000_000L,local,workers)
+        assertNull(predict(setOf(0),2))
+        repeat(3) {
+            forecast.observe(1,300,120)
+            forecast.observe(2,250,100)
+        }
+        assertEquals(220L,predict(setOf(0),2))
+        assertEquals(320L,predict(setOf(0),1))
+        assertNull(predict(emptySet(),3))
+        forecast.observe(2,250,250)
+        assertEquals(350L,predict(setOf(0),2))
+        assertEquals(0L,predict(setOf(0,1,2),2))
+    }
+
     @Test fun fixedSingleLanePreservesOrderAndDoesNotStartWorkAfterCancellation() = runBlocking<Unit> {
         val unseen = listOf(2, 0, 1)
         assertEquals(listOf(4, 0, 2), mapArchiveFeedsBounded(unseen, concurrency = 1) { it * 2 })

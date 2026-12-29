@@ -6,6 +6,10 @@ final class NativeProgressiveDownload {
     static { System.loadLibrary("pitwall_g0"); }
     private NativeProgressiveDownload() {}
     static native long open(byte[] config, int inputLimit, int outputLimit);
+    static native long openStaged(byte[] config, int inputLimit, int outputLimit, long owner,
+        long startUs, long durationUs);
+    static native boolean bindStaged(long handle, byte[] config, int inputLimit, int outputLimit,
+        long owner, long startUs, long durationUs);
     static native int push(long handle, int feed, byte[] data, int offset, int count);
     static native int incumbentRows(long handle);
     static native int singleBody(long handle, int feed, int mediaEnd);

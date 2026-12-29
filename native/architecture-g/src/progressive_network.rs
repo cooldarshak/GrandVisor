@@ -19,21 +19,31 @@ fn progressive_picture_options(flags: u16) -> Result<(bool, bool), Error> {
 }
 
 #[cfg_attr(not(target_os="android"),allow(dead_code))]
-pub(crate) struct NetworkProgressive {
-    stream:ProgressiveAtlas<'static>,
-    output_limit:usize,
-    initialization:Vec<u8>,
-    verified_initialization:bool,
-    delivery_proof:Option<(i64,i64,i64)>,
+struct ProgressiveConfiguration<'a> {
+    track: u32,
+    sequence: u32,
+    width: u32,
+    height: u32,
+    rate: (u32,u32),
+    loop_filter: bool,
+    full_canvas: bool,
+    cols: usize,
+    rows: usize,
+    feeds: usize,
+    columns: [u32;20],
+    row_sizes: [u32;22],
+    cells: [Cell;440],
+    #[cfg(any(target_os="android",test))]
+    geometry: &'a [u8],
+    expected: &'a [u8],
+    inits: [&'a [u8];MAX_FEEDS],
+    lengths: [usize;MAX_FEEDS],
 }
-#[cfg_attr(not(target_os="android"),allow(dead_code))]
-impl NetworkProgressive {
-    #[cfg(target_os="android")]
-    pub(crate) fn incumbent_rows(&self)->usize { self.stream.incumbent_rows() }
 
-    pub(crate) fn open(packet:&[u8],input_limit:usize,output_limit:usize)->Result<Self,Error>{
-        if packet.len()>MAX_ATLAS_BYTES||input_limit==0||input_limit>MAX_ATLAS_BYTES||
-            output_limit==0||output_limit>MAX_ATLAS_BYTES{return Err(Error::Limit);}
+#[cfg_attr(not(target_os="android"),allow(dead_code))]
+impl<'a> ProgressiveConfiguration<'a> {
+    fn parse(packet: &'a [u8], input_limit: usize) -> Result<Self,Error> {
+        if packet.len()>MAX_ATLAS_BYTES||input_limit==0||input_limit>MAX_ATLAS_BYTES{return Err(Error::Limit);}
         let mut reader=Reader::new(packet);
         if reader.take(4)?!=b"GBS1"{return Err(Error::Metadata);}
         let track=reader.u32()?;
@@ -53,6 +63,8 @@ impl NetworkProgressive {
         for item in &mut row_sizes[..rows]{*item=reader.u32()?;}
         let mut cells=[Cell{feed:0,tile:0};440];
         for item in &mut cells[..cols*rows]{item.feed=usize::from(reader.u16()?);item.tile=usize::from(reader.u16()?);}
+        #[cfg(any(target_os="android",test))]
+        let geometry=&packet[..packet.len()-reader.rest().len()];
         let init_len=reader.u32()? as usize;
         let expected=reader.take(init_len)?;
         // Empty expected init is only a speculative cold candidate. The JNI
@@ -70,14 +82,131 @@ impl NetworkProgressive {
         }
         reader.finish()?;
         if total>input_limit{return Err(Error::Limit);}
-        let atlas=Atlas::new_with_picture_options(&inits[..feeds],Grid{
-            width,height,columns:&columns[..cols],rows:&row_sizes[..rows],
-            cells:&cells[..cols*rows],frame_rate:rate,
-        },track,loop_filter,full_canvas)?;
-        if !expected.is_empty()&&atlas.initialization()!=expected{return Err(Error::Metadata);}
+        Ok(Self { track,sequence,width,height,rate,loop_filter,full_canvas,cols,rows,feeds,
+            columns,row_sizes,cells,expected,inits,lengths,
+            #[cfg(any(target_os="android",test))]
+            geometry,
+        })
+    }
+
+    fn atlas(&self) -> Result<Atlas,Error> {
+        let atlas=Atlas::new_with_picture_options(&self.inits[..self.feeds],Grid {
+            width:self.width, height:self.height, columns:&self.columns[..self.cols],
+            rows:&self.row_sizes[..self.rows], cells:&self.cells[..self.cols*self.rows],
+            frame_rate:self.rate,
+        },self.track,self.loop_filter,self.full_canvas)?;
+        if !self.expected.is_empty() && atlas.initialization()!=self.expected {
+            return Err(Error::Metadata);
+        }
+        Ok(atlas)
+    }
+
+    fn open(&self, output_limit: usize) -> Result<NetworkProgressive,Error> {
+        if output_limit==0 || output_limit>MAX_ATLAS_BYTES { return Err(Error::Limit); }
+        let atlas=self.atlas()?;
         let initialization=atlas.initialization().to_vec();
-        let stream=atlas.into_progressive(&lengths[..feeds],sequence,output_limit)?;
-        Ok(Self{stream,output_limit,initialization,verified_initialization:!expected.is_empty(),delivery_proof:None})
+        let stream=atlas.into_progressive(&self.lengths[..self.feeds],self.sequence,output_limit)?;
+        Ok(NetworkProgressive { stream,output_limit,initialization,
+            verified_initialization:!self.expected.is_empty(),delivery_proof:None })
+    }
+}
+
+#[cfg(any(target_os="android",test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StagedWindow {
+    pub owner: i64,
+    pub start_us: i64,
+    pub duration_us: i64,
+}
+
+#[cfg(any(target_os="android",test))]
+pub(crate) const MAX_STAGED_CONFIG: usize=2*1024*1024;
+
+#[cfg(any(target_os="android",test))]
+pub(crate) struct StagedNetworkProgressive {
+    stream: NetworkProgressive,
+    config: Vec<u8>,
+    window: StagedWindow,
+    created: std::time::Instant,
+    input_limit: usize,
+}
+
+#[cfg_attr(not(target_os="android"),allow(dead_code))]
+#[cfg(any(target_os="android",test))]
+impl StagedNetworkProgressive {
+    pub(crate) fn open(config: Vec<u8>, input_limit: usize, output_limit: usize,
+                       window: StagedWindow) -> Result<Self,Error> {
+        const MAX_RESIDENT_INPUT:usize=24*1024*1024;
+        if config.len()>MAX_STAGED_CONFIG || input_limit>MAX_ATLAS_BYTES ||
+            window.owner<=0 || window.start_us<0 ||
+            window.duration_us<=0 || window.start_us.checked_add(window.duration_us).is_none() {
+            return Err(Error::Metadata);
+        }
+        let parsed=ProgressiveConfiguration::parse(&config,input_limit.min(MAX_RESIDENT_INPUT))?;
+        // Reserve only a sentinel extent for the unknown camera. The body
+        // and its real track metadata can enter only through a fresh bind.
+        if parsed.lengths[parsed.feeds-1]!=1 { return Err(Error::Metadata); }
+        let stream=parsed.open(output_limit)?;
+        Ok(Self { stream,config,window,created:std::time::Instant::now(),input_limit })
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.created.elapsed()>=std::time::Duration::from_secs(4)
+    }
+
+    pub(crate) fn incumbent_rows(&self) -> usize { self.stream.stream.incumbent_rows() }
+
+    pub(crate) fn push_with(&mut self, feed: usize, count: usize,
+                            fill: impl FnOnce(&mut [u8])->bool) -> Result<usize,Error> {
+        if self.expired() || count==0 || count>64*1024 { return Err(Error::Limit); }
+        self.stream.stream.push_staged_incumbent(feed,count,fill)?;
+        Ok(0)
+    }
+
+    /// Caller owns and validates the incumbent fragments' exact resource
+    /// identities. Native also fences the layout, lease and programme
+    /// window, and validates the actual camera's init before any delivery.
+    pub(crate) fn bind(mut self, config: &[u8], input_limit: usize, output_limit: usize,
+                       window: StagedWindow) -> Result<NetworkProgressive,Error> {
+        if self.expired() || window!=self.window || config.len()>MAX_STAGED_CONFIG {
+            return Err(Error::Metadata);
+        }
+        let prepared=ProgressiveConfiguration::parse(&self.config,self.input_limit)?;
+        let actual=ProgressiveConfiguration::parse(config,input_limit.min(self.input_limit))?;
+        let incumbents=prepared.feeds-1;
+        // The sequence only labels a packaged parent. The layout, owner
+        // and the exact playback window still have to match.
+        if prepared.geometry[..8]!=actual.geometry[..8] ||
+            prepared.geometry[12..]!=actual.geometry[12..] ||
+            prepared.inits[..incumbents]!=actual.inits[..incumbents] ||
+            prepared.lengths[..incumbents]!=actual.lengths[..incumbents] ||
+            actual.lengths[incumbents]<=1 {
+            return Err(Error::Metadata);
+        }
+        let atlas=actual.atlas()?;
+        let limit=output_limit.min(self.stream.output_limit);
+        self.stream.stream.bind_incoming(atlas,actual.lengths[incumbents],actual.sequence,limit)?;
+        self.stream.output_limit=limit;
+        self.stream.verified_initialization = !actual.expected.is_empty();
+        Ok(self.stream)
+    }
+}
+
+#[cfg_attr(not(target_os="android"),allow(dead_code))]
+pub(crate) struct NetworkProgressive {
+    stream:ProgressiveAtlas<'static>,
+    output_limit:usize,
+    initialization:Vec<u8>,
+    verified_initialization:bool,
+    delivery_proof:Option<(i64,i64,i64)>,
+}
+#[cfg_attr(not(target_os="android"),allow(dead_code))]
+impl NetworkProgressive {
+    #[cfg(target_os="android")]
+    pub(crate) fn incumbent_rows(&self)->usize { self.stream.incumbent_rows() }
+
+    pub(crate) fn open(packet:&[u8],input_limit:usize,output_limit:usize)->Result<Self,Error>{
+        ProgressiveConfiguration::parse(packet,input_limit)?.open(output_limit)
     }
     pub(crate) fn push_with(&mut self,feed:usize,count:usize,
                             fill:impl FnOnce(&mut [u8])->bool)->Result<usize,Error>{
@@ -163,6 +292,146 @@ mod tests{
         assert!(NetworkProgressive::open(b"GBS1",1024,MAX_ATLAS_BYTES+1).is_err());
     }
 
+    fn compare_staged(packet: &[u8], bodies: &[&[u8]], expected: &[u8]) {
+        let parsed=ProgressiveConfiguration::parse(packet,MAX_ATLAS_BYTES).unwrap();
+        let incoming=bodies.len()-1;
+        // The placeholder is equivalent but its raw initialization is
+        // distinct, as two sources can have different container metadata.
+        let mut placeholder=parsed.inits[incoming].to_vec();
+        placeholder.extend_from_slice(b"\0\0\0\x08free");
+        let make=|init:&[u8],length:usize|{
+            let mut config=parsed.geometry.to_vec();
+            config.extend_from_slice(&0u32.to_be_bytes());
+            for (&source,&body) in parsed.inits[..incoming].iter().zip(&bodies[..incoming]) {
+                config.extend_from_slice(&(source.len() as u32).to_be_bytes());
+                config.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                config.extend_from_slice(source);
+            }
+            config.extend_from_slice(&(init.len() as u32).to_be_bytes());
+            config.extend_from_slice(&(length as u32).to_be_bytes());
+            config.extend_from_slice(init);
+            config
+        };
+        let window=StagedWindow{owner:19,start_us:5_000_000,duration_us:720_000};
+        let stage=|truncate:bool|{
+            let mut stage=StagedNetworkProgressive::open(make(&placeholder,1),
+                MAX_ATLAS_BYTES,MAX_ATLAS_BYTES,window).unwrap();
+            for (lane,body) in bodies[..incoming].iter().enumerate() {
+                let length=if truncate && lane==0 {body.len()-1}else{body.len()};
+                // Several retained feeds can arrive separately. The ready
+                // rows must contain all incumbents and no incoming picture.
+                for chunk in body[..length].chunks(4096) {
+                    assert_eq!(stage.push_with(lane,chunk.len(),|dst|{dst.copy_from_slice(chunk);true}),Ok(0));
+                }
+            }
+            assert_eq!(stage.incumbent_rows()>0,!truncate);
+            stage
+        };
+        let bind=|stage:StagedNetworkProgressive,config:&[u8],window|
+            stage.bind(config,MAX_ATLAS_BYTES,MAX_ATLAS_BYTES,window);
+        let push=|stream:&mut NetworkProgressive,lane,body:&[u8]|{
+            for chunk in body.chunks(4096) {
+                stream.push_with(lane,chunk.len(),|dst|{dst.copy_from_slice(chunk);true}).unwrap();
+            }
+        };
+        let mut bound=bind(stage(false),packet,window).unwrap();
+        push(&mut bound,incoming,bodies[incoming]);
+        assert_eq!(bound.finish().unwrap(),expected);
+
+        assert!(bind(stage(true),packet,window).is_err());
+        assert!(bind(stage(false),packet,StagedWindow{owner:20,..window}).is_err());
+        assert!(bind(stage(false),packet,StagedWindow{start_us:window.start_us+1,..window}).is_err());
+        let mut expired=stage(false);
+        expired.created-=std::time::Duration::from_secs(4);
+        assert!(bind(expired,packet,window).is_err());
+        let mut layout=packet.to_vec();
+        layout[15]^=1;
+        assert!(bind(stage(false),&layout,window).is_err());
+        assert!(bind(stage(false),&make(b"bad init",bodies[incoming].len()),window).is_err());
+        let mut incumbent=packet.to_vec();
+        let init_start=parsed.geometry.len()+4+parsed.expected.len()+8;
+        incumbent[init_start+4]^=1;
+        assert!(bind(stage(false),&incumbent,window).is_err());
+        assert!(stage(false).bind(packet,1,MAX_ATLAS_BYTES,window).is_err());
+        assert!(stage(false).bind(packet,MAX_ATLAS_BYTES,1,window).is_err());
+
+        let mut bound=bind(stage(false),packet,window).unwrap();
+        push(&mut bound,incoming,&bodies[incoming][..bodies[incoming].len()-1]);
+        assert!(bound.finish().is_err());
+        let mut bound=bind(stage(false),packet,window).unwrap();
+        let mut wrong_clock=bodies[incoming].to_vec();
+        let tfdt=wrong_clock.windows(4).position(|part|part==b"tfdt").unwrap();
+        let last_byte=tfdt+if wrong_clock[tfdt+4]==1{15}else{11};
+        wrong_clock[last_byte]^=1;
+        assert!(bound.push_with(incoming,wrong_clock.len(),|dst|{dst.copy_from_slice(&wrong_clock);true}).is_err());
+        assert!(bound.finish().is_err());
+
+        let mut new_sequence=packet.to_vec();
+        new_sequence[8..12].copy_from_slice(&998u32.to_be_bytes());
+        let mut bound=bind(stage(false),&new_sequence,window).unwrap();
+        push(&mut bound,incoming,bodies[incoming]);
+        let mut ordinary=NetworkProgressive::open(&new_sequence,MAX_ATLAS_BYTES,MAX_ATLAS_BYTES).unwrap();
+        for (lane,body) in bodies.iter().enumerate() { push(&mut ordinary,lane,body); }
+        assert_eq!(bound.finish().unwrap(),ordinary.finish().unwrap());
+
+        if std::env::var_os("GRANDVISOR_STAGED_CUT_BENCH").is_some() {
+            use crate::cmaf_input::{Fragment,Initialization};
+            use std::time::Instant;
+            let first_init=Initialization::parse(parsed.inits[0]).unwrap();
+            let programme=Fragment::parse(bodies[0],&first_init).unwrap();
+            let step=i64::from(programme.samples[0].duration);
+            let duration=programme.samples.iter().map(|s|i64::from(s.duration)).sum();
+            let run=|prebuilt:bool|{
+                let prep=Instant::now();
+                let staged=prebuilt.then(||stage(false));
+                let prep_ns=prep.elapsed().as_nanos();
+                let requested=Instant::now();
+                let mut active=if let Some(staged)=staged {
+                    bind(staged,packet,window).unwrap()
+                } else {
+                    let mut active=NetworkProgressive::open(packet,MAX_ATLAS_BYTES,MAX_ATLAS_BYTES).unwrap();
+                    for (lane,body) in bodies[..incoming].iter().enumerate() {
+                        push(&mut active,lane,body);
+                    }
+                    active
+                };
+                let ready_for_camera_ns=requested.elapsed().as_nanos();
+                let mut first_unit_ns=None;
+                for chunk in bodies[incoming].chunks(4096) {
+                    let pictures=active.push_with(incoming,chunk.len(),|dst|{dst.copy_from_slice(chunk);true}).unwrap();
+                    if pictures>0 && first_unit_ns.is_none() {
+                        if let Ok(unit)=active.delivery_unit(0,MAX_ATLAS_BYTES,-1,duration,step) {
+                            std::hint::black_box(unit);
+                            first_unit_ns=Some(requested.elapsed().as_nanos());
+                        }
+                    }
+                }
+                let end_of_input_ns=requested.elapsed().as_nanos();
+                let published=active.finish().unwrap();
+                let complete_ns=requested.elapsed().as_nanos();
+                assert_eq!(published,expected);
+                [prep_ns,ready_for_camera_ns,first_unit_ns.unwrap(),end_of_input_ns,complete_ns]
+            };
+            for _ in 0..10 { run(true); run(false); }
+            let mut measured=[Vec::new(),Vec::new()];
+            for i in 0..120 {
+                for index in [i%2,1-i%2] { measured[index].push(run(index==1)); }
+            }
+            for (index,rows) in measured.iter().enumerate() {
+                let label=if index==0 {"ordinary"}else{"staged"};
+                for (col,name) in ["preparation","open_or_bind","first_unit","end_of_input","verified_parent"].iter().enumerate() {
+                    if index==0 && col==0 { continue; }
+                    let mut ns:Vec<_>=rows.iter().map(|row|row[col]).collect();
+                    ns.sort_unstable();
+                    let median=(ns[(ns.len()-1)/2]+ns[ns.len()/2])/2;
+                    let p95=ns[(ns.len()*95).div_ceil(100)-1];
+                    println!("STAGED_CUT fixture_feeds={} sequence={} mode={label} phase={name} samples={} median_ns={median} p95_ns={p95}",
+                        bodies.len(),parsed.sequence,ns.len());
+                }
+            }
+        }
+    }
+
     /// Run against the independent JVM output generated for gb_clear_grid.
     /// The camera lane trickles in after the complete programme is resident.
     #[test]
@@ -246,6 +515,7 @@ mod tests{
                 assert_eq!(result[..4], (init.len() as u32).to_be_bytes());
                 assert_eq!(result[4..4 + init.len()], init);
                 assert_eq!(result[4 + init.len()..], reference);
+                compare_staged(&packet,&[&media[0],&media[1]],&result);
                 // Interleave the two HTTP bodies. Headers for both feeds
                 // and some complete output already exist when lane 0 leads.
                 let split = [0,1].map(|i| {
@@ -307,7 +577,9 @@ mod tests{
                         c.finish().unwrap()
                     };
                     // Last-to-first has no leading source until all lanes are ready.
-                    assert_eq!(run([0,2,1]), run([2,1,0]));
+                    let expected=run([0,2,1]);
+                    assert_eq!(expected,run([2,1,0]));
+                    compare_staged(&triple,&[&media[0],&media[1],&media[1]],&expected);
                 }
                 let queued = units.len();
                 crate::fragment_storage::assert_pinned_prefix(units, result, 4 + init.len(), part + 1);

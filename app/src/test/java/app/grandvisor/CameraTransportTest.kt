@@ -98,10 +98,17 @@ class CameraTransportTest {
             PlanRRangeReader.checkCamera(source(ignore=true),uri,2000,4000,false){true})
         assertEquals(5,closed)
     }
-    @Test fun staleSelectionCannotFetchSecondPart() {
-        assertEquals("STALE",PlanRRangeReader.checkCamera(source(),uri,0,4000,false){requests.isEmpty()})
+    @Test fun ordinaryProbeReportsWhichDeliveryPhaseWasInvalidated() {
+        assertEquals("STALE phase=GET_BODY",
+            PlanRRangeReader.checkCamera(source(),uri,0,4000,true){requests.isEmpty()})
+        assertEquals(1,requests.size)
         assertEquals(1,closed)
-        assertEquals("BUSY_OR_UNSUPPORTED",
+    }
+
+    @Test fun staleSelectionCannotFetchSecondPart() {
+        assertEquals("STALE phase=AFTER_PREFIX",PlanRRangeReader.checkCamera(source(),uri,0,4000,false){requests.isEmpty()})
+        assertEquals(1,closed)
+        assertEquals("UNSUPPORTED_URI",
             PlanRRangeReader.checkCamera(source(),Uri.parse("http://media.example/"),0,4000,false){true})
         assertEquals(1,requests.size)
     }

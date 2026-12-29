@@ -32,6 +32,29 @@ class CameraEvidenceTest(unittest.TestCase):
         for name in ("dispatch","requestAtChoice","reusedActiveRequest","initOverlap","handoffLease"):
             self.assertEqual(1,data["deliveryLogCounts"][name])
 
+    def test_prebuild_reports_staging_and_binding_without_inferring_motion(self):
+        logs = ["A7_PREBUILD result=STAGED sequence=9 feeds=3 rows=96 precomputeUs=4520",
+                "A7_PREBUILD result=ADOPTED sequence=9 feeds=3 bindUs=19 private=redactme",
+                "A7_PREBUILD result=MISS sequence=10 feeds=3 bindUs=21",
+                "A7_PREBUILD result=STAGED sequence=9 feeds=3 rows=97 precomputeUs=4550"]
+        data = report(logs)
+        self.assertEqual({"STAGED": 1, "ADOPTED": 1, "MISS": 1}, data["prebuiltCuts"]["counts"])
+        self.assertEqual(96, data["prebuiltCuts"]["recent"][0]["rows"])
+        self.assertEqual(19, data["prebuiltCuts"]["recent"][1]["bindUs"])
+        self.assertEqual(1, data["otherRecords"]["malformedPrebuild"])
+        self.assertNotIn("redactme",str(data))
+        self.assertIsNone(data["experiments"])
+
+    def test_metadata_activation_is_qualified_by_actual_prerequisite_receipts(self):
+        pick = dict(controller="PICKER", category="FRESH_NETWORK", history="UNSEEN_IN_EPOCH",
+                    missing="PLAYLIST", motionMs=600, withPreparationMs=850, steady=True, verified=True,
+                    qualification="VERIFIED", prerequisites="CACHE_BEFORE_CHOICE")
+        output, = camera_runs({("METADATA", "PHONE", False, False, False, 9): [
+            pick, dict(pick, prerequisites="JOINED", qualification="METADATA_ONLY_UNVERIFIED")]})
+        self.assertEqual(1, output["qualifiedBySource"]["PICKER/FRESH_NETWORK"]["under700"])
+        self.assertEqual({"CACHE_BEFORE_CHOICE": 1, "JOINED": 1}, output["prerequisiteEvidence"])
+        self.assertEqual(1, output["qualifications"]["METADATA_ONLY_UNVERIFIED"])
+
     def test_experiment_rotation_and_sender_isolation(self):
         def row(route, n):
             pick = dict(controller="DIRECTOR",category="FRESH_NETWORK",motionMs=680,

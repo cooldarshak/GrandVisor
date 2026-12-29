@@ -43,7 +43,8 @@ internal class FiniteArchiveMetadataReuse(
                                      val raw:MetadataPayload? = null, val rawScope:Any? = null, var unusedWarmup:Boolean=false,
                                      val receipt: WarmReceipt? = null, var receiptReported: Boolean = false,
                                      val storedAtNs: Long = System.nanoTime())
-    data class PlaylistHit(val value:HlsPlaylist,val raw:ByteArray?,val expiresAtMs:Long,val rawScope:Any?)
+    data class PlaylistHit(val value:HlsPlaylist,val raw:ByteArray?,val expiresAtMs:Long,val rawScope:Any?,
+                           val storedAtNs:Long? = null)
     /** Opaque single-warm owner, independent of job completion. */
     class WarmReceipt internal constructor(internal val owner: FiniteArchiveMetadataReuse, internal val epoch: Long,
                                            internal val headerLimit: Int = 0) {
@@ -298,7 +299,7 @@ internal class FiniteArchiveMetadataReuse(
                                  val receipt:WarmReceipt?=null,val networkScope:Any?=null,
                                  val scopedDigest:String?, var receiptReported:Boolean=false,
                                  val storedAtNs:Long = System.nanoTime())
-    class InitHit internal constructor(val bytes:ByteArray,private val confirm:((Any?)->Unit)?) {
+    class InitHit internal constructor(val bytes:ByteArray, val storedAtNs:Long, private val confirm:((Any?)->Unit)?) {
         fun confirmValidated(currentNetworkScope:Any?) { confirm?.invoke(currentNetworkScope) }
     }
     private val playlists=LinkedHashMap<PlaylistKey,PlaylistEntry>(16,.75f,true)
@@ -720,7 +721,10 @@ internal class FiniteArchiveMetadataReuse(
         bytes <= cap - fragmentBytes - pendingCameraBytes.values.sum() &&
             fragments.size + pendingCameraBytes.size < entryLimit(cap)
 
+    private val prebuiltCameraCut = PrebuiltCameraCut()
+
     private fun clearFragmentsLocked(){
+        prebuiltCameraCut.clear()
         pendingCameraBytes.clear()
         lastDemandBudget=0L
         removalHistory.clear()
@@ -1313,6 +1317,25 @@ internal class FiniteArchiveMetadataReuse(
             }
         }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
+        internal fun prebuiltCut(): PrebuiltCameraCut? = synchronized(owner) {
+            if (snapshotsEnabled() && fragmentTicket() != null) owner.prebuiltCameraCut else null
+        }
+
+        // Take only already resident, independently inspected clear bytes.
+        // This lookup does not extend leases or record a foreground cache hit.
+        internal fun prebuiltInputs(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window):
+            List<PrebuiltCameraCut.Input>? = synchronized(owner) {
+            if (window.scope != fragmentTicket() || !snapshotsEnabled() || keys.isEmpty()) return null
+            val now = owner.nowMs()
+            val entries = keys.map { key ->
+                owner.fragments.entries.firstOrNull { it.key == key }?.value?.takeIf {
+                    it.expires > now && it.networkScope == window.network && it.warmReceipt == null
+                } ?: return null
+            }
+            if (entries.sumOf { it.bytes.size.toLong() } > PrebuiltCameraCut.SOURCE_LIMIT) return null
+            entries.map { PrebuiltCameraCut.Input(it.bytes.copyOf(), it.usage, it.expires) }
+        }
+
         internal fun avcBodyEpoch(network: Any, ticket: Long, expiresAtMs: Long): AvcBodyEpoch? =
             if (!snapshotsEnabled()) null else AvcBodyEpoch(owner, epoch, ticket, network, expiresAtMs)
                 .takeIf { it.current() }
@@ -1496,7 +1519,7 @@ internal class FiniteArchiveMetadataReuse(
             expectedReceipt.consumedPlaylist()
         }
         if (!includeRaw && entry.raw != null) count(Lookup.PLAYLIST_RAW_COPY_SKIPPED)
-        return PlaylistHit(entry.value,raw,entry.expires,entry.rawScope)
+        return PlaylistHit(entry.value,raw,entry.expires,entry.rawScope,entry.storedAtNs)
     }
     private fun initialization(epoch:Long,key:InitKey,speculative:Boolean):ByteArray? =
         initializationHit(epoch,key,speculative,null,null)?.bytes
@@ -1549,8 +1572,8 @@ internal class FiniteArchiveMetadataReuse(
         if (!admitInit(entry,speculative,copy)) return null
         if(speculative || expectedReceipt==null || entry.receipt!==expectedReceipt ||
             networkScope==null || entry.networkScope!=networkScope || entry.receiptReported)
-            return InitHit(copy,null)
-        return InitHit(copy) { currentNetwork ->
+            return InitHit(copy,entry.storedAtNs,null)
+        return InitHit(copy,entry.storedAtNs) { currentNetwork ->
             // A lookup is not actual preparation. Count only after the
             // caller validates the bytes from this exact cached entry.
             synchronized(this) {

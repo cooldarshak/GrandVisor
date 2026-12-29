@@ -49,6 +49,13 @@ internal class ProgressiveNetworkCapture(
 ):AutoCloseable {
     private val buffers=arrayOfNulls<ByteArray>(inits.size)
     private val exactExtents=BooleanArray(inits.size)
+    private val cacheOwners=arrayOfNulls<Any>(inits.size)
+    private var prebaked: Pair<PrebuiltCameraCut, PrebuiltCameraCut.Window>? = null
+
+    @Synchronized fun adoptPrebuilt(store: PrebuiltCameraCut, window: PrebuiltCameraCut.Window) {
+        if (trial == null && handle == 0L && !retired) prebaked = store to window
+    }
+
     private val bodyEnds=IntArray(inits.size)
     private val tails=arrayOfNulls<ByteArray>(inits.size)
     private val phone by lazy { !app.grandvisor.isTvDevice(context) }
@@ -356,11 +363,12 @@ internal class ProgressiveNetworkCapture(
         }
         // A validated cache hit already owns a complete entity. Register it
         // as complete before any drain so it cannot invent network overlap.
-        fun cached(bytes: ByteArray) {
+        fun cached(bytes: ByteArray, cacheOwner: Any? = null) {
             // A joining fetch may already have supplied this exact private
             // allocation incrementally, including its validated final extent.
             synchronized(this@ProgressiveNetworkCapture) {
                 if (buffers[index] === bytes && committed[index] == bytes.size) return
+                cacheOwners[index] = cacheOwner
             }
             arrived.set(index,bytes.size)
             register(index,bytes,true)
@@ -399,9 +407,33 @@ internal class ProgressiveNetworkCapture(
                 reject("MEMORY_ADMISSION");return
             }
             reservationAdmittedBytes=charge
-            val packet=encode(sizes)
-            try{handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)}
-            finally{packet.fill(0)}
+            val packet=encodeProgressivePacket(track, sequence, rate, geometry, inits, expectedInit, sizes)
+            try {
+                val attempt = prebaked
+                prebaked = null
+                var adopted = false
+                if (attempt != null && isCurrent()) {
+                    val (store, window) = attempt
+                    val start = System.nanoTime()
+                    handle = store.adopt(window, cacheOwners.dropLast(1)) { staged ->
+                        try {
+                            NativeProgressiveDownload.bindStaged(staged, packet, inputLimit, outputLimit,
+                                store.owner, window.startUs, window.durationUs)
+                        } catch (_: LinkageError) { false }
+                    }
+                    adopted = handle > 0L
+                    if (app.grandvisor.DiagnosticLogs.recording)
+                        Log.i("PitwallPlanS", "A7_PREBUILD result=${if (adopted) "ADOPTED" else "MISS"} " +
+                            "sequence=$sequence feeds=${sizes.size} bindUs=${(System.nanoTime()-start)/1_000}")
+                }
+                if (adopted) {
+                    for (i in 0 until sizes.lastIndex) {
+                        submitted[i] = sizes[i]
+                        submittedBytes += sizes[i]
+                        completedSources++
+                    }
+                } else handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)
+            } finally { packet.fill(0) }
             if(handle<=0L){reject("NATIVE_OPEN_REJECTED");return}
             for(i in buffers.indices){
                 drain(i)
@@ -586,26 +618,29 @@ internal class ProgressiveNetworkCapture(
             "acceptedUnits=$deliveryOrdinal wallUs=${(System.nanoTime()-captureStartedNs)/1000} " +
             "declines=${deliveryDeclines.joinToString(",")}")
     }
-    private fun encode(sizes:IntArray):ByteArray{
-        val ordered=geometry.cells.sortedWith(compareBy<HevcTizenGridComposer.CellSelection>{it.outputRow}.thenBy{it.outputColumn})
-        require(track in 1..0xffffffffL&&sequence in 1..0xffffffffL)
-        require(sizes.size in 2..24&&inits.size==sizes.size)
-        val length=40L+4L*(geometry.columns.size+geometry.rows.size+ordered.size)+
-            expectedInit.size+inits.sumOf{8L+it.size}
-        require(length in 1..NativeClearArchiveJob.MAX_PACKET.toLong())
-        val packet=ByteBuffer.allocate(length.toInt()).order(ByteOrder.BIG_ENDIAN)
-        packet.put(byteArrayOf(0x47,0x42,0x53,0x31))
-        packet.putInt(track.toInt()).putInt(sequence.toInt()).putInt(geometry.width).putInt(geometry.height)
-        packet.putInt(rate.first).putInt(rate.second)
-        packet.putShort(sizes.size.toShort()).putShort(geometry.columns.size.toShort()).putShort(geometry.rows.size.toShort())
-            .putShort(progressivePictureFlags(geometry.loopAcrossTiles, geometry.fullCodedCanvas))
-        geometry.columns.forEach{packet.putInt(it)};geometry.rows.forEach{packet.putInt(it)}
-        ordered.forEach{packet.putShort(it.feedIndex.toShort()).putShort(it.sourceTileIndex.toShort())}
-        packet.putInt(expectedInit.size).put(expectedInit)
-        for(i in inits.indices)packet.putInt(inits[i].size).putInt(sizes[i]).put(inits[i])
-        check(!packet.hasRemaining())
-        return packet.array()
-    }
+}
+
+internal fun encodeProgressivePacket(track: Long, sequence: Long, rate: Pair<Int,Int>,
+                                 geometry: NativeClearArchiveJob.Geometry, inits: List<ByteArray>,
+                                 expectedInit: ByteArray, sizes: IntArray): ByteArray {
+    val ordered=geometry.cells.sortedWith(compareBy<HevcTizenGridComposer.CellSelection>{it.outputRow}.thenBy{it.outputColumn})
+    require(track in 1..0xffffffffL&&sequence in 1..0xffffffffL)
+    require(sizes.size in 2..24&&inits.size==sizes.size)
+    val length=40L+4L*(geometry.columns.size+geometry.rows.size+ordered.size)+
+        expectedInit.size+inits.sumOf{8L+it.size}
+    require(length in 1..NativeClearArchiveJob.MAX_PACKET.toLong())
+    val packet=ByteBuffer.allocate(length.toInt()).order(ByteOrder.BIG_ENDIAN)
+    packet.put(byteArrayOf(0x47,0x42,0x53,0x31))
+    packet.putInt(track.toInt()).putInt(sequence.toInt()).putInt(geometry.width).putInt(geometry.height)
+    packet.putInt(rate.first).putInt(rate.second)
+    packet.putShort(sizes.size.toShort()).putShort(geometry.columns.size.toShort()).putShort(geometry.rows.size.toShort())
+        .putShort(progressivePictureFlags(geometry.loopAcrossTiles, geometry.fullCodedCanvas))
+    geometry.columns.forEach{packet.putInt(it)};geometry.rows.forEach{packet.putInt(it)}
+    ordered.forEach{packet.putShort(it.feedIndex.toShort()).putShort(it.sourceTileIndex.toShort())}
+    packet.putInt(expectedInit.size).put(expectedInit)
+    for(i in inits.indices)packet.putInt(inits[i].size).putInt(sizes[i]).put(inits[i])
+    check(!packet.hasRemaining())
+    return packet.array()
 }
 
 // Match the full compositor's canvas flag, keeping the progressive

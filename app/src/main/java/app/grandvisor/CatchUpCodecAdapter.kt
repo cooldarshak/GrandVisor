@@ -412,7 +412,8 @@ internal class CatchUpCodecAdapter(
             request.blocked("ACCESS_UNIT_SIZE")
             return null
         }
-        val schedule = data.schedule(n, prefix, lead, cover, reveal - ready.last.info.presentationTimeUs, boundedRate)
+        val ownedTail = reveal - ready.last.info.presentationTimeUs
+        val schedule = data.schedule(n, prefix, lead, cover, ownedTail, boundedRate)
         val earliest = base + schedule.first * RecoveryPictures.STEP
         if(request.plan !== data || !request.commit(earliest-shift)) {
             request.blocked("FENCE_OR_PRESSURE")
@@ -423,6 +424,10 @@ internal class CatchUpCodecAdapter(
         window.visible=ArchiveCameraReadAhead.Recovered(request.source,earliest-shift,request.cutUs)
         request.savedUs=run.endUs-reveal
         request.maskCount=n-run.prefix.size
+        if (DiagnosticLogs.recording) request.diagnostic("QUEUE_PLAN",
+            "decision=${schedule.queue} overlap=${n-schedule.first} leadUs=$lead coverUs=$cover " +
+                "ownedTailUs=$ownedTail ready=${ready.size} held=$extra " +
+                "normalPackets=${prefix.size} selectedPackets=${schedule.packets.size} rate=$boundedRate")
         request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${run.prefix.size} queued=${n-schedule.first} " +
             "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$boundedRate advertisedFps=$rate " +
             "neededFrames=$need earlierUs=${request.savedUs} stagedPackets=${request.stagedPackets}")

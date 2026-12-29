@@ -251,6 +251,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         var averageBitrate:Int?=null
         var demandLane:Int?=null
         var rangeCheck=false
+        internal var spareCut: ((ByteArray, CmafBoxInspector.Report, Float) -> Unit)? = null
         var ordinaryControl=false
         var rangeResult:String?=null
         @Volatile var previewCandidates: List<Int> = emptyList()
@@ -373,6 +374,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             init.report.tracks.any { it.encrypted }) return@withContext false
         if (inspectRendition != null && (!playlist.hasProgramDateTime ||
                 !inspectRendition(init.report, offer.format?.frameRate ?: -1f))) return@withContext false
+        if (playlist.hasProgramDateTime && admitted())
+            progress?.spareCut?.invoke(init.bytes, init.report, offer.format?.frameRate ?: -1f)
         if (progress?.rangeCheck==true) {
             val phase=positionMs*1000L-segment.relativeStartTimeUs
             val cameraUri=UriUtil.resolveToUri(playlist.baseUri,segment.url)
@@ -2292,7 +2295,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (store != null && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "ARCHIVE_PROGRAMME_PLAYLIST_STAGE store=${store.observationId} resource=${store.observationKey(uri)} result=${admission ?: "RAW_UNAVAILABLE"}")
             metadataSchedulerShadow?.cacheHit(1,false)
-            actionTrace?.switchTiming?.metadataHit(role, lane)
+            actionTrace?.switchTiming?.metadataHit(role, lane, hit.storedAtNs)
             return hit.value
         }
         val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
@@ -2694,7 +2697,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
             hit?.confirmValidated(metadataScope())
-            if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT, traceLanes[offer.feed.label])
+            if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT,
+                traceLanes[offer.feed.label], hit.storedAtNs.takeIf {
+                    acquisitionScope != null && acquisitionScope == metadataScope()
+                })
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
             initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
                 expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()},hit != null || response?.uri == uri)

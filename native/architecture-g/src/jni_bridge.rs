@@ -2290,12 +2290,19 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeOverlayPres
 // One additional clear-only streaming session, explicitly charged to the
 // Android media admission ledger before open. No Java reference survives JNI.
 struct ProgressiveRegistry{
-    serial:i64,
     active:Option<(i64,crate::progressive_network::NetworkProgressive)>,
 }
 static PROGRESSIVE:OnceLock<Mutex<ProgressiveRegistry>>=OnceLock::new();
 fn progressive_registry()->&'static Mutex<ProgressiveRegistry>{
-    PROGRESSIVE.get_or_init(||Mutex::new(ProgressiveRegistry{serial:0,active:None}))
+    PROGRESSIVE.get_or_init(||Mutex::new(ProgressiveRegistry{active:None}))
+}
+type StagedProgressive = (i64,crate::progressive_network::StagedNetworkProgressive);
+static PROGRESSIVE_STAGED:Mutex<Option<StagedProgressive>>=Mutex::new(None);
+static PROGRESSIVE_SERIAL:std::sync::atomic::AtomicI64=std::sync::atomic::AtomicI64::new(0);
+fn next_progressive_handle()->Option<i64>{
+    use std::sync::atomic::Ordering::Relaxed;
+    PROGRESSIVE_SERIAL.fetch_update(Relaxed,Relaxed,|id|id.checked_add(1))
+        .ok().and_then(|id|id.checked_add(1))
 }
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_open(
@@ -2310,10 +2317,58 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_open(
         let result=crate::progressive_network::NetworkProgressive::open(&packet,input,output);
         packet.fill(0);
         let Ok(stream)=result else{return i64::from(INVALID);};
-        let Some(id)=registry.serial.checked_add(1)else{return i64::from(INVALID);};
-        registry.serial=id;registry.active=Some((id,stream));id
+        let Some(id)=next_progressive_handle()else{return i64::from(INVALID);};
+        registry.active=Some((id,stream));id
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_openStaged(
+    env:JNIEnv<'_>,_class:JClass<'_>,config:jni::objects::JByteArray<'_>,
+    input_limit:jint,output_limit:jint,owner:jlong,start_us:jlong,duration_us:jlong)->jlong {
+    use crate::progressive_network::{MAX_STAGED_CONFIG,StagedNetworkProgressive,StagedWindow};
+    guarded(||{
+        let (Ok(input),Ok(output))=(usize::try_from(input_limit),usize::try_from(output_limit))
+            else{return i64::from(INVALID);};
+        let Ok(len)=env.get_array_length(&config)else{return i64::from(INVALID);};
+        if len<=0 || len as usize>MAX_STAGED_CONFIG {return i64::from(INVALID);}
+        let Ok(mut slot)=PROGRESSIVE_STAGED.lock()else{return i64::from(PANIC);};
+        if slot.as_ref().is_some_and(|(_,stage)|stage.expired()) { slot.take(); }
+        if slot.is_some(){return BACKPRESSURE;}
+        let Ok(packet)=env.convert_byte_array(&config)else{return i64::from(INVALID);};
+        let window=StagedWindow{owner,start_us,duration_us};
+        let Ok(stage)=StagedNetworkProgressive::open(packet,input,output,window)
+            else{return i64::from(INVALID);};
+        let Some(id)=next_progressive_handle()else{return i64::from(INVALID);};
+        *slot=Some((id,stage));
+        id
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_bindStaged(
+    env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong,config:jni::objects::JByteArray<'_>,
+    input_limit:jint,output_limit:jint,owner:jlong,start_us:jlong,duration_us:jlong)->jboolean {
+    use crate::progressive_network::{MAX_STAGED_CONFIG,StagedWindow};
+    match catch_unwind(AssertUnwindSafe(||->Option<()>{
+        let input=usize::try_from(input_limit).ok()?;
+        let output=usize::try_from(output_limit).ok()?;
+        let len=env.get_array_length(&config).ok()?;
+        if len<=0 || len as usize>MAX_STAGED_CONFIG{return None;}
+        let mut packet=env.convert_byte_array(&config).ok()?;
+        let mut active=progressive_registry().lock().ok()?;
+        if active.active.is_some(){return None;}
+        let mut slot=PROGRESSIVE_STAGED.lock().ok()?;
+        if slot.as_ref()?.0!=handle{return None;}
+        let (_,stage)=slot.take()?;
+        drop(slot);
+        let bound=stage.bind(&packet,input,output,StagedWindow{owner,start_us,duration_us});
+        packet.fill(0);
+        active.active=Some((handle,bound.ok()?));
+        Some(())
+    })){Ok(Some(()))=>1,_=>0}
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(
     env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong,feed:jint,data:jni::objects::JByteArray<'_>,offset:jint,count:jint)->jint {
@@ -2321,16 +2376,20 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(
         if offset<0||!(1..=65536).contains(&count)||feed<0{return None;}
         let length=env.get_array_length(&data).ok()?;
         if offset.checked_add(count)?>length{return None;}
-        let mut registry=progressive_registry().lock().ok()?;
-        let (id,stream)=registry.active.as_mut()?;
-        if *id!=handle{return None;}
-        let result=stream.push_with(feed as usize,count as usize,|destination|{
+        let fill=|destination:&mut [u8]|{
             // SAFETY: exclusive, initialized, uncommitted native input tail.
             // u8 and i8 have identical layout; JNI borrows only for this call.
             let dst=unsafe{slice::from_raw_parts_mut(destination.as_mut_ptr().cast::<i8>(),destination.len())};
             env.get_byte_array_region(&data,offset,dst).is_ok()
-        });
-        jint::try_from(result.ok()?).ok()
+        };
+        let mut registry=progressive_registry().lock().ok()?;
+        if let Some((_,stream))=registry.active.as_mut().filter(|(id,_)|*id==handle){
+            return jint::try_from(stream.push_with(feed as usize,count as usize,fill).ok()?).ok();
+        }
+        drop(registry);
+        let mut slot=PROGRESSIVE_STAGED.lock().ok()?;
+        let (_,stage)=slot.as_mut().filter(|(id,_)|*id==handle)?;
+        jint::try_from(stage.push_with(feed as usize,count as usize,fill).ok()?).ok()
     }));
     match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
 }
@@ -2339,9 +2398,14 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_incum
     _env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong)->jint {
     let result=catch_unwind(AssertUnwindSafe(||->Option<jint>{
         let registry=progressive_registry().lock().ok()?;
-        let (id,stream)=registry.active.as_ref()?;
-        if *id!=handle{return None;}
-        jint::try_from(stream.incumbent_rows()).ok()
+        if let Some((_,stream))=registry.active.as_ref().filter(|(id,_)|*id==handle){
+            return jint::try_from(stream.incumbent_rows()).ok();
+        }
+        drop(registry);
+        let slot=PROGRESSIVE_STAGED.lock().ok()?;
+        let (_,stage)=slot.as_ref().filter(|(id,_)|*id==handle)?;
+        if stage.expired(){return None;}
+        jint::try_from(stage.incumbent_rows()).ok()
     }));
     match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
 }
@@ -2515,7 +2579,14 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_close
     match catch_unwind(AssertUnwindSafe(||{
         let mut registry=progressive_registry().lock().ok()?;
         let active_id=registry.active.as_ref().map(|entry|entry.0);
-        if crate::progressive_network::progressive_handle_is_active(active_id,handle){registry.active.take();}
+        if crate::progressive_network::progressive_handle_is_active(active_id,handle){
+            registry.active.take();
+        } else {
+            // Close and bind take the locks in the same order, so a closed
+            // staged handle cannot appear in the active slot after return.
+            let mut staged=PROGRESSIVE_STAGED.lock().ok()?;
+            if staged.as_ref().is_some_and(|(id,_)|*id==handle){staged.take();}
+        }
         // Empty or different-id state proves this owner is already absent;
         // never remove the successor represented by a different id.
         Some(true)

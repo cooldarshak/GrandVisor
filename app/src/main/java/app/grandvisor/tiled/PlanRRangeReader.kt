@@ -55,23 +55,24 @@ internal object PlanRRangeReader {
      * compressed cache or a cold-add timing cohort. */
     fun checkCamera(factory: DataSource.Factory, uri: android.net.Uri, phaseUs: Long,
                     durationUs: Long, control:Boolean, current: () -> Boolean): String {
-        if (uri.scheme!="https" || !admission.tryAcquire()) return "BUSY_OR_UNSUPPORTED"
+        if (uri.scheme != "https") return "UNSUPPORTED_URI"
+        if (!admission.tryAcquire()) return "RANGE_LANE_BUSY"
         val start=SystemClock.elapsedRealtime()
         try {
-            if (!current()) return "STALE"
+            if (!current()) return "STALE phase=BEFORE_OPEN"
             val spec=DataSpec.Builder().setUri(uri).build()
             if (control) return measureFull(factory,spec,phaseUs,durationUs,start,current)
             val prefix=readPart(factory,spec,0,8192)
             val at=SystemClock.elapsedRealtime()
             val probe=try { CameraRangeIndex.probe(prefix.bytes,prefix.total,phaseUs,durationUs) }
                 finally { prefix.bytes.fill(0) } ?: return "PREFIX_UNSUPPORTED"
-            if (!current()) return "STALE"
+            if (!current()) return "STALE phase=AFTER_PREFIX"
             val plan=probe.window
             // Still diagnostic. A prefix read on the choice path costs a
             // second round trip and can never be promoted to a cold pass.
             val body=readPart(factory,spec,plan.offset,plan.size,prefix.total,prefix.tag)
             try {
-                if (!current()) return "STALE"
+                if (!current()) return "STALE phase=AFTER_RANGE"
                 return "RANGE_VERIFIED prefixMs=${at-start} rangeMs=${SystemClock.elapsedRealtime()-at} " +
                     "samples=${plan.first}..${plan.end-1}/${plan.count} bytes=${plan.size}/${prefix.total} " +
                     "prefixPrepared=true totalMs=${SystemClock.elapsedRealtime()-start} requests=2 " +
@@ -91,11 +92,16 @@ internal object PlanRRangeReader {
         try {
             val total=source.open(spec)
             val code=(source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode
-            if (code!=200 || source.uri!=spec.uri || total !in 8192L..2_097_152L ||
-                header(source.responseHeaders,"Content-Range")!=null ||
-                header(source.responseHeaders,"Content-Encoding")?.equals("identity",true)==false ||
-                header(source.responseHeaders,"Content-Length")?.toLongOrNull()!=total)
-                return "FULL_UNSUPPORTED"
+            val unsupported = when {
+                code != 200 -> "STATUS_NOT_200"
+                source.uri != spec.uri -> "FINAL_URI_CHANGED"
+                total !in 8192L..2_097_152L -> "BODY_SIZE_UNSUPPORTED"
+                header(source.responseHeaders,"Content-Range") != null -> "UNEXPECTED_CONTENT_RANGE"
+                header(source.responseHeaders,"Content-Encoding")?.equals("identity",true) == false -> "CONTENT_ENCODING"
+                header(source.responseHeaders,"Content-Length")?.toLongOrNull() != total -> "LENGTH_MISMATCH"
+                else -> null
+            }
+            if (unsupported != null) return "FULL_UNSUPPORTED reason=$unsupported"
             var read=0
             var first=-1L
             var threshold=-1L
@@ -104,7 +110,8 @@ internal object PlanRRangeReader {
             var probe:CameraRangeIndex.Probe?=null
             var end=-1L
             while (read<total) {
-                if (!current() || Thread.currentThread().isInterrupted) return "STALE"
+                if (!current()) return "STALE phase=GET_BODY"
+                if (Thread.currentThread().isInterrupted) return "STALE phase=READ_INTERRUPTED"
                 val off=if (read<buffer.size) read else 0
                 val want=minOf(buffer.size-off,total.toInt()-read)
                 val count=source.read(buffer,off,want)
@@ -122,7 +129,9 @@ internal object PlanRRangeReader {
                 }
                 if (end>0 && threshold<0 && read>=end) threshold=now
             }
-            if (source.read(buffer,0,1)!=C.RESULT_END_OF_INPUT || !current()) return "FULL_UNVERIFIED"
+            if (!current()) return "STALE phase=BEFORE_EOF"
+            if (source.read(buffer,0,1) != C.RESULT_END_OF_INPUT) return "FULL_UNVERIFIED reason=MISSING_EOF"
+            if (!current()) return "STALE phase=AFTER_EOF"
             return "FULL_VERIFIED firstByteMs=$first windowAvailableMs=$threshold " +
                 "fullMs=${SystemClock.elapsedRealtime()-start} windowEnd=$end bytes=$read " +
                 "entryBytesMs=$entryMs pairBytesMs=$pairMs requests=1 motion=UNVERIFIED"

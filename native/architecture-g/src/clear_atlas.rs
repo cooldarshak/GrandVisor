@@ -690,6 +690,50 @@ impl ProgressiveAtlas<'_>{
     pub fn pictures_prepared(&self)->usize{self.samples.len()}
     pub fn incumbent_rows(&self)->usize{self.early_rows}
 
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn push_staged_incumbent(&mut self, feed: usize, count: usize,
+                                         fill: impl FnOnce(&mut [u8])->bool) -> Result<(),Error> {
+        let incoming = self.feeds.len().checked_sub(1).ok_or(Error::Metadata)?;
+        if self.failed || feed >= incoming { return Err(Error::Metadata); }
+        let result = self.push_inner(feed,count,fill).and_then(|_| {
+            // In the active path a leading subset can advance before slower
+            // feeds. The staged path owns known extents for every incumbent.
+            // Wait for those extents so all incumbent trackers move together.
+            if self.feeds[..incoming].iter().all(|source| source.bytes.len() == source.total) {
+                self.prepare_incumbents()?;
+            }
+            Ok(())
+        });
+        if result.is_err() { self.failed = true; }
+        result
+    }
+
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn bind_incoming(&mut self, actual: Atlas, length: usize, sequence: u32,
+                                limit: usize) -> Result<(),Error> {
+        let incoming = self.feeds.len().checked_sub(1).ok_or(Error::Metadata)?;
+        if self.failed || self.preflight_failed || !self.samples.is_empty() ||
+            self.early_rows == 0 || actual.sources.len() != self.feeds.len() ||
+            actual.initialization != self.atlas.initialization ||
+            actual.own_seams != self.atlas.own_seams ||
+            self.feeds[..incoming].iter().any(|feed| feed.bytes.len() != feed.total || feed.layout.is_none()) ||
+            self.prepared.iter().any(|row| row.lanes != incoming) ||
+            !self.feeds[incoming].bytes.is_empty() || self.feeds[incoming].layout.is_some() {
+            return Err(Error::Metadata);
+        }
+        if length == 0 || length > crate::bmff::MAX_BYTES || sequence == 0 || limit == 0 ||
+            limit > self.limit || self.prepared.iter().map(|row| row.headers.len()).sum::<usize>() > limit/4 {
+            return Err(Error::Limit);
+        }
+        let feed = &mut self.feeds[incoming];
+        feed.bytes.try_reserve_exact(length).map_err(|_| Error::Capacity)?;
+        feed.total = length;
+        self.atlas = AtlasOwner::Owned(Box::new(actual));
+        self.sequence = sequence;
+        self.limit = limit;
+        Ok(())
+    }
+
     // Never wait for an extra byte to preflight. Work exclusively on complete
     // append-only samples while at least one lane is behind. A camera header
     // may already be present and several new lanes may be missing. Advance a

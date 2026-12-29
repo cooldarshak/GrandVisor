@@ -745,6 +745,7 @@ class FeedPlayer(
                 "pressure=${sceneCodecCorrelation.underPressure(System.nanoTime())} recovery=$recoveringProgramme")
         }
         incumbent.catchUpRequest = request
+        spec.source.finishUnclaimedRecoveryParent(request)
         if (incumbent.localVideoSplice.arm(spec)) {
             if (request != null) incumbent.startRecoveryProof(request)
             if (request != null && DiagnosticLogs.recording)

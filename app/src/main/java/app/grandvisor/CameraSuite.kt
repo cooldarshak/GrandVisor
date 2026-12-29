@@ -19,6 +19,15 @@ internal class CameraSuite(val output: CameraOutput, val id: Long) {
     }
 
     private val rows = linkedMapOf<Phase, Pair<String, String>>()
+    var stopReason: String? = null
+        private set
+
+    fun interrupted(reason: String, detail: String = "") {
+        stopReason = reason
+        rows.entries.firstOrNull { it.value.first == "RUNNING" }?.let { row ->
+            record(row.key,"INTERRUPTED",detail.ifBlank { reason })
+        }
+    }
     fun excluded(step: Phase): String? = when {
         !step.needsClearReplay -> null
         output.remote -> "Receiver owns playback"
@@ -35,6 +44,7 @@ internal class CameraSuite(val output: CameraOutput, val id: Long) {
         .put("id", id).put("route",output.route.name).put("live",output.live)
         .put("secure",output.protected).put("remote",output.remote).put("state",state)
         .put("sampleWarnings",sampleWarnings).put("interruptions",interruptions)
+        .put("stopReason",stopReason ?: JSONObject.NULL)
         .put("steps",JSONArray().apply {
             for (step in Phase.entries) put(JSONObject().put("step",step.name)
                 .put("status",rows[step]?.first ?: "NOT_RUN")
