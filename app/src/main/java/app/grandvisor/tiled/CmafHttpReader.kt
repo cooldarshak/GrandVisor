@@ -54,6 +54,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
              optionalReceipt: app.grandvisor.OptionalGroupReceipt? = null,
              recoveryPriority: app.grandvisor.OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false,
              switchRead: app.grandvisor.A4SwitchTiming.Read? = null,
+             clearFlight: ArchiveFragmentFlights.Publisher? = null,
              playbackReadCancelled: (() -> Boolean)? = null): Response {
         require(offset >= 0 && (length == C.LENGTH_UNSET.toLong() || length in 1..limit.toLong())) {
             "CMAF byte range is invalid or exceeds its capture limit"
@@ -63,7 +64,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             validateClearFraming=validateClearFraming,progressive=progressive,
             validateContainerFraming=validateContainerFraming,protectedPrefix=protectedPrefix,trackClearMemory=trackClearMemory,
             optionalReceipt=optionalReceipt,recoveryPriority=recoveryPriority,programmeSegmentGroup=programmeSegmentGroup,
-            switchRead=switchRead,playbackReadCancelled=playbackReadCancelled)
+            switchRead=switchRead,clearFlight=clearFlight,playbackReadCancelled=playbackReadCancelled)
     }
 
     /** Shared DASH/HLS path; don't reconstruct a DASH DataSpec and lose request flags. */
@@ -75,6 +76,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
              optionalReceipt: app.grandvisor.OptionalGroupReceipt? = null,
              recoveryPriority: app.grandvisor.OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false,
              switchRead: app.grandvisor.A4SwitchTiming.Read? = null,
+             clearFlight: ArchiveFragmentFlights.Publisher? = null,
              playbackReadCancelled: (() -> Boolean)? = null): Response {
         val uri = spec.uri
         val length = spec.length
@@ -251,6 +253,14 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             if (expectedSize >= 0L) {
                 val exact = allocate(expectedSize.toInt())
                 run {
+                    // Only an exact, potentially shareable clear response
+                    // may extend an existing join. No provisional mdat hints.
+                    val flight = clearFlight?.takeIf {
+                        validateClearFraming && !validateContainerFraming && protectedPrefix == null && source.uri == uri &&
+                            (freshness?.outcome == ArchiveResponseFreshness.Outcome.FRESH ||
+                                freshness?.outcome == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
+                    }
+                    flight?.declared(exact.size, System.nanoTime())
                     declare(exact, size >= 0L || length != C.LENGTH_UNSET.toLong())
                     var readAt = 0
                     while (readAt < exact.size) {
@@ -266,6 +276,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         }
                         val arrivedAt=System.nanoTime()
                         observe(exact,readAt,count)
+                        flight?.progress(readAt + count, arrivedAt)
                         progressive?.read(exact,readAt,count,arrivedAt)
                         readAt += count
                         if (earlyIndex && !indexStarted && progressive!=null) {

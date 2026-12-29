@@ -3897,7 +3897,7 @@ internal class HevcArchiveVodSession(
                         speculative=optionalAtOpen, cacheMetadata=publisher!=null || (reuseKey!=null && cacheTicket!=null),
                         validateClearFraming=true,progressive=progressiveFeed,trackClearMemory=planRTrial==null,
                         optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true,
-                        switchRead=switchRead,
+                        switchRead=switchRead,clearFlight=publisher,
                         playbackReadCancelled={ aborted.get() || closed }).also {
                             received = it.bytes.size
                             outcome = "COMPLETE"
@@ -3977,13 +3977,12 @@ internal class HevcArchiveVodSession(
                     !aborted.get()&&!closed&&!Thread.currentThread().isInterrupted){
                     val verified = cacheTicket != null && snapshots && network != null && network == fragmentNetworkScope()
                     val transfer = if (verified && cacheTicket != null) switchRead?.foregroundReceipt(cacheTicket,bytes.size) else null
-                    publisher?.finish(bytes, response.metadataFreshness, fragmentNetworkScope(),transfer)
+                    val until = if (response.metadataTtlMs > 0L) freshUntil else response.clearMediaUntilMs
                     if (cacheTicket != null && snapshots && network != null && network == fragmentNetworkScope()) {
-                        val until = if (response.metadataTtlMs > 0L) freshUntil else response.clearMediaUntilMs
                         val optionalStore = speculativeOpen()
                         val stored = until > 0L && finiteReuse?.rememberReplayFragment(reuseKey,bytes,
                             until-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket,network,
-                            optional=optionalStore,early=transfer,programme=input.label==clockLabel,positionUs=nativeDemand?.takeIf {
+                            optional=optionalStore,early=transfer,expiresAtMs=until,programme=input.label==clockLabel,positionUs=nativeDemand?.takeIf {
                                 it.advancing && android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..2_000L
                             }?.let { ArchiveTimelineSearch.msToUs(it.positionMs) }) == true
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
@@ -3995,6 +3994,14 @@ internal class HevcArchiveVodSession(
                         // entry when its network vanished or changed in flight.
                         finiteReuse?.rememberFragment(reuseKey,bytes,
                             freshUntil-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket)
+                    // Stay joinable through the store. A replacement racing
+                    // finish can then recover the exact entry on its recheck.
+                    // A refused store still permits a live validated handoff.
+                    if (publisher != null && !aborted.get() && !closed && !Thread.currentThread().isInterrupted &&
+                        productionEpoch == fetchEpoch && transfers === finiteReuse?.activeTransfers() &&
+                        (cacheTicket == null || cacheTicket == finiteReuse?.fragmentTicket()) &&
+                        until > android.os.SystemClock.elapsedRealtime())
+                        publisher.finish(bytes, response.metadataFreshness, fragmentNetworkScope(), transfer)
                 }
                 if(prepareReference&&lane===fetchers){
                     proof=sourceInitialization.read{inits->

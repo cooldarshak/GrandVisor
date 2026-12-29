@@ -4,6 +4,14 @@ from pathlib import Path
 R=Path(__file__).resolve().parents[1]/"app/src/main/java/app/grandvisor"
 def src(p): return (R/p).read_text()
 class TestAutomaticProgressive(unittest.TestCase):
+    def test_graph_flight_survives_through_the_replay_store(self):
+        graph = src("tiled/HevcArchiveVodSession.kt").split("val publisher = if (key != null", 1)[1]
+        before_finish = graph.split("publisher.finish(bytes,", 1)[0]
+        self.assertLess(len(before_finish), len(graph))
+        self.assertIn("clearFlight=publisher", before_finish)
+        stored = before_finish.split("finiteReuse?.rememberReplayFragment(", 1)[1]
+        self.assertIn("productionEpoch == fetchEpoch", stored)
+        self.assertIn("until > android.os.SystemClock.elapsedRealtime()", stored)
     def test_real_runner_and_ui(self):
         b=src("PlanRProductionBenchmark.kt")
         for token in ('startProgressiveScenarios','runProgressiveMatrix','COLD_COMPOSITION_','COLD_SINGLE_RESTART',

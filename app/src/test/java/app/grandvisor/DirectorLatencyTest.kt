@@ -7,6 +7,26 @@ import org.junit.Test
 class DirectorLatencyTest {
     private val pair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("5", "51"), 10_000L)
 
+    @Test fun cameraSignalsIncludeNonOvertakeViewsWithoutLoggingEveryTick() {
+        val signals = DirectorSignalLog()
+        fun sample(epoch: Long = 1L, alerts: Int = 0, moments: Int = 0,
+                   shots: List<DirectorShot> = emptyList(), pits: List<DirectorPitVisit> = emptyList(),
+                   observe: Boolean = false) = signals.reason(epoch, DirectorMode.AUTO, observe, alerts, moments, shots, pits)
+        val incident = listOf(DirectorShot(DirectorView.INCIDENT, listOf("14"), 10_050L))
+        val visits = listOf(DirectorPitVisit("12", 10_100L))
+        assertNull(sample())
+        assertEquals("EVALUATED", sample(shots = incident))
+        assertNull(sample(shots = incident))
+        assertEquals("EVALUATED", sample(alerts = 1, shots = incident))
+        assertEquals("EVALUATED", sample(pits = visits))
+        assertNull(sample(pits = visits))
+        assertEquals("EVALUATED", sample(pits = visits + DirectorPitVisit("6", 10_200L)))
+        assertEquals("OBSERVE_ONLY", sample(shots = listOf(pair), observe = true))
+        assertEquals("EVALUATED", sample(epoch = 2, shots = listOf(pair)))
+        assertEquals("ALERT_ONLY", sample(alerts = 1))
+        assertEquals("NO_ELIGIBLE_SHOT", sample(moments = 1))
+    }
+
     @Test fun confirmedShotsAndAlreadyPreparedPredictionsHaveNoExtraDwell() {
         for (view in DirectorView.entries - DirectorView.CLOSE_BATTLES)
             assertFalse(pair.copy(view = view).needsObservation(10_000, 10_000, 500, prepared = false))

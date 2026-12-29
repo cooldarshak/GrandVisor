@@ -62,7 +62,8 @@ class CameraEvidenceTest(unittest.TestCase):
                        sample(490,route="screen=PHONE senderOnly=true"),
                        "=== CONTEXT FROM PRIOR SEGMENTS", sample(304), "=== END CONTEXT",
                        summary, summary+" mode=INDEXED", summary+" mode=PRODUCTION",
-                       sample(3493,"COLD",qualified="false"), sample("null","COLD"),
+                       sample(3493,"COLD",qualified="false")+" coldCamera=true",
+                       sample("null","COLD")+" coldCamera=true",
                        summary+" mode=COLD"])
         rows = data["freshChoiceToMotionMs"]
         self.assertEqual(rows["INDEXED/TV"]["attempts"],4)
@@ -79,6 +80,27 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(data["trialsByMode"]["LEGACY"]["attempts"],8)
         self.assertEqual(data["trialsByMode"]["PRODUCTION"]["attempts"],8)
         self.assertEqual(data["trialsByMode"]["INDEXED"]["attempts"],8)
+
+    def test_raw_cold_requires_explicit_proof_and_keeps_unconfirmed_attempts(self):
+        def sample(duration, evidence="", category="FRESH_NETWORK", route="screen=PHONE senderOnly=false"):
+            return (f"A7_CATCH_RESULT id=42 mode=COLD category={category} fromChoiceMs={duration} "
+                    f"steady=true under700=true freshUnder1000=true {route} {evidence}")
+        result = report([sample(530, "coldCamera=true"), sample("null", "coldCamera=true"),
+                         sample(80, "coldCamera=false"), sample("null", "coldCamera=false"),
+                         sample(41), sample("null"), sample(25, "coldCamera=unknown"),
+                         sample(120, "coldCamera=true", category="UNVERIFIED"),
+                         sample(20, "coldCamera=true", route=""),
+                         sample(100, "coldCamera=true", route="screen=TV senderOnly=true")])
+        rows = result["freshChoiceToMotionMs"]
+        cold = rows["COLD/PHONE"]
+        self.assertEqual((2, 1, 530, 1, 1), (cold["attempts"], cold["unconfirmed"], cold["medianMs"],
+                                            cold["under700"], cold["under700Continuous"]))
+        self.assertEqual(0, rows["COLD/SENDER"]["under700Continuous"])
+        self.assertEqual({
+            "NOT_COLD/PHONE": {"attempts": 2, "unconfirmed": 1},
+            "UNVERIFIED/PHONE": {"attempts": 4, "unconfirmed": 1},
+            "UNVERIFIED/UNKNOWN": {"attempts": 1, "unconfirmed": 0},
+        }, result["coldTrialExclusions"])
 
     def test_ended_events_account_for_already_open_tiles_and_exclude_discontinuities(self):
         rows = [f"DIRECTOR_EVENT_COVERAGE view=PIT_STOPS firstTogetherMs={first} reason={reason} "

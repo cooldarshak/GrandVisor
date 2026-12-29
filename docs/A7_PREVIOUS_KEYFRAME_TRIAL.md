@@ -6,8 +6,8 @@ On the Samsung phone, D started 16 cold additions across two clear replays. Fift
 
 | Finding | Production behavior and regression check |
 | --- | --- |
-| Duplicate reads on edits 10, 43 and 47 | Allow a short bounded extension only for an exact transfer with recent progress and usable time. Recheck the network, window, expiry, size and epoch. Check CAMERA_EXACT_JOIN and per-lane video request IDs. |
-| Edit 30 waited behind an installed edit | Start bounded authorized preparation for the latest selection during publication. Look for A7_PUBLICATION_OVERLAP. Only the existing publication and installed-picture gates can commit playback. |
+| Duplicate reads on edits 10, 43 and 47 | Allow a short bounded extension only for an exact transfer with recent progress and usable time. Keep the transfer open until its validated cache store completes. Ordinary downloads publish byte counts only. Recheck the network, window, expiry, size and epoch. Check CAMERA_EXACT_JOIN and per-lane video request IDs. |
+| Edit 30 waited behind an installed edit | Detach the closed picker before inline offer dispatch. Start bounded authorized preparation for adds, exchanges and batches during the exact capture handoff. Look for A7_PUBLICATION_OVERLAP in ordinary use. The scripted cold run isolates successive edits. Only the existing publication and installed-picture gates can commit playback. |
 | Group 255 missed its start on edit 44 | Preserve the indexed parent when the observed read is likely to miss its first timestamp. A second IDR must still be unread and match both sources. Replay the phone clock with the Gasly test. |
 | Edits 42 and 55 had far-future period conflicts | Validate an adaptive runway covering 90 seconds beyond the current group. Check again at reads and seeks. Retire affected secondary cameras before a conflict. Autonomous relays and fixed handoffs need full forward validation. |
 | Pinned native descriptors blocked early units | Account for the bounded progressive queue and final parents separately under the same aggregate memory and thermal limits. Run the Rust fixture with twelve existing pins. |
@@ -16,6 +16,12 @@ On the Samsung phone, D started 16 cold additions across two clear replays. Fift
 | Long wait after arming | Recheck a completed local predecessor and allow a bounded hint through a complete reordered prefix. Check the actual decoded reserve, PTS, renderer fence and format again. Report the deepest rejection. |
 | UI deadline misses and interrupted upgrades | Derive visible onboard fields on the shared clock. A yielded upgrade keeps its rung for the next stable window. Inspect A7_UPGRADE target and installed height, programme dimensions and frame deadlines. |
 | No automatic edits in the observation | C warns if automation is off. Compare DIRECTOR_ELIGIBILITY and DIRECTOR_SIGNAL with detection, wait, per-driver requests, submitted frames and the event coverage receipt. Record zero eligible events separately from missed presentations. |
+
+### What the timing proves
+
+For the fastest moving camera in build 175, edit 12, the master, camera playlist and first video response took 287, 155 and 513 ms to return headers. Even with no additional initialization time those requests used 955 ms. The first video byte arrived at 1,393 ms and confirmed motion at 1,833 ms. This describes one connection and request sequence. It does not establish a fixed lower bound. Seven scripted edits displayed earlier than their normal cut, but none finished within one second. The manual queue replacement saved 120 ms on a separate edit without cold proof.
+
+On the generated 50 fps queue fixtures for 2, 3 and 9 feeds, each configuration moved 830 of 1,476 offered replacements earlier by 20 to 120 ms. The median gain among those 830 was 80 ms. A software decode and picture comparison checks the output. This is a media time saving. Only a playback run can measure the time from an unexpected selection through transfer to visible motion.
 
 ### Acceptance by playback owner
 

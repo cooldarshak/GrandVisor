@@ -115,6 +115,32 @@ private fun OvertakeAlertOptions(app: AppState) {
     }
 }
 private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch:Long,val ready:Boolean)
+/** Keep the 100 ms sampler heartbeat separate from event records. Race
+ * control and pit visits can produce a shot without an overtake alert. */
+internal class DirectorSignalLog {
+    private var lastEpoch = -1L
+    private var previousShots = emptyList<DirectorShot>()
+    private var previousVisits = emptyList<DirectorPitVisit>()
+
+    fun reason(epoch: Long, mode: DirectorMode, observeOnly: Boolean, alerts: Int, moments: Int,
+               shots: List<DirectorShot>, visits: List<DirectorPitVisit>): String? {
+        val changed = epoch != lastEpoch || previousVisits != visits || previousShots.size != shots.size ||
+            shots.indices.any { !shots[it].sameEvent(previousShots[it]) }
+        lastEpoch = epoch
+        previousShots = shots
+        previousVisits = visits
+        val hasView = shots.isNotEmpty() || visits.isNotEmpty()
+        if (alerts == 0 && moments == 0 && (!hasView || !changed)) return null
+        return when {
+            mode != DirectorMode.AUTO -> mode.name
+            observeOnly -> "OBSERVE_ONLY"
+            hasView -> "EVALUATED"
+            moments > 0 -> "NO_ELIGIBLE_SHOT"
+            else -> "ALERT_ONLY"
+        }
+    }
+}
+
 private data class DirectorOvertakeSample(
     val batch: OvertakeFrameSampler.Batch?,
     val moments: List<DirectorMoment>,
@@ -168,6 +194,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             val queue = OvertakeQueue(capacity, o.thresholdMs)
             val sampler = OvertakeFrameSampler()
             val coverage = DirectorCoverage()
+            val signals = DirectorSignalLog()
             val forecast = CameraPrediction(directorOptions)
             var epoch:Long?=null
             var lastSound:Long?=null
@@ -227,7 +254,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
                         currentOptions != signalOptions || currentViews!=views)return@collect
                     if (!baked && DiagnosticLogs.recording) app.recordDirectorSignals(tick.epoch,
-                        batch?.events?.size ?: 0, batch?.directorEvents?.size ?: 0, shots.size, observeOnly)
+                        batch?.events?.size ?: 0, moments.size, shots, pits, observeOnly, signals)
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow, pits)
                     if (observeOnly && director) {
                         val coverageShot = shots.firstOrNull()

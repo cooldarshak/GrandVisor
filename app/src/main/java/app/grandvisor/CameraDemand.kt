@@ -84,6 +84,12 @@ internal object CameraDemand {
         return higher.getOrNull(attempt) ?: higher.firstOrNull()
     }
 
+    // The capture acquires its handoff before opening the publication
+    // fence. Only that same live owner permits private preparation. A
+    // release or an unrelated capture must finish first.
+    fun canOverlapPublication(active: Boolean, handoff: Any?, capture: Any?, release: Any?): Boolean =
+        active && handoff != null && handoff === capture && release == null
+
     fun pendingLevel(recovered: CameraLevel, allowed: CameraLevel, reserve: Long, constrained: Boolean) =
         minOf(recovered, allowed, when {
             reserve < 6_000L -> CameraLevel.OFF

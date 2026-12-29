@@ -226,6 +226,7 @@ def report(source):
     trials = Counter()
     modes = defaultdict(Counter)
     verified_choices = defaultdict(list)
+    cold_exclusions = defaultdict(Counter)
     catch_up = Counter()
     recovery = defaultdict(Counter)
     prior = Counter()
@@ -304,13 +305,29 @@ def report(source):
         if "A7_CATCH_RESULT id=" in line:
             fields = dict(re.findall(r"(\w+)=([^\s]+)", line.split("A7_CATCH_RESULT ", 1)[1]))
             mode = fields.get("mode")
-            if mode in ("INDEXED", "PRODUCTION", "COLD") and fields.get("category") == "FRESH_NETWORK":
+            fresh = fields.get("category") == "FRESH_NETWORK"
+            if mode == "COLD" or (mode in ("INDEXED", "PRODUCTION") and fresh):
                 output = ("SENDER" if fields.get("senderOnly") == "true" else
                           "TV" if fields.get("screen") == "TV" else "PHONE")
                 try:
                     duration = float(fields.get("fromChoiceMs", "nan"))
                 except ValueError:
                     duration = None
+                # COLD names the test, not the result. A fresh video request
+                # may have used prepared headers. Older raw result lines omit
+                # coldCamera entirely. Their A7_EXPERIMENT checkpoints provide
+                # independent proof, never inferred from timing or a matching ID.
+                if mode == "COLD":
+                    if output != "SENDER" and (fields.get("senderOnly") != "false" or
+                                               fields.get("screen") not in ("TV", "PHONE")):
+                        output = "UNKNOWN"
+                    cold = fields.get("coldCamera")
+                    if not fresh or cold != "true" or output == "UNKNOWN":
+                        reason = "NOT_COLD" if cold == "false" else "UNVERIFIED"
+                        excluded = cold_exclusions[reason + "/" + output]
+                        excluded["attempts"] += 1
+                        excluded["unconfirmed"] += int(not ms(duration))
+                        continue
                 # Both threshold flags already require a continuous programme.
                 # Use only the recorded flags for qualifying short edits.
                 steady = (output != "SENDER" and ms(duration) and fields.get("steady") == "true" and
@@ -407,6 +424,7 @@ def report(source):
             "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,
             "trialsByMode": {k: dict(v) for k, v in modes.items()} or None,
             "freshChoiceToMotionMs": {k: cohort(v) for k, v in verified_choices.items()} or None,
+            "coldTrialExclusions": {k: dict(v) for k, v in sorted(cold_exclusions.items())} or None,
             "decoderStagesByEdit": {k: dict(v) for k, v in recovery.items()} or None,
             "directorCoverage": director.summary(),
             "movingAtDetection": director.ready_summary(),

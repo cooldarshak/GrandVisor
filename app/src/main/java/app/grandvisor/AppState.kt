@@ -10794,6 +10794,10 @@ class AppState(
                     avcPrepared.incumbentBytes, avcPrepared.incomingBytes)
             }
         }
+        // Cached offers can run synchronously on Main.immediate. Transfer
+        // the detached lane before dispatch so the closed sheet cannot veto
+        // preparation during an earlier cut. A new picker still cancels it.
+        picker = null
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -10805,9 +10809,6 @@ class AppState(
             else -> applyPickedFeedBatch(sheet.contentId, freed, adds, fromStart, actionTrace)
         }
         if (directCandidate != null && (freed.size != 1 || adds.size != 1)) directCandidate.close()
-        // The exact promoted lane now belongs to foreground preflight, not
-        // to the closed sheet. New picker/seek/stop still cancels it.
-        picker=null
         if (inputReceipt != null && actionTrace != null && selectionTrace === actionTrace)
             selectionFeedbackTrace = actionTrace
         browsing = false
@@ -19876,19 +19877,26 @@ class AppState(
         val mode = settings.directorMode
         val views = settings.directorViews
         val output = cameraOutput()
+        val signalAge = if (directorStatusEpoch == hudClockEpoch && directorLastSignalMs >= 0L)
+            now - directorLastSignalMs else -1L
         val reason = when {
             a7Job?.isActive == true -> "SCRIPTED_TRIAL"
             mode != DirectorMode.AUTO -> mode.name
             views.isEmpty() -> "NO_VIEWS"
             timing == null -> "NO_TIMING"
             inPip -> "PIP"
-            !directorPlaybackReady() -> directorPlaybackWait(tiles.singleOrNull { it.audible })
+            auth != AuthState.SIGNED_IN -> "SIGNED_OUT"
+            !api.hasMultiview -> "NO_MULTIVIEW"
+            !directorPlaybackReady() || directorPublicationSettling() || busy ||
+                selectionTransitions.pending != null || benchmarkSeekPending ->
+                directorPlaybackWait(tiles.singleOrNull { it.audible })
             !directorLiveProgrammeHasReserve() -> "PROGRAMME_RESERVE"
             !directorMayStartCamera() -> "CONTROLS_OR_RESERVE"
+            directorVisibleRoom() == 0 || roomForFeeds == 0 -> "AT_CAPACITY"
+            signalAge < 0L -> "NO_SAMPLE"
+            signalAge > 5_000L -> "STALE_SAMPLE"
             else -> "ELIGIBLE"
         }
-        val signalAge = if (directorStatusEpoch == hudClockEpoch && directorLastSignalMs >= 0L)
-            now - directorLastSignalMs else -1L
         android.util.Log.i("GrandVisorDirector","DIRECTOR_ELIGIBILITY mode=$mode reason=$reason epoch=$hudClockEpoch " +
             "views=${views.joinToString(",")} route=${output.route} protected=${output.protected} live=$isLive " +
             "samplerAgeMs=$signalAge detected=${directorCoverageShots.size} requested=${directorCoverageRequests.size} " +
@@ -19896,21 +19904,17 @@ class AppState(
             "pits=${directorPitFeeds.size} decoders=$observedActiveVideoDecoders observing=$observingCameraChanges")
     }
 
-    internal fun recordDirectorSignals(epoch: Long, alerts: Int, detected: Int, shots: Int, observeOnly: Boolean) {
+    internal fun recordDirectorSignals(epoch: Long, alerts: Int, moments: Int, shots: List<DirectorShot>,
+                                       pits: DirectorPitFrame?, observeOnly: Boolean, signals: DirectorSignalLog) {
         if (epoch != hudClockEpoch || !DiagnosticLogs.recording) return
         directorStatusEpoch = epoch
         directorLastSignalMs = android.os.SystemClock.elapsedRealtime()
-        if (alerts == 0 && detected == 0) return
         val mode = settings.directorMode
-        val reason = when {
-            mode != DirectorMode.AUTO -> mode.name
-            observeOnly -> "OBSERVE_ONLY"
-            detected == 0 -> "ALERT_ONLY"
-            shots == 0 -> "NO_ELIGIBLE_SHOT"
-            else -> "EVALUATED"
-        }
+        val visits = if (directorPitEnabled() || observeOnly && settings.directorPitOnboards)
+            pits?.visits.orEmpty() else emptyList()
+        val reason = signals.reason(epoch, mode, observeOnly, alerts, moments, shots, visits) ?: return
         android.util.Log.i("GrandVisorDirector","DIRECTOR_SIGNAL epoch=$epoch mode=$mode alerts=$alerts " +
-            "directorEvents=$detected shots=$shots reason=$reason route=${cameraOutput().route}")
+            "directorEvents=$moments shots=${shots.size} pits=${visits.size} reason=$reason route=${cameraOutput().route}")
     }
 
     private fun directorPlaybackWait(programme: Tile?): String = when {
@@ -20334,9 +20338,10 @@ class AppState(
     // seconds. Use that time for authorized compressed reads only. Keep
     // publication and the installed-picture check fully serialized.
     private fun prepareWhilePublishing(content: Long, offers: Map<Channel, PlayInfo>, director: Boolean = false) {
-        if (cameraPublication == null || offers.isEmpty() || picker != null || a7Job?.isActive == true ||
-            compositionHandoffOwner != null || compositionReleaseGateOwner != null ||
-            director && settings.directorMode != DirectorMode.AUTO) return
+        if (offers.isEmpty() || picker != null || a7Job?.isActive == true ||
+            director && settings.directorMode != DirectorMode.AUTO ||
+            !CameraDemand.canOverlapPublication(cameraPublication?.isActive == true,
+                compositionHandoffOwner, playbackWork.capture, compositionReleaseGateOwner)) return
         val owner = singleDecoderScenePlayer ?: return
         val level = CameraDemand.pendingLevel(cameraRecovery.level, settings.cameraLevel,
             owner.playerOrNull?.totalBufferedDuration ?: 0L, isTv || constrainedTv || isTclG09())
@@ -20930,8 +20935,11 @@ class AppState(
             }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if(!currentSwitch())return@taskWithJob
-            if (requestedMode == DecoderMode.SINGLE && !awaitCameraPublication(::currentSwitch))
-                return@taskWithJob
+            if (requestedMode == DecoderMode.SINGLE) {
+                if (failures.isEmpty() && directCandidate == null && !tile.audible)
+                    prepareWhilePublishing(tile.contentId, mapOf(channel to stream), directorCut != null)
+                if (!awaitCameraPublication(::currentSwitch)) return@taskWithJob
+            }
             if (!tile.audible && tile !== protectedCompositionHost && rejectIncompatibleProgrammeSelection(tile.contentId,
                     tiles.map { if (it === tile) stream else it.feed.sourceStream }, notify = directorCut == null)) return@taskWithJob
             // A picker exchange goes through switchFeed, bypassing both addFeeds and

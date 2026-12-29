@@ -204,6 +204,37 @@ class CmafHttpReaderTest {
     private fun declaredMedia()=boxHeader(8,"moof")+boxHeader(96*1024+8,"mdat")+
         ByteArray(96*1024){(it*31).toByte()}
 
+    @Test fun ordinaryClearFlightSignalsProgressWithoutBorrowingBytesBeforeInspection() {
+        val media = declaredMedia()
+        for (mode in listOf("exact", "chunked", "redirect", "no-store")) {
+            val registry = ArchiveFragmentFlights()
+            val key = ArchiveFragmentFlights.Key(FiniteArchiveMetadataReuse.FragmentKey(
+                uri.toString(), 0, -1, "init", 0, 5_760_000, 0), "wifi", "onboard", 0)
+            val publisher = checkNotNull(registry.publish(key))
+            val source = BytesSource(media, if (mode == "chunked") -1L else media.size.toLong(),
+                finalUri = if (mode == "redirect") Uri.parse("https://f1.example/other.m4s") else uri,
+                headers = if (mode == "no-store") mapOf("Cache-Control" to listOf("no-store")) else emptyMap())
+            val limit = media.size.toLong()
+            var greatest = 0L
+            val tracked = object : DataSource by source {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    synchronized(registry) {
+                        greatest = maxOf(greatest, publisher.extension(limit))
+                        org.junit.Assert.assertNull(publisher.copyPrefix(limit, 0, null))
+                    }
+                    return source.read(buffer, offset, length)
+                }
+            }
+            val response = CmafHttpReader(DataSource.Factory { tracked }).read(uri, media.size,
+                validateClearFraming = true, cacheMetadata = true, clearFlight = publisher)
+            assertArrayEquals(media, response.bytes)
+            assertEquals(mode, if (mode == "exact") ArchiveFragmentFlights.MAX_EXTENSION_MS else 0L, greatest)
+            val waiting = checkNotNull(registry.join(key, limit))
+            publisher.close()
+            org.junit.Assert.assertNull(waiting.take(0L))
+        }
+    }
+
     private class RecordingProgressive:ProgressiveReadObserver{
         var owner:ByteArray?=null
         var committed=0

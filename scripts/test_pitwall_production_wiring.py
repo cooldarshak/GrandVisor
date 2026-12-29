@@ -15,6 +15,23 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_next_camera_prepares_before_the_publication_wait_on_all_offer_paths(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        # A cached offer can dispatch inline, while the previous capture
+        # owns both the handoff and the publication fence.
+        apply = app.split('"PICKER_APPLY warmEpoch=', 1)[1].split('freed.isEmpty() -> addFeeds', 1)[0]
+        self.assertRegex(apply, r"picker\s*=\s*null")
+        overlap = app.split('private fun prepareWhilePublishing(', 1)[1].split('private fun prepareParallelCameras(', 1)[0]
+        self.assertIn('CameraDemand.canOverlapPublication(cameraPublication?.isActive == true', overlap)
+        self.assertIn('compositionHandoffOwner, playbackWork.capture, compositionReleaseGateOwner', overlap)
+        self.assertNotIn('compositionHandoffOwner != null', overlap)
+        self.assertIn('prepareParallelCameras(', overlap)
+        for method, guard in [('addFeeds', 'currentAddition'), ('applyPickedFeedBatch', 'currentSelection'),
+                              ('switchFeed', 'currentSwitch')]:
+            offer = app.split('fun ' + method + '(', 1)[1]
+            wait = offer.index('awaitCameraPublication(::' + guard + ')')
+            self.assertIn('prepareWhilePublishing(', offer[:wait], method)
+
     def test_live_director_requires_admitted_output_and_a_prepared_camera_window(self):
         overlay = contents("app/src/main/java/app/grandvisor/OvertakeOverlay.kt")
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")

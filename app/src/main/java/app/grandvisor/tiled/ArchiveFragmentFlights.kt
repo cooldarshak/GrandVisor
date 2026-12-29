@@ -32,6 +32,7 @@ internal class ArchiveFragmentFlights {
         private var lastReadNs = 0L
         private var expected = 0
         private var advancedNs = 0L
+        private var received = 0
         internal fun declared(size: Int, nowNs: Long) {
             synchronized(this@ArchiveFragmentFlights) {
                 if (active[key] !== this || size <= 0 || expected != 0) return
@@ -40,12 +41,22 @@ internal class ArchiveFragmentFlights {
             }
         }
 
+        // Ordinary graph reads expose counts only. Never lend their array,
+        // credit indexed reconstruction or infer progress from elapsed time.
+        internal fun progress(count: Int, arrivedAt: Long) {
+            synchronized(this@ArchiveFragmentFlights) {
+                if (active[key] !== this || count <= received || count > expected) return
+                received = count
+                advancedNs = arrivedAt
+            }
+        }
+
         // Reader holds the registry lock. This only controls how long to
         // subscribe. It never admits even one byte to playback.
         internal fun extension(limit: Long): Long {
             if (active[key] !== this || expected <= 0 || expected > limit ||
                 (key.media.length >= 0 && key.media.length != expected.toLong())) return 0L
-            return extensionMs(expected, end, (System.nanoTime() - advancedNs) / 1_000_000L)
+            return extensionMs(expected, maxOf(end, received), (System.nanoTime() - advancedNs) / 1_000_000L)
         }
 
         internal fun prefix(bytes: ByteArray, committed: Int, arrivedAt: Long) {
@@ -69,7 +80,7 @@ internal class ArchiveFragmentFlights {
             }
         }
         internal fun withdraw() {
-            synchronized(this@ArchiveFragmentFlights) { body = null; expected = 0; lastReadNs = 0L }
+            synchronized(this@ArchiveFragmentFlights) { body = null; expected = 0; received = 0; lastReadNs = 0L }
         }
         internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?): Triple<ByteArray,Int,Long>? {
             val bytes = body ?: return null

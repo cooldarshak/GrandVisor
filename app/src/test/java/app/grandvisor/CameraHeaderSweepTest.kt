@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraHeaderSweepTest {
+    @Test fun nextEditCanPrepareDuringTheExactActiveHandoffOnly() {
+        data class Capture(val content: Int)
+        val live = Capture(30)
+        val stale = live.copy()
+        assertTrue(CameraDemand.canOverlapPublication(true,live,live,null))
+        assertFalse(CameraDemand.canOverlapPublication(true,live,stale,null))
+        assertFalse(CameraDemand.canOverlapPublication(true,null,null,null))
+        assertFalse(CameraDemand.canOverlapPublication(false,live,live,null))
+        assertFalse(CameraDemand.canOverlapPublication(true,live,live,live))
+        assertFalse(CameraDemand.canOverlapPublication(true,live,live,stale))
+    }
+
     @Test fun prioritizeEligibleDirectorDriversWithoutRepeatingThemOrOpeningExtraSlots() {
         val sweep = CameraHeaderSweep()
         val roster = listOf("1","2","3","4")
