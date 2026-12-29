@@ -193,6 +193,19 @@ class DirectorCoverageTest {
         assertEquals(listOf(b),select(3, prepared = setOf("44","16")).map { it.first })
     }
 
+    @Test fun readyMemberKeepsTheFullEventIdentityWhileTheOtherCameraIsCold() {
+        val battle = DirectorShot(DirectorView.BATTLE_PAIR, listOf("23","16"), 1_000L)
+        val shot = battle to battle.drivers
+        val candidates = listOf(shot)
+        assertEquals(listOf(battle to listOf("16")), directorWholeShots(candidates, 2, true,
+            prepared = { false }, ready = { it == "16" }))
+        assertEquals(listOf(battle to listOf("23")), directorWholeShots(candidates, 2, true,
+            prepared = { it == "23" }, ready = { false }))
+        assertEquals(candidates, directorWholeShots(candidates, 2, true,
+            prepared = { false }, ready = { false }))
+        assertTrue(directorWholeShots(candidates, 1, true, prepared = { true }, ready = { true }).isEmpty())
+    }
+
     @Test fun recoveryKeepsTheFirstPairWholeAndLeavesTheThirdColdLaneForTheNextCut() {
         val first = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
         val second = DirectorShot(DirectorView.OVERTAKES, listOf("44","16"), 1_500L)

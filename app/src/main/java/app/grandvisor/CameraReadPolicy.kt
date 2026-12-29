@@ -2,6 +2,10 @@ package app.grandvisor
 
 /** Shared camera preferences and private preparation order. */
 internal object CameraReadPolicy {
+    // The shortlist can outlive a full layout. Four transport permits bound
+    // active work; a low-memory or warm device considers fewer cameras.
+    fun shortlistSize(constrained: Boolean): Int = if (constrained) 4 else 6
+
     // Reserve both sides together when there is room. Do not split a
     // later pair just to fill the tail of this pass. One remaining slot
     // can still prepare a participant in the first event.

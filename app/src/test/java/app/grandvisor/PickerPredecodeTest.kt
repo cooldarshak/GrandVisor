@@ -46,6 +46,18 @@ class PickerPredecodeTest {
         assertFalse(lane.mayReveal(6_000_000))
     }
 
+    @Test fun freshMovingPicturesExtendTheIdleLimitWithinAnAbsoluteBound() {
+        val camera = PickerPredecode(0, 9)
+        camera.arm(100L, 0L)
+        camera.installed(100L, 0L)
+        for (second in 1L..10L) camera.observe(100L + second, second * 1_000_000_000L)
+        assertFalse(camera.expired(11_000_000_000L))
+        camera.observe(110L, 11_100_000_000L) // a duplicate cannot extend the lease
+        assertTrue(camera.expired(12_000_000_001L))
+        camera.observe(112L, 12_000_000_001L) // a stale lane cannot revive
+        assertEquals(110L, camera.advancingPtsUs)
+    }
+
     @Test fun earlyApplyJoinsOnceAndDoesNotBackdateTheReceipt() {
         val lane = lane()
         val timing = A4SwitchTiming(2_000_000)

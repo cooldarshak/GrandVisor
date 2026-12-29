@@ -2159,7 +2159,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("AdaptiveCodecEnvelope.playbackRate(", renderer)
         self.assertIn("session?.frameRate", renderer)
         self.assertNotIn("REPLACE_FOR_CAPACITY", release)
-        self.assertLess(release.index("if ((preserveProgramme || reservedReplacement) && !reconfigureTcl)"),
+        self.assertLess(release.index("if ((sameProgramme || preserveProgramme || reservedReplacement) && !reconfigureTcl)"),
                         release.index("clearHandoff.freezeClock()"))
         self.assertLess(release.index("session.tryRetainCachedHandoffAt(target)"),
                         release.index("clearHandoff.beginDecoderRelease()"))

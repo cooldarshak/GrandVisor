@@ -553,16 +553,18 @@ internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, L
 internal fun DirectorShot.needsObservation(utc: Long, detected: Long, dwellMs: Long, prepared: Boolean) =
     view == DirectorView.CLOSE_BATTLES && !prepared && utc - detected < dwellMs
 
-/** Admit complete shots. A layout change can reveal every compatible
- * installed window at once. For media cuts, avoid blocking an incident or
- * starving an older pair with a continuous stream of freshly cached shots. */
+/** Reserve room for each eligible shot before cutting. Show its ready
+ * cameras independently, keeping the whole event as the ownership key.
+ * A cold incident or aged event can still take a turn. */
 internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
                                          canBatch: Boolean, programmeUtc: Long? = null, prepared: (T) -> Boolean,
                                          ready: (T) -> Boolean, recoveryEligible: Boolean = false,
                                          detectedAt: (DirectorShot) -> Long? = { null }): List<Pair<DirectorShot,List<T>>> {
     if (freeSlots <= 0) return emptyList()
     val eligible = candidates.filter { it.second.isNotEmpty() && it.second.size <= freeSlots }
-    val installed = eligible.filter { it.second.all(ready) }
+    val installed = eligible.mapNotNull { (shot, cameras) ->
+        cameras.filter(ready).takeIf { it.isNotEmpty() }?.let { shot to it }
+    }
     val primary = if (installed.isNotEmpty()) installed else {
         val urgent = eligible.filter { it.first.view == DirectorView.INCIDENT || it.first.view == DirectorView.RESTART }
         val waiting = if (programmeUtc == null) emptyList() else eligible.filter { (shot, _) ->
@@ -575,8 +577,16 @@ internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,Lis
         }
         // Two related passes can share a media cut only at the same
         // readiness. Never make a ready shot wait for an unrelated read.
-        val (resident, cold) = pool.partition { (_, cameras) -> cameras.all { ready(it) || prepared(it) } }
-        if (resident.isEmpty() || pool.firstOrNull() in cold && (urgent.isNotEmpty() || waiting.isNotEmpty())) cold else resident
+        val wholeResident = pool.filter { (_, cameras) -> cameras.all(prepared) }
+        val resident = when {
+            !canBatch -> emptyList()
+            wholeResident.isNotEmpty() -> wholeResident
+            else -> pool.mapNotNull { (shot, cameras) ->
+                cameras.filter(prepared).takeIf { it.isNotEmpty() }?.let { shot to it }
+            }
+        }
+        if (resident.isEmpty() || pool.first().first != resident.first().first &&
+            (urgent.isNotEmpty() || waiting.isNotEmpty())) pool else resident
     }
     val used = linkedSetOf<T>()
     val result = mutableListOf<Pair<DirectorShot,List<T>>>()

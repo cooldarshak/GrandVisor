@@ -1628,7 +1628,12 @@ internal class HevcArchiveVodSession(
                 currentClock = observeClock()
             }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            val proofMs = minOf(85L, budget + grace - elapsedMs, remaining(currentClock, local = true))
+            // The prior can have completed during the normal probe or
+            // our clock refresh. A zero socket wait budget does not
+            // invalidate a local proof that still fits the unread margin.
+            val localProof = remaining(currentClock, local = true)
+            val proofMs = if (!waited) localProof
+                else minOf(localProof, budget + grace - elapsedMs)
             val result = when {
                 proofMs <= 0L || committedSeek.get() != null ||
                     !hasRetainedHandoffAt((prepared.startUs + 999L) / 1_000L) -> "DEADLINE"

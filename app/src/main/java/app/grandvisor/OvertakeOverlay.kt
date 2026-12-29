@@ -215,6 +215,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             var lastProcessedUtc=Long.MIN_VALUE
             var lastTiming:SessionTiming?=null
             var directorUtc: Long? = null
+            var lastForecastUtc: Long? = null
             try{
                 snapshotFlow{OvertakeTick(app.timing,clock.value,app.hudClockEpoch,app.overtakePlaybackReady())}.collect{tick->
                     if(!tick.ready||tick.timing==null||tick.utc<=0||epoch!=tick.epoch){
@@ -225,6 +226,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         observedYellow = false
                         lastProcessedUtc=Long.MIN_VALUE;lastTiming=null
                         directorUtc=null
+                        lastForecastUtc=null
                         if(director && !observeOnly)app.clearDirectorSuggestion()
                         if(!tick.ready||tick.timing==null||tick.utc<=0)return@collect
                     }
@@ -250,7 +252,11 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         return@collect
                     }
                     val priorDirectorUtc = directorUtc
-                    val ahead = if (pitDirector && director) app.predictionLeadMs(tick.utc) else 0L
+                    // Forecasting scans ahead of the displayed clock. Event
+                    // detection still runs at its existing cadence.
+                    val forecastDue = lastForecastUtc?.let { tick.utc - it !in 0L until 300L } ?: true
+                    val ahead = if (pitDirector && director && forecastDue) app.predictionLeadMs(tick.utc) else 0L
+                    if (ahead > 0L) lastForecastUtc = tick.utc
                     val (batch, moments, shots, pits, yellow, preparation) = withContext(Dispatchers.Default) {
                         val result = if (alerts.enabled || directorEngine != null)
                             sampler.through(t, tick.utc, native, engine, directorEngine) else null

@@ -13,6 +13,7 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         private set
     var installedNs: Long? = null
         private set
+    private var lastSubmissionNs: Long? = null
     var appliedNs: Long? = null
         private set
     internal var firstPtsUs = -1L
@@ -40,14 +41,16 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         check(phase == Phase.ARMED && ptsUs >= checkNotNull(cutUs) && nowNs >= checkNotNull(armedNs))
         firstPtsUs = ptsUs
         installedNs = nowNs
+        lastSubmissionNs = nowNs
         phase = Phase.INSTALLED
     }
 
-    fun observe(ptsUs: Long) {
-        if (phase == Phase.INSTALLED && ptsUs > firstPtsUs) {
-            advancingPtsUs = ptsUs
-            phase = Phase.ADVANCING
-        }
+    fun observe(ptsUs: Long, nowNs: Long = installedNs ?: choiceNs) {
+        if (phase != Phase.INSTALLED && phase != Phase.ADVANCING) return
+        if (expired(nowNs) || ptsUs <= maxOf(firstPtsUs, advancingPtsUs)) return
+        advancingPtsUs = ptsUs
+        lastSubmissionNs = nowNs
+        phase = Phase.ADVANCING
     }
 
     fun accept(handlerNs: Long, exact: Boolean): Boolean {
@@ -69,7 +72,12 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         phase != Phase.RETIRED && (mustFinishMasked || !abandoned && (appliedNs != null ||
             nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
 
-    fun expired(nowNs: Long): Boolean = installedNs?.let { nowNs - it !in 0..HOLD_MS * 1_000_000L } ?: false
+    fun expired(nowNs: Long): Boolean {
+        val installed = installedNs ?: return false
+        val last = lastSubmissionNs ?: installed
+        return nowNs - last !in 0..HOLD_MS * 1_000_000L ||
+            nowNs - installed !in 0..MAX_MOVING_HOLD_MS * 1_000_000L
+    }
 
     private fun advancing(nowNs: Long): Boolean = !abandoned && phase == Phase.ADVANCING && !expired(nowNs)
 
@@ -79,6 +87,7 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
 
     companion object {
         const val HOLD_MS = 3_000L
+        const val MAX_MOVING_HOLD_MS = 12_000L
         const val MIN_BUFFER_MS = 12_000L
 
         fun eligible(adding: Int, removing: Int, room: Int, installed: Int, visible: Int,

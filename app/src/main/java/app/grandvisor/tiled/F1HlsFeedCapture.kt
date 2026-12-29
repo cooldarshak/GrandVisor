@@ -568,7 +568,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Give the incoming camera a metadata worker early on a moving edit
             // with reserve. The programme has its own playback connections.
             val cached = feeds.indices.filterTo(mutableSetOf()) { feeds[it].manifestUrl in resident }
-            val priority = if (incoming.isNotEmpty() && earlyWindow != null && programmeReserveMs >= 12_000L &&
+            val priority = if (incoming.isNotEmpty() && earlyWindow != null &&
+                programmeReserveMs >= ArchiveCameraChange.METADATA_OVERLAP_MS &&
                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) incoming
             else cached.ifEmpty { incoming }
             val dynamic = metadataWorkers.dynamic
@@ -613,12 +614,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     // time from the superseded startup measurement.
                     fun remaining() = overlapUntil.get() - android.os.SystemClock.elapsedRealtime() +
                         ArchiveCameraChange.METADATA_OVERLAP_MS
-                    fun spare() = ArchiveCameraInit.spareRead(workerLimit, active.get(),
+                    fun spare() = ArchiveCameraInit.spareRead(workerLimit, minOf(active.get(), workers),
                         app.grandvisor.MediaOriginRecovery.programmeReads.get(),
                         app.grandvisor.MediaOriginRecovery.preparationReads.get(), ownedReads.get(),
                         remaining(), initialThermalStatus)
                     val idle = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
                         remaining(), app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
+                    // Queued prerequisites cannot consume more than the
+                    // active worker limit. Keep a lane for programme refill.
                     val slots = if (idle == 0 && spare()) 1 else idle
                     // Completed reads retain their cancellation handles but no
                     // longer consume a lane in a multi-camera edit.
