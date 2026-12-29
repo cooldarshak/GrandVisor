@@ -191,6 +191,12 @@ internal object ArchiveCameraChange {
     const val UNREAD_MARGIN_US = 60_000L
     fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > UNREAD_MARGIN_US
 
+    /** Unlike admission, an armed cut has no extra lead requirement. Do
+     * not abandon it based on an estimate or proximity. Only a consumed
+     * sample or an elapsed programme position can retire an unclaimed cut. */
+    fun passedBeforeClaim(cutUs: Long, positionMs: Long, readUs: Long): Boolean =
+        cutUs >= 0L && (readUs >= cutUs || positionMs >= 0L && ArchiveTimelineSearch.msToUs(positionMs) >= cutUs)
+
     // The renderer can be in the next segment before the player clock crosses
     // its start. Search that segment for a common IDR, never reuse a read sample.
     fun switchFenceUs(positionUs: Long, speed: Float, readUs: Long): Long {

@@ -178,6 +178,12 @@ internal object RetainedArchiveProjection {
 
     data class Feed(val tileId: Int, val label: String, val requestedHeight: Int, val actualHeight: Int?)
 
+    /** Packing a cold atlas may cap inherited 1080p to 540p. An installed
+     * source already at its requested quality needs no such downgrade.
+     * A tracked preview has already passed its individual override check. */
+    fun projectedHeight(requested: Int, installed: Int?, packed: Int?, preview: Int?): Int =
+        preview ?: requested.takeIf { it > 0 && it == installed } ?: packed ?: requested
+
     fun admitted(
         binding: InstalledClearTileBinding,
         atlasSourceCount: Int,

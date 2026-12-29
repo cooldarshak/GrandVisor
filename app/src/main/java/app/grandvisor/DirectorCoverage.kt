@@ -490,12 +490,6 @@ internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, insta
 internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, List<T>>>, freeSlots: Int,
                                           canBatch: Boolean, prepared: (T) -> Boolean = { false },
                                           ready: (T) -> Boolean): List<Pair<DirectorShot, List<T>>> {
-    return directorMovingBatch(candidates, freeSlots, canBatch, prepared, { false }, ready)
-}
-
-internal fun <T : Any> directorMovingBatch(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
-                                         canBatch: Boolean, prepared: (T) -> Boolean,
-                                         advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> {
     if (freeSlots <= 0) return emptyList()
     fun collect(matches: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> {
         val used = linkedSetOf<T>()
@@ -518,47 +512,51 @@ internal fun <T : Any> directorMovingBatch(candidates: List<Pair<DirectorShot,Li
     val revealed = collect(ready)
     if (revealed.isNotEmpty()) return revealed
     if (canBatch) {
-        val moving = collect(advancing)
-        if (moving.isNotEmpty()) return moving
         val resident = collect(prepared)
         if (resident.isNotEmpty()) return resident
     }
     return collect { true }
 }
 
-/** Admit a complete event or leave room for the next one. A moving
- * attacker cannot turn a cold two-driver cut into a one-driver promotion.
- * A camera shared by two battles is prepared and counted only once. */
-internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
-                                         canBatch: Boolean, prepared: (T) -> Boolean,
-                                         advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> =
-    directorWholeShots(candidates, freeSlots, canBatch, null, prepared, advancing, ready)
+/** Never delay a confirmed event a second time after waiting for a
+ * publication. Only a tentative, unprepared prediction needs a dwell. */
+internal fun DirectorShot.needsObservation(utc: Long, detected: Long, dwellMs: Long, prepared: Boolean) =
+    view == DirectorView.CLOSE_BATTLES && !prepared && utc - detected < dwellMs
 
+/** Admit complete shots. A layout change can reveal every compatible
+ * installed window at once. For media cuts, avoid blocking an incident or
+ * starving an older pair with a continuous stream of freshly cached shots. */
 internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
-                                         canBatch: Boolean, programmeUtc: Long?, prepared: (T) -> Boolean,
-                                         advancing: (T) -> Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot,List<T>>> {
+                                         canBatch: Boolean, programmeUtc: Long? = null, prepared: (T) -> Boolean,
+                                         ready: (T) -> Boolean, detectedAt: (DirectorShot) -> Long? = { null }): List<Pair<DirectorShot,List<T>>> {
     if (freeSlots <= 0) return emptyList()
-    fun rank(cameras: List<T>) = when {
-        cameras.all(ready) -> 3
-        cameras.all { ready(it) || advancing(it) } -> 2
-        cameras.all { ready(it) || advancing(it) || prepared(it) } -> 1
-        else -> 0
+    val eligible = candidates.filter { it.second.isNotEmpty() && it.second.size <= freeSlots }
+    val installed = eligible.filter { it.second.all(ready) }
+    val primary = if (installed.isNotEmpty()) installed else {
+        val urgent = eligible.filter { it.first.view == DirectorView.INCIDENT || it.first.view == DirectorView.RESTART }
+        val waiting = if (programmeUtc == null) emptyList() else eligible.filter { (shot, _) ->
+            detectedAt(shot)?.let { programmeUtc - it >= 1_500L } == true
+        }
+        val pool = when {
+            urgent.isNotEmpty() -> urgent
+            waiting.isNotEmpty() -> waiting.sortedBy { detectedAt(it.first) }
+            else -> eligible
+        }
+        // Two related passes can share a media cut only at the same
+        // readiness. Never make a ready shot wait for an unrelated read.
+        val (resident, cold) = pool.partition { (_, cameras) -> cameras.all { ready(it) || prepared(it) } }
+        if (resident.isEmpty() || pool.firstOrNull() in cold && (urgent.isNotEmpty() || waiting.isNotEmpty())) cold else resident
     }
     val used = linkedSetOf<T>()
     val result = mutableListOf<Pair<DirectorShot,List<T>>>()
-    val ranked = candidates.filter { it.second.isNotEmpty() && it.second.size <= freeSlots }
-        .groupBy { rank(it.second) }
-    val tier = ranked.keys.maxOrNull() ?: return emptyList()
-    for ((shot,cameras) in ranked.getValue(tier)) {
-        if (tier < 3 && result.isNotEmpty() &&
+    for ((shot,cameras) in primary) {
+        if (installed.isEmpty() && result.isNotEmpty() &&
             (programmeUtc == null || !togetherOnOneCut(result.first().first, shot, programmeUtc))) continue
         val missing = cameras.filterNot(used::contains)
         if (missing.isEmpty() || used.size + missing.size > freeSlots) continue
         used.addAll(missing)
         result.add(shot to missing)
-        // At most two connected passes (three distinct cameras) can share
-        // preflight. Already installed windows need no extra media or decode.
-        if (!canBatch || used.size == freeSlots || tier < 3 && (programmeUtc == null || result.size == 2)) break
+        if (!canBatch || used.size == freeSlots || installed.isEmpty() && result.size == 2) break
     }
     return result
 }
@@ -602,18 +600,16 @@ internal fun directorRenditions(requested: Map<String,Int>, temporary: Set<Strin
     requested.filterKeys { it in temporary && it !in pinned && it != programme && it != audio }
         .mapValues { (_, cap) -> if (cap > 0) minOf(cap,540) else 540 }
 
-/** Group pit entrants by readiness. One unpresentable camera cannot
- * repeatedly cause all of the others to roll back with it. */
+/** Publish installed visits immediately. At most two verified cameras
+ * resident for the same upcoming parent share a media cut. A cold entrant
+ * or a retry after a rejected batch still gets an independent attempt. */
 internal fun directorPitBatch(visits: List<DirectorPitVisit>, installed: Set<String>,
-                             moving: Set<String>, resident: Set<String>, limit: Int): List<DirectorPitVisit> {
+                             resident: Set<String>, limit: Int): List<DirectorPitVisit> {
     if (limit < 1) return emptyList()
-    // Only an immediate, already installed layout edit is atomic. Independent
-    // visits must never share the lifetime of an asynchronous publication.
     val instant = visits.filter { it.driver in installed }
     if (instant.isNotEmpty()) return instant.take(limit)
-    val next = visits.firstOrNull { it.driver in moving }
-        ?: visits.firstOrNull { it.driver in resident } ?: visits.firstOrNull()
-    return listOfNotNull(next)
+    val prepared = visits.filter { it.driver in resident }
+    return if (prepared.isNotEmpty()) prepared.take(minOf(2, limit)) else visits.take(1)
 }
 
 /** Pit visits run in their own publication queue. Budget both queues against

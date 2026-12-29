@@ -6,21 +6,18 @@ package app.grandvisor
  * Typeface, size and text are all part of the key; no cached width survives a style change.
  */
 internal class TowerTextWidthCache(private val capacity: Int = 96) {
-    private data class Key(var text: String, var size: Float, var bold: Boolean)
-
-    // Confined to one drawing thread. The panel's Compose rows share measured
-    // widths; the GL worker receives immutable rasters. Never store this probe.
-    private val probe = Key("", 0f, false)
-
     init { require(capacity > 0) }
 
-    private val widths: LinkedHashMap<Key, Float> = object : LinkedHashMap<Key, Float>(capacity, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Float>): Boolean {
-            if (size<=capacity) return false
-            PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_EVICT)
-            return true
-        }
-    }
+    // Drawing-thread only. Eight adjacent slots per set bound lookup and
+    // replacement cost even for a long stream of changing lap and gap text.
+    // No boxed floats, map nodes or key objects on the drawing path.
+    private val names = arrayOfNulls<String>(capacity)
+    private val variants = LongArray(capacity)
+    private val widths = FloatArray(capacity)
+    private val recent = LongArray(capacity)
+    private val sets = (capacity - 1) / 8 + 1
+    private var tick = 0L
+    private var sizeUsed = 0
 
     // The row painter sets DEFAULT or DEFAULT_BOLD. Keep horizontal scale
     // in the identity too, since constrained labels change it before drawing.
@@ -42,33 +39,41 @@ internal class TowerTextWidthCache(private val capacity: Int = 96) {
         return value
     }
 
-    private fun lookup(text: String, size: Float, bold: Boolean): Float? {
-        probe.text = text
-        probe.size = size
-        probe.bold = bold
-        val cached = widths[probe]
-        probe.text = ""
-        return cached
-    }
-
-    private fun store(text: String, size: Float, bold: Boolean, value: Float) {
-        // Measurement may perform another lookup. Store the original inputs.
-        widths[Key(text, size, bold)] = value
-    }
-
     inline fun width(text: String, size: Float, bold: Boolean, measure: () -> Float): Float {
-        val cached = lookup(text, size, bold)
-        if (cached != null) {
-            PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_HIT)
-            return cached
+        val variant = (size.toRawBits().toLong() shl 1) or if (bold) 1L else 0L
+        val hash = text.hashCode() * 31 + variant.toInt()
+        val base = (((hash xor (hash ushr 16)) and Int.MAX_VALUE) % sets) * 8
+        val limit = minOf(capacity, base + 8)
+        for (slot in base until limit) {
+            if (names[slot] == null) break
+            if (variants[slot] == variant && names[slot] == text) {
+                recent[slot] = ++tick
+                PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_HIT)
+                return widths[slot]
+            }
         }
         PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_MEASURE)
         val start = PlanA2ActivationEvidence.boundaryStart()
         val value = measure()
         if (start != 0L) PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_TEXT_MEASURE_NS, System.nanoTime()-start)
-        store(text, size, bold, value)
+        // Nested measurements may have populated the set while measuring.
+        var victim = base
+        for (slot in base until limit) {
+            if (names[slot] == null || variants[slot] == variant && names[slot] == text) {
+                victim = slot
+                break
+            }
+            if (recent[slot] < recent[victim]) victim = slot
+        }
+        if (names[victim] == null) sizeUsed++
+        else if (variants[victim] != variant || names[victim] != text)
+            PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_EVICT)
+        names[victim] = text
+        variants[victim] = variant
+        widths[victim] = value
+        recent[victim] = ++tick
         return value
     }
 
-    internal fun entries(): Int = widths.size
+    internal fun entries(): Int = sizeUsed
 }

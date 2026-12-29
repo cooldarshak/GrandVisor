@@ -62,7 +62,6 @@ internal class HevcArchiveVodSession(
     val reservedAtlasSlots: Int? = null,
     private val fragmentNetworkScope: () -> Any? = app.grandvisor.PlanRMediaTransport::metadataCacheScope,
     private val progressiveAdaptiveDelivery: Boolean = false,
-    private val gridTrial: Boolean = false,
 ) : AutoCloseable {
     @Volatile private var actionProbe: Pair<Int, Long>? = null
     private inline fun <T> traceSourceStage(stage: app.grandvisor.PlanAActionTrace.Stage, number: Int,
@@ -254,6 +253,56 @@ internal class HevcArchiveVodSession(
     // Keep only delivery metadata, not capture-owned initialization bytes and
     // duplicate parsed reports. SourceInitialization is the last-reader owner.
     private val sourceInputs = inputs.map { SourceInput(it.label, it.playlist, it.format, it.initializationMap) }
+    private val clockLane = sourceInputs.indexOfFirst { it.label == clockLabel }.coerceAtLeast(0)
+    @Volatile private var timelineAnchor = 0
+
+    /** The video graph cannot switch period mappings after its single DASH
+     * period is claimed. Inspect metadata for the remaining aligned window
+     * before preflight, including groups the loader will open immediately.
+     * Do not fetch or trust a future map or fragment here. */
+    private fun checkForwardTimeline(positionMs: Long, handoff: Boolean) {
+        if (sourceInputs.size < 2) return
+        val anchor = segmentAt(ArchiveTimelineSearch.msToUs(positionMs.coerceAtLeast(0)))
+        // A fixed start owns only its current period. An unrelated later
+        // playlist gap cannot invalidate the opening. Every actual read is
+        // checked again, including seeks. A moving handoff instead inherits
+        // the existing decoder and must prove its remaining aligned timeline.
+        val endExclusive = if (handoff) groups.size else anchor + 1
+        for (number in anchor until endExclusive) {
+            checkTimelineGroup(number, anchor, "PREFLIGHT")
+        }
+        timelineAnchor = anchor
+    }
+
+    private fun checkTimelineGroup(number: Int, anchor: Int, stage: String) {
+        val clock = sourceUnit(number, clockLane)
+        val clockAnchor = sourceUnit(anchor, clockLane).relativeDiscontinuitySequence
+        for (i in sourceInputs.indices) {
+            val segment = sourceUnit(number, i)
+            val reason = FiniteCameraTimeline.conflict(
+                clock.relativeDiscontinuitySequence, clockAnchor, segment.relativeDiscontinuitySequence,
+                sourceUnit(anchor, i).relativeDiscontinuitySequence, groups[number].durationUs,
+                segment.durationUs, segment.hasGapTag, segment.initializationSegment != null,
+            ) ?: continue
+            // Report only aligned indexes, sequence numbers and timing. A
+            // playlist URI or a provider credential must never enter the log.
+            val rows = maxOf(0, number - 1)..minOf(groups.lastIndex, number + 1)
+            val lanes = sourceInputs.indices.joinToString(";") { lane ->
+                val base = sourceInputs[lane].playlist.discontinuitySequence
+                val samples = rows.joinToString(",") { n ->
+                    val item = sourceUnit(n, lane)
+                    "$n/${base.toLong() + item.relativeDiscontinuitySequence}/${item.durationUs}"
+                }
+                "$lane=$samples"
+            }
+            android.util.Log.w("GrandVisorSingleDecoder",
+                "ARCHIVE_TIMELINE_CONFLICT stage=$stage reason=$reason group=$number anchor=$anchor " +
+                    "clockLane=$clockLane lane=$i feedHash=${sourceInputs[i].label.hashCode()} " +
+                    "laneGroupPeriodDurationUs=$lanes")
+            throw ArchiveVodMediaException("Archive camera timing is incompatible at segment $number ($reason)", false)
+        }
+    }
+
     private val stitchVideo = sourceInputs.size > 1 || reservedAtlasSlots != null
     val encodedSlotCount: Int get() = reservedAtlasSlots ?: sourceInputs.size
 
@@ -300,7 +349,8 @@ internal class HevcArchiveVodSession(
         synchronized(cacheLock) {
             if (closed || observedEpoch != productionEpoch) return
             observePlaybackClock(positionMs, bufferedMs, speed, advancing, allocatorBytes, softBudgetBytes, qualifiedHighMs)
-            if (advancing && positionMs >= 0L) finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs))
+            if (positionMs >= 0L && (advancing || bufferedMs > 0L))
+                finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs), advancing)
             preparedHandoff.expire()
             if (advancing && positionMs >= 0L && owners.get() == 1 && !baseReleased.get()) {
                 val before = rewindGroup(positionMs)
@@ -701,23 +751,14 @@ internal class HevcArchiveVodSession(
     // Keep the immutable geometry once; each fragment still independently
     // validates its HEVC initialization, sync picture and sample timing.
     internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
-                                  codec: String, current: () -> Boolean,
-                                  retainedLabels: Set<String>? = null, fullGrid: Boolean = false): String {
+                                  codec: String, current: () -> Boolean): String {
         val candidate = OnboardPreview.source(report) ?: return "INITIALIZATION"
         if (closed || !adaptiveVideoEligible || reservedAtlasSlots != null || !current()) return "EXPIRED"
-        // A rotation replaces a masked slot. Preflight the intended survivor
-        // set instead of testing an extra, never-requested eleventh source.
-        val retained = if (retainedLabels == null) sourceTiles else {
-            if (retainedLabels.isEmpty() || !sourceLabels.containsAll(retainedLabels)) return "EXPIRED"
-            sourceTiles.filterIndexed { i, _ -> sourceLabels[i] in retainedLabels }
-        }
-        return OnboardPreview.preflight(retained, candidate, height, fps.toDouble(), frameRate,
+        return OnboardPreview.preflight(sourceTiles, candidate, height, fps.toDouble(), frameRate,
             { w,h -> w <= maximumOutputWidth &&
                 HevcArchiveDecoderCapability.supportsExactClearAtlas(codec,w,h,frameRate,sourceTiles.first().sps) },
-            { !closed && current() }, fullGrid)
+            { !closed && current() })
     }
-
-    internal fun gridHighWater() = nativeBudgetObservation.sizes()
 
     private val sourceTiles by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         validatedInitializations.mapIndexed { index, report ->
@@ -833,7 +874,7 @@ internal class HevcArchiveVodSession(
             it.pps.tileColumnWidthsInCtbs!=first.pps.tileColumnWidthsInCtbs||
             it.pps.tileRowHeightsInCtbs!=first.pps.tileRowHeightsInCtbs}
         val candidate=if(mixed)HevcMixedArchiveAtlasPlan.choose(sources,maximumOutputWidth,
-            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,gridTrial=gridTrial){w,hg->HevcArchiveDecoderCapability.supportsClearAtlas(w,hg,rate)}?:return null else null
+            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT){w,hg->HevcArchiveDecoderCapability.supportsClearAtlas(w,hg,rate)}?:return null else null
         val atlas=if(candidate==null)uniformAtlasPlan?:return null else null
         val cells=candidate?.cells?:uniformCells
         val width=candidate?.codedWidth?:Math.multiplyExact(first.sps.width,requireNotNull(atlas).columns)
@@ -913,7 +954,7 @@ internal class HevcArchiveVodSession(
             it.pps.tileColumnWidthsInCtbs!=first.pps.tileColumnWidthsInCtbs ||
             it.pps.tileRowHeightsInCtbs!=first.pps.tileRowHeightsInCtbs}
         val plan=if(mixed)HevcMixedArchiveAtlasPlan.choose(sources,maximumOutputWidth,
-            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,gridTrial=gridTrial){w,h->HevcArchiveDecoderCapability.supportsClearAtlas(w,h,rate)}?:return false else null
+            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT){w,h->HevcArchiveDecoderCapability.supportsClearAtlas(w,h,rate)}?:return false else null
         val uniform=if(plan==null)uniformAtlasPlan?:return false else null
         if(geometry.cells!=(plan?.cells?:uniformCells) ||
             geometry.width!=(plan?.codedWidth?:Math.multiplyExact(source.width,requireNotNull(uniform).columns)) ||
@@ -1070,6 +1111,7 @@ internal class HevcArchiveVodSession(
 
     /** A fixed probe proves composition. It is never required to catch another player's clock. */
     fun prepare(positionMs: Long,clock:ArchiveStartupClock?=null) {
+        checkForwardTimeline(positionMs, handoff = clock?.upcomingCameraChange == true)
         prepareProbe(positionMs, clock, cameraGroup = null)
     }
 
@@ -1190,7 +1232,7 @@ internal class HevcArchiveVodSession(
         val playlist = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
         if (!playlist.hasProgramDateTime || prev.partIndex != null || next.partIndex != null ||
             prev.startUs + prev.durationUs != next.startUs || prev.durationUs < 1_920_000L ||
-            clockLabel !in clock.incumbentLabels) return null
+            clockLabel !in clock.incumbentLabels || !samePeriodAsPrevious(number)) return null
         val network = fragmentNetworkScope() ?: return null
         val keys = cameraKeys(number - 1) ?: return null
         val hits = finiteReuse?.prioritizeCamera(keys, reuseBudget(), network) ?: return null
@@ -1200,10 +1242,17 @@ internal class HevcArchiveVodSession(
             playlist.startTimeUs + prev.startUs, prev.durationUs)
     }
 
+    private fun samePeriodAsPrevious(number: Int): Boolean =
+        number in 1 until groups.size && sourceInputs.indices.all { lane ->
+            sourceUnit(number, lane).relativeDiscontinuitySequence ==
+                sourceUnit(number - 1, lane).relativeDiscontinuitySequence
+        }
+
     /** The initial format proof must obey the same admissible window as the later handoff. */
     internal suspend fun prepareMovingCamera(clock: ArchiveStartupClock, observeClock: suspend () -> ArchiveStartupClock,
-        overlapPrior: (Int, F1HlsFeedCapture.PickerMediaWindow) -> Unit = { _, _ -> }) {
+        overlapPrior: (Int, F1HlsFeedCapture.PickerMediaWindow) -> kotlinx.coroutines.Job? = { _, _ -> null }) {
         require(clock.upcomingCameraChange && adaptiveVideoEligible)
+        checkForwardTimeline(clock.positionMs, handoff = true)
         finiteReuse?.noteCameraEdit()
         var currentClock = clock
         // F1HlsFeedCapture just sampled the playing owner. Reuse that one
@@ -1213,6 +1262,7 @@ internal class HevcArchiveVodSession(
         var probeStartedNs = 0L
         var progressiveProbe = -1
         var lookbackGroup = -1
+        var priorRead: kotlinx.coroutines.Job? = null
         val prepared = ArchiveCameraChange.prepare(
             next = { minimumGroup ->
                 if (firstObservation) firstObservation = false else currentClock = observeClock()
@@ -1255,12 +1305,19 @@ internal class HevcArchiveVodSession(
                 if (actionTrace != null) probeStartedNs = System.nanoTime()
                 val sample = currentClock
                 val group = groups[spec.group]
+                val considerPrior = (sample.previousKeyframeTrial || sample.ordinaryRecovery) &&
+                    lookbackGroup < 0 && spec.startUs == group.startUs
+                val prior = if (considerPrior) priorWindow(sample, spec.group) else null
                 val progressiveBlock = when {
                     sample.previousKeyframeTrial -> "INDEXED_TRIAL"
                     !progressiveAdaptiveDelivery || !localProgressiveEnabled -> "ROUTE"
                     fragmentNetworkScope() == null -> "NETWORK_SCOPE"
                     !progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) -> "PARENT_OR_RENDERER_FENCE"
                     localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
+                    prior != null && sample.recentReadMs in 1L..1_200L &&
+                        group.startUs / 1000L - sample.positionMs >=
+                            maxOf(700L, sample.recentReadMs * 5 / 4) + 100L + ArchiveCameraChange.QUEUE_LEAD_MS ->
+                        "RETAIN_PRIOR_CUT"
                     preferIndexedCameraParent(sample, group.startUs, group.startUs + group.durationUs,
                         sourceLabels) -> "RETAIN_INNER_CUTS"
                     else -> null
@@ -1271,12 +1328,10 @@ internal class HevcArchiveVodSession(
                         "positionMs=${sample.positionMs} rendererReadUs=${sample.rendererReadUs} " +
                         "parentStartUs=${group.startUs} candidateStartUs=${spec.startUs}")
                 progressiveProbe = if (progressiveMoving) spec.group else -1
-                if ((sample.previousKeyframeTrial || sample.ordinaryRecovery) && !progressiveMoving &&
-                    lookbackGroup < 0 && spec.startUs == group.startUs) {
-                    val prior = priorWindow(sample, spec.group)
+                if (considerPrior && !progressiveMoving) {
                     if (prior != null) {
                         lookbackGroup = spec.group - 1
-                        overlapPrior(prior.first, prior.second)
+                        priorRead = overlapPrior(prior.first, prior.second)
                     }
                     if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                         "A7_PRIOR group=${spec.group-1} stage=${if (prior == null) "INELIGIBLE" else "REQUESTED"}")
@@ -1363,19 +1418,30 @@ internal class HevcArchiveVodSession(
         if (lookbackGroup >= 0 && lookbackGroup == prepared.group - 1 &&
             prepared.startUs == groups[prepared.group].startUs &&
             (currentClock.previousKeyframeTrial || currentClock.ordinaryRecovery)) {
-            // The next parent is pinned. Never join a late network flight.
-            // prepareHandoffAt treats targets before preparedMovingCameraGroup
-            // as reuse-only and may not evict the verified fallback.
+            // Only the overlapping job for this exact prior lane may finish.
+            // It is never restarted. Keep the pinned successor as the fallback
+            // and require a fresh clock before any local, cache-only proof.
             val prior = groups[lookbackGroup]
             val slackMs = prepared.startUs / 1000L - currentClock.positionMs
             val started = System.nanoTime()
+            fun remaining(clock: ArchiveStartupClock) = priorCompletionBudgetMs(clock, prepared.startUs,
+                recoveryThermalRoom, app.grandvisor.MediaOriginRecovery.programmeReads.get())
+            val budget = remaining(currentClock)
+            val pending = priorRead
+            val waitMs = (budget - 85L).coerceAtLeast(0L)
+            val waited = waitMs > 0L && pending?.isActive == true && !localCameraInputs(lookbackGroup)
+            if (waited) {
+                kotlinx.coroutines.withTimeoutOrNull(waitMs) { pending?.join() }
+                currentClock = observeClock()
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            val proofMs = minOf(85L, budget - elapsedMs, remaining(currentClock))
             val result = when {
-                slackMs < 550L || currentClock.rendererReadUs >= prepared.startUs - 300_000L ||
-                    !currentClock.advancing || (currentClock.programmeBufferMs ?: 0L) < 12_000L ||
-                    app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0 -> "DEADLINE"
-                !localCameraInputs(lookbackGroup) -> "MISS"
+                proofMs <= 0L || committedSeek.get() != null ||
+                    !hasRetainedHandoffAt((prepared.startUs + 999L) / 1_000L) -> "DEADLINE"
+                !localCameraInputs(lookbackGroup) -> if (waited && pending?.isActive == true) "READ_TIMEOUT" else "MISS"
                 else -> try {
-                    kotlinx.coroutines.withTimeoutOrNull(85L) {
+                    kotlinx.coroutines.withTimeoutOrNull(proofMs) {
                         runInterruptible(Dispatchers.IO) {
                             prepareHandoffAt((prior.startUs + 999L) / 1000L, cameraClock = currentClock)
                         }
@@ -1385,7 +1451,8 @@ internal class HevcArchiveVodSession(
                 catch (failed: Exception) { "DECLINED_${failed.javaClass.simpleName}" }
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs elapsedUs=${(System.nanoTime()-started)/1000}")
+                "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs waited=$waited " +
+                    "budgetMs=$budget beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000}")
         }
     }
 
@@ -2811,7 +2878,7 @@ internal class HevcArchiveVodSession(
             require(step > 0L && trackScale > 0L) { "Invalid source sample cadence" }
             val sourceRate = trackScale.toDouble() / step.toDouble()
             val mixedAtlas = if (mixed) requireNotNull(cachedMixedAtlas ?: HevcMixedArchiveAtlasPlan.choose(mixedInputs,
-                maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT, gridTrial = gridTrial,
+                maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
                 checkCancelled = {
                     checkOpen()
                     if (productionEpoch != epoch) throw ArchiveWarmupCancelledException()
@@ -3271,6 +3338,9 @@ internal class HevcArchiveVodSession(
             if (root is ArchiveWarmupCancelledException) throw root
             if (archivePreparationCancelled(error, root)) throw ArchiveWarmupCancelledException()
             if (error is ProtectedArchiveBackendRequired) throw error
+            // Preserve the exact timeline rejection and its non-retryable
+            // classification on a load after a seek beyond the preflight span.
+            if (root is ArchiveVodMediaException) throw root
             val message = if (root is IllegalArgumentException || root is IllegalStateException)
                 app.grandvisor.DiagnosticRedaction.redact(root.message.orEmpty()).take(220)
                 else CaptureFailure.from(root).reason
@@ -3372,16 +3442,11 @@ internal class HevcArchiveVodSession(
         android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_FETCH_ADMISSION segment=$number " +
             "worker=${if (lane === prefetchFetchers) "PREFETCH" else "PLAYBACK"} " +
             "waitMs=${(System.nanoTime() - fetchStartedNs) / 1_000_000L} queued=${lane.queue.size} active=${lane.activeCount}")
+        checkTimelineGroup(number, timelineAnchor, "LOAD")
         val discontinuities = sourceInputs.mapIndexed { i, input ->
             val segment = sourceUnit(number, i)
             input.playlist.discontinuitySequence + segment.relativeDiscontinuitySequence
         }
-        require(discontinuities.distinct().size == 1) {
-            "Archive segment $number crosses incompatible feed discontinuities"
-        }
-        require(sourceInputs.indices.all { i ->
-            abs(sourceUnit(number, i).durationUs - groups[number].durationUs) <= 1_000L
-        }) { "Archive segment $number has incompatible source durations" }
         val localLanes = if (cameraGroupBeingPrepared==number && snapshots && fragmentBudget>0)
             cameraKeys(number)?.let { finiteReuse?.prioritizeCamera(it,fragmentBudget,fragmentNetworkScope()) }
                 .orEmpty() else emptySet()
@@ -4095,7 +4160,8 @@ $segments
                 owner.catchUpRequest?.takeIf { it.source === source && it.group == number }?.let { trial ->
                     val indexed=source.pieces(number,body)
                     if (trial.cutUs==source.groups[number].startUs && number>0) {
-                        source.cachedProbeSegment(number-1)?.use { previous ->
+                        if (!source.samePeriodAsPrevious(number)) trial.unavailable()
+                        else source.cachedProbeSegment(number-1)?.use { previous ->
                             trial.prepare(source.pieces(number-1,previous),previous)
                         } ?: trial.unavailable()
                     } else trial.prepare(indexed,body)
@@ -4213,7 +4279,8 @@ $segments
                     if (indexes.indices.any { i ->
                         indexes[i] < 0 || abs(starts[i][indexes[i]] - reference.relativeStartTimeUs) > 250_000
                     }) null else {
-                        // Check a future fragment's validity only when that fragment is requested.
+                        // Validate advertised periods after aligning indexes. Actual
+                        // CMAF media is verified when the fragment is requested.
                         Group(reference.relativeStartTimeUs, reference.durationUs, indexes)
                     }
                 }

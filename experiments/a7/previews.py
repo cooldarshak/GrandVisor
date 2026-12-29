@@ -70,12 +70,6 @@ def encode(name, cols, rows, layout, interval=GOP):
           hashlib.sha256(filename.read_bytes()).hexdigest(),flush=True)
 
 
-def pool(n, cols):
-    slots = [(x,y) for y in range(8) for x in range(cols) if x>=2 or y>=2][:n]
-    height = max(y for x,y in slots)+1
-    encode(f'pool{n}',cols,height,[(0,0,0,2)]+[(i,x,y,1) for i,(x,y) in enumerate(slots,1)])
-
-
 if __name__ == '__main__':
     DEST.mkdir(parents=True,exist_ok=True)
     if '--switches' in sys.argv:
@@ -84,23 +78,15 @@ if __name__ == '__main__':
             for mask in (0, 1, 2):
                 layout = [SMALL[0]] + [SMALL[i] for i in (1, 2) if mask & (1 << (i - 1))]
                 encode(f'entry{interval}m{mask}', 2, 3, layout, interval)
-        for mask in range(16):
-            layout = [SMALL[0]] + [(i+1,i%2,2+i//2,1) for i in range(4) if mask & (1 << i)]
-            encode(f'roster{mask}', 2, 4, layout)
-        for i in range(1, 5):
-            encode(f'focus{i}', 2, 4, [SMALL[0], (i, 0, 2, 2)])
         sys.exit(0)
     if '--compact' in sys.argv:
         encode('pair',2,3,SMALL[:3])
         encode('base',2,3,SMALL[:1])
         for i in (1,2):
             encode(f'compact{i}',2,3,[SMALL[0],SMALL[i]])
-            encode(f'likely{i}',2,3,SMALL[:i+1])
         sys.exit(0)
     encode('main',4,3,SMALL[:1])
+    encode('pick4',4,3,SMALL)
     for i in (1,2,3,4):
-        encode(f'pick{i}',4,3,SMALL[:i+1])
         encode(f'solo{i}',4,3,[SMALL[0],SMALL[i]])
         encode(f'upgrade{i}',4,3,SMALL+[(i,2,0,2)])
-    pool(8,4)
-    pool(25,6)

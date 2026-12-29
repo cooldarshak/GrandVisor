@@ -8,6 +8,26 @@ class ArchiveSeekPairTest {
     private fun key(group:Int,source:String="F1")=FiniteArchiveMetadataReuse.FragmentKey(
         "segment/$source/$group",0,-1,source,group*durationUs,durationUs,0)
 
+    @Test fun pausedProgrammeRetains384OverDistantReloadButDoesNotAuthorizeWork() {
+        var now = 1L
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { now }
+        val scope = owner.scope("agent","auth","entitlement")
+        val ticket = scope.fragmentTicket()!!
+        fun put(group:Int)=scope.rememberReplayFragment(key(group), byteArrayOf(42),60_000L,2,
+            ticket,"wifi",false,programme=true)
+        assertTrue(put(384))
+        assertTrue(put(385))
+        scope.playbackPosition(2_198_681_000L, advancing=false)
+        now += 22_000
+        assertFalse(put(390))
+        assertTrue(scope.hasFragments(listOf(key(384),key(385)),2,"wifi"))
+        assertFalse(scope.hasFragments(listOf(key(384)),2,"cellular"))
+        scope.playbackPosition(key(390).startUs)
+        assertTrue(put(390))
+        assertNotNull(scope.fragment(key(390),2,"wifi"))
+        owner.clear()
+    }
+
     @Test fun retirementKeeps455Alongside454ThroughCameraPressureAndRewind() {
         val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){0L}
         val scope=owner.scope("agent","auth","entitlement")

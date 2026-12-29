@@ -651,6 +651,9 @@ class FeedPlayer(
 
     // Only the comparison forces a complete parent. Ordinary edits keep
     // progressive delivery when it offers an earlier safe handoff.
+    // Keep only this selection's result through the diagnostics callback.
+    // The production comparison must not change pacing, quality or admission.
+    @Volatile internal var retainCatchUpEvidence=false
     @Volatile internal var previousKeyframeTrial=false
     internal fun beginArchiveVideoSplice(
         incumbent: HevcArchiveVodSession, spec: app.grandvisor.tiled.ArchiveVideoSplice.Spec<HevcArchiveVodSession>,
@@ -687,7 +690,8 @@ class FeedPlayer(
             scene.clockLabel == spec.source.clockLabel && scene.recoveryThermalRoom &&
             spec.source.recoveryThermalRoom && scene.sourceLabels.size == scene.actualSourceDimensions.size &&
             spec.source.sourceLabels.size == spec.source.actualSourceDimensions.size &&
-            sameProgrammeAddition(scene.actualSourceDimensions, spec.source.actualSourceDimensions, scene.clockLabel) &&
+            sameProgrammeAddition(scene.actualSourceDimensions, spec.source.actualSourceDimensions, scene.clockLabel,
+                director = director && !comparison) &&
             adaptiveDecoderFits(spec.source)) {
             recoveryEdit(comparison, director, incumbent.adaptiveVideoEligible && !remotePlaybackSuspended,
                 player.isPlaying && !buffering, activeVideoDecoderCount, player.totalBufferedDuration,
@@ -704,6 +708,14 @@ class FeedPlayer(
                         incumbent.localVideoSplice.allowCatchUp(spec.source,spec.startUs,reveal)
                     }
             }
+        }
+        if (request == null && (ordinaryAddition || comparison) && DiagnosticLogs.recording) {
+            android.util.Log.i("PitwallPlanT", "A7_CATCH_UP stage=INELIGIBLE group=${spec.group} cutUs=${spec.startUs} " +
+                "adaptive=${spec.adaptive} progressive=${spec.progressiveEpoch != null} hidden=${hiddenTileIds.size} " +
+                "feeds=${scene?.sourceLabels?.size}/${spec.source.sourceLabels.size} rate=${scene?.frameRate}/${spec.source.frameRate} " +
+                "heatRoom=${scene?.recoveryThermalRoom}/${spec.source.recoveryThermalRoom} " +
+                "advancing=${player.isPlaying && !buffering} reserveMs=${player.totalBufferedDuration} " +
+                "pressure=${sceneCodecCorrelation.underPressure(System.nanoTime())} recovery=$recoveringProgramme")
         }
         incumbent.catchUpRequest = request
         if (incumbent.localVideoSplice.arm(spec)) {
@@ -796,7 +808,7 @@ class FeedPlayer(
             labelChange
         }
         val publication = checkNotNull(incumbent.localVideoSplice.publish(candidate))
-        if (!previousKeyframeTrial) incumbent.catchUpRequest = null
+        if (!retainCatchUpEvidence) incumbent.catchUpRequest = null
         singleVideoRetirementNs = 0L
         singleVideoRetirementFailed = false
         installedArchiveAtlas = next

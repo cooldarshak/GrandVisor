@@ -3,43 +3,20 @@ package app.grandvisor
 /** One ordering for the optional camera jobs. The programme and requested
  * foreground edits never acquire a permit here. Callers retain offer checks. */
 internal object CameraDemand {
-    data class Hint<T>(val camera: T, val dueInMs: Long, val pit: Boolean = false)
-    data class Plan<T>(val moving: List<T>, val compressed: List<T>)
-
-    fun <T> plan(available: List<T>, installed: Set<T>, selected: List<T>, focus: T?,
-                 visible: List<T>, events: List<Hint<T>>, slots: Int, reads: Int): Plan<T> {
+    fun <T : Any> viewport(available: List<T>, installed: Set<T>, focus: T?,
+                           visible: List<T>, reads: Int): List<T> {
         val eligible = available.toSet() - installed
-        val ranking = linkedSetOf<T>()
-        ranking.addAll(selected)
-        if (focus != null) ranking.add(focus)
-        events.filter { it.dueInMs >= 0 }.sortedWith(compareBy<Hint<T>> { !it.pit }.thenBy { it.dueInMs })
-            .forEach { ranking.add(it.camera) }
-        ranking.addAll(visible)
-        val wanted = ranking.filter { it in eligible }
-        val moving = wanted.take(slots.coerceAtLeast(0))
-        return Plan(moving, wanted.drop(moving.size).take(reads.coerceAtLeast(0)))
+        return (listOfNotNull(focus) + visible).distinct().filter { it in eligible }
+            .take(reads.coerceAtLeast(0))
     }
 
     // Don't start optional competing transfers while playback is replenishing
     // or while a foreground camera already owns the preparation bandwidth.
-    fun lanes(reserveMs: Long, programme: Int, preparing: Int, tv: Boolean,
-              pressure: Boolean, maximum: Int): Int {
-        if (pressure || reserveMs < PickerPredecode.MIN_BUFFER_MS || programme > 0 || preparing > 0) return 0
-        return minOf(maximum.coerceAtLeast(0), when {
-            tv -> 1
-            reserveMs < 2 * PickerPredecode.MIN_BUFFER_MS -> 2
-            else -> A7PreviewPool.MAX
-        })
-    }
-
-    /** Competing camera reads share a bounded allowance. A mandatory
-     * programme read always gets the whole lane. */
     fun parallelLimit(reserve: Long, programme: Int, preparing: Int, tv: Boolean,
-                      pressure: Boolean, background: Boolean): Int {
-        if (background || tv) return lanes(reserve,programme,preparing,tv,pressure,1)
+                      pressure: Boolean): Int {
+        if (tv && (reserve < PickerPredecode.MIN_BUFFER_MS || preparing > 0)) return 0
         if (pressure || programme != 0 || reserve < 6_000L) return 0
-        // A confirmed request may use one compressed lane at the compressed
-        // threshold. The 12 second moving-picture threshold still gates previews.
+        if (tv) return 1
         if (reserve < 2 * PickerPredecode.MIN_BUFFER_MS) return if (preparing == 0) 1 else 0
         return (4 - preparing.coerceIn(0,4)).coerceAtLeast(0)
     }

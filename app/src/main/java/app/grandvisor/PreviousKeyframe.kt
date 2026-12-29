@@ -28,7 +28,9 @@ internal fun recoveryEdit(
 
 internal fun sameProgrammeAddition(
     previous: Map<String, Pair<Int, Int>>, next: Map<String, Pair<Int, Int>>, programme: String,
-): Boolean = programme in previous && next.size == previous.size + 1 &&
+    director: Boolean = false,
+): Boolean = programme in previous &&
+    (next.size == previous.size + 1 || director && next.size <= 8 && next.size == previous.size + 2) &&
     previous.all { (label, dimensions) -> next[label] == dimensions }
 
 /** A single camera edit. Only clear composed video reaches this loader.
@@ -136,6 +138,29 @@ internal class RecoveryPictures private constructor(
             return RecoveryPictures(startUs,samples,units)
         }
     }
+}
+
+/** The renderer may retain its last dequeued picture while asking for more
+ * inputs. Count it only while still owned, before its presentation time,
+ * and exactly contiguous with the adapter's independently validated queue. */
+internal class RendererHeldPicture {
+    private var index = -1
+    private var timeUs = -1L
+
+    fun acquired(output: Int, ptsUs: Long) {
+        index = output
+        timeUs = ptsUs
+    }
+
+    fun released(output: Int) {
+        if (index == output) clear()
+    }
+
+    fun clear() { index = -1 }
+
+    fun extendsQueue(rendererUs: Long, firstReadyUs: Long): Boolean =
+        index >= 0 && rendererUs >= 0L && timeUs >= rendererUs &&
+            firstReadyUs - timeUs == RecoveryPictures.STEP
 }
 
 /** A bounded input journal, reset on flush. Only a prefix with no PTS holes

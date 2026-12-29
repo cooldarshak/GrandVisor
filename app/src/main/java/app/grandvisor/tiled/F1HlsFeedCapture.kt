@@ -473,7 +473,6 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         progressiveAdaptiveDelivery: Boolean = false,
         quickOnboards: Set<String> = emptySet(),
         runningFrameRate: Double? = null,
-        gridTrial: Boolean = false,
         coldFitOnboards: Set<String> = emptySet(),
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
@@ -679,7 +678,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
-                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate, gridTrial,
+                wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate,
                 coldFitOnboards - exactHeights.keys - clockLabel)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
@@ -690,16 +689,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 require(!active.hasGapTag && active.initializationSegment != null) {
                     "Selected archive segment is a gap or has no CMAF initialization"
                 }
-                // Reject invalid media at the requested position, not a different HLS period
-                // that happens to exist hours later in the complete VOD playlist.
-                // These totals describe the whole race, not the admission
-                // decision. Avoid two complete scans per camera in normal use.
+                // Totals describe the whole race. The session checks aligned
+                // transitions from the actual playback position before admission.
                 if (!app.grandvisor.DiagnosticLogs.recording) return@forEachIndexed
                 val gapCount = playlist.segments.count { it.hasGapTag }
                 val discontinuityCount = playlist.segments.count { it.relativeDiscontinuitySequence != active.relativeDiscontinuitySequence }
                 android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_PLAYLIST_BOUNDARIES " +
                     "feed=${selected[index].feed.label} probe=${probeIndexes[index]} segments=${playlist.segments.size} " +
-                    "remoteGaps=$gapCount differentDiscontinuitySegments=$discontinuityCount verification=PER_SEGMENT")
+                    "remoteGaps=$gapCount differentDiscontinuitySegments=$discontinuityCount " +
+                    "period=${playlist.discontinuitySequence.toLong() + active.relativeDiscontinuitySequence} " +
+                    "durationUs=${active.durationUs} verification=ALIGNED_PREFLIGHT_AND_LOAD")
             }
             val indexedOffers = selected.mapIndexed { index, offer -> index to offer }
             require(playlists.none { it.tags.any { tag -> tag.startsWith("#EXT-X-KEY:") && !tag.contains("METHOD=NONE") } }) {
@@ -807,7 +806,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     finiteReuse=finiteReuse, requireNativeOutput = productionContext != null,
                     preparedProgrammePlaylists = programmePlaylists, actionTrace = actionTrace,
                     reservedAtlasSlots = atlasSlots, fragmentNetworkScope = metadataScope,
-                    progressiveAdaptiveDelivery = progressiveAdaptiveDelivery, gridTrial = gridTrial)
+                    progressiveAdaptiveDelivery = progressiveAdaptiveDelivery)
                 // A seek cancels blocking capture, rather than waiting for
                 // the obsolete probe to fetch and compose an entire group.
                 val preparedSession = requireNotNull(session)
@@ -866,7 +865,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         preparedSession.prepareMovingCamera(observedClock, startupClock) { lane, target ->
                             val exact = LoadedVod(selected[lane], playlists[lane], inits[lane])
                             val digest = ClearCompositionCertificates.digest(inits[lane].bytes)
-                            earlyReads.add(overlapOwner.launch {
+                            overlapOwner.launch {
                                 try {
                                     val task = coroutineContext[kotlinx.coroutines.Job]
                                     runInterruptible(Dispatchers.IO) {
@@ -880,7 +879,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                                         "A7_PRIOR stage=DECLINED cause=${failure.javaClass.simpleName}")
                                 }
-                            })
+                            }.also { earlyReads.add(it) }
                         }
                     } else runInterruptible(Dispatchers.IO) { preparedSession.prepare(probePosition,observedClock) }
                     earlyReads.forEach { it.cancel() }
@@ -1100,7 +1099,6 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         wideDecoderName: String?,
         quickOnboards: Set<String>,
         runningFrameRate: Double?,
-        gridTrial: Boolean,
         coldFitOnboards: Set<String>,
     ): FittedVod {
         var offers = perFeed
@@ -1185,7 +1183,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val hvc = requireNotNull(track.hevcConfiguration)
                     HevcMixedArchiveAtlasPlan.Source(hvc.vps.single(), hvc.sps.single(), hvc.pps.single())
                 }, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
-                    checkCancelled = { selectionContext.ensureActive() }, gridTrial = gridTrial,
+                    checkCancelled = { selectionContext.ensureActive() },
                     outputEligible = { w, h ->
                         (previewRate == null || HevcArchiveDecoderCapability.supportsClearAtlas(
                             w, h, previewRate, wideDecoderName)) &&

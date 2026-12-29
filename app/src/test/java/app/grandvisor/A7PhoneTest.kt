@@ -39,19 +39,12 @@ class A7PhoneTest {
         assertTrue(eligible(desired + ("three" to 1080)).isEmpty())
     }
 
-    @Test fun prioritizeIntentThenUpcomingPitsAndViewportWithSharedLimits() {
-        val plan = CameraDemand.plan(listOf(1,2,3,4,5,6,7),setOf(2),listOf(4,4),3,
-            listOf(2,6,1,5,7),listOf(CameraDemand.Hint(1,200),CameraDemand.Hint(5,300,true),
-                CameraDemand.Hint(6,-1,true), CameraDemand.Hint(9,0)),3,2)
-        assertEquals(listOf(4,3,5),plan.moving)
-        assertEquals(listOf(1,6),plan.compressed)
-        val reserve = 2 * PickerPredecode.MIN_BUFFER_MS
-        assertEquals(4,CameraDemand.lanes(reserve,0,0,false,false,4))
-        assertEquals(1,CameraDemand.lanes(reserve,0,0,true,false,4))
-        assertEquals(0,CameraDemand.lanes(reserve,1,0,false,false,4))
-        assertEquals(0,CameraDemand.lanes(reserve,0,1,false,false,4))
-        assertEquals(0,CameraDemand.lanes(reserve,0,0,false,true,4))
-        assertEquals(0,CameraDemand.lanes(0,0,0,false,false,4))
+    @Test fun viewportPreparesOnlyEligibleRequestsWithFocusFirst() {
+        val available = listOf(1,2,3,4,5,6,7)
+        val visible = listOf(4,2,4,9,5)
+        assertEquals(listOf(3,4), CameraDemand.viewport(available, setOf(2), 3, visible, 2))
+        assertEquals(listOf(4,5), CameraDemand.viewport(available, setOf(2), null, visible, 2))
+        assertTrue(CameraDemand.viewport(available, setOf(2), 3, visible, 0).isEmpty())
     }
 
     @Test fun useOnlyAdvertisedPreviewHeightsWithinThePermittedRange() {
@@ -170,36 +163,16 @@ class A7PhoneTest {
         assertFalse(health.ready(3700,id))
     }
 
-    @Test fun oneMovingCameraBeatsAnotherEventsCachedAndColdCameras() {
-        val first=DirectorShot(DirectorView.INCIDENT,listOf("1"),80L)
-        val pair=DirectorShot(DirectorView.BATTLE_PAIR,listOf("2","3"),90L)
-        val all=listOf(first to first.drivers,pair to pair.drivers)
-        val chosen=directorMovingBatch(all,4,true,{it=="1"},{it=="3"},{false})
-        assertEquals(listOf(pair to listOf("3")),chosen)
-        assertTrue(A7PreviewPool.overlaps(listOf("3","4"),listOf("2","3")))
-        assertFalse(A7PreviewPool.overlaps(listOf("3"),listOf("2","2","3")))
-        assertFalse(A7PreviewPool.overlaps(listOf("3"),listOf("2")))
-        val clock=PickerPredecode(0,5)
-        clock.arm(5000,1)
-        clock.installed(5000,2)
-        clock.observe(5000)
-        assertEquals(-1L,clock.advancingPtsUs)
-        clock.observe(25000)
-        assertTrue(clock.accept(3,true))
-        assertTrue(clock.mayReveal(4))
-        assertEquals(25000L,clock.advancingPtsUs)
-    }
-
     @Test fun cachedCut27ProtectsUnreadWatermarkButCannotRenew() {
         // The detector fired with 986 ms left. An older read forecast
         // pointed at the next parent although all incumbents were ready.
-        assertTrue(A7PreviewPool.preferIndexedParent(986,25945,1f,true))
-        assertFalse(A7PreviewPool.preferIndexedParent(986,25945,1f,false))
-        assertFalse(A7PreviewPool.preferIndexedParent(350,25945,1f,true))
-        assertTrue(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 300))
-        assertFalse(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, recentReadMs = 300))
-        assertFalse(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 500))
-        assertFalse(A7PreviewPool.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 300,
+        assertTrue(CameraPreparation.preferIndexedParent(986,25945,1f,true))
+        assertFalse(CameraPreparation.preferIndexedParent(986,25945,1f,false))
+        assertFalse(CameraPreparation.preferIndexedParent(350,25945,1f,true))
+        assertTrue(CameraPreparation.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 300))
+        assertFalse(CameraPreparation.preferIndexedParent(818, 25_945, 1f, false, recentReadMs = 300))
+        assertFalse(CameraPreparation.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 500))
+        assertFalse(CameraPreparation.preferIndexedParent(818, 25_945, 1f, false, queued = true, recentReadMs = 300,
             programmeReads = 1))
         val gate=ArchiveCameraReadAhead()
         fun render(elapsed:Long):Boolean {
@@ -213,14 +186,6 @@ class A7PhoneTest {
         assertTrue(render(150_000))
         assertFalse(render(160_000))
         assertFalse(render(190_000))
-    }
-
-    @Test fun televisionPoolOnlyFillsOneAlreadyReservedCellOnCapableDevices() {
-        assertEquals(4, A7PreviewPool.supportedCapacity(4, television = false, constrained = false, spareCells = 0))
-        assertEquals(0, A7PreviewPool.supportedCapacity(4, television = true, constrained = true, spareCells = 2))
-        assertEquals(0, A7PreviewPool.supportedCapacity(4, television = true, constrained = false, spareCells = 0))
-        assertEquals(0, A7PreviewPool.supportedCapacity(0, television = true, constrained = false, spareCells = 2))
-        assertEquals(1, A7PreviewPool.supportedCapacity(4, television = true, constrained = false, spareCells = 2))
     }
 
     @Test fun singleBodyRequiresIdentityEncodingAndExactLength() {
@@ -285,39 +250,10 @@ class A7PhoneTest {
         assertFalse(A7PhoneEvidence.summarize(report).getBoolean("continuityObserved"))
     }
 
-    @Test fun slotsRespectProgrammeHeadroomAndVisibleLimit() {
-        fun slots(ms: Long, visible: Int = 1, stable: Boolean = true, pressure: Boolean = false) =
-            A7PreviewPool.slots(8, visible, ms, stable, pressure)
-        assertEquals(0, slots(11_999))
-        assertEquals(2, slots(12_000))
-        assertEquals(4, slots(24_000))
-        assertEquals(1, slots(24_000, visible = 9))
-        assertEquals(0, slots(24_000, visible = 10))
-        assertEquals(0, slots(24_000, stable = false))
-        assertEquals(0, slots(24_000, pressure = true))
-        assertEquals(3, A7PreviewPool.slots(3, 1, 24_000, true, false))
-    }
-
-    @Test fun onlyRequestedPoolMembersArePromotable() {
-        val pool = listOf(1, 2, 3, 4)
-        assertTrue(A7PreviewPool.covers(pool, listOf(3)))
-        assertTrue(A7PreviewPool.covers(pool, listOf(2, 1)))
-        assertFalse(A7PreviewPool.covers(pool, listOf(2, 5)))
-        assertFalse(A7PreviewPool.covers(pool, listOf(4, 4)))
-        assertFalse(A7PreviewPool.covers(pool, emptyList()))
-        assertEquals(3_350L, A7PreviewPool.horizonMs(0L))
-        assertEquals(4_150L, A7PreviewPool.horizonMs(1300L))
-        assertEquals(5_000L, A7PreviewPool.horizonMs(Long.MAX_VALUE))
-    }
-
-    @Test fun forecastOrderWinsAndIdleSlotsKeepChanging() {
-        val catalogue = listOf("5", "10", "12", "6", "87", "44")
-        val favourites = setOf("5", "10")
-        assertEquals(listOf("6", "12", "5", "10"), A7PreviewPool.rankedChannels(catalogue,
-            listOf("6", "12"), favourites, 0) { it }.take(4))
-        assertEquals(listOf("5", "10"), A7PreviewPool.rankedChannels(catalogue, emptyList(), favourites, 0) { it }.take(2))
-        assertEquals(listOf("5", "87"), A7PreviewPool.rankedChannels(catalogue, emptyList(), favourites, 4) { it }.take(2))
-        assertEquals(listOf("12", "6"), A7PreviewPool.rankedChannels(catalogue, emptyList(), emptySet(), 2) { it }.take(2))
+    @Test fun cameraReadHorizonIsBounded() {
+        assertEquals(3_350L, CameraPreparation.horizonMs(0L))
+        assertEquals(4_150L, CameraPreparation.horizonMs(1300L))
+        assertEquals(5_000L, CameraPreparation.horizonMs(Long.MAX_VALUE))
     }
 
     @Test fun suffixRequiresExactIdentityAndOneStrongValidator() {

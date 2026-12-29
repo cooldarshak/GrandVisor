@@ -169,7 +169,7 @@ class ProductionWiringTests(unittest.TestCase):
         add = app.split("private fun addFeeds(", 1)[1].split("private suspend fun streamFor(", 1)[0]
         immediate, foreground = add.split('task("Starting feeds"', 1)
         reveal = immediate.index("projectFiniteArchiveSelection(")
-        for guard in ("cameraPublication == null", "playOfferMutex.tryLock()", "currentCameraRetirement(",
+        for guard in ("cameraPublication == null", "playOfferMutex.tryLock()", "installedCameraProjection(",
                       "api.hasMultiview", "offer != hidden.offer", "network == DefaultNetworkEpoch.snapshot()"):
             self.assertLess(immediate.index(guard), reveal)
         restore = foreground.index("projectFiniteArchiveSelection(")
@@ -187,6 +187,26 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(project.index("clearProjection = projection"), project.index("scheduleCameraRetirement("))
         self.assertLess(retirement.index("cameraUndoJob?.cancel()"),
                         retirement.index("projection.undoDeadlineMs ?: return"))
+
+    def test_director_readd_does_not_require_a_running_cleanup_job(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        installed = app.split("private fun installedCameraProjection(", 1)[1].split(
+            "private fun retainedPreviewReady(", 1)[0]
+        self.assertNotIn("ownsCameraRetirement", installed)
+        for guard in ("compositionHandoffOwner != null", "compositionReleaseGateOwner != null",
+                      "cameraPublication != null", "cameraRetirementOutputAllowed(projection)",
+                      "activeClearProjection(owner.installedArchiveAtlas)"):
+            self.assertIn(guard, installed)
+        reveal = app.split("private fun directorRetainedProjection(", 1)[1].split(
+            "private fun directorReadyRetainedCameras(", 1)[0]
+        self.assertIn("installedCameraProjection(contentId)", reveal)
+        self.assertNotIn("currentCameraRetirement(contentId)", reveal)
+        self.assertIn("if (archiveCompositionStarting", reveal)
+        preempt = app.split("private fun prioritizeDirectorEvent(", 1)[1].split(
+            "private fun noteDirectorCameraPublication(", 1)[0]
+        for guard in ("currentCameraRetirement(", "directorMayStartCamera()", "directorCutHasReserve(",
+                      "directorOfferCompatible(", "projection.yieldedToDirector"):
+            self.assertLess(preempt.index(guard), preempt.index("prioritizeCameraEdit("))
 
     def test_build29_committed_picker_and_apply_share_projection_and_authority_guards(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
@@ -2041,9 +2061,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel",finite)
         self.assertIn("PickerWarmSelectionPolicy.sameParent(window,", finite)
         self.assertIn("previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed)", finite)
-        self.assertIn("warmConsumption?.upcoming?.takeIf",finite)
+        self.assertIn("val preparedWindow = warmConsumption?.upcoming?.takeIf",finite)
         self.assertIn("previousVideoGraph.adaptiveVideoEligible",finite)
-        self.assertIn("}?.positionMs ?: probePositionMs",finite)
+        self.assertIn("val capturePosition = preparedWindow?.positionMs ?: probePositionMs",finite)
         self.assertIn("val target = programmeClockFeed.player.currentPosition",finite)
         self.assertIn("restorePositionOverride=preparedHandoffPosition.takeIf { retainingRollingForClear }",finite)
         self.assertLess(finite.index("clearHandoff.beginDecoderRelease()"),finite.index("protectedRollingScene = null"))
@@ -3567,16 +3587,36 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("directed.presented = true"))
         self.assertIn("nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)", receipt)
         publisher = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
-        self.assertIn("val model = directed?.scene ?: gridReceiverScene(session,base)", publisher)
-        mask = sender.split("private fun gridReceiverScene(", 1)[1].split("private fun nativeCastScene(", 1)[0]
-        self.assertIn("val test = capacityTrial ?: return base", mask)
-        self.assertIn("test.owner !== localConnection", mask)
-        self.assertIn("test.grid?.programme != session.audioLabel", mask)
-        self.assertIn("it.source == session.selectedAudioIndex", mask)
+        self.assertIn("val model = directed?.scene ?: base", publisher)
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
-        self.assertIn("submitted === scene) submittedGrid = submitted", receiver)
-        self.assertIn('put("visibleSource",submittedGrid?.takeIf', receiver)
+        self.assertIn("installedScene = continuation.model", receiver)
+        self.assertIn('put("programmeSample",JSONObject()', receiver)
+        self.assertIn('body.optJSONObject("programmeSample")', sender)
         self.assertIn("if (nativeDirectorScene === pending.directorScene) nativeDirectorScene = null", publisher)
+
+    def test_optional_camera_reads_never_install_or_publish_video(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        for start, end in [
+            ("private fun maintainCameraHeaders(", "internal fun pickerOnboards("),
+            ("private fun refreshPickerViewport(", "private fun settlePickerLane("),
+            ("internal fun preparePredictedCamera(", "private fun preparePublishedWindows("),
+            ("private fun prepareParallelCameras(", "private fun takeDirectorCoverageWarm("),
+        ]:
+            with self.subTest(start=start):
+                work = state.split(start, 1)[1].split(end, 1)[0]
+                for publisher in ["prepareSelectedOnboard(", "startArchiveSingleDecoderComposition(",
+                                  "prepareNativeComposedCast(", "prepareColdNativeDirector(", "addFeeds("]:
+                    self.assertNotIn(publisher, work)
+        press = state.split("internal fun pickerPressIntent(", 1)[1].split("private fun pickerMetadataHeight(", 1)[0]
+        self.assertLess(press.index("if (hintOnly) return"), press.index("prepareSelectedOnboard(sheet, channel)"))
+        self.assertIn("pickerPressIntent(sheet, hint, pressed = true, hintOnly = true)", state)
+        self.assertIn("pickerPressIntent(sheet, channel, pressed = true, hintOnly = true)", state)
+        selected = state.split("private fun prepareSelectedOnboard(", 1)[1].split(
+            "private fun cancelPickerArchivePreparation(", 1)[0]
+        self.assertIn("picker !== sheet", selected)
+        self.assertIn("installedLabels != visibleLabels", selected)
+        self.assertIn("picker === sheet", selected)
+        self.assertIn("owner.activeVideoDecoderCount != 1", selected)
 
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")

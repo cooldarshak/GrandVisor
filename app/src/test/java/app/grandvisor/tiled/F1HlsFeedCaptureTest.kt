@@ -711,6 +711,33 @@ class F1HlsFeedCaptureTest {
         } finally { session.close(); capture.reset() }
     }
 
+    @Test fun mismatchedFuturePeriodBlocksMovingHandoffBeforeTheNextRead() = runBlocking {
+        val original = network(2)
+        val files = original.files.mapValues { (uri, data) ->
+            if (uri.endsWith("f1/video.m3u8")) data.toString(Charsets.UTF_8).replace(
+                "#EXTINF:1.0,\ns1.m4s", "#EXT-X-DISCONTINUITY\n#EXTINF:1.0,\ns1.m4s"
+            ).toByteArray() else data
+        }
+        val network = Network(files)
+        val capture = F1HlsFeedCapture(network.factory)
+        try {
+            val clock = ArchiveStartupClock(100, 1f, true, upcomingCameraChange = true)
+            val session = capture.prepareVod(feeds(2), 100, "channel-0")
+            try {
+                assertTrue(session.segment(0).isNotEmpty())
+                try {
+                    if (session.adaptiveVideoEligible) session.prepareMovingCamera(clock, { clock })
+                    else session.prepare(100, clock)
+                    fail("An incoming camera cannot inherit an incompatible timeline")
+                } catch (expected: ArchiveVodMediaException) {
+                    assertTrue(expected.reason, expected.reason.contains("PERIOD"))
+                    assertFalse(expected.retryable)
+                }
+                assertTrue(network.requested.none { it.endsWith("s1.m4s") })
+            } finally { session.close() }
+        } finally { capture.reset() }
+    }
+
     @Test fun unrelatedFutureDiscontinuityAndGapDoNotRejectTheCurrentReplayPeriod() = runBlocking {
         val original = network(2)
         val changed = original.files.mapValues { (uri, data) ->

@@ -192,9 +192,15 @@ private class ThinningVideoRenderer(
                 CameraPacing.unreadCut(graph.rendererReadUs, queue.cuts, queue.parents, preparedCut?.positionUs)
                     ?.takeIf { it < Long.MAX_VALUE - offset }?.plus(offset)
             } else null
+            // Until the next IDR is claimed, keep the previous GOP short
+            // enough to reconstruct. Reuse the healthy pending-edit window
+            // and stop on reset, underrun, loss of output or expiry.
+            val pending = active && graph != null && graph.lateEditUntilMs > elapsedRealtimeUs / 1000L &&
+                !probe && !CameraPacing.comparing
+            val recovery = pending && graph != null && graph.frameRate == 50.0 && graph.recoveryThermalRoom &&
+                offset >= 0L && graph.rendererReadUs >= 0L && cutUs != null
             archive.readAhead.begin(positionUs, elapsedRealtimeUs, untilMs, probe || cutUs != null,
-                readingPositionUs, cutUs, allowLate = graph != null &&
-                    graph.lateEditUntilMs > elapsedRealtimeUs/1000L && !probe && !CameraPacing.comparing)
+                readingPositionUs, cutUs, allowLate = pending, recovery = recovery)
         }
         super.render(positionUs, elapsedRealtimeUs)
         // BaseRenderer includes the stream offset in its high-water mark.

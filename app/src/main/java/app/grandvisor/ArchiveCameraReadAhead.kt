@@ -30,6 +30,7 @@ internal class ArchiveCameraReadAhead {
     private var previousRenderUs = -1L
     private var protectedThroughUs = -1L
     private var late = false
+    private var preparingRecovery = false
     private var heldCut = -1L
     private var releaseAt = -1L
     @Volatile var lateRenders = 0L
@@ -44,6 +45,7 @@ internal class ArchiveCameraReadAhead {
         request=null
         advancing=false
         late=false
+        preparingRecovery=false
         heldCut=-1L
         releaseAt=-1L
         lastOutputUs = -1L
@@ -59,7 +61,7 @@ internal class ArchiveCameraReadAhead {
     fun output(nowUs: Long) { lastOutputUs = nowUs }
 
     fun begin(position: Long, nowUs: Long, requestedUntilMs: Long, active: Boolean, readUs: Long,
-              cutUs: Long? = null, allowLate: Boolean = false) {
+              cutUs: Long? = null, allowLate: Boolean = false, recovery: Boolean = false) {
         // A codec can dequeue several inputs between two application callbacks.
         // A subsequent render must not renew the original protection deadline.
         val continued = deferredThisRender && cutUs != null && cutUs == guardedCutUs &&
@@ -77,6 +79,7 @@ internal class ArchiveCameraReadAhead {
         queuedUs = readUs
         guardedCutUs = cutUs ?: Long.MAX_VALUE
         late = enabled && allowLate && cutUs != null
+        preparingRecovery = enabled && recovery
         if (!late && heldCut >= 0) releaseAt=-1L
     }
 
@@ -111,7 +114,8 @@ internal class ArchiveCameraReadAhead {
         // Preserve a near cut over several fast render callbacks for at most
         // one 50 Hz frame in both clocks. Keep the 300 ms nominal reserve
         // and the existing 280 ms hard floor. Never extend the probe arms.
-        val near = guardedCutUs != Long.MAX_VALUE && guardedCutUs - positionUs > RESERVE_US
+        val atCut = guardedCutUs != Long.MAX_VALUE && CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)
+        val near = atCut && guardedCutUs - positionUs > RESERVE_US
         val continuing = near && previousRenderUs <= protectedThroughUs
         val grace = when {
             continuing -> MAX_GRACE_US
@@ -120,8 +124,10 @@ internal class ArchiveCameraReadAhead {
         }
         val reserve = queuedUs - positionUs
         if (reserve !in (RESERVE_US - grace)..1_000_000L) return false
-        if (guardedCutUs != Long.MAX_VALUE &&
-            !CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)) return false
+        // A healthy pending addition also needs a short decode prefix away
+        // from the next IDR. Keep the ordinary 300 ms of renderer lead. The
+        // shorter near-IDR grace above is still scoped to that exact cut.
+        if (!preparingRecovery && guardedCutUs != Long.MAX_VALUE && !atCut) return false
         if (!deferredThisRender) {
             if (near && reserve >= RESERVE_US && protectedThroughUs < 0L) {
                 // The deadline is relative to when this exact watermark

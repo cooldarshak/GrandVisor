@@ -72,6 +72,44 @@ class ArchiveCompositionStartupTest {
         assertNull(lane(reads = 1))
     }
 
+    @Test fun previousGroupReadCanFinishOnlyInsideThePinnedSuccessorBudget() {
+        val cut = 2_217_600_000L
+        val clock = ArchiveStartupClock(2_216_505L, 1f, true, upcomingCameraChange = true,
+            queuedParentsUs = listOf(cut), rendererReadUs = 2_216_820_000L,
+            programmeFrameRate = 50.0, programmeBufferMs = 22_359L, previousKeyframeTrial = true)
+        fun budget(sample: ArchiveStartupClock = clock, cool: Boolean = true, reads: Int = 0) =
+            priorCompletionBudgetMs(sample, cut, cool, reads)
+        assertEquals(205L, budget())
+        assertEquals(205L, budget(clock.copy(previousKeyframeTrial = false, ordinaryRecovery = true)))
+        assertEquals(0L, budget(clock.copy(previousKeyframeTrial = false)))
+        assertEquals(0L, budget(clock.copy(advancing = false)))
+        assertEquals(0L, budget(clock.copy(programmeBufferMs = 11_999L)))
+        assertEquals(0L, budget(clock.copy(speed = 2f)))
+        assertEquals(0L, budget(clock.copy(queuedParentsUs = emptyList())))
+        assertEquals(0L, budget(clock.copy(reservedThroughUs = cut)))
+        assertEquals(0L, budget(clock.copy(rendererReadUs = cut - 299_999L)))
+        assertEquals(90L, budget(clock.copy(rendererReadUs = cut - 305_000L)))
+        assertEquals(85L, budget(clock.copy(positionMs = cut / 1000L - 550L)))
+        assertEquals(0L, budget(clock.copy(positionMs = cut / 1000L - 549L)))
+        assertEquals(0L, budget(cool = false))
+        assertEquals(0L, budget(reads = 1))
+    }
+
+    @Test fun pairRecoveryCanReadAtMostOneAdditionalOnboardAndNeverTheProgramme() {
+        val cut = 2_217_600_000L
+        val clock = ArchiveStartupClock(2_216_505L, 1f, true, upcomingCameraChange = true,
+            queuedParentsUs = listOf(cut), rendererReadUs = 2_216_820_000L,
+            programmeFrameRate = 50.0, programmeBufferMs = 22_359L, ordinaryRecovery = true,
+            incumbentLabels = setOf("main", "incumbent"))
+        fun lane(hits: Set<Int>) = priorCameraLane(clock, cut, listOf("main", "incumbent", "a", "b"),
+            listOf(1080, 540, 270, 270), hits, 0, 0)
+        assertEquals(2, lane(setOf(0, 1, 3)))
+        assertEquals(3, lane(setOf(0, 1, 2)))
+        assertNull(lane(setOf(0, 1)))
+        assertNull(lane(setOf(1, 2, 3)))
+        assertNull(lane(setOf(0, 2, 3)))
+    }
+
     @Test fun refusalInsideReleaseCallbackStillAllowsUnpublishedCameraRollback() = runBlocking<Unit> {
         val boundary = ClearHandoffBoundary()
         val startup = ArchiveCompositionStartup()

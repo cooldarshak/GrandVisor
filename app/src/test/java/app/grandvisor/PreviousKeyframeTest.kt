@@ -49,6 +49,54 @@ class PreviousKeyframeTest {
         assertFalse(RecoveryPictures.canFinish(240_000, 82, 260.66))
     }
 
+    @Test fun directorPairPreservesAllExistingDimensionsThroughEightFeeds() {
+        val six = (0 until 6).associate { "feed$it" to if (it == 0) 1920 to 1080 else 480 to 270 }
+        val eight = six + mapOf("stroll" to (480 to 270), "bottas" to (480 to 270))
+        assertTrue(sameProgrammeAddition(six, eight, "feed0", director = true))
+        assertFalse(sameProgrammeAddition(six, eight, "feed0"))
+        assertFalse(sameProgrammeAddition(six, eight + ("feed0" to (960 to 540)), "feed0", director = true))
+        assertFalse(sameProgrammeAddition(six, eight - "feed2" + ("new" to (480 to 270)), "feed0", director = true))
+        val extra = "extra" to (480 to 270)
+        assertFalse(sameProgrammeAddition(six + extra, eight + extra, "feed0", director = true))
+        assertFalse(sameProgrammeAddition(six, eight + extra, "feed0", director = true))
+    }
+
+    @Test fun onlyAnUnreleasedContiguousRenderedOutputAddsDecodedHeadroom() {
+        val held = RendererHeldPicture()
+        val first = base + 40_000L
+        assertFalse(held.extendsQueue(base, first))
+        held.acquired(12, base + 20_000L)
+        assertTrue(held.extendsQueue(base, first))
+        assertFalse(held.extendsQueue(base + 20_001L, first))
+        assertFalse(held.extendsQueue(base, first + 1L))
+        assertFalse(held.extendsQueue(base, first + 20_000L))
+        assertFalse(RecoveryPictures.canFinish(180_000L, 26, 195.5))
+        assertTrue(RecoveryPictures.canFinish(200_000L, 26, 195.5))
+        held.released(11)
+        assertTrue(held.extendsQueue(base, first))
+        held.released(12)
+        assertFalse(held.extendsQueue(base, first))
+        held.acquired(10, base + 20_000L)
+        held.clear()
+        assertFalse(held.extendsQueue(base, first))
+    }
+
+    @Test fun ordinaryRecoveryCapsTheUnqueuedPrefixOnlyWhileHealthy() {
+        val window = ArchiveCameraReadAhead()
+        fun sample(now: Long, read: Long, recovery: Boolean = true): Boolean {
+            window.begin(now, now, 2_000L, true, read, 2_700_000L, recovery = recovery)
+            return window.deferInput()
+        }
+        assertFalse(sample(1_000_000L, 1_600_000L))
+        window.output(1_000_000L)
+        assertFalse(sample(1_010_000L, 1_600_000L, recovery = false))
+        assertTrue(sample(1_020_000L, 1_600_000L))
+        assertFalse(sample(1_030_000L, 1_320_000L))
+        assertFalse(sample(1_080_000L, 1_600_000L))
+        window.reset()
+        assertFalse(sample(1_090_000L, 1_600_000L))
+    }
+
     @Test fun everyPossibleCutRequiresAllPrecedingPresentationTicks() {
         val journal=PictureHistory()
         repeat(300) {journal.add(offset+base-20_000)}

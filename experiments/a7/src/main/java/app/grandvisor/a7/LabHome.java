@@ -38,7 +38,7 @@ public final class LabHome extends Activity {
         notes=new TextView(this);
         notes.setTextSize(16);
         notes.setPadding(0,pad,0,pad);
-        notes.setText("Choose 36 network changes (about 3 minutes) or 72 camera changes (about 5 minutes). Keep the app open. "+
+        notes.setText("Choose 36 network changes (about 3 minutes) or 60 camera changes (about 4 minutes). Keep the app open. "+
             "You will see moving test patterns and hear a steady tone. Set a comfortable volume first. "+
             "This test uses generated video and a local connection on this device. No F1 account is needed.");
         box.addView(notes);
@@ -82,7 +82,7 @@ public final class LabHome extends Activity {
     }
     private void show(String data) {
         report=data;
-        int[] hits=new int[3], attempts=new int[3];
+        int[] hits=new int[3];
         int failures=0, gaps=0;
         boolean network=data.contains("BEGIN mode=whole96 ");
         for(String line:data.split("\n")) {
@@ -94,9 +94,8 @@ public final class LabHome extends Activity {
             if(!line.startsWith("ROW ")) continue;
             int idx=line.contains("mode=deadline96 ") || line.contains("mode=whole96 ")?0:
                     line.contains("mode=transfer96 ") || line.contains("mode=prefix96 ")?1:
-                    (line.contains("mode=tight96 ") || line.contains("mode=moving ")&&line.contains("resident=true "))?2:-1;
+                    line.contains("mode=tight96 ") || line.contains("mode=deadline24 ")?2:-1;
             if(idx<0) continue;
-            attempts[idx]++;
             if(field(line,"motionUs")<700000) hits[idx]++;
         }
         if(network) notes.setText(String.format(Locale.ROOT,
@@ -106,9 +105,9 @@ public final class LabHome extends Activity {
             hits[0],hits[1],hits[2],gaps,failures));
         else notes.setText(String.format(Locale.ROOT,
             "Motion under 700 ms\nFresh, local bytes    %d / 12\nFresh, delayed HTTP    %d / 12\n"+
-            "Already moving    %d / %d\n\nCases with continuity warnings    %d\nFailed cases    %d\n"+
-            "Save the full report for control, timing and quality results.",
-            hits[0],hits[1],hits[2],attempts[2],gaps,failures));
+            "Shorter keyframe interval    %d / 12\n\nCases with continuity warnings    %d\nFailed cases    %d\n"+
+            "Save the full report for control and timing results.",
+            hits[0],hits[1],hits[2],gaps,failures));
         save.setVisibility(Button.VISIBLE);
         save.setEnabled(true);
         save.setText("Save results to Downloads");

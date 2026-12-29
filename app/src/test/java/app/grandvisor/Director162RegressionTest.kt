@@ -28,7 +28,7 @@ class Director162RegressionTest {
                 val available = admission.available(frame,offers,directorOnboardLimit(0),time)
                 assertEquals(active,available)
                 assertEquals(active.take(4),admission.available(frame,offers,directorOnboardLimit(4),time))
-                assertEquals(active,directorPitBatch(available,offers,emptySet(),emptySet(),9))
+                assertEquals(active,directorPitBatch(available,offers,emptySet(),9))
                 peak = maxOf(peak,available.size)
             }
             assertEquals(if (race == "Australia") 5 else 3,peak)
@@ -43,7 +43,7 @@ class Director162RegressionTest {
         val admission = DirectorPitAdmission()
         val frame = DirectorPitFrame(active,mapOf("22" to rows.first().exit))
         admission.observe(1,frame,setOf("22"))
-        val first = directorPitBatch(active,emptySet(),emptySet(),emptySet(),8)
+        val first = directorPitBatch(active,emptySet(),emptySet(),8)
         assertEquals(listOf("23"),first.map { it.driver })
         admission.requested(first)
         val available = active.mapTo(hashSetOf()) { it.driver }
@@ -51,7 +51,7 @@ class Director162RegressionTest {
         admission.observe(1,after,emptySet())
         val others = admission.available(after,available,8,rows[1].exit)
         assertEquals(listOf("44","10","12"),others.map { it.driver })
-        val ready = directorPitBatch(others,setOf("10","12"),emptySet(),setOf("44"),8)
+        val ready = directorPitBatch(others,setOf("10","12"),setOf("44"),8)
         assertEquals(listOf("10","12"),ready.map { it.driver })
         admission.requested(ready)
         admission.observe(1,after,setOf("10","12"))
@@ -103,8 +103,8 @@ class Director162RegressionTest {
     }
 
     @Test fun measureBothSidesOnlyDuringObservedProgrammeTimeForEveryOutput() {
-        for (route in MovingCameraPool.Route.entries) for (secure in listOf(false,true)) for (live in listOf(false,true)) {
-            val output = MovingCameraPool.Output(route,secure,live,route == MovingCameraPool.Route.GRANDVISOR)
+        for (route in CameraOutput.Route.entries) for (secure in listOf(false,true)) for (live in listOf(false,true)) {
+            val output = CameraOutput(route,secure,live,route == CameraOutput.Route.GRANDVISOR)
             val key = DirectorEventCoverage.Key(DirectorView.BATTLE_PAIR,100,listOf("4","44"))
             val coverage = DirectorEventCoverage()
             val results = mutableListOf<DirectorEventCoverage.Result>()
@@ -138,31 +138,17 @@ class Director162RegressionTest {
         assertEquals(4000L,CameraDemand.cutReserveMs(9000,false))
         assertEquals(2000L,CameraDemand.cutReserveMs(9000,true))
         fun lanes(reads: Int, preparing: Int, tv: Boolean = false, pressure: Boolean = false) =
-            CameraDemand.parallelLimit(40_000,reads,preparing,tv,pressure,false)
-        assertEquals(1,CameraDemand.parallelLimit(8_000,0,0,false,false,false))
-        assertEquals(0,CameraDemand.parallelLimit(8_000,0,0,false,false,true))
-        assertEquals(0,CameraDemand.parallelLimit(5_999,0,0,false,false,false))
+            CameraDemand.parallelLimit(40_000,reads,preparing,tv,pressure)
+        assertEquals(1,CameraDemand.parallelLimit(8_000,0,0,false,false))
+        assertEquals(0,CameraDemand.parallelLimit(8_000,0,0,true,false))
+        assertEquals(0,CameraDemand.parallelLimit(5_999,0,0,false,false))
         assertEquals(4,lanes(0,0))
         assertEquals(2,lanes(0,2))
         assertEquals(0,lanes(1,0))
         assertEquals(0,lanes(0,0,pressure=true))
         assertEquals(1,lanes(0,0,tv=true))
         assertEquals(0,lanes(0,1,tv=true))
-        assertEquals("6",A7PreviewPool.replaceable(listOf("44","6"),listOf("10","44")))
-        assertNull(A7PreviewPool.replaceable(listOf("44","6"),listOf("6")))
-        assertTrue(A7PreviewPool.lookaheadMs(false,40_000,4500) > 5_000)
-        assertEquals(PickerWarmSelectionPolicy.PICKER_BUDGET_MS,A7PreviewPool.lookaheadMs(true,40_000,4500))
-    }
-
-    @Test fun trialReportsBlockedStageWithoutClaimingTheNextPreviewWorks() {
-        val trial = CameraCapacityTrial(9,0,
-            MovingCameraPool.Output(MovingCameraPool.Route.PHONE,false,false,false),this,1,1,listOf(0))
-        trial.blocked("MEMORY_ADMISSION")
-        repeat(4) { trial.blocked("CAPACITY") }
-        assertEquals("CAPACITY",trial.timeoutReason)
-        assertTrue(trial.diagnostics.contains("MEMORY_ADMISSION=1"))
-        assertEquals(0,trial.best)
-        trial.armed(100,500)
-        assertEquals("CUT_NOT_PRESENTED",trial.timeoutReason)
+        assertTrue(CameraPreparation.lookaheadMs(false,40_000,4500) > 5_000)
+        assertEquals(PickerWarmSelectionPolicy.PICKER_BUDGET_MS,CameraPreparation.lookaheadMs(true,40_000,4500))
     }
 }

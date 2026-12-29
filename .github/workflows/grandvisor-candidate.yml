@@ -181,9 +181,9 @@ jobs:
           mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
           ./gradlew --daemon :app:testDebugUnitTest \
             --tests '*PairedArchiveHandoffTest' --tests '*ReceiverCodecSelectorTest' --tests '*BakedGoogleMediaClockTest' --tests '*BakedAudioRecoveryTest' --tests '*PlanA401ProgrammeDrmTest' \
-            --tests '*PreviousKeyframeTest' --tests '*HevcCatchUpProofTest' --tests '*CameraHeaderSweepTest' \
+            --tests '*PreviousKeyframeTest' --tests '*ReplayAdditionsTest' --tests '*DirectorLatencyTest' --tests '*FiniteCameraTimelineTest' --tests '*HevcCatchUpProofTest' --tests '*CameraHeaderSweepTest' \
             --tests '*LiveDashSegmentWindowTest' --tests '*VideoSceneTest' --tests '*ParallelCameraPreparationTest' --tests '*CameraPreparationBudgetTest' --tests '*CameraRecoveryTest' --tests '*StandbyGridTest' --tests '*CastMotionReceiptTest' \
-            --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*A7PhoneTest' --tests '*MovingCameraPoolTest' --tests '*CameraCapacityTrialTest' --tests '*CastSceneTransitionPolicyTest' --tests '*PlanRRangeReaderTest' --tests '*SceneCodecTimestampCorrelationTest' \
+            --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*A7PhoneTest' --tests '*CastSceneTransitionPolicyTest' --tests '*PlanRRangeReaderTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' --tests '*TvPlaybackResponsivenessTest' \
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' --tests '*TrackMapControlsTest' --tests 'app.grandvisor.LayoutsTest' --tests '*BakedCastCodecFramingTest' \
@@ -224,6 +224,28 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "unrelatedFutureDiscontinuityAndGapDoNotRejectTheCurrentReplayPeriod",
+              "mismatchedFuturePeriodBlocksMovingHandoffBeforeTheNextRead",
+              "choiceIntervalAndUnchangedDeclinesKeepAllEightAttemptsHonest",
+              "eightPicksExerciseEachPartOfTheIntervalTwice",
+              "activeMetadataAloneCannotSuppressSmallInitialOffer",
+              "admitOnlyPureOnboardAdditionsAndBoundPairs",
+              "replay171KeepsProgrammeAndPinnedSizesAndMakesRoomForEight",
+              "confirmedShotsAndAlreadyPreparedPredictionsHaveNoExtraDwell",
+              "aWaitingPairGetsTheNextMediaCutButNeverDisplacesAnImmediateRevealOrAnIncident",
+              "simultaneousPitsShareVerifiedMediaButNeverWaitForAColdEntrant",
+              "mixedNineFeedCloseAndImmediateReaddKeepTheExactProgramme",
+              "addingACameraWithAnUnmatched421TransitionIsUnsafeBeforeClaim",
+              "synchronizedTransitionsStillRequireAnIntactTimeAndMap",
+              "rendererAdvanceCanRetireOnlyAStillUnclaimedTarget",
+              "directorPairPreservesAllExistingDimensionsThroughEightFeeds",
+              "onlyAnUnreleasedContiguousRenderedOutputAddsDecodedHeadroom",
+              "ordinaryRecoveryCapsTheUnqueuedPrefixOnlyWhileHealthy",
+              "previousGroupReadCanFinishOnlyInsideThePinnedSuccessorBudget",
+              "pairRecoveryCanReadAtMostOneAdditionalOnboardAndNeverTheProgramme",
+              "fullTowerChurnReusesExactWidthsWithinBoundedStorage",
+              "pausedProgrammeRetains384OverDistantReloadButDoesNotAuthorizeWork",
+              "newDirectorLoadsRequireOneVisibleWindowPerSource",
               "replay633FailedRemovalsAgainstTheOriginalInstalledSet",
               "secureRemovalKeepsBothOwnersAndRejectsStaleIdentities",
               "aMixedReadinessBattleCannotLoseItsDefender",
@@ -232,7 +254,7 @@ jobs:
               "adaptiveOnboardLayoutsPutTrackOverProgrammeLogoWithoutMovingAnyFeed",
               "pairedTrackOverlayLeavesTheRailIntactWithAuxiliaryFeeds",
               "fifthOnboardThresholdExcludesProgrammeAuxiliaryFeedsAndFixedReceiverPitMap",
-              "lateArmedSecondCutGetsItsEntireHoldWithoutRenewableGrace",
+              "cameraReadHorizonIsBounded",
               "coldProgrammeCanOverlapOneUnambiguousAudioPlaylistAtOneVideoWorker",
               "replayFieldEdgesWithExplicitAndAutomaticLimits",
               "albonExitingDoesNotCancelHamiltonOrBlockReadyGaslyAndAntonelli",
@@ -240,12 +262,12 @@ jobs:
               "emptyProgrammeAndFifthOnboardAtPhoneAndTelevisionSizes",
               "measureBothSidesOnlyDuringObservedProgrammeTimeForEveryOutput",
               "priorityReadAndMainQualitySurviveHighCameraDemand",
-              "trialReportsBlockedStageWithoutClaimingTheNextPreviewWorks",
+              "cachedCut27ProtectsUnreadWatermarkButCannotRenew",
               "aSwapPublishedDuringTheRecoverySampleIsFreshButNeverFutureProof",
               "forwardHintNeedsRunwayAndBothIndexesMustMatchAfterTheRead",
-              "maskedReceiverRequiresCompleteIdentityAndVisibleProgramme",
-              "growsOnlyAfterMeasuredMotionAndBacksOffOnDrops",
-              "requiresEightSecondsAtEachDistinctInstalledCount",
+              "retainedLayoutHidesAndRestoresOnlyInstalledWindowsWithTheProgrammeVisible",
+              "recentMotionNeedsConsistentDecoderAndNoDrops",
+              "cancellationOrPickerTimeoutNeverRevealsAnArmedSource",
               "coldRestartRetriesOnlyInheritedCamerasAfterInspectingTheActualCodedSize",
               "cleanupKeepsWorkingRenditionsWithoutUpgradingDirectorCameras",
               "coldAtlasRetryProtectsProgrammeHostAndEveryPin",
@@ -256,7 +278,7 @@ jobs:
               "replacingAParkedDirectorItemDoesNotPrepareTheReplacement",
               "retainedLocalAndReceiverTowerKeepTelemetryIndependentWithoutChangingBakedCapture",
               "incomingPreviewReusesItsAdvertisedSmallTrackAndKeepsProgrammeAndExplicitPins",
-              "prioritizeIntentThenUpcomingPitsAndViewportWithSharedLimits",
+              "viewportPreparesOnlyEligibleRequestsWithFocusFirst",
               "useOnlyAdvertisedPreviewHeightsWithinThePermittedRange",
               "keepPlayingRungsAndUpgradeOneCameraOnceItsSiblingsAreSafe",
               "trialsUseAllQuartersOfMeasuredWindowsAndNeverInventACadence",
@@ -282,7 +304,6 @@ jobs:
               "sixPitsAndTwoOverlappingPairsCanShareNineOnboards",
               "incidentCorrelatesLaterYellowAndNamedCarsWithoutTreatingTurnAsOpponent",
               "onlyTemporarySilentOnboardsGiveUpDecoderSpace",
-              "fullProgrammeWithOneToNineSmallOnboardsFitsObservedTilePartitions",
               "pitEntryOpensACameraButPurpleLapDoesNot",
               "wideDirectorEditCanHideAnIncumbentButNeverTheProgrammeOrAnIncomingTile",
               "sinkSeparatesAnExplicitClockResetFromARegressionWithinTheEpoch",
@@ -581,7 +602,6 @@ jobs:
               "movingCarTimeDoesNotRepublishUnchangedMapButFlagsAndSeekDo",
               "sixteenMillisecondRemovalKeepsFirstAudioSampleAndChecksOneMorePcmWrite",
               "textureViewSwapsQualifyWithoutASecondBenchmarkProbeOrDisplayTimestamps",
-              "groups450And14SurviveRecordedBodySizesAndTierReduction",
               "sevenToOneAtRecordedPositionKeepsOnlyTheProgrammeAndCountsLateFeedback",
               "uiWindowCannotChargeLateFramesOrAnOldFinishToAnotherEdit",
               "completedSelectionDefersEncodingWithinCapacityAndCaptureLifetime",
@@ -631,7 +651,6 @@ jobs:
               "aHundredWithdrawalAndReadmissionCyclesCannotOscillateOrStackSlots",
               "slowestPublishedTrackAndExpiryBoundPrediction",
               "singleFeedHealthDoesNotAuthorizeTwoFeedsAndStallsThrottleOverlays",
-              "remoteNavigationBoundsOnlyOptionalWork",
               "previewingTwoUpcomingVisitsCannotConsumeTheVisiblePitEvents",
               "anExpiredColdShotCannotBlockAReadyCameraFromAnotherEvent",
               "readyWindowsFillSpareSlotsWithoutWaitingForABatchOfColdCameras",

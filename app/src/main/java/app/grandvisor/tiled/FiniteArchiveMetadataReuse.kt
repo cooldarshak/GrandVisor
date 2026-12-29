@@ -665,11 +665,12 @@ internal class FiniteArchiveMetadataReuse(
     private var capacityMissMs: Long? = null
     // Media3 may already hold 40 s of samples. Its download cursor is not
     // the camera or rewind cursor. Use only a recent player clock.
-    private data class PlaybackCursor(val positionUs:Long,val observedAt:Long,val generation:Long,val media:Long)
+    private data class PlaybackCursor(val positionUs:Long,val observedAt:Long,val generation:Long,val media:Long,
+                                      val advancing:Boolean)
     @Volatile private var playbackCursor: PlaybackCursor? = null
     private var distantReclaimed = 0L
     private fun cursor(now: Long): Long? = playbackCursor?.takeIf {
-        it.generation == generation && it.media == mediaEpoch && it.positionUs >= 0 && now-it.observedAt in 0L..2_000L
+        it.generation == generation && it.media == mediaEpoch && it.advancing && it.positionUs >= 0 && now-it.observedAt in 0L..2_000L
     }?.positionUs
     private var undoHits = 0L
     private var playedReclaimed = 0L
@@ -689,11 +690,11 @@ internal class FiniteArchiveMetadataReuse(
     private var wideTier = 0L
     private var distantBypassAt:Long? = null
     internal enum class WarmAdmission { ALLOW, FULL, DISTANT_PRESSURE, RETIRED }
-    // #27 lost both rewind targets when the UI stopped submitting a fresh
-    // position for >2 s. Hold the last reservation across one parent during
-    // churn. This older sample never authorizes new work or schedules media.
+    // A paused playhead remains a retention hint only. It cannot authorize a
+    // request, renew a TTL or survive an epoch change. An advancing sample
+    // goes stale sooner because the next cut moves with playback.
     private fun retentionCursor(now:Long):Long? = playbackCursor?.takeIf {
-        it.generation == generation && it.media == mediaEpoch && it.positionUs>=0 && now-it.observedAt in 0L..8_000L
+        it.generation == generation && it.media == mediaEpoch && it.positionUs>=0 && now-it.observedAt in 0L..(if (it.advancing) 8_000L else 30_000L)
     }?.positionUs
     // Only estimates are held here. Foreground reads can always take priority.
     private val pendingCameraBytes = mutableMapOf<FragmentKey, Long>()
@@ -915,11 +916,11 @@ internal class FiniteArchiveMetadataReuse(
         fun retainedBytes() = synchronized(owner) {
             if (epoch==owner.generation && owner.mediaAllowed) owner.fragmentBytes else 0L
         }
-        fun playbackPosition(positionUs: Long) {
+        fun playbackPosition(positionUs: Long, advancing: Boolean = true) {
             // The UI clock must not wait for a large media copy or eviction.
             val media = owner.mediaEpoch
             if (epoch == owner.generation && owner.mediaAllowed && owner.replaySnapshots)
-                owner.playbackCursor = PlaybackCursor(positionUs,owner.nowMs(),epoch,media)
+                owner.playbackCursor = PlaybackCursor(positionUs,owner.nowMs(),epoch,media,advancing)
         }
 
         // Only an actual camera preparation can renew the edit interval.

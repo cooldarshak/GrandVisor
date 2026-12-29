@@ -3,8 +3,8 @@ set -euo pipefail
 compact=false
 switches=false
 short_queue=false
-cells=6
-rows=81
+cells=3
+rows=26
 upgrades=8
 if [[ "${STAGE:-full}" == compact || "${STAGE:-full}" == short ]]; then
     if [[ "$STAGE" == short ]]; then short_queue=true; fi
@@ -15,9 +15,9 @@ if [[ "${STAGE:-full}" == compact || "${STAGE:-full}" == short ]]; then
 fi
 if [[ "${STAGE:-full}" == switches ]]; then
     switches=true
-    cells=6
-    rows=72
-    upgrades=12
+    cells=5
+    rows=60
+    upgrades=0
 fi
 if [[ "${STAGE:-full}" == delivery ]]; then
     cells=3
@@ -30,7 +30,6 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
 # Exercise the public launcher on both device types for the delivery suite.
-# Keep explicit profiles in the original six-cell suite for budget controls.
 launcher=false
 if [[ "${STAGE:-full}" == delivery ]]; then
     launcher=true
@@ -64,7 +63,6 @@ test "$(grep -c 'ROW mode=' a7.log)" -eq "$rows"
 test "$(grep -c 'UPGRADE mode=' a7.log || true)" -eq "$upgrades"
 if [[ "$switches" == true ]]; then
     test "$(grep -c 'ROW mode=.* queued=' a7.log)" -eq "$rows"
-    test "$(grep -c 'POOL mode=moving' a7.log)" -eq "$upgrades"
 fi
 if [[ "$launcher" == true ]]; then
     test "$(grep -c 'WIRE mode=' a7.log)" -eq "$rows"

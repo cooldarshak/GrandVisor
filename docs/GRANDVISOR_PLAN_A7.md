@@ -1,6 +1,11 @@
 # A7 · Can a fresh onboard move in under 100 ms?
 
-**Decision window** · 27 December 2026 11:33:23 UTC through **29 December 2026 11:33:23 UTC**. Two calendar days including setup, failed runs and waiting for devices. No extensions or resets.
+**Current playback on rustnativev3** · The app no longer runs a background
+270p camera pool or offers a full-grid capacity test. The generated-media
+experiments below describe the original lab. See [current camera preparation
+and checks](#camera-preparation-and-checks-on-rustnativev3) for production playback.
+
+**Original decision window** · 27 December 2026 11:33:23 UTC through **29 December 2026 11:33:23 UTC**. Two calendar days including setup, failed runs and waiting for devices. No extensions or resets.
 
 **Baseline** · [Successful signed candidate #149](https://github.com/cooldarshak/GrandVisor/actions/runs/52084551513) on `rustnativev2`, commit `3ce1a7e0f1207246c7d0e7e12d6609bd3a11474a`. Start `rustnativev3` here. Keep the release player, app settings, Cast receivers, credentials, signing and release workflows untouched. Use a disposable lab package, generated content and read-only CI. No second player, spare video decoder or hidden decoded camera in the fresh cohort. No rollout from this plan.
 
@@ -99,24 +104,19 @@ Keep a full-response control. On the host, send a generated 270p fragment over a
 
 For Android, repeat the same generated packet transport with early and full admission. Require data arrival logs for every request, one video decoder and an advancing main picture and audio head. Record first nine pictures available, last byte, entry frame, first and second presented pictures and continuity. Test nominal 300, 600, 620, 640 and 1,100 ms leads. This deliberately oversamples the expected crossover point. It cannot estimate real-world coverage. A recorded motion before the last byte proves only that this fixture can start without a full response. The live service, protected streams, receivers and physical hardware remain separate decisions.
 
-## Authorized phone follow-up on rustnativev3
+## Camera preparation and checks on rustnativev3
 
-The separate follow-up requested after the two exported Qualcomm runs exercises
-ordinary signed-in playback in the signed candidate. It does not reopen the
-two-day generated-media screen or authorize a release. No sign-in information
-or replay URLs go to Actions. Use an entitled, local, clear HEVC replay on a
-phone. Keep the existing Media3 player, audible programme and Rust composite.
-AVC stays on its existing route. Protected streams and receivers require their
-own tests. TV qualification is deferred.
+Keep the existing Media3 player, audible programme and single video decoder
+on composed playback. Use an authorized session. Check each playback owner
+separately on clear and protected streams, for both live and replay. Keep
+credentials and media URLs out of exported evidence.
 
-1. Inspect up to two likely onboards at 12 s buffered or four at 24 s, within
-   the remaining camera, memory and decoder limits. A healthy phone may
-   prepare up to two previews during a slow overlay window if the current
-   decoder is advancing at 90% or more of its nominal rate with no new
-   drops or recent swap gap. Larger pools require the two healthy GL
-   windows. Prefer compatible 270p, then 360p or 540p, within the global
-   quality limit. A per-camera pin can join only at its exact advertised
-   height. Higher pins stay on the normal selection path.
+1. On clear HEVC replay, the app can read authorized camera headers while
+   idle. A picker viewport, focus change, favourite or forecast can prepare
+   compressed media without installing a hidden camera. A press or selection
+   in the open picker may use the current decoder for a short, bounded
+   preview when the programme has enough reserve. An explicit quality
+   override stays pinned. A visible onboard may still start at 270p.
 2. Reveal only selected, authorized cameras on advancing frames of the current
    masked picture. A stale grant, seek, changed output or unready picture loses
    the instant path. Count the regular switch in its own readiness class.
@@ -140,32 +140,18 @@ own tests. TV qualification is deferred.
 
 ### Run on the phone
 
-Enable diagnostic logs and select Single decoder, Auto quality, Moving cameras,
-Anticipate Smart Director cameras and Small camera previews. Disable
-Smart Director for the comparison. Start with only F1 Live at 1× with
-sound and let the replay stabilize for 20 seconds.
+Enable diagnostics and use a single audible broadcast at 1× in Single
+decoder mode. For the scripted fresh-add check, follow the
+[previous keyframe trial](A7_PREVIOUS_KEYFRAME_TRIAL.md). Use a separate
+session for manual additions and Smart Director.
 
-In Layout, show advanced diagnostics and select **Check A7 with real
-onboards**. Leave the picker untouched. The check uses the open replay
-and leaves up to five additional cameras visible. A promotion needs two
-distinct timestamps from the same installed composite, verified source
-membership and a 270p rendition. An unavailable pool is an explicit
-miss. Choose up to four drivers randomly outside the inspected group.
-Draw an intent in each quarter of the observed queue interval in shuffled
-order. Record the real position and next available cut at dispatch. If the
-queue cannot establish an interval, mark the phase unknown. Measure from
-Apply to confirmed movement, excluding the pre-intent sampling delay.
-Require the incoming network transfer after Apply to count a fresh addition.
-When the early read is later consumed from cache, require the same receipt
-object within this trace, the original request ID, byte count and order.
-A previously cached or ambiguous selection cannot pass as fresh.
-
-Read A7_PHONE_PREVIEW for each source and A7_PHONE_RESULT for each
-attempt. A7_PHONE_SPAN covers preparation through completion. It checks
-for decoder changes, audio track changes, output resets, frame gaps and
-audio sink interruptions. Keep the time to prepare the pool separate
-from the time to reveal it. A single comparison cannot establish a
-percentile or demonstrate Smart Director coverage.
+First allow playback to settle without an edit. Inspect the installed
+source labels and decoder count. Camera headers may appear as
+`A7_HEADERS` with `video=false`. The current picture must keep its original
+source set. Opening the picker and scrolling without pressing a driver
+must leave that set unchanged. Repeat with a cancelled press and confirm
+that any already armed picker cut retires without revealing the camera.
+A recent removal can keep a source temporarily available for undo.
 
 For manual verification, open Feeds, wait about
 two seconds and add one of the first two drivers. After the picture settles,
@@ -174,10 +160,11 @@ drivers across different positions. Then enable Smart Director and play through
 a battle and overlapping stops. Keep the programme audible. Export every rotated
 file for the session from Download/Pitwall.
 
-Inspect A7_POOL, A7_RENDITION, A7_SUFFIX, A7_PREFIX, A7_CUT and A7_UPGRADE alongside
+Inspect A7_PICKER, A7_SUFFIX, A7_PREFIX, A7_CUT and A7_UPGRADE alongside
 SELECTION_RESULT_SUMMARY. Group moving, preparing, compressed-only and
 unexpected additions separately by the recorded readiness. A tap does not
-establish a cold selection. Measure the Apply handler through the second
+establish a cold selection. Include preparation from the first choice and
+measure the Apply handler separately through the second
 distinct matching EGL submission. Director measurements start at the selection
 trace. Preserve failures and unconfirmed motion in the denominator. Report
 strictly under 700 ms separately from continuity. Require one surviving video
@@ -197,11 +184,10 @@ Keep the original accessible grid and TV focus order. Under pressure or
 on a constrained TV retain the ordinary grid. The local preview surface
 is excluded from protected, live and Cast output.
 
-For overlapping events, prioritize the current decision and imminent
-pits. Only a private Director draft can change to the first ready candidate.
+Smart Director may prepare compressed inputs for overlapping events.
 Publishing a visible camera still needs a current event, offer, playback
-clock and output. A disjoint idle pool may yield its unclaimed cameras.
-An in-flight splice that has been claimed must finish behind its mask.
+clock and output. A prediction alone cannot install a source. A picker
+splice that the loader has already claimed must finish behind its mask.
 
 On an eligible add keep the current renditions of visible cameras. Use the
 lowest advertised 270p or 360p clear variant within the quality limit on
@@ -237,89 +223,26 @@ and two finished in under 1,000 ms. In 50 of the 52 the first observed
 unread boundary was at least 700 ms away. These are historical observations
 from different recordings. They provide no timing result for this candidate.
 
-## Adaptive onboard pool and capacity check after candidate 160
+### Smart Director readiness by playback owner
 
-This experiment uses real onboards from the signed-in event. The generated
-A7 timing experiment, the existing on-screen A7 check and this hidden
-capacity check answer different questions.
-
-### Run the capacity check
-
-1. Enable diagnostic logging. In **Settings → Advanced → Camera preparation**,
-   set **Maximum preparation** to **Moving cameras** and enable **Small camera
-   previews**. Select single-decoder playback. Turn off Smart Director for
-   the capacity run so it cannot change the visible group.
-2. Start an eligible HEVC replay at 1× with audible F1 Live. Keep map and
-   tower in their normal positions. Wait for playback to settle. For native
-   GrandVisor Cast update both ends and enable logging on the TV too. The
-   receiver needs a running native composition with a confirmed audio source.
-3. Select **Layout → Diagnostics → Show advanced diagnostics → Test full
-   270p grid**. The sheet closes. The test uses mobile data or Wi-Fi.
-   Keep playback running. Reopen the same page to stop it or read the result.
-4. Start a separate run with Smart Director enabled to measure how often the
-   needed driver was already moving at detection. Include a pair and a pit
-   sequence, and keep the diagnostic log from the device that owns playback.
-   Run `python3 scripts/a7_camera_evidence.py <log-or-zip>` on the export.
-
-Each adaptive stage asks for one more masked onboard. Fixed playback
-measures the set you have already loaded. Only actual 270p sources in
-the installed picture count. The test needs at least eight seconds of
-advancing submitted picture timestamps, rendered video buffers and audio
-sink position, with one decoder and no reported frame losses, underruns,
-sink errors, presentation breaks or codec/track changes. Frames and clocks
-must achieve at least 90% of the expected progression. Missing evidence,
-an unavailable rendition, a failed transfer or a missed safe cut is an
-inconclusive capacity limit. Preparation has a 45-second limit. A cut armed before the deadline gets
-its scheduled runway once, capped at eight seconds, plus two seconds for
-presentation. Verified motion then gets its full eight-second hold. The best
-completed stage is a lower bound for that particular workload. It does
-not measure audible sound at the speakers or individual camera pixels.
-
-### Production scheduling
-
-1. When no event is predicted, rotate through authorized onboards and include
-   favourites. The active media and user selection have priority.
-2. Begin with one hidden source. Increase the target after five seconds of
-   sustained output at the current load. Discard the proof after a clock,
-   player or output change. Back off on regressions. The test result applies
-   only to the current owner.
-3. The adaptive clear path can exceed four masked cameras. Outside the full-grid test the mixed HEVC planner
-   admits at most ten total sources including all visible feeds. Nine
-   hidden cameras are the normal upper bound with one visible source. A diagnostic
-   request cannot waive decoder, memory, format or entitlement checks.
-4. Use spare network capacity for a bounded compressed tier at the next
-   unread media window. Retire stale reads on playback, session or network
-   changes. A cache hit supplies bytes and confers no presentation evidence.
-5. Rank current pits, both drivers in an active or predicted pair and
-   approaching pit entries before filler. Try to replace a low-priority
-   slot before the current lease expires, retaining the old picture until
-   an admitted cut. A busy main player can delay a refill.
-6. Emit DIRECTOR_READINESS before admission. The denominator includes each
-   distinct driver needed per event, excluding those already visible.
-   Count unavailable, unverified and compressed requests in that denominator.
-   Count only already moving requests in the numerator. Keep the submitted
-   pair metric separate.
-7. Preserve visible source heights, audio ownership and decoder capacity.
-   Require the existing authorization, timestamp and renderer checks for
-   promotion. No test seeks the programme or requests a second decoder.
-
-### Route limits and required physical evidence
+Inspect `DIRECTOR_READINESS` before admission. Count each distinct driver
+needed per event, excluding already visible drivers. Keep pending,
+unavailable, unverified and compressed-only requests in the denominator.
+Only an already moving camera counts toward the numerator. A pending
+camera needs a presentation receipt before it can count toward coverage.
+Report joint coverage of a pair separately.
 
 | Playback owner | Clear | Authorized protected |
 | --- | --- | --- |
-| Android phone | Adaptive finite HEVC can run the ladder. Live can check published media windows. | Rolling playback can reuse qualified, already installed temporary cameras. No speculative Media3 source replacement. |
-| Native Android TV | Same adaptive path with input and health checks. Low-memory and fixed-decoder sets keep conservative admission. | Existing secure composition can retain eligible temporary cameras. No secure surface readback. |
-| GrandVisor Cast | Sender-composed playback uses sender counters. A compatible paired native receiver can stage an aligned, masked continuation with its own counters. | Native continuation also requires the receiver's existing grant to cover the selection, the same programme and a safe queued cut. |
-| Google Cast | Sender-composed playback can use the adaptive sender path. A sender receipt cannot verify TV scanout. | A standalone receiver provides no secure hidden-window API or per-source decoder evidence. Preserve the existing route. |
+| Android phone | On replay check a fresh addition, a press, a cancelled press and an undo. On live check published windows only. | Keep the authorized rolling composition and secure surface. Check retirement when the event ends. |
+| Native Android TV | Repeat with D-pad focus and low-memory limits. Focus alone must leave the installed picture unchanged. | Verify the original secure host and audio owner remain active. |
+| GrandVisor Cast | A new native Director load must show every source once. A later layout edit may temporarily hide an installed camera for undo. Check the paired receiver’s submission and programme counters. | Require the TV’s authorization, secure output and matching playback clock. Retain the current programme if the receiver declines a change. |
+| Google Cast | For sender-composed playback check the sender’s source set and verify picture and sound separately on TV. | Standalone receivers provide no secure per-camera presentation receipts. Preserve playback and record the evidence gap. |
 
-A receiver can decline every optional candidate. Older receivers, direct
-players, incompatible video, insufficient buffer and outputs without verified
-counters cannot qualify. An unavailable test cannot establish zero hardware
-capacity. The app must never start an unprotected substitute. Keep physical
-verification open on each owner, separately for live and replay. Measure
-detection, preparation, submission, useful hold time, picture continuity and
-programme sound. Report fresh network adds separately even if every prepared
-promotion is fast.
+Run these checks separately for live and replay. Compare fresh additions,
+compressed hits and moving promotions. Include the time from detection
+or choice through preparation and confirmed movement. A receiver receipt
+alone cannot prove physical display or audible sound.
 
 ## Follow-up to the 161 phone recording
 
@@ -330,13 +253,13 @@ the number of driver windows Director may fill alongside the main feed.
 The initial limit is four on a phone and six on TV. Choose one through nine.
 Manual onboards use display space and stay under viewer control. Reducing the
 limit can retire a whole automatic pair together. The playback owner still
-enforces its decoder, authorization and headroom limits. Hidden previews
-use decoder space only. Raising the display limit cannot increase capacity.
+enforces its decoder, authorization and headroom limits. A temporary picker
+preview or undo still occupies decoder space.
 
 Both **Map + wrap** and **Map + columns** use one side column for one through
 four visible driver onboards. Adding the fifth opens the bottom row in
 Map + wrap or a second side column in Map + columns. Removing the fifth
-returns to one column. The main picture, auxiliary channels, hidden previews,
+returns to one column. The main picture, auxiliary channels, temporary previews,
 map and tower do not trigger expansion. For example, main plus four drivers
 is still one column. The tower retains its own space. The track starts over
 the broadcast logo on the main picture, just as in Main + strip. Move or
@@ -359,8 +282,8 @@ path uses the actual Director choices bound to that generation. It also
 checks suppression across repeated incompatible requests and re-evaluation
 when the scene changes. This replays decisions, not hardware playback.
 
-* Check an expired battle followed by a pit entry. A hidden, moving, still
-  authorized source can take the outgoing slot in one publication. Otherwise
+* Check an expired battle followed by a pit entry. An authorized,
+  moving source retained for undo can take the outgoing slot in one publication. Otherwise
   the expired windows close first. A retained programme can use the normal
   manual removal path if the resolution check declines. It must never take
   a stop-and-restart fallback.
@@ -394,8 +317,8 @@ when the scene changes. This replays decisions, not hardware playback.
 
 Run live and replay separately wherever available. Watch for continuous main
 picture and sound, one video decoder on composed routes, no underruns and
-no gaps above 100 ms. Physical output, fresh-add latency and sustained 270p
-capacity require new device evidence.
+no gaps above 100 ms. Physical output and fresh-add latency require
+new device evidence.
 
 ## Follow-up to the 162 phone recording
 
@@ -434,19 +357,15 @@ establish a hardware ceiling.
    If the original replay probe ages out, a queued internal IDR may justify a
    bounded read in the current parent. Only the common index after that read,
    a matching lease and the current renderer watermark may authorize a cut.
-6. **Preview priority.** Prefer active pits and battles over idle rotation.
+6. **Forecasts.** Prepare compressed inputs for active pits and battles.
    On finite replays a healthy reserve allows up to ten seconds of lookahead.
    Live timing uses published windows only. A missing incoming window cannot
    veto another driver's overlap with the current programme and visible sources.
-7. **Capacity trial.** Track the block reason at each step and preserve
-   the last verified count. Allow bounded retries. The eight-second moving
-   and audio proof must cover each count independently. A submitted GL swap
-   racing the sampling clock is rechecked against a fresh monotonic sample.
-8. **Programme protection.** Keep the installed main rendition when it
+7. **Programme protection.** Keep the installed main rendition when it
    matches the preference. Preserve viewer overrides. Defer automatic cold
    reads during recovery or insufficient reserve. Reject an incompatible
    edit without replacing the playing scene or the audio owner.
-9. **Useful coverage.** Inspect `DIRECTOR_EVENT_COVERAGE` per event and route.
+8. **Useful coverage.** Inspect `DIRECTOR_EVENT_COVERAGE` per event and route.
    Compare first complete coverage, remaining event time and time with all
    participants submitted. Gaps over 1.5 seconds are unsampled. End the
    interval at a seek or output change. An EGL submission or receiver report
@@ -468,66 +387,3 @@ from Apply. Report moving promotions, compressed hits, fresh network additions
 and unverified requests separately. Log failed and expired attempts too.
 Confirm a single video decoder through edits, no programme rebuffer, no audio
 restart or underrun, and no unexplained presentation gaps above 100 ms.
-
-## Full 270p grid experiment
-
-Use the [capacity check](#run-the-capacity-check) on an authorized F1 session.
-Save the diagnostic ZIP after each run. Start with the normal main quality,
-map and tower. Keep the device on a stable network. A full run uses data
-for every selected source and takes at least 176 seconds for 22 steps.
-Stop from the same control at any time. The experiment leaves the viewer’s
-quality settings intact and never trains the automatic preview pool.
-
-| Playback owner | Clear HEVC | Authorized protected HEVC |
-|---|---|---|
-| Android phone | Start with one audible programme for adaptive replay. For fixed or live output, load silent 270p onboards first. | Use the installed secure set. Keep the current authorization, secure surface and audio owner. |
-| Android TV | Adaptive replay uses the same procedure. For TCL G09, low-memory, fixed and live playback use the installed set. Leave map and tower enabled. | Test an installed set on the TV itself and check input responsiveness during the hold. |
-| GrandVisor Cast | On a paired native receiver start with its smallest stable composition and update both ends. A sender-composed stream measures the sender. | Only an authorized paired receiver with a supported continuation, masked layout and clock receipts can grow the grid. Reject a transition requiring a reload. |
-| Google Cast | Measure the sender for a supported sender-composed replay. Check picture and sound on the TV separately. | Standalone receivers lack the required secure scene and per-source receipts. Leave playback alone and report the missing proof. |
-
-For an installed set, select each onboard at **270p**, keep only the main
-audible and wait for playback to settle. The experiment hides the silent
-windows and measures that exact set once. Add another camera between runs
-to test a larger set. Resizing a fixed composition could replace the decoder.
-The result covers the steady interval only. A route without sufficient
-evidence returns a prerequisite or a stop reason. This includes sources
-that have no 480 × 270 rendition. No capability follows from a blocked run.
-
-### What counts
-
-* An adaptive run grows by one while retaining the previous racing numbers.
-  It starts with the F1 roster and the route’s limit. The clear Rust packet
-  allows 24 total sources including the main. The native paired protocol
-  currently allows at most eight including the main. Masks, filler cells
-  and requested renditions alone cannot qualify a driver.
-* Count only distinct source labels mapped to roster drivers at an observed
-  480 × 270, with just the original programme in the submitted window.
-  Keep the main source dimensions constant. Check installed source revision,
-  submitted timestamps, rendered buffers, one video decoder, audio position,
-  track and decoder events and errors. Stop on missing evidence or loss of
-  continuity. Each successful eight-second hold is independent.
-* Read `A7_CAPACITY` START, MEASURING, PASS and END records. END gives
-  `best`, `verifiedMs`, `drivers`, `roster`, `scope`, `mode` and `reason`.
-  `capacityBlocked` in the evidence report counts rejected attempts. Keep
-  sender, receiver and device runs separate. Counters establish progression
-  of the composed stream. They cannot inspect a secure camera’s pixels or
-  certify audible sound from the TV speakers.
-* Clear-grid admission uses coded dimensions, a 4096 × 2176 ceiling and at
-  most 32 cells. With the two recorded 1080p geometries, 960 × 544 cells
-  leave space for 12 onboards and 640 × 384 cells for 21. A compatible
-  1280 × 720 main in four 640 × 384 cells leaves room for the full 22.
-  These are geometry limits before hardware, memory, bandwidth and timing
-  checks. Run a separate 720p session if desired. Never lower the programme
-  during a run to get a larger count.
-
-### Reproduce the generated-media check
-
-With Kvazaar, FFmpeg, Python 3 and the locked Cargo dependencies installed,
-run `python3 tools/verify_full_grid.py`. The example encodes one programme
-and 22 independent animations, composes each grid size through the Rust
-clear atlas and decodes the largest output for pixel comparison. It also
-passes the changing sizes through one software video decoder with a
-generated audio track and a supplied timeline. Every 96-frame fragment
-lasts 1.92 seconds at 50 fps. The five fragments per step cover 9.6 seconds.
-This verifies media correctness offline. Device speed, Android codec reuse,
-F1 delivery, secure output and physical playback require separate evidence.

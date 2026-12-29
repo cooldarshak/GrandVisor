@@ -1,7 +1,6 @@
 package app.grandvisor.a7;
 
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.content.Context;
 import android.media.AudioTrack;
 import android.os.Bundle;
@@ -28,7 +27,6 @@ import androidx.media3.extractor.Extractor;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static app.grandvisor.a7.PreviewStage.check;
-import static app.grandvisor.a7.PreviewPolicy.*;
 
 /** New experiments only. The original A/B/C screen is still independently runnable. */
 public final class PreviewScreen extends Activity implements SurfaceHolder.Callback {
@@ -41,7 +39,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         report.append(s).append('\n');
     }
     final Handler ui=new Handler(Looper.getMainLooper());
-    String[] cases={"fresh","picker","director","pool8","pool25","pool22"};
+    String[] cases={"fresh","picker","director"};
     SurfaceHolder holder;
     int index;
     boolean tv, low;
@@ -49,8 +47,6 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
-        PreviewPolicy.test();
-        MovingPool.test();
         if(getIntent().getBooleanExtra("compact",false))
             cases=new String[]{"compactFresh","pair","compactDirector"};
         if(getIntent().getBooleanExtra("switches",false))
@@ -95,12 +91,9 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         final SwitchTrials switches;
         int activeAtChoice;
         void record(String s) { log(s); }
-        boolean tvProfile() { return tv; }
-        boolean lowProfile() { return low; }
-        void memory(ActivityManager.MemoryInfo info) { getSystemService(ActivityManager.class).getMemoryInfo(info); }
         android.content.res.AssetManager assets() { return getAssets(); }
-        final boolean picker, director, fresh, hidden, pair, compact;
-        final String mainKey, soloKey, pickKey;
+        final boolean picker, director, fresh, pair, compact;
+        final String mainKey, soloKey;
         final int count, total;
         final PreviewStage stage;
         final HandlerThread thread=new HandlerThread("preview-egl");
@@ -118,9 +111,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         volatile boolean playing;
         int frame=-1, phase=-1, head, trial, choice, firstFrame, ready, previousMask;
         int headStart, audioStart, stallStart, dropStart, target=-1, at, horizon, startMask;
-        int budget, cue, candidate, skipped;
-        long recentGap;
-        int lastUnderruns,lastStalls;
+        int candidate, skipped;
         long request, first, open, readyAt, worstGap, gap, maxHeadGap, headGap, lastHead;
         long startCpu, firstMain, upgrade, hdSince;
         boolean upgrading;
@@ -128,17 +119,16 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             this.mode=mode; tag=" mode="+mode;
             switches=(java.util.Arrays.asList(SwitchTrials.MODES).contains(mode) || java.util.Arrays.asList(SwitchTrials.DELIVERY).contains(mode))?new SwitchTrials(mode,source):null;
             pair=mode.equals("pair");
-            compact=pair || mode.startsWith("compact") || switches!=null && !switches.moving;
+            compact=pair || mode.startsWith("compact") || switches!=null;
             picker=mode.equals("picker"); director=mode.equals("director") || mode.equals("compactDirector");
-            fresh=mode.equals("fresh") || mode.equals("compactFresh") || switches!=null && !switches.moving; hidden=mode.startsWith("pool");
-            count=compact ? 2:hidden ? Integer.parseInt(mode.substring(4)):4;
-            total=switches!=null?SwitchTrials.PHASES.length:pair?100:hidden?count:director?10:8;
+            fresh=mode.equals("fresh") || mode.equals("compactFresh") || switches!=null;
+            count=compact ? 2:4;
+            total=switches!=null?SwitchTrials.PHASES.length:pair?100:director?10:8;
             mainKey=switches!=null?source.base:compact?"base":"main";
-            pickKey=compact?"likely":"pick";
             soloKey=compact?"compact":"solo";
             if(compact && getIntent().getBooleanExtra("shortQueue",false))
                 source.videoLeadUs=120_000;
-            stage=new PreviewStage(count,switches!=null && switches.moving);
+            stage=new PreviewStage(count);
             order=new int[count];
             for(int i=0;i<count;i++) order[i]=i+1;
             for(int i=count-1;i>0;i--) {
@@ -152,15 +142,15 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 try {
                     if(switches!=null) {
                         switches.load(source,getAssets());
-                    } else if(hidden || pair) {
+                    } else if(pair) {
                         source.next=mode;
                         source.add(getAssets(),mode);
                     } else {
                         source.next=mainKey;
                         source.add(getAssets(),mainKey);
+                        if(picker) source.add(getAssets(),"pick4");
                         for(int i=1;i<=count;i++) {
                             if(fresh || director) source.add(getAssets(),soloKey+i);
-                            if(picker || director) source.add(getAssets(),pickKey+i);
                             if(picker) source.add(getAssets(),"upgrade"+i);
                         }
                     }
@@ -236,7 +226,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
         int underruns() { return track==null ? -1:track.getUnderrunCount(); }
 
         void sample() {
-            stage.frame(picker || pair || switches!=null && switches.moving && trial%2==0,choice);
+            stage.frame(picker || pair,choice);
             long now=us();
             int delta=phase<0?1:Math.floorMod(stage.stamp-phase,96);
             if(delta==0) return;
@@ -244,7 +234,6 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             if(frame>=0) {
                 long d=now-lastVideo;
                 worstGap=Math.max(worstGap,d);
-                recentGap=Math.max(recentGap,d);
                 if(request!=0) gap=Math.max(gap,d);
                 frame+=delta; skipped+=delta-1;
             } else {
@@ -266,13 +255,11 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 playing=true;
                 log("START"+tag+" mainUs="+firstMain+" bothUs="+(now-started)+" codec="+codec);
             }
-            if((hidden || pair) && readyAt==0 && Integer.bitCount(ready)==count) {
+            if(pair && readyAt==0 && Integer.bitCount(ready)==count) {
                 readyAt=now;
                 log("READY"+tag+" moving="+count+" fromStartUs="+(now-started));
             }
             if(!playing || frame<20) return;
-            if(switches!=null && switches.moving && open!=0 && request==0 && target>frame)
-                switches.refresh(this);
             if(upgrading) {
                 check(stage.promoted!=0,"lost onboard while upgrading");
                 if(stage.hd==choice) {
@@ -280,10 +267,6 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                     else {
                         log("UPGRADE"+tag+" trial="+trial+" cam="+choice+" firstUs="+(hdSince-request)+
                                 " motionUs="+(now-request)+" gapUs="+gap+" underruns="+(underruns()-audioStart));
-                        if(switches!=null) {
-                            source.next=mainKey;
-                            open=0;
-                        }
                         choice=0; upgrading=false; request=0; hdSince=0;
                         target=frame+13;
                     }
@@ -304,12 +287,6 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 return;
             }
             if(fresh && mask!=0) return;
-            if(switches!=null && switches.moving && open==0) {
-                if(mask!=0 || stage.hd!=0) return;
-                open=us();
-                target=switches.open(this);
-                return;
-            }
             if(picker && open==0) {
                 open=us(); source.next="pick4";
                 log("OPEN"+tag+" frame="+frame);
@@ -319,7 +296,7 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 readyAt=now;
                 log("READY"+tag+" moving=4 openUs="+(now-open)+" fromStartUs="+(now-started));
             }
-            if((hidden || pair) && readyAt==0) return;
+            if(pair && readyAt==0) return;
             if(director && open==0) {
                 if(mask!=0) return;
                 prepareDirector();
@@ -332,9 +309,9 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                 return;
             }
             if(frame<target) return;
-            int camera=director || switches!=null && switches.moving?candidate:order[trial%count];
-            if(fresh) check(mask==0,"fresh camera already resident");
-            if(picker || pair || hidden) check(ready==(1<<count)-1,"pool lost");
+            int camera=director?candidate:order[trial%count];
+            if(fresh || director) check(mask==0,"fresh camera already resident");
+            if(picker || pair) check(ready==(1<<count)-1,"visible camera lost");
             check(!picker || stage.hd!=camera,"already high");
             headStart=head; stallStart=stalls; dropStart=drops; audioStart=underruns();
             gap=0; headGap=0; first=0; at=frame; horizon=source.submitted;
@@ -342,28 +319,15 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
             choice=camera;
             activeAtChoice=mask;
             if(switches!=null) switches.request(this,camera);
-            else if(fresh || (director && choice>budget)) source.next=soloKey+camera;
+            else if(fresh || director) source.next=soloKey+camera;
         }
         void prepareDirector() {
-            ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
-            getSystemService(ActivityManager.class).getMemoryInfo(mem);
-            // Synthetic event hints, with an occasional surprise outside the leading group.
-            cue=trial%Cue.values().length;
+            // A cue sets the decision time. Keep the programme alone until then.
             int lead=trial<5?2600:450;
-            Candidate[] hints=new Candidate[count];
-            for(int i=0;i<hints.length;i++) hints[i]=new Candidate(i+1,Cue.values()[(cue+i)%5],lead+200*i);
-            int cap=budget(tv,low,count,mem.availMem,trial%3==2?1000000:4000000,compact?662000:500000,
-                    recentGap,underruns()>lastUnderruns || stalls>lastStalls);
-            recentGap=0; lastUnderruns=underruns(); lastStalls=stalls;
-            int selected=rank(hints,cap);
-            budget=Integer.bitCount(selected);
-            check(selected==(1<<budget)-1,"unexpected fixture rank");
             candidate=trial%3==2?count:1;
             open=us();
-            if(budget>0) source.next=pickKey+budget;
             target=frame+lead/20;
-            log("HINT"+tag+" event="+hints[0].cue+" budget="+budget+" leadMs="+lead+
-                    " slot="+candidate+" availableMiB="+(mem.availMem>>20));
+            log("HINT"+tag+" leadMs="+lead+" slot="+candidate);
         }
         void complete(long now) {
             trial++;
@@ -376,15 +340,14 @@ public final class PreviewScreen extends Activity implements SurfaceHolder.Callb
                     " underruns="+(underruns()-audioStart)+" decoders="+decoders+" releases="+releases+
                     " tracks="+tracks+" stalls="+(stalls-stallStart)+" drops="+(drops-dropStart)+
                     " jumps="+jumps+" errors="+sinkErrors+" fromOpenUs="+(open==0?-1:now-open)+
-                    " budget="+budget+" cue="+(director?Cue.values()[cue]:"none")+
                     (switches==null?"":switches.details(this)));
-            if(picker || switches!=null && switches.moving) {
+            if(picker) {
                 // Only switch to the 540p crop when its optical identity and phase both match.
                 upgrading=true; upgrade=now;
-                source.next=(switches==null?"upgrade":"focus")+choice;
+                source.next="upgrade"+choice;
             } else {
                 choice=0; request=0; target=trial==total?frame+15:-1;
-                if(!hidden && !pair) { source.next=mainKey; open=0; }
+                if(!pair) { source.next=mainKey; open=0; }
             }
         }
         void finish(Throwable error) {

@@ -84,14 +84,14 @@ class Director161RegressionTest {
         for (batch in listOf(true,false)) {
             fun group(slots: Int, visible: Set<String> = emptySet()) = directorWholeShots(
                 directorCameraCandidates(listOf(battle,pass),visible,slots) { it }, slots,batch,
-                prepared={false},advancing={false},ready={it=="4"})
+                prepared={false},ready={it=="4"})
             assertTrue(group(1).isEmpty())
             assertEquals(listOf("44"),group(1,setOf("4")).single().second)
             assertEquals(listOf("4","44"),group(2).single().second)
             assertEquals(listOf("4","44"),group(3).flatMap { it.second })
             assertEquals(listOf("16"),group(1,setOf("4","44")).single().second)
             val instant = directorWholeShots(directorCameraCandidates(listOf(battle,pass),emptySet(),3) { it },
-                3,batch,prepared={true},advancing={true},ready={true})
+                3,batch,prepared={true},ready={true})
             assertEquals(if (batch) listOf("4","44","16") else listOf("4","44"),instant.flatMap { it.second })
             assertTrue(directorCameraCandidates(listOf(battle),emptySet(),2) { it.takeIf { it != "44" } }.isEmpty())
         }

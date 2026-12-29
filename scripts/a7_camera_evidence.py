@@ -90,7 +90,7 @@ class DirectorCoverage:
             names = ("epoch","eventUtc","view","drivers","driver","route","protected","live","remote","state")
             if not all(name in fields for name in names):
                 return
-            if fields["state"] not in {"VISIBLE","MOVING","COMPRESSED","NO_OFFER","NOT_MOVING","UNKNOWN"}:
+            if fields["state"] not in {"VISIBLE","PENDING","MOVING","COMPRESSED","NO_OFFER","NOT_MOVING","UNKNOWN"}:
                 return
             drivers = frozenset(fields["drivers"].split(","))
             if fields["driver"] not in drivers:
@@ -188,11 +188,11 @@ def report(source):
     groups = defaultdict(list)
     counts = Counter()
     trials = Counter()
+    modes = defaultdict(Counter)
+    verified_choices = defaultdict(list)
     catch_up = Counter()
     recovery = defaultdict(Counter)
     prior = Counter()
-    capacity = []
-    blocked = Counter()
     flags = set()
     span_fields = ("drops", "outputBreaks", "underruns", "audioErrors", "videoEvents",
                    "audioEvents", "betweenDrops", "betweenBreaks", "betweenUnderruns",
@@ -223,18 +223,6 @@ def report(source):
                 interrupted[route] += 1
             else:
                 ended[route, view].append(int(initial) if initial.isdigit() else None)
-        if "A7_CAPACITY stage=BLOCKED " in line:
-            reason = re.search(r"\breason=([A-Z_]+)", line.split("A7_CAPACITY stage=BLOCKED ", 1)[1])
-            blocked[reason[1] if reason else "UNKNOWN"] += 1
-        if "A7_CAPACITY stage=END " in line:
-            fields = dict(re.findall(r"(\w+)=([^\s]*)", line.split("A7_CAPACITY stage=END ", 1)[1]))
-            if all(fields.get(k, "").isdigit() for k in ("best", "ceiling")) and fields.get("reason"):
-                for key in ("best", "ceiling", "roster", "verifiedMs"):
-                    if fields.get(key, "").isdigit():
-                        fields[key] = int(fields[key])
-                if "drivers" in fields:
-                    fields["drivers"] = [d for d in fields["drivers"].split(",") if d.isdigit()]
-                capacity.append(fields)
         if "A7_PRIOR group=" in line:
             stage = re.search(r"\bstage=([A-Z_]+)", line)
             prior[stage[1] if stage and stage[1] in {
@@ -259,12 +247,30 @@ def report(source):
                             stats[key] += int(fields[key])
                 elif stage == "COMMITTED" and re.fullmatch(r"[0-9]{1,2}", fields.get("skipped", "")):
                     stats["hiddenSkippedAtCommit"] += int(fields["skipped"])
+        if "A7_CATCH_RESULT id=" in line:
+            fields = dict(re.findall(r"(\w+)=([^\s]+)", line.split("A7_CATCH_RESULT ", 1)[1]))
+            mode = fields.get("mode")
+            if mode in ("INDEXED", "PRODUCTION") and fields.get("category") == "FRESH_NETWORK":
+                output = ("SENDER" if fields.get("senderOnly") == "true" else
+                          "TV" if fields.get("screen") == "TV" else "PHONE")
+                try:
+                    duration = float(fields.get("fromChoiceMs", "nan"))
+                except ValueError:
+                    duration = None
+                # Both threshold flags already require a continuous programme.
+                # Use only the recorded flags for qualifying short edits.
+                steady = (ms(duration) and fields.get("steady") == "true" and
+                          fields.get("freshUnder1000") == "true" and
+                          (duration >= 700 or fields.get("under700") == "true"))
+                verified_choices[mode + "/" + output].append((duration, steady, None))
         if "A7_CATCH_SUMMARY attempts=" in line:
             fields = dict(re.findall(r"(\w+)=(\d+)", line))
+            mode = re.search(r"\bmode=(INDEXED|PRODUCTION)\b", line)
             for key in ("attempts", "committed", "earlier", "fresh", "under700",
                         "under1000", "recoveredUnder1000"):
                 if key in fields:
                     catch_up[key] += int(fields[key])
+                    modes[mode[1] if mode else "LEGACY"][key] += int(fields[key])
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -341,10 +347,11 @@ def report(source):
             "directorEndedEvents": dict(together) or None,
             "directorInterruptedEvents": dict(interrupted) or None,
             "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,
+            "trialsByMode": {k: dict(v) for k, v in modes.items()} or None,
+            "freshChoiceToMotionMs": {k: cohort(v) for k, v in verified_choices.items()} or None,
             "decoderStagesByEdit": {k: dict(v) for k, v in recovery.items()} or None,
             "directorCoverage": director.summary(),
             "movingAtDetection": director.ready_summary(),
-            "capacityRuns": capacity or None, "capacityBlocked": dict(blocked) or None,
             "otherRecords": dict(counts), "phoneCheck": dict(trials) or None,
             "observedSessionFlags": sorted(flags) if counts["sessionSamples"] else None}
 

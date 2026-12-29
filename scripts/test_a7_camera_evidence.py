@@ -4,6 +4,28 @@ from a7_camera_evidence import report
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_indexed_and_ordinary_clocks_remain_separate_across_rotations(self):
+        def sample(duration, mode="INDEXED", route="screen=TV senderOnly=false",
+                   qualified="true", category="FRESH_NETWORK"):
+            return (f"A7_CATCH_RESULT id=3 category={category} ms=600 fromChoiceMs={duration} "
+                    f"steady=true under700={qualified} freshUnder1000={qualified} {route} mode={mode}")
+        summary = "A7_CATCH_SUMMARY attempts=8 committed=1 fresh=7 under700=0 under1000=1"
+        data = report([sample(700), sample(1000), sample(651,qualified="false"),
+                       sample(340,category="MOVING"), sample("null"), sample(671,"PRODUCTION"),
+                       sample(490,route="screen=PHONE senderOnly=true"),
+                       "=== CONTEXT FROM PRIOR SEGMENTS", sample(304), "=== END CONTEXT",
+                       summary, summary+" mode=INDEXED", summary+" mode=PRODUCTION"])
+        rows = data["freshChoiceToMotionMs"]
+        self.assertEqual(rows["INDEXED/TV"]["attempts"],4)
+        self.assertEqual(rows["INDEXED/TV"]["unconfirmed"],1)
+        self.assertEqual(rows["INDEXED/TV"]["under700Continuous"],0)
+        self.assertEqual(rows["INDEXED/TV"]["under1000Continuous"],1)
+        self.assertEqual(rows["INDEXED/SENDER"]["attempts"],1)
+        self.assertEqual(rows["PRODUCTION/TV"]["under700Continuous"],1)
+        self.assertEqual(data["trialsByMode"]["LEGACY"]["attempts"],8)
+        self.assertEqual(data["trialsByMode"]["PRODUCTION"]["attempts"],8)
+        self.assertEqual(data["trialsByMode"]["INDEXED"]["attempts"],8)
+
     def test_ended_events_account_for_already_open_tiles_and_exclude_discontinuities(self):
         rows = [f"DIRECTOR_EVENT_COVERAGE view=PIT_STOPS firstTogetherMs={first} reason={reason} "
                 "route=PHONE protected=false live=false" for first,reason in
@@ -49,6 +71,14 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertIsNone(result["previousKeyframe"])
         self.assertEqual(result["groups"], {})
 
+    def test_pending_is_a_requested_driver_even_if_motion_follows(self):
+        event = ("DIRECTOR_READINESS view=OVERTAKES epoch=2 eventUtc=100 drivers=4,81 "
+                 "route=TV protected=false live=false remote=false driver=4 ")
+        groups = report([event+"state=PENDING",event+"state=MOVING height=270"])["movingAtDetection"]["groups"]
+        self.assertEqual(groups["all"]["requested"],1)
+        self.assertEqual(groups["TV/false/false/false"]["PENDING"],1)
+        self.assertEqual(groups["all"]["movingPercent"],0)
+
     def test_first_readiness_preserves_unavailable_and_separates_routes(self):
         shared = "DIRECTOR_READINESS view=OVERTAKES epoch=2 eventUtc=100 drivers=4,81 "
         phone = shared + "route=PHONE protected=false live=false remote=false "
@@ -64,23 +94,6 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(groups["GRANDVISOR/true/true/true"]["movingPercent"],0)
         self.assertIsNone(report([tv+"driver=4 state=VISIBLE"])["movingAtDetection"]["groups"]["all"]["movingPercent"])
         self.assertIsNone(report([])["movingAtDetection"])
-
-    def test_grid_measurements_preserve_scope_roster_and_rejections(self):
-        rows = ["A7_CAPACITY stage=BLOCKED route=GOOGLE reason=NO_RECEIVER_PROOF",
-                "A7_CAPACITY stage=END best=3 ceiling=22 reason=SOURCE_GRID mode=CLEAR_RAMP "
-                "scope=SENDER roster=22 verifiedMs=8050 drivers=4,81,16 obstacles=SOURCE_GRID=3"]
-        self.assertIsNone(report(rows[:1])["capacityRuns"])
-        summary = report(rows)
-        self.assertEqual(summary["capacityBlocked"], {"NO_RECEIVER_PROOF": 1})
-        run = summary["capacityRuns"][0]
-        self.assertEqual(run["drivers"], ["4", "81", "16"])
-        self.assertEqual((run["scope"], run["roster"], run["verifiedMs"]), ("SENDER", 22, 8050))
-        self.assertEqual(run["obstacles"], "SOURCE_GRID=3")
-
-    def test_capacity_requires_completed_run(self):
-        rows = ["A7_CAPACITY stage=PASS goal=5","A7_CAPACITY stage=END best=3 ceiling=9 reason=SOURCE_UNAVAILABLE"]
-        self.assertIsNone(report(rows[:1])["capacityRuns"])
-        self.assertEqual(report(rows)["capacityRuns"][0]["best"],3)
 
     def test_ambiguous_and_unconfirmed_stay_in_denominator(self):
         def row(known, category, ms, steady):

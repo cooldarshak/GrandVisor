@@ -53,4 +53,23 @@ class TowerTextWidthCacheTest {
         assertEquals(9f, cache.width("second", 8f, false) { 9f })
         assertEquals(2, cache.entries())
     }
+
+    @Test fun fullTowerChurnReusesExactWidthsWithinBoundedStorage() {
+        for (limit in listOf(1,9,96,512)) {
+            val cache = TowerTextWidthCache(limit)
+            var reads = 0
+            repeat(200) { tick ->
+                repeat(22) { car ->
+                    val text = ((car * 13 + tick) % 320).toString()
+                    val size = if (tick % 40 < 20) 8f else 9f
+                    val bold = car % 3 == 0
+                    val expected = text.toInt() + size + (if (bold) 0.5f else 0f)
+                    assertEquals(expected, cache.width(text,size,bold) { reads++; expected })
+                    assertEquals(expected, cache.width(text,size,bold) { error("immediate miss") })
+                }
+            }
+            assertTrue(cache.entries() <= limit)
+            if (limit == 512) assertTrue(reads < 4000)
+        }
+    }
 }

@@ -19,6 +19,7 @@ internal class CatchUpCodecAdapter(
 ) : ForwardingMediaCodecAdapter(delegate) {
     private class Output(val index:Int,val info:MediaCodec.BufferInfo)
     private val ready=ArrayDeque<Output>()
+    private val held = RendererHeldPicture()
     private val hidden=HashSet<Long>()
     private val history=PictureHistory()
     private var checked:CatchUpRequest?=null
@@ -65,7 +66,7 @@ internal class CatchUpCodecAdapter(
         ready.pollFirst()?.let {
             val o=it.info
             bufferInfo.set(o.offset,o.size,o.presentationTimeUs,o.flags)
-            return it.index
+            return rendererOutput(it.index, bufferInfo)
         }
         if(barrier!=0) return barrier.also { barrier=0 }
         while(true) {
@@ -88,8 +89,25 @@ internal class CatchUpCodecAdapter(
                     hidden.clear()
                 }
             }
-            return index
+            return rendererOutput(index, bufferInfo)
         }
+    }
+
+    private fun rendererOutput(index: Int, info: MediaCodec.BufferInfo): Int {
+        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() == 0)
+            held.acquired(index, info.presentationTimeUs)
+        else held.clear()
+        return index
+    }
+
+    override fun releaseOutputBuffer(index: Int, render: Boolean) {
+        held.released(index)
+        delegate.releaseOutputBuffer(index, render)
+    }
+
+    override fun releaseOutputBuffer(index: Int, renderTimeStampNs: Long) {
+        held.released(index)
+        delegate.releaseOutputBuffer(index, renderTimeStampNs)
     }
 
     private fun begin(request:CatchUpRequest,input:Int):Run? {
@@ -140,7 +158,10 @@ internal class CatchUpCodecAdapter(
         val prefix=data.prefix(n)
         // Never count compressed input as reserve. Only an unbroken dequeued
         // sequence covers the time spent submitting hidden reference pictures.
-        val cover=minOf(lead,ready.size*RecoveryPictures.STEP)
+        val extra = held.extendsQueue(window.rendererUs, ready.first.info.presentationTimeUs)
+        val decoded = ready.size + if (extra) 1 else 0
+        request.maxReady = maxOf(request.maxReady, decoded)
+        val cover=minOf(lead,decoded*RecoveryPictures.STEP)
         if(!RecoveryPictures.canFinish(cover,prefix.size,rate)){
             if (!request.burstLogged) {
                 request.burstLogged=true
@@ -161,7 +182,7 @@ internal class CatchUpCodecAdapter(
         request.savedUs=run.endUs-reveal
         request.maskCount=n-prefix.size
         request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${prefix.size} " +
-            "skipped=${request.maskCount} coverUs=$cover rate=$rate earlierUs=${request.savedUs}")
+            "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$rate earlierUs=${request.savedUs}")
         return run
     }
 
@@ -225,6 +246,7 @@ internal class CatchUpCodecAdapter(
 
     override fun flush() {
         ready.clear()
+        held.clear()
         barrier=0
         hidden.clear()
         active=null

@@ -2,10 +2,8 @@ package app.grandvisor
 
 /** Main-looper state for one atomic masked HEVC picture (one or more new cameras).
  * Preparation and arm leave cameras hidden. Publication requires an admitted
- * user or Director selection and a matching decoder and swap receipt. */
-internal class PickerPredecode(val choiceNs: Long, val tileId: Int,
-                               val persistent: Boolean = false, val holdMs: Long = HOLD_MS,
-                               private val preparationMs: Long = PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+ * picker selection and a matching decoder and swap receipt. */
+internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
     enum class Phase { PREPARING, ARMED, INSTALLED, ADVANCING, RETIRED }
     var phase = Phase.PREPARING
         private set
@@ -69,17 +67,13 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int,
     // mandatory even when the picker closes. Never cancel the active reader.
     fun shouldPrepare(nowNs: Long, mustFinishMasked: Boolean): Boolean =
         phase != Phase.RETIRED && (mustFinishMasked || !abandoned && (appliedNs != null ||
-            nowNs - choiceNs in 0..preparationMs * 1_000_000L))
+            nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
 
-    fun expired(nowNs: Long): Boolean = installedNs?.let { nowNs - it !in 0..holdMs * 1_000_000L } ?: false
+    fun expired(nowNs: Long): Boolean = installedNs?.let { nowNs - it !in 0..HOLD_MS * 1_000_000L } ?: false
 
     private fun advancing(nowNs: Long): Boolean = !abandoned && phase == Phase.ADVANCING && !expired(nowNs)
 
     fun mayReveal(nowNs: Long): Boolean = advancing(nowNs) && appliedNs?.let { nowNs >= it } == true
-
-    // The caller still needs an explicit feed selection, the matching
-    // installed atlas and a currently authorized offer to publish a tile.
-    fun readyForSelection(nowNs: Long): Boolean = persistent && advancing(nowNs)
 
     fun retire() { phase = Phase.RETIRED }
 

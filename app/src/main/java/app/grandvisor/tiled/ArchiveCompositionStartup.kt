@@ -107,8 +107,8 @@ internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long
 }
 
 /** One optional 270p read may overlap the already chosen successor. Every
- * incumbent must be resident. No programme re-fetch and no speculative
- * reads of an entire grid. This is permission to prepare, never to render. */
+ * incumbent and any second new onboard must be resident. No programme
+ * re-fetch. This is permission to prepare, never to render. */
 internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: List<String>,
                              heights: List<Int?>, resident: Set<Int>, heat: Int, programmeReads: Int): Int? {
     if (!(clock.previousKeyframeTrial || clock.ordinaryRecovery) || !clock.upcomingCameraChange || !clock.advancing ||
@@ -116,11 +116,32 @@ internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: Li
         clock.rendererReadUs < 0 || cutUs !in clock.queuedParentsUs ||
         (clock.programmeBufferMs ?: 0) < 12_000L || heat !in 0..2 || programmeReads != 0 ||
         clock.incumbentLabels.isEmpty() || labels.size != heights.size ||
-        labels.size != clock.incumbentLabels.size + 1 || !labels.containsAll(clock.incumbentLabels)) return null
+        labels.distinct().size != labels.size || !labels.containsAll(clock.incumbentLabels)) return null
     val deadline = cutUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
     if (deadline !in 600_000L..2_520_000L || cutUs - clock.rendererReadUs < 300_000L) return null
-    val incoming = labels.indices.singleOrNull { labels[it] !in clock.incumbentLabels } ?: return null
-    return incoming.takeIf { heights[it] == 270 && labels.indices.all { i -> i == incoming || i in resident } }
+    val incoming = labels.indices.filter { labels[it] !in clock.incumbentLabels }
+    if (incoming.size != 1 && !(clock.ordinaryRecovery && labels.size <= 8 && incoming.size == 2)) return null
+    return incoming.firstOrNull { lane ->
+        heights[lane] == 270 && labels.indices.all { it == lane || it in resident }
+    }
+}
+
+/** Budget on the candidate's preparation worker, never the Media3 loader.
+ * Leave the full normal queue lead plus 115 ms dispatch margin and 85 ms
+ * for local proof. The renderer watermark and programme reserve can veto
+ * the wait independently of playhead time. */
+internal fun priorCompletionBudgetMs(clock: ArchiveStartupClock, cutUs: Long, heatOk: Boolean,
+                                     programmeReads: Int): Long {
+    if (!heatOk || programmeReads != 0 || clock.speed != 1f || !clock.advancing ||
+        !clock.upcomingCameraChange || !(clock.previousKeyframeTrial || clock.ordinaryRecovery) ||
+        clock.programmeFrameRate != 50.0 || clock.positionMs < 0L || clock.rendererReadUs < 0L ||
+        cutUs <= clock.reservedThroughUs || cutUs !in clock.queuedParentsUs) return 0
+    val runway = cutUs / 1_000L - clock.positionMs
+    if (runway !in 550L..2_520L || cutUs - clock.rendererReadUs < 300_000L ||
+        (clock.programmeBufferMs ?: 0L) < 12_000L) return 0
+    val slack = minOf(runway - 550L, (cutUs - clock.rendererReadUs) / 1_000L - 300L,
+        requireNotNull(clock.programmeBufferMs) - 12_000L)
+    return 85L + slack.coerceIn(0L, 120L)
 }
 
 /** The starting fragment's tail may not cover Media3's buffer floor. */

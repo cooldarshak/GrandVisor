@@ -185,6 +185,26 @@ class HevcMixedArchiveAtlasPlanTest {
                 explicitColumnWidthsMinus1=emptyList(),explicitRowHeightsMinus1=emptyList())
             return seed.copy(sps=sps,pps=pps)
         }
+        // #171 used a 2x2 main picture and 960x544 coded onboards, even
+        // at 270p. Reducing a 540p crop to 270p frees no decoded cells.
+        val main171 = picture(2, 1920, 1080, 960, 544)
+        val low171 = picture(1, 480, 270, 960, 544)
+        val medium171 = picture(1, 960, 540, 960, 544)
+        val crowded = listOf(main171, low171, main171, main171)
+        fun verify171(sources: List<HevcMixedArchiveAtlasPlan.Source>) {
+            val plan = requireNotNull(HevcMixedArchiveAtlasPlan.choose(sources))
+            assertTrue(plan.codedWidth <= 4096 && plan.codedHeight <= 2176)
+            assertEquals(sources.indices.toSet(), plan.cells.map { it.feedIndex }.toSet())
+            assertEquals(sources.map { it.sps.displayHeight }, plan.sourceRects.map { it.height })
+        }
+        assertNull(HevcMixedArchiveAtlasPlan.choose(crowded + main171))
+        verify171(crowded + low171)
+        assertNull(HevcMixedArchiveAtlasPlan.choose(crowded + List(4) { low171 }))
+        verify171(crowded.dropLast(1) + medium171 + List(4) { low171 })
+        for (adds in 1..8) {
+            verify171(listOf(main171) + List(adds) { low171 })
+            verify171(listOf(main171) + List(adds) { if (it % 2 == 0) medium171 else low171 })
+        }
         val programme = picture(3,1920,1080)
         val onboard = picture(1,480,270)
         assertNull(HevcMixedArchiveAtlasPlan.choose(List(4) { programme }))
@@ -212,31 +232,7 @@ class HevcMixedArchiveAtlasPlanTest {
             assertTrue(result.sourceRects.drop(1).all { it.width==480 && it.height==270 })
         }
 
-        // Real SPS geometry from the two build 162 recordings. Both
-        // variants have 480x270 visible pixels but very different padding.
-        fun sweep(main: HevcMixedArchiveAtlasPlan.Source, camera: HevcMixedArchiveAtlasPlan.Source,
-                  expected: Int) {
-            for (count in 1..24) {
-                val inputs = listOf(main) + List(count) { camera }
-                val plan = HevcMixedArchiveAtlasPlan.choose(inputs,gridTrial=true)
-                if (count > expected) {
-                    assertNull("over budget at $count",plan)
-                    continue
-                }
-                val fit = requireNotNull(plan) { "no geometry at $count" }
-                assertEquals(inputs.indices.toSet(),fit.cells.map { it.feedIndex }.toSet())
-                assertEquals(inputs.size,fit.sourceRects.toSet().size)
-                assertTrue(fit.sourceRects.drop(1).all { it.width == 480 && it.height == 270 })
-                assertTrue(fit.codedWidth <= 4096 && fit.codedHeight <= 2176)
-                assertTrue(fit.searchNodes <= 64)
-                assertFalse(fit.searchBudgetLimited)
-                assertNull(HevcMixedArchiveAtlasPlan.choose(inputs,gridTrial=true,outputEligible={ _,_->false }))
-                if (count==10) assertNull(HevcMixedArchiveAtlasPlan.choose(inputs))
-            }
-        }
-        sweep(programme,onboard,21)
-        sweep(picture(2,1920,1080,960,544),picture(1,480,270,960,544),12)
-        sweep(picture(2,1280,720),onboard,23)
-        assertNull(HevcMixedArchiveAtlasPlan.choose(listOf(programme) + List(10){ picture(1,640,360) },gridTrial=true))
+        val tooMany = listOf(programme) + List(HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS) { onboard }
+        assertNull(HevcMixedArchiveAtlasPlan.choose(tooMany))
     }
 }

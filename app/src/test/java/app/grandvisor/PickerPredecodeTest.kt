@@ -82,21 +82,6 @@ class PickerPredecodeTest {
         assertFalse(lane.mayReveal(7_000_000))
     }
 
-    @Test fun persistentPictureCanServeAnotherSelectionUntilItsOriginalExpiry() {
-        val lane = PickerPredecode(1_000_000, 9, persistent = true, holdMs = 18_000)
-        lane.arm(70, 2_000_000)
-        lane.installed(75, 3_000_000)
-        lane.observe(75)
-        assertFalse(lane.readyForSelection(4_000_000))
-        lane.observe(76)
-        assertTrue(lane.readyForSelection(4_000_000_000))
-        assertFalse(lane.mayReveal(4_000_000_000))
-        assertFalse(lane.readyForSelection(18_003_000_001))
-        lane.abandon()
-        assertFalse(lane.readyForSelection(8_000_000))
-        assertFalse(lane().readyForSelection(8_000_000))
-    }
-
     @Test fun freshOnlyStatsKeepFailuresAndChoiceDelaySeparateFromFastReadds() {
         fun add(fresh: Boolean, decoders: Int, elapsed: Int) = JSONObject()
             .put("operation", "ADD").put("observedVideoDecoders", decoders)

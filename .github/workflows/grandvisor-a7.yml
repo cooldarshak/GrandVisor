@@ -64,7 +64,6 @@ jobs:
           rustc --target "$triple" --crate-type cdylib -O schedule.rs -o "generated/jni/$ABI/libschedule.so" \
             -C linker="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${triple}31-clang"
           python3 previews.py --switches | tee hashes.txt
-          sha256sum src/main/assets/pool22.mp4 | tee -a hashes.txt
           ../../gradlew -p . assembleDebug --console plain
       - uses: reactivecircus/android-emulator-runner@v2
         with:

@@ -3521,25 +3521,12 @@ private fun LayoutSheet(app: AppState) {
                     Text(ShizukuDiagnostics.status,style=UiType.footnote)
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!PlanRProductionBenchmark.running) {
-                        PlayerSecondaryButton(if (app.testingPreviewCapacity) "Stop grid test" else "Test full 270p grid") {
-                            app.togglePreviewCapacity()
-                        }
-                        Text(if (app.testingPreviewCapacity)
-                            "Leave playback at 1×. Each step checks 8 seconds of motion and main audio. Reopen here to stop."
-                        else "Record diagnostics and turn Smart Director off. Start with one audible broadcast at 1×. The test downloads real onboards and can use substantial data. For fixed or secure playback, add silent 270p onboards first.",style=UiType.footnote)
-                        Text(app.cameraCapacityStatus,style=UiType.footnote)
-                    }
-                    if (!PlanRProductionBenchmark.running && !app.testingPreviewCapacity) {
-                        PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck(catchUp=true) }
-                        Text("Experimental. Record diagnostics, turn off Smart Director and play one clear HEVC replay with sound at 1×. Adds up to four random onboards without previews. If recovery is unsafe the normal cut stays in place. Cast results measure the sender only.", style=UiType.footnote)
-                        if (app.isTv) Text(app.a7Status,style=UiType.footnote)
-                    }
-                    if (!app.isTv && !PlanRProductionBenchmark.running && !app.testingPreviewCapacity) {
-                        PlayerSecondaryButton("Check A7 with real onboards") { app.runA7PhoneCheck() }
-                        Text("Start with one audible HEVC replay at 1× and Smart Director off. Leave the picker untouched. This adds one preview and up to four random onboards. They stay on screen.",style=UiType.footnote)
+                        PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck() }
+                        PlayerSecondaryButton("Compare ordinary feed additions") { app.runA7PhoneCheck(indexed = false) }
+                        Text("Record diagnostics, turn Smart Director off and play one clear HEVC replay with sound at 1×. Adds up to eight different onboards. Leave the controls alone until the test finishes. Reopen the race between runs. Compare uses normal playback settings. Cast timing covers the sender only.", style=UiType.footnote)
                         Text(app.a7Status,style=UiType.footnote)
                     }
-                    if(!PlanRProductionBenchmark.running && !app.testingPreviewCapacity){
+                    if(!PlanRProductionBenchmark.running){
                         PlayerSecondaryButton("Run automatic Plan A2 Rust benchmark"){PlanRProductionBenchmark.startA2(app)}
                         Text("Start with one audible recorded replay feed at 1×, Track map and tower enabled. Compares the ordinary path with eligible Rust candidates, using matched replay windows and actual activation logs. Keep the network and layout unchanged; physical picture verification remains separate.",style=UiType.footnote)
                         PlayerSecondaryButton("Run focused Plan A3 Rust candidate screen"){PlanRProductionBenchmark.startA3(app)}

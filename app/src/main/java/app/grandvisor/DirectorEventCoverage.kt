@@ -1,5 +1,9 @@
 package app.grandvisor
 
+internal data class CameraOutput(val route: Route, val protected: Boolean, val live: Boolean, val remote: Boolean) {
+    enum class Route { PHONE, TV, GRANDVISOR, GOOGLE }
+}
+
 /** Observations in programme time. Only count an interval when both ends
  * have a complete set of submitted windows. A pause, seek or missing tick
  * cannot manufacture coverage. Events are scoped to an output and epoch. */
@@ -16,9 +20,9 @@ internal class DirectorEventCoverage {
     }
     private val active = linkedMapOf<Key, Visit>()
     private var epoch = Long.MIN_VALUE
-    private var output: MovingCameraPool.Output? = null
+    private var output: CameraOutput? = null
 
-    fun sample(clock: Long, route: MovingCameraPool.Output, utc: Long, keys: Set<Key>,
+    fun sample(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>,
                submitted: Set<String>, report: (Result) -> Unit) {
         val reset = epoch != clock || output != route || active.values.any { utc < it.last }
         epoch = clock
