@@ -32,7 +32,14 @@ internal class NativeProtectedPlan(
     data class BatchInput(
         val feedIndex: Int, val sample: ByteArray, val mapped: ProtectedHevcSampleLayout.NalUnit,
         val tail: Int, val destination: Int, val opaque: Boolean, val filter: Boolean? = null
-    )
+    ) {
+        // ByteArray equality here is by owner identity. Kotlin's generated
+        // hash would scan the entire encrypted sample on every lookup for
+        // every tile. Hash only the owner and address, retaining full
+        // data-class equality for range map, splice and filter validation.
+        override fun hashCode(): Int =
+            31 * (31 * System.identityHashCode(sample) + feedIndex) + destination
+    }
     internal data class BatchResult(val input: BatchInput, val prefix: ByteArray)
     private var batch: ArrayDeque<BatchResult>? = null
     var earlyMatchedSlices=0

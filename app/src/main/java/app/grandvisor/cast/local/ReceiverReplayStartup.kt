@@ -60,10 +60,30 @@ internal class ReceiverReplayStartup(
         return staged.mapValues { it.value.bytes.size }
     }
 
+    /** ComposedCmafRelay publishes exact Content-Length. On tight heaps charge
+     * it at open, before CmafHttpReader allocates. This keeps the same total
+     * ceiling without withholding a fixed slice from a near-limit video.
+     * An unknown length cannot safely share this speculative allocation.
+     * Media3's normal loader and its authorized transport stay unchanged. */
+    private class SharedMotionBudget(private val factory: DataSource.Factory, private var free: Int) :
+        DataSource.Factory {
+        @Synchronized private fun reserve(size: Long) {
+            if (size <= 0L || size > free) throw java.io.IOException("Unbounded receiver warmup")
+            free -= size.toInt()
+        }
+
+        override fun createDataSource(): DataSource {
+            val upstream = factory.createDataSource()
+            return object : DataSource by upstream {
+                override fun open(dataSpec: DataSpec): Long = upstream.open(dataSpec).also { reserve(it) }
+            }
+        }
+    }
+
     /** Scope the stage to one exact receiver cut. Only the media transports
      * may exceed the manifest cap. No decoded output or key material is held.
-     * Give each lane its own byte ceiling so concurrent reads cannot race a
-     * shared check and exceed the reserved heap. */
+     * All parallel reads either reserve the exact resource or have disjoint
+     * byte limits. Never increase the device's memory or worker limit. */
     suspend fun prepareMotion(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
                               factory: DataSource.Factory, budget: Int) {
         if (budget !in 1..MAX_MOTION_BYTES) {
@@ -73,29 +93,33 @@ internal class ReceiverReplayStartup(
         val resources = startupResources(manifest, originMs, positionMs, programme)?.toList() ?: return
         motion.withLock {
             val held = retained(resources, budget) ?: return
-            if (budget <= MAX_BYTES || resources.size != 4) {
+            val free = budget - held.values.sum()
+            if (free <= 0 || resources.all { it in held }) return
+            if (resources.size != 4 || budget < MIN_PARALLEL_BYTES) {
                 runInterruptible(Dispatchers.IO) {
-                    fill(resources.filterNot { it in held }, factory, budget - held.values.sum())
+                    fill(resources.filterNot { it in held }, factory, free)
                 }
                 return
             }
             // The paired relay has three transport workers. Start the largest
             // body without waiting on its initialization. Media3 never sees
             // this candidate until all four exact resources are present.
+            val tight = budget <= MAX_BYTES
+            val transport = if (tight) SharedMotionBudget(factory, free) else factory
             val audio = listOf(resources[0], resources[2])
-            val audioRemaining = AUDIO_BYTES - audio.sumOf { held[it] ?: 0 }
-            val initBytes = held[resources[1]] ?: VIDEO_INIT_BYTES
-            val mediaBytes = budget - AUDIO_BYTES - initBytes
-            if (audioRemaining < 0 || (held[resources[3]] ?: 0) > mediaBytes) return
+            val audioRemaining = if (tight) free else AUDIO_BYTES - audio.sumOf { held[it] ?: 0 }
+            val initBytes = if (tight) free else held[resources[1]] ?: VIDEO_INIT_BYTES
+            val mediaBytes = if (tight) free else budget - AUDIO_BYTES - initBytes
+            if (!tight && (audioRemaining < 0 || (held[resources[3]] ?: 0) > mediaBytes)) return
             coroutineScope {
                 launch { runInterruptible(Dispatchers.IO) {
-                    fill(audio.filterNot { it in held }, factory, audioRemaining)
+                    fill(audio.filterNot { it in held }, transport, audioRemaining)
                 } }
                 if (resources[3] !in held) launch { runInterruptible(Dispatchers.IO) {
-                    fill(listOf(resources[3]), factory, mediaBytes)
+                    fill(listOf(resources[3]), transport, mediaBytes)
                 } }
                 if (resources[1] !in held) launch { runInterruptible(Dispatchers.IO) {
-                    fill(listOf(resources[1]), factory, initBytes)
+                    fill(listOf(resources[1]), transport, initBytes)
                 } }
             }
         }
@@ -229,6 +253,7 @@ internal class ReceiverReplayStartup(
     }
 
     companion object {
+        private const val MIN_PARALLEL_BYTES = 1024 * 1024
         private const val MAX_BYTES = 2 * 1024 * 1024
         private const val VIDEO_INIT_BYTES = 128 * 1024
         private const val AUDIO_BYTES = 512 * 1024

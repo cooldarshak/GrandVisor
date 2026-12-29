@@ -70,6 +70,21 @@ class CameraTrialTest {
         }
     }
 
+    @Test fun coldObservationSeparatesControllerClocksAndDoesNotPromoteMetadataHits() {
+        val capture = CameraTrial(CameraTrial.Mode.OBSERVE,phone,42L)
+        fun record(controller: String, cold: Boolean, healthy: Boolean) {
+            val row = report("FRESH_NETWORK",680.0,op=controller)
+            row.getJSONObject("a7").put("coldCamera",cold)
+            capture.record(row,"5",0L,healthy,null)
+        }
+        record("PICKER",true,true)      // 690 ms including the choice
+        record("DIRECTOR",true,true)    // 703 ms including detection
+        record("DIRECTOR",true,false)
+        record("DIRECTOR",false,true)
+        assertTrue(capture.summary().contains("Manual cold · 1/1 verified · 1 under 700 ms"))
+        assertTrue(capture.summary().contains("Director cold · 1/2 verified · 0 under 700 ms · 1 under 1 s"))
+    }
+
     @Test fun coldCameraRequiresEveryRequestOnThisLaneAndIncludesChoiceTime() {
         val r=report("FRESH_NETWORK",690.0).put("addedSources",JSONArray().put("driver"))
         val timing=r.getJSONObject("switchTiming")

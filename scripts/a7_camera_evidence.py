@@ -284,7 +284,7 @@ def report(source):
             stage = fields.get("stage")
             if origin in {"COMPARISON", "MANUAL", "DIRECTOR", "LEGACY"} and stage in {
                 "ARMED", "PREPARED", "COMMITTED", "DECODED", "EARLY_SWAP", "NORMAL_SWAP",
-                "QUEUE_REPLACED", "QUEUE_RETAINED",
+                "QUEUE_REPLACED", "QUEUE_RETAINED", "QUEUE_FORMAT_STAGED",
                 "RUST_REJECT", "PREPARE_DECLINED", "PREVIOUS_PARENT_UNAVAILABLE",
                 "NO_RETAINED_PREVIOUS", "BURST_HEADROOM", "INVALID_PRELUDE", "UNSUPPORTED_GOP",
             }:

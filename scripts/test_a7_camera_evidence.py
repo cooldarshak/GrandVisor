@@ -28,10 +28,12 @@ class CameraEvidenceTest(unittest.TestCase):
         line = "A7_EXPERIMENT " + json.dumps(dict(mode="COLD",route="PHONE",run=3,
             secure=False,live=False,remote=False,picks=[pick(True),pick(False),pick(True,10)]))
         data=report([line, "A7_CATCH_UP stage=QUEUE_RETAINED edit=MANUAL",
+                     "A7_CATCH_UP stage=QUEUE_FORMAT_STAGED edit=DIRECTOR",
                      "A7_CATCH_UP stage=QUEUE_REPLACED edit=DIRECTOR"])
         run=data["experiments"][0]
         self.assertEqual(3,run["attempts"])
         self.assertEqual(1,run["qualifiedWithPreparation"]["under700"])
+        self.assertEqual(1,data["decoderStagesByEdit"]["DIRECTOR"]["QUEUE_FORMAT_STAGED"])
         self.assertEqual(1,data["decoderStagesByEdit"]["DIRECTOR"]["QUEUE_REPLACED"])
         self.assertEqual(1,data["decoderStagesByEdit"]["MANUAL"]["QUEUE_RETAINED"])
 

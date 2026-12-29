@@ -23,6 +23,13 @@ export class ReceiverFrameScheduler {
     const generation=this.generation;
     this.pending=this.requestFrame(()=>{if(generation!==this.generation)return;this.pending=null;this.draw();});
   }
+  // requestVideoFrameCallback already runs on the presentation clock.
+  // Consume any queued layout/HUD wake with this picture, so the texture
+  // and its receipt use the same media time even on a slow receiver.
+  videoFrame(){
+    if(this.pending!==null)this.cancel();
+    this.draw(true);
+  }
   cancel(){this.generation++;if(this.pending!==null)this.cancelFrame(this.pending);this.pending=null;}
 }
 

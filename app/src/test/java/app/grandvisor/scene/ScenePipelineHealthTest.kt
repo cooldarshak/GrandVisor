@@ -4,6 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScenePipelineHealthTest {
+    @Test fun oneCleanLatchRetryIsNeitherSurfaceLossNorEvidenceForAcceleration() {
+        val s = 1_000_000_000L
+        val gate = ScenePipelineHealth()
+        fun sample(at: Long, retries: Long = 1, misses: Long = 1, submitted: Long = 248,
+                   gaps: Long = 0, slow: Long = 0) =
+            gate.observe(at * s, 5_007_759_269L, 50f, 251, submitted, 0, gaps, slow, 0, 0,
+                misses, 1, retries)
+        sample(5)
+        sample(10)
+        assertFalse(gate.underPressure(10*s))
+        assertFalse(gate.sustained(10*s, 1))
+        sample(15, retries = 0)
+        assertTrue(gate.underPressure(15*s))
+        sample(20)
+        assertTrue(gate.underPressure(20*s))
+        assertFalse(gate.underPressure(23*s))
+        sample(25, retries = 2, misses = 2)
+        assertTrue(gate.underPressure(25*s))
+        sample(35, submitted = 234)
+        assertTrue(gate.underPressure(35*s))
+        sample(45, gaps = 1)
+        assertTrue(gate.underPressure(45*s))
+        sample(55, slow = 1)
+        assertTrue(gate.underPressure(55*s))
+    }
+
     @Test fun requiresTwoHealthyWindowsAndRevokesOnOverloadOrReset() {
         val gate = ScenePipelineHealth()
         fun sample(now: Long, frames: Long = 250) =

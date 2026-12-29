@@ -15,8 +15,8 @@ drawGate.invalidate();
 assert.equal(drawGate.needsDraw(1,1,1280,720),true);
 // Fake RAF: 600 repeated wakes coalesce, idle has no self-scheduling,
 // explicit paused layout/seek wakes once, and an obsolete callback cannot draw.
-let nextRaf=0,scheduled=new Map(),rendered=0;
-const scheduler=new ReceiverFrameScheduler(cb=>{scheduled.set(++nextRaf,cb);return nextRaf;},id=>scheduled.delete(id),()=>rendered++);
+let nextRaf=0,scheduled=new Map(),rendered=0,videoTicks=0;
+const scheduler=new ReceiverFrameScheduler(cb=>{scheduled.set(++nextRaf,cb);return nextRaf;},id=>scheduled.delete(id),tick=>{rendered++;if(tick)videoTicks++;});
 for(let i=0;i<600;i++)scheduler.request();
 assert.equal(scheduled.size,1);
 function dispatch(){const [id,cb]=scheduled.entries().next().value;scheduled.delete(id);cb();}
@@ -25,6 +25,14 @@ scheduler.request();dispatch();assert.equal(rendered,2); // explicit paused wake
 scheduler.request();const stale=scheduled.values().next().value;scheduler.cancel();scheduler.request();
 stale();assert.equal(rendered,2);assert.equal(scheduled.size,1);
 dispatch();assert.equal(rendered,3);assert.equal(scheduled.size,0);
+// A video callback consumes a pending RAF inline. A late callback from
+// that layout cannot draw twice or clear the next paused-layout request.
+scheduler.request();const oldLayout=scheduled.values().next().value;
+scheduler.videoFrame();assert.equal(rendered,4);assert.equal(scheduled.size,0);
+scheduler.request();oldLayout();assert.equal(rendered,4);assert.equal(scheduled.size,1);
+dispatch();assert.equal(rendered,5);
+scheduler.videoFrame();assert.equal(rendered,6);assert.equal(scheduled.size,0);
+assert.equal(videoTicks,2); // Layout and HUD wakes cannot claim a media frame.
 let load,custom,options,accepted,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
 let bakedAbsoluteTime=null,bakedSeekableRange=null;
 const video={};

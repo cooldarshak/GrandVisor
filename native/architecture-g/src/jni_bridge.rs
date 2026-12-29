@@ -2408,7 +2408,13 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_deliv
         descriptor.extend_from_slice(init);
         let r=registry().lock().ok()?;
         let committed=registry_commitment(&r);
-        let id=crate::fragment_storage::adopt_progressive(unit,0,incremental.saturating_sub(committed))?;
+        let id=match crate::fragment_storage::adopt_progressive(unit,0,incremental.saturating_sub(committed)) {
+            Ok(id) => id,
+            Err(error) => {
+                descriptor.fill(0);
+                return env.byte_array_from_slice(&[error as u8]).ok().map(|array| array.into_raw());
+            }
+        };
         descriptor[..8].copy_from_slice(&id.to_be_bytes());
         let result=env.byte_array_from_slice(&descriptor);
         descriptor.fill(0);
@@ -2451,7 +2457,15 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finis
         if progressive.active.as_ref()?.0!=handle{return None;}
         let (_,stream)=progressive.active.take()?;
         if incremental==0{return None;}
-        let packet=stream.finish().ok()?;
+        // Preserve the parser's reason separately from lease pressure. A
+        // single-byte decline never owns media or an arena handle.
+        let packet=match stream.finish() {
+            Ok(packet) => packet,
+            Err(error) => {
+                let code=crate::clear_atlas::DeliveryError::General(error).diagnostic_code();
+                return env.byte_array_from_slice(&[code]).ok().map(|array| array.into_raw());
+            }
+        };
         let init_size=u32::from_be_bytes(packet.get(..4)?.try_into().ok()?) as usize;
         let offset=4usize.checked_add(init_size)?;
         let media_size=packet.len().checked_sub(offset)?;
@@ -2465,7 +2479,13 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finis
         // Keep exactly the same headroom fence as ordinary output adoption.
         let r=registry().lock().ok()?;
         let committed=registry_commitment(&r);
-        let id=crate::fragment_storage::adopt_progressive(packet,offset,incremental.saturating_sub(committed))?;
+        let id=match crate::fragment_storage::adopt_progressive(packet,offset,incremental.saturating_sub(committed)) {
+            Ok(id) => id,
+            Err(error) => {
+                descriptor.fill(0);
+                return env.byte_array_from_slice(&[error as u8]).ok().map(|array| array.into_raw());
+            }
+        };
         descriptor[..8].copy_from_slice(&id.to_be_bytes());
         let result=env.byte_array_from_slice(&descriptor);
         descriptor.fill(0);

@@ -14,6 +14,8 @@ internal class ArchiveMetadataFlights {
     private val pending = mutableMapOf<Key, MutableList<PickerMasterRead>>()
     private var retired = false
 
+    @Synchronized fun idleForTrial() = !retired && pending.isEmpty()
+
     @Synchronized fun retire() {
         retired = true
         pending.values.forEach { waiters -> waiters.forEach { it.retire() } }

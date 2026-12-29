@@ -2,6 +2,7 @@ package app.grandvisor
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.os.Build
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import app.grandvisor.tiled.HevcArchiveVodSession
@@ -47,6 +48,9 @@ private class Codec(private val throttled: Boolean) : MediaCodecAdapter {
     val outstanding = mutableSetOf<Int>()
     val rendered = mutableListOf<Int>()
 
+    val formats = ArrayDeque<MediaFormat>()
+    private lateinit var activeFormat: MediaFormat
+    override fun getOutputFormat() = activeFormat
     override fun getInputBuffer(index: Int) = input
     override fun dequeueInputBufferIndex(): Int {
         if (throttled && packets.size > after && packets.size % 3 == 0 && delayedAt != packets.size) {
@@ -64,6 +68,7 @@ private class Codec(private val throttled: Boolean) : MediaCodecAdapter {
     override fun dequeueOutputBufferIndex(bufferInfo: MediaCodec.BufferInfo): Int {
         if (throttled && outstanding.size >= 12) return MediaCodec.INFO_TRY_AGAIN_LATER
         val index = available.pollFirst() ?: return MediaCodec.INFO_TRY_AGAIN_LATER
+        if (index == FORMAT) activeFormat = formats.removeFirst()
         if (index < 0) return index
         check(outstanding.add(index))
         val packet = packets[index]
@@ -89,13 +94,19 @@ private class Codec(private val throttled: Boolean) : MediaCodecAdapter {
 
 private enum class Delivery {
     EARLY, SPLIT, PARTIAL, LATE, TAIL, STALE, FLUSH, FORMAT, EOS, REJECT, RETRY, FORMAT_AFTER, RELEASE,
-    OPEN, GAP, PAUSE, PAUSE_AFTER, REORDER, MISSING, DUPLICATE, ROUNDED
+    OPEN, GAP, PAUSE, PAUSE_AFTER, REORDER, MISSING, DUPLICATE, ROUNDED,
+    COLOR, CSD, CROP, WRONG_SIZE, SECURE, STATIC, HDR, DOUBLE
 }
 
 private class Fixture(val tiles: Int) {
     private val old = readFixture("old")
     private val replacement = readFixture("new")
-    private val source = if (tiles == 2) HevcArchiveVodSession(512, 128) else HevcArchiveVodSession(768, 384)
+    private val source = HevcArchiveVodSession(if (tiles == 2) 512 else 768, if (tiles == 9) 384 else 128)
+    private fun format(width: Int) = MediaFormat(mutableMapOf(
+        "mime" to "video/raw", "width" to width, "height" to source.codedHeight,
+        "crop-left" to 0, "crop-top" to 0, "crop-right" to width - 1, "crop-bottom" to source.codedHeight - 1,
+        "color-format" to 2130708361, "color-range" to 2, "color-standard" to 1, "color-transfer" to 3,
+    ))
     private val plan = CatchUpRequest::class.java.getDeclaredField("plan").apply { isAccessible = true }
 
     // Save each distinct, byte-checked access unit once for the software
@@ -114,9 +125,32 @@ private class Fixture(val tiles: Int) {
         Build.VERSION.SDK_INT = api
         val codec = Codec(delivery == Delivery.RETRY)
         val window = ArchiveCameraReadAhead()
-        val bridge = CatchUpCodecAdapter(codec, window, MediaCodecInfo.VideoCapabilities(rate.toDouble()))
+        val bridge = CatchUpCodecAdapter(codec, window, MediaCodecInfo.VideoCapabilities(rate.toDouble()),
+            if (delivery == Delivery.STATIC) 0 else 4096, 2176)
         val start = n - count
         val info = MediaCodec.BufferInfo()
+
+        val incumbent = format(if (tiles == 3) 512 else source.codedWidth)
+        val replacementFormat = format(source.codedWidth)
+        val rejected = setOf(Delivery.COLOR, Delivery.CSD, Delivery.CROP, Delivery.WRONG_SIZE,
+            Delivery.SECURE, Delivery.STATIC, Delivery.HDR, Delivery.DOUBLE)
+        with(replacementFormat.values) {
+            when (delivery) {
+                Delivery.COLOR -> put("color-standard", 6)
+                Delivery.CSD -> put("csd-0", ByteBuffer.wrap(byteArrayOf(1)))
+                Delivery.CROP -> put("crop-right", 63)
+                Delivery.WRONG_SIZE -> put("width", 640)
+                Delivery.SECURE -> put("feature-secure-playback", 1)
+                Delivery.HDR -> put("hdr-static-info", ByteBuffer.wrap(byteArrayOf(2)))
+                else -> Unit
+            }
+        }
+        fun change(format: MediaFormat) {
+            codec.formats.addLast(format)
+            codec.available.addLast(FORMAT)
+        }
+        change(incumbent)
+        check(bridge.dequeueOutputBufferIndex(info) == FORMAT && bridge.getOutputFormat() === incumbent)
 
         fun send(i: Int) {
             var index = bridge.dequeueInputBufferIndex()
@@ -150,7 +184,7 @@ private class Fixture(val tiles: Int) {
         val delayed = if (delivery == Delivery.TAIL) 2 else 0
         codec.available.addAll(oldOutputs.dropLast(delayed))
         if (delivery == Delivery.GAP) codec.available.remove(oldOutputs[4])
-        if (delivery == Delivery.FORMAT) codec.available.addLast(FORMAT)
+        if (delivery == Delivery.FORMAT) change(replacementFormat)
         if (delivery == Delivery.EOS) {
             val i = oldOutputs.last()
             codec.packets[i] = codec.packets[i].copy(flags = MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -226,8 +260,16 @@ private class Fixture(val tiles: Int) {
                 newOutputs.count { codec.packets[it].pts < tick(n - 1) }
             else -> newOutputs.size
         }
+        val resizing = tiles == 3 || delivery in rejected
+        val events = ArrayDeque<MediaFormat>()
+        fun stage(format: MediaFormat) {
+            events.addLast(format)
+            change(format)
+        }
+        if (resizing) stage(replacementFormat)
+        if (delivery == Delivery.DOUBLE) stage(format(source.codedWidth))
         codec.available.addAll(newOutputs.take(split))
-        if (delivery == Delivery.FORMAT_AFTER) codec.available.addLast(FORMAT)
+        if (delivery == Delivery.FORMAT_AFTER) stage(format(source.codedWidth))
         if (delivery == Delivery.STALE) window.request = null
         if (delivery == Delivery.PAUSE_AFTER) window.advancing = false
         bridge.releaseOutputBuffer(held, true)
@@ -239,15 +281,24 @@ private class Fixture(val tiles: Int) {
             if (t == resume) codec.available.addAll(newOutputs.drop(split))
             check(!receipts.renderable(tick(t) - OFFSET))
             check(receipts.codecTimeUs(tick(t) - OFFSET) == tick(t) - OFFSET)
-            if (delivery == Delivery.FORMAT_AFTER && t == n) {
-                check(bridge.dequeueOutputBufferIndex(info) == FORMAT)
+            var index = bridge.dequeueOutputBufferIndex(info)
+            var changed = false
+            while (index == FORMAT) {
+                check(bridge.getOutputFormat() === events.removeFirst()) { "$prefix wrong format event" }
+                check(!receipts.renderable(tick(t) - OFFSET)) { "$prefix early receipt at format" }
+                changed = true
+                index = bridge.dequeueOutputBufferIndex(info)
             }
-            val index = bridge.dequeueOutputBufferIndex(info)
             check(index >= 0 && info.presentationTimeUs == tick(t)) {
                 "$prefix proposed=$proposed expected=$t actual=${info.presentationTimeUs} index=$index"
             }
             val incoming = index >= n
-            if (incoming) reveal = minOf(t, reveal)
+            if (incoming) {
+                check(events.isEmpty()) { "$prefix missing output format at tick $t" }
+                reveal = minOf(t, reveal)
+            } else {
+                check(!changed && bridge.getOutputFormat() === incumbent) { "$prefix format before last old output" }
+            }
             check(incoming == (t >= reveal)) { "$prefix old picture after replacement at $t" }
             check(receipts.renderable(tick(t) - OFFSET) == incoming) {
                 "$prefix incorrect receipt at tick $t"
@@ -277,7 +328,7 @@ private class Fixture(val tiles: Int) {
         when (delivery) {
             Delivery.LATE, Delivery.SPLIT, Delivery.STALE, Delivery.FORMAT_AFTER,
             Delivery.PAUSE_AFTER, Delivery.MISSING, Delivery.REORDER,
-            Delivery.DUPLICATE, Delivery.ROUNDED -> check(reveal == n)
+            Delivery.DUPLICATE, Delivery.ROUNDED, in rejected -> check(reveal == n) { "$prefix unsafe replacement" }
             Delivery.PARTIAL -> check(reveal == minOf(n, proposed + 1))
             Delivery.EARLY, Delivery.TAIL -> check(reveal == proposed)
             Delivery.RETRY -> check(codec.stalls > 0)
@@ -303,7 +354,9 @@ fun main(args: Array<String>) {
                                     Delivery.EOS, Delivery.REJECT, Delivery.RETRY,
                                     Delivery.FORMAT_AFTER, Delivery.RELEASE, Delivery.GAP, Delivery.OPEN,
                                     Delivery.PAUSE, Delivery.PAUSE_AFTER, Delivery.REORDER, Delivery.MISSING,
-                                    Delivery.DUPLICATE, Delivery.ROUNDED)) {
+                                    Delivery.DUPLICATE, Delivery.ROUNDED, Delivery.COLOR, Delivery.CSD,
+                                    Delivery.CROP, Delivery.WRONG_SIZE, Delivery.SECURE, Delivery.STATIC,
+                                    Delivery.HDR, Delivery.DOUBLE)) {
                 val n = if (delivery == Delivery.OPEN) 26 else 25
                 out.println(fixture.run(api, 260, n, if (delivery == Delivery.FORMAT) 10 else 12, delivery))
             }

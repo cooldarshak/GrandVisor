@@ -1263,7 +1263,8 @@ internal class HevcArchiveVodSession(
             prev.partIndex != null || next.partIndex != null || !samePeriodAsPrevious(number)) return null
         val sample = nativeDemand ?: return null
         val age = android.os.SystemClock.elapsedRealtime() - sample.observedMs
-        if (!priorOverlapEligible(sample, age, nextUs, rendererReadUs) || !localCameraInputs(number - 1)) return null
+        if (!priorOverlapEligible(sample, age, nextUs, rendererReadUs, localVideoSplice.reservedThroughUs) ||
+            !localCameraInputs(number - 1)) return null
         return F1HlsFeedCapture.PickerMediaWindow(prev.startUs / 1000L, clock.startTimeUs + prev.startUs, prev.durationUs)
     }
 
@@ -1307,6 +1308,18 @@ internal class HevcArchiveVodSession(
         var progressiveProbe = -1
         var lookbackGroup = -1
         var priorRead: kotlinx.coroutines.Job? = null
+        var deferredByProgramme = false
+        // Propagate a brief programme read deferral to the existing probe
+        // watcher. It already receives a fresh owner clock every 50 ms, and
+        // does not have to start a timer, block the normal probe or retry IO.
+        data class DeferredPrior(val group: Int, val expiresNs: Long)
+        val deferredPrior = java.util.concurrent.atomic.AtomicReference<DeferredPrior?>()
+        fun launchPrior(group: Int, choice: Pair<Int, F1HlsFeedCapture.PickerMediaWindow>, reason: String) {
+            lookbackGroup = group - 1
+            priorRead = overlapPrior(choice.first, choice.second)
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "A7_PRIOR group=$lookbackGroup stage=REQUESTED reason=$reason")
+        }
         val prepared = ArchiveCameraChange.prepare(
             next = { minimumGroup ->
                 if (firstObservation) firstObservation = false else currentClock = observeClock()
@@ -1341,7 +1354,20 @@ internal class HevcArchiveVodSession(
                             else ArchiveVideoSplice.Spec(this, number, group.startUs, end, emptySet(), adaptive = true)
                         }
                 else null
-                listOfNotNull(ordinary, earlier).minByOrNull { it.startUs }
+                val choice = listOfNotNull(ordinary, earlier).minByOrNull { it.startUs }
+                val pending = deferredPrior.get()
+                if (pending != null && (choice?.group != pending.group ||
+                    choice.startUs != groups[pending.group].startUs || System.nanoTime() >= pending.expiresNs ||
+                    usesProgressiveParentResource(pending.group))) {
+                    deferredPrior.compareAndSet(pending, null)
+                } else if (pending != null && app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0 &&
+                    deferredPrior.compareAndSet(pending, null)) {
+                    priorWindow(currentClock, pending.group)?.let {
+                        deferredByProgramme = true
+                        launchPrior(pending.group, it, "PROGRAMME_IDLE")
+                    }
+                }
+                choice
             },
             speed = clock.speed,
             current = { checkOpen() },
@@ -1351,6 +1377,7 @@ internal class HevcArchiveVodSession(
                 val group = groups[spec.group]
                 val considerPrior = (sample.previousKeyframeTrial || sample.ordinaryRecovery) &&
                     lookbackGroup < 0 && spec.startUs == group.startUs
+                val programmeBusy = considerPrior && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0
                 val prior = if (considerPrior) priorWindow(sample, spec.group) else null
                 val progressiveBlock = when {
                     sample.previousKeyframeTrial -> "INDEXED_TRIAL"
@@ -1391,15 +1418,24 @@ internal class HevcArchiveVodSession(
                     if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                         "A7_PRIOR group=${spec.group-1} stage=PROGRESSIVE_PREPARE indexed=$staged")
                 }
-                if (considerPrior && !progressiveMoving) {
-                    if (prior != null) {
-                        lookbackGroup = spec.group - 1
-                        priorRead = overlapPrior(prior.first, prior.second)
+                // A progressive probe can finish as an indexed whole parent
+                // (no early unit). Keep the exact prior in flight for that
+                // case. Never wait for it if a streaming resource won.
+                if (considerPrior) {
+                    when {
+                        prior != null -> launchPrior(spec.group, prior, if (progressiveMoving) "STREAM_PROBE" else "INDEXED")
+                        programmeBusy -> {
+                            deferredPrior.set(DeferredPrior(spec.group, System.nanoTime() + 300_000_000L))
+                            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                "A7_PRIOR group=${spec.group-1} stage=DEFERRED reason=PROGRAMME_READ")
+                        }
+                        app.grandvisor.DiagnosticLogs.recording -> android.util.Log.i("GrandVisorSingleDecoder",
+                            "A7_PRIOR group=${spec.group-1} stage=INELIGIBLE")
                     }
-                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                        "A7_PRIOR group=${spec.group-1} stage=${if (prior == null) "INELIGIBLE" else "REQUESTED"}")
                 }
-                runInterruptible(Dispatchers.IO) { prepareProbe(sample.positionMs, sample, spec.group, progressiveMoving) }
+                try {
+                    runInterruptible(Dispatchers.IO) { prepareProbe(sample.positionMs, sample, spec.group, progressiveMoving) }
+                } finally { deferredPrior.set(null) }
                 tryRetainCachedHandoffAt((spec.startUs + 999L) / 1000L)
             },
             positionMs = { currentClock.positionMs },
@@ -1480,6 +1516,7 @@ internal class HevcArchiveVodSession(
         preparedMovingCameraGroup = prepared.group
         if (lookbackGroup >= 0 && lookbackGroup == prepared.group - 1 &&
             prepared.startUs == groups[prepared.group].startUs &&
+            !usesProgressiveParentResource(prepared.group) &&
             (currentClock.previousKeyframeTrial || currentClock.ordinaryRecovery)) {
             // Only the overlapping job for this exact prior lane may finish.
             // It is never restarted. Keep the pinned successor as the fallback
@@ -1487,18 +1524,20 @@ internal class HevcArchiveVodSession(
             val prior = groups[lookbackGroup]
             val slackMs = prepared.startUs / 1000L - currentClock.positionMs
             val started = System.nanoTime()
-            fun remaining(clock: ArchiveStartupClock) = priorCompletionBudgetMs(clock, prepared.startUs,
-                recoveryThermalRoom, app.grandvisor.MediaOriginRecovery.programmeReads.get())
-            val budget = remaining(currentClock)
+            val resident = localCameraInputs(lookbackGroup)
+            fun remaining(clock: ArchiveStartupClock, local: Boolean) = priorCompletionBudgetMs(clock, prepared.startUs,
+                recoveryThermalRoom, app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                pinnedLocalOnly = local, deferredByProgramme = deferredByProgramme)
+            val budget = remaining(currentClock, resident)
             val pending = priorRead
             val waitMs = (budget - 85L).coerceAtLeast(0L)
-            val waited = waitMs > 0L && pending?.isActive == true && !localCameraInputs(lookbackGroup)
+            val waited = waitMs > 0L && pending?.isActive == true && !resident
             if (waited) {
                 kotlinx.coroutines.withTimeoutOrNull(waitMs) { pending?.join() }
                 currentClock = observeClock()
             }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            val proofMs = minOf(85L, budget - elapsedMs, remaining(currentClock))
+            val proofMs = minOf(85L, budget - elapsedMs, remaining(currentClock, local = true))
             val result = when {
                 proofMs <= 0L || committedSeek.get() != null ||
                     !hasRetainedHandoffAt((prepared.startUs + 999L) / 1_000L) -> "DEADLINE"
@@ -2898,7 +2937,7 @@ internal class HevcArchiveVodSession(
                     proofHeadroom.available-proofHeadroom.threshold>=128L*1024*1024
                 val earlyReader=localProgressive.get()?.takeIf{it.number==number&&it.epoch==epoch}
                 val progressiveTrial = planRTrial?.profile == app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE
-                val indexedRecovery = productionProgressive && localProgressiveEnabled && earlyReader == null &&
+                val indexedRecovery = productionProgressive && localProgressiveEnabled &&
                     cameraGroupBeingPrepared == number && recoveryThermalRoom &&
                     cameraDemand.get()?.first?.let { sample ->
                         (sample.ordinaryRecovery || sample.previousKeyframeTrial) && sample.upcomingCameraChange &&
@@ -2917,7 +2956,7 @@ internal class HevcArchiveVodSession(
                     }finally{prior?.close()}
                 }
                 val capture=networkCapture
-                if (indexedRecovery) capture?.prepareIndexed()
+                if (indexedRecovery && earlyReader == null) capture?.prepareIndexed()
                 if(earlyReader!=null && capture!=null){
                     val proof=frameProof(number,epoch)
                     val scale=validatedInitializations.first().tracks.single().timescale?:0L
@@ -2946,8 +2985,16 @@ internal class HevcArchiveVodSession(
                         }
                     }
                 }
-                fetch(number,requestedAt,sourceOwner,prepareReference=preparse,networkCapture=networkCapture,
+                val inputs = fetch(number,requestedAt,sourceOwner,prepareReference=preparse,networkCapture=networkCapture,
                     receipt=receipt,reuseOnly=cacheOnly)
+                // A fast last lane can reach EOF before the first local unit.
+                // Only a still-current, unpublished camera probe can finish
+                // that same capture as a whole, independently checked parent.
+                if (indexedRecovery && earlyReader != null && capture != null &&
+                    productionEpoch == epoch && cameraGroupBeingPrepared == number && recoveryThermalRoom &&
+                    localProgressive.get() === earlyReader && coldPrepared.get() === earlyReader &&
+                    earlyReader.canOffer()) capture.indexUnpublishedParent()
+                inputs
             }
             batches += fetched.map { it.bytes }
             preparedInputs.addAll(fetched.map{it.prepared})

@@ -290,6 +290,11 @@ class ReceiverReplayWindowTest {
     }
 
     @Test fun receiverOverlapsVideoMapAndBodyAndRestagesOnlyChangedMotionResources() = runBlocking {
+        for (budget in listOf(1024 * 1024, 2 * 1024 * 1024, ReceiverReplayStartup.MAX_MOTION_BYTES))
+            verifyParallelMotion(budget)
+    }
+
+    private suspend fun verifyParallelMotion(budget: Int) {
         val manifest = manifest(audioFirstMs = 3_000)
         val opens = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val videoStarted = java.util.concurrent.CountDownLatch(1)
@@ -310,7 +315,6 @@ class ReceiverReplayWindowTest {
         }
         val cache = ReceiverReplayStartup { 0L }
         try {
-            val budget = ReceiverReplayStartup.MAX_MOTION_BYTES
             cache.prepareMotion(manifest, 10_000L, 13_000L, 0, network, budget)
             assertTrue(cache.coversCut(manifest, 10_000L, 13_000L, 0))
             cache.prepareMotion(manifest, 10_000L, 16_000L, 0, network, budget)
@@ -323,6 +327,41 @@ class ReceiverReplayWindowTest {
             cache.prepareMotion(manifest, 10_000L, 13_000L, 0, network, budget)
             assertEquals(6, opens.size)
         } finally { cache.close() }
+    }
+
+    @Test fun tightReceiverSharesTheExactByteLimitWithoutOvercommitOrDuplicateReads() = runBlocking {
+        val relay = manifest(audioFirstMs = 3_000)
+        val limit = 2 * 1024 * 1024
+        for (overshoot in 0..2) {
+            val opened = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val network = DataSource.Factory {
+                val delegate = ByteArrayDataSource(ByteArray(1))
+                object : DataSource by delegate {
+                    private var data = delegate
+                    override fun open(dataSpec: DataSpec): Long {
+                        val resource = requireNotNull(dataSpec.uri.lastPathSegment)
+                        opened.add(resource)
+                        val size = if (resource == "v2.m4s") limit - 24 + overshoot else 8
+                        data = ByteArrayDataSource(ByteArray(size))
+                        val length = data.open(dataSpec)
+                        return if (overshoot == 2 && resource == "v2.m4s") C.LENGTH_UNSET.toLong() else length
+                    }
+                    override fun read(buffer: ByteArray, offset: Int, length: Int) = data.read(buffer, offset, length)
+                    override fun getUri(): Uri? = data.uri
+                    override fun close() = data.close()
+                }
+            }
+            ReceiverReplayStartup { 0L }.use { cache ->
+                cache.prepareMotion(relay, 10_000L, 16_000L, 0, network, limit)
+                assertEquals(overshoot == 0, cache.coversCut(relay, 10_000L, 16_000L, 0))
+                val staged = cache.seal()
+                if (overshoot == 0) assertEquals(limit, staged)
+                if (overshoot == 2) assertEquals(24, staged)
+                assertTrue(staged <= limit)
+                assertEquals(4, opened.size)
+                assertEquals(4, opened.distinct().size)
+            }
+        }
     }
 
     private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(

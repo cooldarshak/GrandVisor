@@ -29,3 +29,15 @@ internal class ProgressiveReuseGate(private val maxDirect: Int = 7) {
 
     fun reset() { owner = null; epoch = -1L; directCount = 0 }
 }
+
+/** Completed reconstruction saves another full composition even if the last
+ * input arrived in one read. That case earns no pre-EOF evidence. */
+internal fun indexedDeliveryLabel(reusedIndexed: Boolean, overlap: Boolean): String = when {
+    !reusedIndexed -> "COMPLETE_DOWNLOAD"
+    overlap -> "INDEXED_PREFIX"
+    else -> "INDEXED_COMPLETE"
+}
+
+internal fun canIndexUnpublishedParent(
+    acceptedUnits: Int, rejected: Boolean, stagedPictures: Int, exactExtents: Boolean, complete: Boolean
+): Boolean = acceptedUnits == 0 && !rejected && stagedPictures > 0 && exactExtents && complete

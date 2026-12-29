@@ -72,6 +72,18 @@ internal object CameraDemand {
     fun smallHeight(advertised: List<Int>, minimum: Int, ceiling: Int): Int? =
         advertised.filter { (it == 270 || it == 360) && it in minimum..ceiling }.minOrNull()
 
+    // The auto baseline may itself be 270p for a wide atlas. Select an
+    // actual higher HEVC rung before opening a candidate. A second attempt
+    // can use a smaller increase, never a change to the main rendition.
+    fun upgradeHeight(current: Int, offers: List<Pair<Int, Int>>, ceiling: Int,
+                      feeds: Int, attempt: Int): Int? {
+        if (current !in setOf(270,360) || feeds < 2 || attempt !in 0..1) return null
+        val cap = minOf(ceiling, if (feeds > 4) 540 else 1080)
+        val higher = offers.filter { it.first > 0 && it.second > current && it.second <= cap }
+            .map { it.second }.distinct().sortedDescending()
+        return higher.getOrNull(attempt) ?: higher.firstOrNull()
+    }
+
     fun nextUpgrade(visible: Map<String,Int>, attempts: Map<String,Int>): String? =
         visible.keys.filter { (attempts[it] ?: 0) < 2 }.minByOrNull { attempts[it] ?: 0 }
 

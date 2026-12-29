@@ -106,6 +106,17 @@ internal class ProgressiveNetworkCapture(
         indexed = true
     }
 
+    /** Called after joining all source workers. Hold the same lock as
+     * publication, so an accepted unit cannot race a change of ownership. */
+    @Synchronized fun indexUnpublishedParent() {
+        if (retired || handle <= 0L || trial != null || indexed || !isCurrent()) return
+        if (!canIndexUnpublishedParent(deliveryOrdinal, deliveryRejected, latestPictures,
+                exactExtents.all { it }, buffers.indices.all {
+                    committed[it] == buffers[it]?.size && submitted[it] == committed[it]
+                })) return
+        indexed = true
+    }
+
     private fun publishAvailable(){
         if (indexed) return
         val sink=deliverySink
@@ -182,7 +193,7 @@ internal class ProgressiveNetworkCapture(
                     13 -> "LOCAL_UNIT_SOURCE_LAYOUT_MISMATCH"
                     14 -> "LOCAL_UNIT_SOURCE_TIMING_MISMATCH"
                     15 -> "LOCAL_UNIT_WAITING_FOR_SOURCE_SUFFIX"
-                    else -> "LOCAL_UNIT_NATIVE_UNKNOWN_DECLINE"
+                    else -> "LOCAL_UNIT_${progressiveAdoptionDecline(descriptor[0].toInt())}"
                 }
                 // Timing, protection and NAL type come from the fully parsed
                 // moof and staged unit. Another HTTP chunk cannot change them.
@@ -479,9 +490,11 @@ internal class ProgressiveNetworkCapture(
         if(retired||handle<=0L||!isCurrent()||buffers.indices.any{committed[it]!=buffers[it]?.size||submitted[it]!=committed[it]}){
             reject("INCOMPLETE_PREFIX");return null
         }
+        // The exact indexed parent is already staged, including on a fast
+        // one-read response. Network overlap is evidence, not a validation
+        // condition. Rust still reparses every input before ownership moves.
         if (trial == null && deliveryOrdinal == 0 &&
-            !(indexed && exactExtents.all { it } && earlyPictures > 0 &&
-                firstPictureNs > 0L && lastArrivalNs - firstPictureNs >= 1_000_000L)) {
+            !(indexed && exactExtents.all { it } && latestPictures > 0)) {
             // No bytes escaped into Media3. Retire the optional arena before
             // whole-parent composition instead of building a duplicate output.
             reject("NO_LOCAL_UNIT_RELEASE_BEFORE_PARENT")
@@ -499,6 +512,11 @@ internal class ProgressiveNetworkCapture(
                 }
             }?:return null
             handle=0L
+            if (descriptor.size == 1) {
+                // finishOwned consumed this stream but did not publish a lease.
+                recordDeliveryDecline("NATIVE_OWNED_FINISH_${progressiveAdoptionDecline(descriptor[0].toInt())}")
+                return null
+            }
             // A native handle is transferred even if this generation expired
             // during finish. Adopt it first, then release on every rejection.
             var lease:NativeFragmentLease?=null
@@ -594,6 +612,25 @@ internal fun retireUnqualifiedProgressive(permanent: Boolean, acceptedUnits: Int
 // they do not change its retry policy.
 internal fun permanentProgressiveDeliveryDecline(code: Int): Boolean =
     code == 2 || code == 3 || code == 7 || code == 8 || code in 9..14
+
+// Keep typed complete-entity proof failures separate from resource pressure.
+// Codes 16–20 come from Rust AdoptionError and may clear when readers retire.
+internal fun progressiveAdoptionDecline(code: Int): String = when (code) {
+    1 -> "EXTENT"
+    2 -> "UNSUPPORTED"
+    3 -> "PROTECTED"
+    4 -> "METADATA"
+    5 -> "LIMIT"
+    6 -> "CAPACITY"
+    7 -> "TIMING"
+    8 -> "NAL"
+    16 -> "ARENA_INVALID_PACKET"
+    17 -> "ARENA_HEADROOM"
+    18 -> "ARENA_SLOTS_PINNED"
+    19 -> "ARENA_BYTE_LIMIT"
+    20 -> "ARENA_UNAVAILABLE"
+    else -> "NATIVE_UNKNOWN_DECLINE"
+}
 
 internal fun progressiveReservationDisposition(transferred:Boolean,admittedBytes:Long,retireConfirmed:Boolean):String = when {
     transferred -> "TRANSFERRED_TO_COMPLETED_RESULT"

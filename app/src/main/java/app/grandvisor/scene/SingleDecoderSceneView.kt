@@ -1258,7 +1258,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 thermalForOutput(), pipelineHealthy())
             val windowRevision = codecCorrelation?.pipelineWindowRevision(input) ?: -1L
             if (windowRevision >= 0L && windowRevision == lastPipelineWindowRevision && !reducedPreviewInWindow)
-                codecCorrelation?.recordPipelineWindow(input, now, now - lastLogNs, expectedFps, metrics, windowRevision, model.windows.size)
+                codecCorrelation?.recordPipelineWindow(input, now, now - lastLogNs, expectedFps, metrics,
+                    windowRevision, model.windows.size, latchContentionDraws)
             lastPipelineWindowRevision = windowRevision
             if (reducedPreviewInWindow) Log.i("GrandVisorSingleDecoder", "SCENE_LOCAL_PREVIEW_SUPPRESSED receiver=BAKED_CAST localVideoFps=0")
             reducedPreviewInWindow = false

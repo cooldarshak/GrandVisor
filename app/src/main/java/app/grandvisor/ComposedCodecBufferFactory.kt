@@ -120,7 +120,13 @@ internal class ComposedCodecBufferFactory(
             if (!hevc || protected || trialSession == null || !info.hardwareAccelerated ||
                 configuration.surface == null) return adapter
             window.reset()
-            return CatchUpCodecAdapter(adapter,window,info.capabilities?.videoCapabilities)
+            // Retain Media3's hard recreate rule on Amlogic. An absent or
+            // malformed configured bound leaves format barriers untouched.
+            val adaptive = info.adaptive && !info.name.startsWith("OMX.amlogic.hevc.", ignoreCase = true)
+            fun bound(key: String): Int = if (adaptive)
+                runCatching { configuration.mediaFormat.getInteger(key) }.getOrDefault(0) else 0
+            return CatchUpCodecAdapter(adapter,window,info.capabilities?.videoCapabilities,
+                bound(MediaFormat.KEY_MAX_WIDTH), bound(MediaFormat.KEY_MAX_HEIGHT))
         }
         if (!trial) return pace(delegate.createAdapter(configuration)).also { reportConfigured() }
         // MediaFormat copy constructor is public from API 29. This is a new

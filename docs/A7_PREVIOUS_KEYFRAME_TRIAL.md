@@ -1,5 +1,24 @@
 # A7 previous keyframe experiment
 
+## Changes after build 174
+
+The three Test D recordings contained 24 additions. Only 12 required a complete network chain. One of those took 954 ms and none took less than 700 ms. The 561 ms Albon selection used cached headers. These figures describe build 174.
+
+1. D now suspends idle header work, drains outstanding speculative readers and rechecks the shuffled roster after each phase delay. Check `A7_COLD_PICK` and the corresponding per-lane receipts. If no eligible driver remains, the run ends without evicting cached media or counting a warm driver as cold.
+2. An adjacent reserved GOP may keep its immediate predecessor useful even after an earlier swap. Retry optional lookback after programme traffic clears if the remaining time and buffer permit. Preserve the normal cut if the lookback misses.
+3. Native progressive completion has two bounded handoff descriptors under the same 64 MiB ceiling. A published unit, changed owner or incomplete extent blocks speculative reuse. A completed index with no transfer overlap gets separate attribution.
+4. A compatible adaptive clear HEVC format event may be staged until the exact replacement boundary. Require the right coded dimensions, crop and colour information. Incompatible output retains the earlier renderer order. Confirm a replacement and an advancing frame independently.
+5. An isolated surface latch retry with otherwise uninterrupted submissions no longer disables recovery for seven seconds. Real presentation stalls, repeated contention, temperature, buffer, pressure and decoder limits still gate a burst.
+6. A cut can reuse the unchanged programme and surviving cameras when retiring a masked slot or an expired automatic camera. Protect explicit overrides. Keep a cold pair together and prepare a third camera separately. On C, compare manual choice and Director detection separately, including controller wait, and examine the cold rows independently of cache hits.
+7. Wide automatic upgrades use a strictly higher advertised rung, capped at 540p above four total feeds. The second attempt can use a smaller increase. Keep the programme and all other cameras fixed. Verify the nine-feed replay with the map and tower, alongside app-window deadlines and video drops. Each onboard now draws three sector bars in a single layer.
+
+### Receiver and device checks
+
+* Run D on eligible phone and Android TV HEVC replays, then use C for actual manual and Director requests. Confirm programme audio, ongoing main motion and one decoder through each edit. A synthetic test or an app submission cannot confirm physical display and sound.
+* For authorized secure playback, test a published live window and replay. Check native sample reuse, encrypted delivery and continuity on the secure output. Never submit protected samples to the clear recovery adapter.
+* Repeat on paired GrandVisor Cast with a low-memory receiver. Stage exact audio, initialization and video resources within the receiver budget. Require an advancing receiver clock and continuous programme output.
+* For Google Cast test the baked sender and the custom hosted receiver separately. The latter draws on each video callback with redundant animation work coalesced. It requires a separate web deployment. A standalone CAF player exposes no MediaCodec queue. Keep standalone protected Google Cast deferred.
+
 ## Production checks after build 173
 
 The regular camera picker and Smart Director use the same playback owner. No diagnostic setting is needed to use recovery. For a controlled measurement, use the Camera timing checks below. The new fourth option **D · Cold camera** chooses up to eight missing masters in the current clear replay. It does no trial-specific preparation. It requires the selected lane's own new master, variant playlist, initialization and media requests, starting from a confirmed master miss. A metadata hit, shared download, wrong lane, missing receipt or intervening preparation disqualifies the cold result. This measures a camera absent from the app cache. The connection and CDN may already be warm.

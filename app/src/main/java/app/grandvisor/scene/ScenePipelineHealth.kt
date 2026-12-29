@@ -21,13 +21,27 @@ internal class ScenePipelineHealth {
     @Synchronized fun observe(nowNs: Long, durationNs: Long, expectedFps: Float,
                               latched: Long, submitted: Long, callbackGaps: Long,
                               displayGaps: Long, slowSwaps: Long, slowDraws: Long,
-                              slowLatches: Long, unavailable: Long, visible: Int = 1) {
+                              slowLatches: Long, unavailable: Long, visible: Int = 1,
+                              latchContentionDraws: Long = 0L) {
         if (visible <= 0) { reset(); return }
         if (visible != visibleWindows) {
             reset()
             visibleWindows = visible
         }
         val expected = durationNs / 1_000_000_000.0 * expectedFps
+        // A retried async latch increments the same counter as a missing EGL
+        // surface. Do not impose a fresh seven-second block for an isolated
+        // retry when both measured rates stayed near target without gaps.
+        // This cannot clear a previous pressure event or qualify acceleration.
+        if (durationNs in 4_000_000_000L..6_500_000_000L && expectedFps.isFinite() && expectedFps >= 20f &&
+            unavailable == 1L && latchContentionDraws == 1L &&
+            latched >= expected * 0.98 && submitted >= expected * 0.98 &&
+            callbackGaps == 0L && displayGaps == 0L && slowSwaps == 0L &&
+            slowDraws == 0L && slowLatches == 0L) {
+            goodWindows = 0
+            healthyAtNs = Long.MIN_VALUE
+            return
+        }
         val healthy = durationNs in 4_000_000_000L..6_500_000_000L &&
             expectedFps.isFinite() && expectedFps >= 20f &&
             latched >= expected * 0.90 && submitted >= expected * 0.88 &&

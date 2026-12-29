@@ -111,6 +111,12 @@ internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long
     return runwayMs >= transferMs + 100L + ArchiveCameraChange.QUEUE_LEAD_MS
 }
 
+/** A previous early swap can reserve the final GOP of the preceding parent.
+ * The same group then remains the only useful lookback even while the playhead
+ * is still completing the earlier swap. Never fetch two groups back. */
+private fun previousParentRunwayUs(cutUs: Long, reservedThroughUs: Long): Long =
+    if (reservedThroughUs >= 0L && cutUs - reservedThroughUs == 1_920_000L) 3_840_000L else 2_520_000L
+
 /** One optional 270p read may overlap the already chosen successor. Every
  * incumbent and any second new onboard must be resident. No programme
  * re-fetch. This is permission to prepare, never to render. */
@@ -118,12 +124,13 @@ internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: Li
                              heights: List<Int?>, resident: Set<Int>, heat: Int, programmeReads: Int): Int? {
     if (!(clock.previousKeyframeTrial || clock.ordinaryRecovery) || !clock.upcomingCameraChange || !clock.advancing ||
         clock.speed != 1f || clock.programmeFrameRate != 50.0 || clock.positionMs < 0 ||
-        clock.rendererReadUs < 0 || cutUs !in clock.queuedParentsUs ||
+        clock.rendererReadUs < 0 || cutUs !in clock.queuedParentsUs || cutUs <= clock.reservedThroughUs ||
         (clock.programmeBufferMs ?: 0) < 12_000L || heat !in 0..2 || programmeReads != 0 ||
         clock.incumbentLabels.isEmpty() || labels.size != heights.size ||
         labels.distinct().size != labels.size || !labels.containsAll(clock.incumbentLabels)) return null
     val deadline = cutUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
-    if (deadline !in 600_000L..2_520_000L || cutUs - clock.rendererReadUs < 300_000L) return null
+    if (deadline !in 600_000L..previousParentRunwayUs(cutUs, clock.reservedThroughUs) ||
+        cutUs - clock.rendererReadUs < 300_000L) return null
     val incoming = labels.indices.filter { labels[it] !in clock.incumbentLabels }
     if (incoming.size != 1 && !(clock.ordinaryRecovery && labels.size <= HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS &&
             incoming.size == 2)) return null
@@ -137,17 +144,34 @@ internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: Li
  * for local proof. The renderer watermark and programme reserve can veto
  * the wait independently of playhead time. */
 internal fun priorCompletionBudgetMs(clock: ArchiveStartupClock, cutUs: Long, heatOk: Boolean,
-                                     programmeReads: Int): Long {
+                                     programmeReads: Int, pinnedLocalOnly: Boolean = false,
+                                     deferredByProgramme: Boolean = false): Long {
     if (!heatOk || programmeReads != 0 || clock.speed != 1f || !clock.advancing ||
         !clock.upcomingCameraChange || !(clock.previousKeyframeTrial || clock.ordinaryRecovery) ||
         clock.programmeFrameRate != 50.0 || clock.positionMs < 0L || clock.rendererReadUs < 0L ||
         cutUs <= clock.reservedThroughUs || cutUs !in clock.queuedParentsUs) return 0
+    val reserve = clock.programmeBufferMs ?: return 0L
     val runway = cutUs / 1_000L - clock.positionMs
-    if (runway !in 550L..2_520L || cutUs - clock.rendererReadUs < 300_000L ||
-        (clock.programmeBufferMs ?: 0L) < 12_000L) return 0
+    if (runway > previousParentRunwayUs(cutUs, clock.reservedThroughUs) / 1_000L || reserve < 12_000L) return 0
+    // No socket wait for a completed lookback. A pinned parent may use the
+    // existing short dispatch margin, reserving the renderer's unread lead
+    // independently. The actual queue and lease are checked again at arm.
+    if (pinnedLocalOnly) {
+        val local = minOf(85L, runway - ArchiveCameraChange.PINNED_IDR_LEAD_US / 1_000L - 115L,
+            (cutUs - clock.rendererReadUs - ArchiveCameraChange.UNREAD_MARGIN_US) / 1_000L - 90L,
+            reserve - 12_000L)
+        return local.takeIf { it >= 25L } ?: 0L
+    }
+    if (runway < 550L || cutUs - clock.rendererReadUs < 300_000L) return 0
     val slack = minOf(runway - 550L, (cutUs - clock.rendererReadUs) / 1_000L - 300L,
-        requireNotNull(clock.programmeBufferMs) - 12_000L)
-    return 85L + slack.coerceIn(0L, 120L)
+        reserve - 12_000L)
+    // A consecutive edit can lose its first transfer window to programme
+    // demand. Only a genuinely deferred read with over a second of spare
+    // renderer lead can recover a further 120 ms. Never start a late read.
+    val deferred = deferredByProgramme && clock.reservedThroughUs >= 0L &&
+        cutUs - clock.reservedThroughUs == 1_920_000L && runway >= 1_700L &&
+        cutUs - clock.rendererReadUs >= 1_300_000L && reserve >= 18_000L
+    return 85L + slack.coerceIn(0L, if (deferred) 240L else 120L)
 }
 
 /** The starting fragment's tail may not cover Media3's buffer floor. */
@@ -314,9 +338,10 @@ internal class ArchiveRetirementSteps(primaryFailure: Throwable? = null) {
 /** Earlier media is optional. Age the incumbent observation while metadata
  * is resolving and leave room for both active playback and decoder lead. */
 internal fun priorOverlapEligible(sample: ArchiveBufferPolicy.NativeDemand, ageMs: Long,
-                                  cutUs: Long, rendererUs: Long): Boolean {
+                                  cutUs: Long, rendererUs: Long, reservedThroughUs: Long = -1L): Boolean {
     if (ageMs !in 0L..2_000L || !sample.advancing || sample.speed != 1f ||
         sample.positionMs < 0L || sample.bufferedMs < 12_000L + ageMs || rendererUs < 0L ||
         cutUs < rendererUs || cutUs - rendererUs < 300_000L) return false
-    return cutUs - ArchiveTimelineSearch.msToUs(sample.positionMs) - ageMs * 1000L in 600_000L..2_520_000L
+    return cutUs > reservedThroughUs && cutUs - ArchiveTimelineSearch.msToUs(sample.positionMs) - ageMs * 1000L in
+        600_000L..previousParentRunwayUs(cutUs, reservedThroughUs)
 }

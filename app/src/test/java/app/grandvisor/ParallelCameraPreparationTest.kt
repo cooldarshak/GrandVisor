@@ -8,6 +8,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ParallelCameraPreparationTest {
+    @Test fun cancellationDoesNotMeanTheLastHeaderWorkerHasDrained() = runBlocking<Unit> {
+        val pool = ParallelCameraPreparation<String>(1)
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        assertTrue(pool.drained())
+        assertTrue(pool.submit(this,"headers",100L,1,{ throw it }) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                entered.complete(Unit)
+                finish.await()
+            }
+        })
+        withTimeout(2000L) { entered.await() }
+        pool.clear()
+        try { assertFalse(pool.drained()) } finally { finish.complete(Unit) }
+        withTimeout(2000L) { while (!pool.drained()) kotlinx.coroutines.yield() }
+    }
+
     @Test fun readySiblingFinishesBeforeBlockedLeaderAndFailureIsIsolated() = runBlocking<Unit> {
         val pool = ParallelCameraPreparation<String>()
         val slow = CompletableDeferred<Unit>()

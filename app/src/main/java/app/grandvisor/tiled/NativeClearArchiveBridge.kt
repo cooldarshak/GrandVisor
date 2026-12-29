@@ -478,10 +478,10 @@ internal class NativeClearArchiveBridge(
             // geometry and timing. Never relax the diagnostic parity gate.
             val indexed = matchingStream && trial == null && streamed?.indexed == true &&
                 foreground && retainMedia && (prior == null || exactPrior)
-            var reusedProgressive = matchingStream && streamed != null &&
-                (indexed || trial != null && progressiveReuse.allows(trial,selected.epoch,exactPrior)) &&
-                streamed.earlyPictures > 0 && streamed.overlapMs > 0L
-            if (reusedProgressive) {
+            val overlap = streamed != null && streamed.earlyPictures > 0 && streamed.overlapMs > 0L
+            var reusedParent = indexed || (matchingStream && overlap && trial != null &&
+                progressiveReuse.allows(trial,selected.epoch,exactPrior))
+            if (reusedParent) {
                 checkCurrent(selected.epoch)
                 // finish() already reparsed the complete native sources and
                 // proved every staged sample extent. The common independent
@@ -493,7 +493,7 @@ internal class NativeClearArchiveBridge(
             // the ordinary Rust worker. No network re-fetch or JVM reference.
             var validatedReuse: ValidatedNativeOutput? = null
             var progressiveRejected = false
-            if (reusedProgressive) {
+            if (reusedParent) {
                 try {
                     validatedReuse = validateOutput(requireNotNull(output))
                 } catch (cancelled: java.io.InterruptedIOException) {
@@ -504,7 +504,7 @@ internal class NativeClearArchiveBridge(
                     checkCurrent(selected.epoch)
                     try { output?.wipe() } finally { output = null }
                     progressiveReuse.reset()
-                    reusedProgressive = false
+                    reusedParent = false
                     progressiveRejected = true
                     progressive = false
                     trial?.progressiveDeclined("OWNED_PREFIX_VALIDATION_RETRY_COMPLETE_RUST")
@@ -563,14 +563,14 @@ internal class NativeClearArchiveBridge(
             val samples = validated.samples
             var parityCompareNs = 0L
             var parityCompareRan = false
-            val networkMatch = !reusedProgressive && matchingStream && streamed != null &&
+            val networkMatch = !reusedParent && matchingStream && streamed != null &&
                 streamed.geometry == geometry && streamed.earlyPictures > 0 && streamed.overlapMs > 0L && run {
                     parityCompareRan = true
                     val compareStarted = System.nanoTime()
                     try { streamed.matchesNative(out.initialization, out) }
                     finally { parityCompareNs = (System.nanoTime() - compareStarted).coerceAtLeast(0L) }
                 }
-            if (streamed != null && !networkMatch && !reusedProgressive && !progressiveRejected)
+            if (streamed != null && !networkMatch && !reusedParent && !progressiveRejected)
                 trial?.progressiveDeclined("NATIVE_COMPLETE_REFERENCE_MISMATCH")
             // Both routes require full source and independent output proof.
             // Direct reuse is not an exact comparison for this fragment and
@@ -592,17 +592,19 @@ internal class NativeClearArchiveBridge(
             }
             verifiedInputBytes = inputSize
             verifiedOutputBytes = actual.toInt()
-            if (reusedProgressive && trial != null) progressiveReuse.direct()
+            if (reusedParent && trial != null) progressiveReuse.direct()
             else if (streamed != null && trial != null) progressiveReuse.compared(trial,selected.epoch,networkMatch)
             else progressiveReuse.reset()
+            val reusedProgressive = reusedParent && overlap
+            val delivery = indexedDeliveryLabel(indexed && reusedParent, overlap)
             val prefix = networkMatch || reusedProgressive
-            val statsEngine = engine.takeUnless { reusedProgressive }
+            val statsEngine = engine.takeUnless { reusedParent }
             val stats = statsEngine?.copyStats()
             Log.i("GrandVisorSingleDecoder", "GB_CLEAR_NATIVE_FRAGMENT generation=${selected.epoch} " +
                 "nativeInputBytes=${stats?.nativeInputBytes ?: -1} nativeOutputBytes=${stats?.nativeOutputBytes ?: -1} " +
                 "javaInputBytes=${stats?.javaInputBytes ?: -1} javaOutputBytes=${stats?.javaOutputBytes ?: -1} " +
                 "arenaReservedBytes=${statsEngine?.budget?.reservedBytes ?: -1} arenaPayloadBytes=${statsEngine?.allocatedPayloadBytes() ?: -1} " +
-                "inputDelivery=${if (indexed && reusedProgressive) "INDEXED_PREFIX" else "COMPLETE_DOWNLOAD"} progressivePacket=$progressive referenceCompared=false exactCertificate=false " +
+                "inputDelivery=$delivery progressivePacket=$progressive referenceCompared=false exactCertificate=false " +
                 "proof=INDEPENDENT_NATIVE_VALIDATION networkPrefixExact=$networkMatch networkPrefixReused=$reusedProgressive " +
                 "exactParityCompareUs=${parityCompareNs/1000} exactParityCompareRan=$parityCompareRan " +
                 "earlyPictures=${if(prefix) streamed?.earlyPictures else 0} " +

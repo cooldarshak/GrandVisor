@@ -4,10 +4,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProgressiveReuseGateTest {
+    @Test fun fastCameraResponseCannotReplaceAnOfferedUnitOrAnIncompleteParent() {
+        assertTrue(canIndexUnpublishedParent(0, false, 288, true, true))
+        assertFalse(canIndexUnpublishedParent(1, false, 288, true, true))
+        assertFalse(canIndexUnpublishedParent(0, true, 288, true, true))
+        assertFalse(canIndexUnpublishedParent(0, false, 0, true, true))
+        assertFalse(canIndexUnpublishedParent(0, false, 288, false, true))
+        assertFalse(canIndexUnpublishedParent(0, false, 288, true, false))
+    }
+
+    @Test fun completeIndexedReuseDoesNotEarnNetworkOverlap() {
+        assertEquals("INDEXED_PREFIX", indexedDeliveryLabel(true, true))
+        assertEquals("INDEXED_COMPLETE", indexedDeliveryLabel(true, false))
+        assertEquals("COMPLETE_DOWNLOAD", indexedDeliveryLabel(false, false))
+        assertEquals("COMPLETE_DOWNLOAD", indexedDeliveryLabel(false, true))
+    }
+
     @Test fun typedTimingReasonsRetainPermanentDeclinePolicy() {
         for (code in 9..14) assertTrue(permanentProgressiveDeliveryDecline(code))
         for (code in listOf(2,3,7,8)) assertTrue(permanentProgressiveDeliveryDecline(code))
         for (code in listOf(0,1,4,5,6,15)) assertFalse(permanentProgressiveDeliveryDecline(code))
+    }
+
+    @Test fun arenaPressureIsDistinctFromParentValidationAndNeverMarksTheStreamInvalid() {
+        assertEquals("TIMING", progressiveAdoptionDecline(7))
+        assertEquals("METADATA", progressiveAdoptionDecline(4))
+        assertEquals("ARENA_SLOTS_PINNED", progressiveAdoptionDecline(18))
+        assertEquals("ARENA_BYTE_LIMIT", progressiveAdoptionDecline(19))
+        assertEquals("ARENA_HEADROOM", progressiveAdoptionDecline(17))
+        for (code in 16..20) assertFalse(permanentProgressiveDeliveryDecline(code))
     }
 
     @Test fun onlyUnqualifiedPermanentDeclineBeforeAnyLocalUnitRetiresOptionalWorker() {

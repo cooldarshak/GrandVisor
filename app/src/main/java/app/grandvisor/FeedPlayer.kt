@@ -659,6 +659,7 @@ class FeedPlayer(
         incumbent: HevcArchiveVodSession, spec: app.grandvisor.tiled.ArchiveVideoSplice.Spec<HevcArchiveVodSession>,
         width: Float, height: Float, windows: List<app.grandvisor.scene.VideoWindow>,
         hiddenTileIds: Set<Int> = emptySet(), ordinaryAddition: Boolean = false, director: Boolean = false,
+        retiredCameras: Set<String> = emptySet(),
     ): Boolean {
         if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable() ||
             (hiddenTileIds.isNotEmpty() && !spec.adaptive)) return false
@@ -686,7 +687,9 @@ class FeedPlayer(
         val scene = archiveSceneSession
         val previousCount = scene?.sourceLabels?.size ?: 0
         val nextCount = spec.source.sourceLabels.size
-        val largePair = nextCount > 8 && nextCount == previousCount + 2
+        val retired = if (comparison || !ordinaryAddition) emptySet() else retiredCameras
+        val survivors = previousCount - retired.size
+        val largePair = nextCount > 8 && nextCount == survivors + 2
         val blocked = when {
             !ordinaryAddition && !comparison -> "EDIT_SHAPE"
             scene == null || !spec.adaptive || !incumbent.adaptiveVideoEligible || remotePlaybackSuspended -> "OWNER"
@@ -696,10 +699,12 @@ class FeedPlayer(
             scene.frameRate != 50.0 || spec.source.frameRate != 50.0 || scene.clockLabel != spec.source.clockLabel -> "CLOCK"
             !scene.recoveryThermalRoom || !spec.source.recoveryThermalRoom -> "THERMAL"
             previousCount != scene.actualSourceDimensions.size || nextCount != spec.source.actualSourceDimensions.size ||
-                !sameProgrammeAddition(scene.actualSourceDimensions, spec.source.actualSourceDimensions, scene.clockLabel,
+                retired.any { it == scene.clockLabel || it !in scene.actualSourceDimensions ||
+                    it in spec.source.actualSourceDimensions } ||
+                !sameProgrammeAddition(scene.actualSourceDimensions - retired, spec.source.actualSourceDimensions, scene.clockLabel,
                     director = director && !comparison) -> "MEMBERSHIP_OR_SIZE"
             !adaptiveDecoderFits(spec.source) -> "DECODER_FORMAT"
-            largePair && !largePairReady(previousCount, nextCount, player.totalBufferedDuration,
+            largePair && !largePairReady(survivors, nextCount, player.totalBufferedDuration,
                 sceneCodecCorrelation.sustained(System.nanoTime(), previousCount)) -> "LARGE_PAIR_LOAD"
             else -> null
         }

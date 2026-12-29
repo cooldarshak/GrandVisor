@@ -2,6 +2,7 @@ package app.grandvisor
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -16,6 +17,8 @@ internal class CatchUpCodecAdapter(
     private val delegate:MediaCodecAdapter,
     private val window: ArchiveCameraReadAhead,
     private val capabilities:MediaCodecInfo.VideoCapabilities?,
+    private val adaptiveWidth: Int = 0,
+    private val adaptiveHeight: Int = 0,
 ) : ForwardingMediaCodecAdapter(delegate) {
     private class Output(val index:Int,val info:MediaCodec.BufferInfo)
     private val ready=ArrayDeque<Output>()
@@ -27,6 +30,58 @@ internal class CatchUpCodecAdapter(
     private var rate=0.0
     private var active:Run?=null
     private var barrier=0
+    private var rendererFormat: MediaFormat? = null
+    private var stagedFormat: MediaFormat? = null
+    private var beforeFormat = 0
+
+    // A delegate may already be on a different format while the renderer
+    // still owns the previous one. Publish each change at its output boundary.
+    override fun getOutputFormat(): MediaFormat = rendererFormat ?: delegate.getOutputFormat()
+
+    private fun control(index: Int): Int {
+        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) rendererFormat = delegate.getOutputFormat()
+        return index
+    }
+
+    // A codec-approved change of atlas dimensions can arrive with the private
+    // IDR. Never skip its format event or let it precede an old picture. Only
+    // accept the exact destination size in the configured adaptive envelope.
+    private fun stageFormat(run: Run): Boolean {
+        if (run.decided || run.pending.isNotEmpty() || stagedFormat != null ||
+            adaptiveWidth <= 0 || adaptiveHeight <= 0 || window.request !== run.request ||
+            window.offsetUs != run.shift || !window.advancing) return false
+        val old = rendererFormat ?: return false
+        val next = delegate.getOutputFormat()
+        val source = run.request.source
+        val compatible = runCatching {
+            fun clearRaw(f: MediaFormat) =
+                f.getString("mime") == "video/raw" &&
+                f.getInteger("width") in 1..adaptiveWidth && f.getInteger("height") in 1..adaptiveHeight &&
+                f.getInteger("rotation-degrees", 0) == 0 &&
+                f.getInteger("sar-width", 1) == 1 && f.getInteger("sar-height", 1) == 1 &&
+                !f.keys.any { it.startsWith("csd-") } &&
+                !listOf("secure-playback", "tunneled-playback").any {
+                    f.containsFeature(it) && f.getFeatureEnabled(it)
+                }
+            clearRaw(old) && clearRaw(next) &&
+                next.getInteger("width") == source.codedWidth && next.getInteger("height") == source.codedHeight &&
+                next.getInteger("crop-left", 0) == 0 && next.getInteger("crop-top", 0) == 0 &&
+                next.getInteger("crop-right", source.codedWidth - 1) == source.codedWidth - 1 &&
+                next.getInteger("crop-bottom", source.codedHeight - 1) == source.codedHeight - 1 &&
+                listOf("color-format", "color-range", "color-standard", "color-transfer").all {
+                    old.getInteger(it) == next.getInteger(it)
+                } && listOf("profile", "level", "bit-depth", "android._dataspace").all {
+                    old.getInteger(it, -1) == next.getInteger(it, -1)
+                } && listOf("hdr-static-info", "hdr10-plus-info").all {
+                    old.getByteBuffer(it) == next.getByteBuffer(it)
+                }
+        }.getOrDefault(false)
+        if (!compatible) return false
+        beforeFormat = ready.size
+        stagedFormat = next
+        run.request.record("QUEUE_FORMAT_STAGED", "coded=${source.codedWidth}x${source.codedHeight} before=$beforeFormat")
+        return true
+    }
 
     private class Run(val request:CatchUpRequest,val data:RecoveryPictures,
                       val base:Long,val prefix:List<Int>,var next:Int,firstTick:Int) {
@@ -153,6 +208,15 @@ internal class CatchUpCodecAdapter(
             }
         }
         val count = run.pending.size
+        if (stagedFormat != null) {
+            // All matched incumbents must precede this event. No replacement
+            // may straddle two output formats.
+            if (beforeFormat != ready.size) {
+                abandonOverlap(run, "FORMAT_ORDER")
+                return true
+            }
+            beforeFormat -= count
+        }
         run.revealUs = run.pending.first.info.presentationTimeUs
         repeat(count) { delegate.releaseOutputBuffer(ready.removeLast().index, false) }
         ready.addAll(run.pending)
@@ -165,6 +229,7 @@ internal class CatchUpCodecAdapter(
 
     private fun pollDuringReserve(run: Run) {
         if (run.observed || !run.watch || barrier != 0 || run.sent == 0) return
+        if (run.decided && stagedFormat != null) return
         // Nonblocking. A bounded number of private outputs plus at most
         // one public buffer, with no sleeps or extra input requests.
         repeat(if (run.decided) 4 else RecoveryPictures.MAX_OVERLAP + 2) {
@@ -172,6 +237,10 @@ internal class CatchUpCodecAdapter(
             val index = delegate.dequeueOutputBufferIndex(info)
             if (index < 0) {
                 if (index != MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && stageFormat(run)) {
+                        bursts.clear()
+                        return@repeat
+                    }
                     abandonOverlap(run, "FORMAT")
                     barrier = index
                     run.watch = false
@@ -181,7 +250,7 @@ internal class CatchUpCodecAdapter(
             }
             if (!privateOutput(run, index, info)) {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) run.watch = false
-                if (!run.watch || info.presentationTimeUs >= run.boundaryUs)
+                if (!run.watch || stagedFormat != null || info.presentationTimeUs >= run.boundaryUs)
                     abandonOverlap(run, "BOUNDARY")
                 observeBurst(run, info)
                 ready.addLast(Output(index,info))
@@ -197,7 +266,16 @@ internal class CatchUpCodecAdapter(
         // cannot touch an output owned by Media3, including its held picture.
         val polling = bridge != null && !bridge.decided && ready.isNotEmpty()
         if (bridge != null && polling) pollDuringReserve(bridge)
+        // beforeFormat shrinks with each returned or replaced incumbent.
+        // A failed/late attempt still delivers the actual format after the
+        // final old output, before any new packet or second control event.
+        if (stagedFormat != null && beforeFormat == 0) {
+            rendererFormat = stagedFormat
+            stagedFormat = null
+            return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+        }
         ready.pollFirst()?.let {
+            if (stagedFormat != null) beforeFormat--
             val o=it.info
             bufferInfo.set(o.offset,o.size,o.presentationTimeUs,o.flags)
             if (bridge != null) {
@@ -209,10 +287,10 @@ internal class CatchUpCodecAdapter(
             }
             return rendererOutput(it.index, bufferInfo)
         }
-        if(barrier!=0) return barrier.also { barrier=0 }
+        if(barrier!=0) return control(barrier.also { barrier=0 })
         while(true) {
             val index=delegate.dequeueOutputBufferIndex(bufferInfo)
-            if(index<0)return index
+            if(index<0)return control(index)
             if (bridge != null && privateOutput(bridge,index,bufferInfo)) continue
             return rendererOutput(index, bufferInfo)
         }
@@ -415,6 +493,9 @@ internal class CatchUpCodecAdapter(
         ready.clear()
         held.clear()
         barrier=0
+        beforeFormat=0
+        stagedFormat=null
+        rendererFormat=null
         hidden.clear()
         active=null
         checked=null

@@ -22,6 +22,6 @@ rustc --edition=2021 --test native/architecture-g/src/lib.rs -o generate
 ./generate --exact camera_replacement_inputs
 app="$repo/app/src/main/java/app/grandvisor"
 kotlinc -J-XX:TieredStopAtLevel=1 -jvm-target 17 -nowarn "$app"/{ArchiveCameraReadAhead,CatchUpCodecAdapter,PreviousKeyframe,tiled/HevcCatchUpProof}.kt "$lab"/*.kt -d test.jar
-for size in 2 9; do
+for size in 2 3 9; do
     (cd "$size" && kotlin -cp ../test.jar app.grandvisor.QueueCheckKt "$size" && python3 "$lab/verify.py")
 done

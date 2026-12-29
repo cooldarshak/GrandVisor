@@ -10,6 +10,16 @@ internal object ReplayAdditions {
         return List((count + 3) / 4) { (0..3).shuffled(random) }.flatten().take(count)
     }
 
+    // Validate after the randomized delay. A cancelled header worker may
+    // have completed an authorized read since the initial roster snapshot.
+    fun <T : Any> drawCold(deck: ArrayDeque<T>, available: (T) -> Boolean): T? {
+        while (deck.isNotEmpty()) {
+            val pick = deck.removeFirst()
+            if (available(pick)) return pick
+        }
+        return null
+    }
+
     fun elapsedFromChoice(applyMs: Double?, choiceMs: Double?): Double? {
         if (applyMs == null || choiceMs == null || applyMs < 0.0 || choiceMs < 0.0) return null
         return (applyMs + choiceMs).takeIf { it.isFinite() }
@@ -24,6 +34,14 @@ internal object ReplayAdditions {
     /** A picker receipt for a playlist alone says nothing about available media. */
     fun reusePreparedBody(hasFragment: Boolean, sameWindow: Boolean, additions: Int) =
         additions == 1 && hasFragment && sameWindow
+
+    fun retiringCameras(previous: Set<String>, selected: Set<String>, masked: Set<String>,
+                        temporary: Set<String>, programme: String?, pinned: Set<String>): Set<String> {
+        if (programme == null || programme !in previous || programme !in selected ||
+            selected.size > 10 || selected.all { it in previous }) return emptySet()
+        val removed = previous - selected
+        return removed.takeIf { it.all { key -> key !in pinned && (key in masked || key in temporary) } }.orEmpty()
+    }
 
     fun canReconstruct(incumbents: Set<String>, selected: Set<String>, onboards: Set<String>,
                        director: Boolean): Boolean {

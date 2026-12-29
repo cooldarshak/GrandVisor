@@ -8,6 +8,51 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun consecutiveBottasEditCanOverlapOnlyTheAdjacentReservedGopWhenTheProgrammeIsIdle() {
+        val cut = 2_407_680_000L
+        val reserved = 2_405_760_000L
+        val clock = ArchiveStartupClock(2_404_860L, 1f, true, upcomingCameraChange = true,
+            queuedParentsUs = listOf(cut), rendererReadUs = 2_405_400_000L,
+            programmeFrameRate = 50.0, programmeBufferMs = 20_099L, ordinaryRecovery = true,
+            incumbentLabels = setOf("main", "a", "b", "c", "d"), reservedThroughUs = reserved)
+        fun lane(c: ArchiveStartupClock = clock, reads: Int = 0) =
+            priorCameraLane(c, cut, listOf("main", "a", "b", "c", "d", "77"),
+                listOf(360, 270, 270, 270, 270, 270), (0..4).toSet(), 0, reads)
+        assertNull(lane(reads = 1))
+        assertEquals(5, lane(clock.copy(positionMs = clock.positionMs + 205)))
+        assertNull(lane(clock.copy(reservedThroughUs = -1L)))
+        assertNull(lane(clock.copy(reservedThroughUs = cut)))
+        assertNull(lane(clock.copy(reservedThroughUs = reserved - 1)))
+        assertNull(lane(clock.copy(positionMs = cut / 1000L - 3841L)))
+        fun budget(c: ArchiveStartupClock = clock, deferred: Boolean = true) =
+            priorCompletionBudgetMs(c, cut, true, 0, deferredByProgramme = deferred)
+        assertEquals(205L, budget(deferred = false))
+        assertEquals(325L, budget())
+        assertEquals(205L, budget(clock.copy(programmeBufferMs = 17_999L)))
+        assertEquals(205L, budget(clock.copy(rendererReadUs = cut - 1_299_999L)))
+        assertEquals(205L, budget(clock.copy(positionMs = cut / 1_000L - 1_699L)))
+        val demand = ArchiveBufferPolicy.NativeDemand(clock.positionMs, 20_099L, 1f, true, 0L)
+        assertTrue(priorOverlapEligible(demand, 0L, cut, clock.rendererReadUs, reserved))
+        assertFalse(priorOverlapEligible(demand, 0L, cut, clock.rendererReadUs))
+    }
+
+    @Test fun completedPriorCanUseOnlyTheRemainingPinnedBudgetAndNeverWaitOnTheNetwork() {
+        val cut = 4_711_680_000L
+        val clock = ArchiveStartupClock(cut / 1_000L - 496L, 1f, true,
+            upcomingCameraChange = true, queuedParentsUs = listOf(cut), rendererReadUs = cut - 180_000L,
+            programmeFrameRate = 50.0, programmeBufferMs = 16_000L, ordinaryRecovery = true)
+        fun local(c: ArchiveStartupClock = clock) = priorCompletionBudgetMs(c, cut, true, 0, pinnedLocalOnly = true)
+        assertEquals(0L, priorCompletionBudgetMs(clock, cut, true, 0))
+        assertEquals(30L, local())
+        assertEquals(0L, local(clock.copy(rendererReadUs = cut - 174_000L)))
+        assertEquals(0L, local(clock.copy(programmeBufferMs = 12_000L)))
+        assertEquals(0L, local(clock.copy(reservedThroughUs = cut)))
+        assertEquals(0L, local(clock.copy(queuedParentsUs = emptyList())))
+        assertEquals(0L, local(clock.copy(positionMs = cut / 1_000L - 360L)))
+        assertEquals(0L, priorCompletionBudgetMs(clock, cut, false, 0, pinnedLocalOnly = true))
+        assertEquals(0L, priorCompletionBudgetMs(clock, cut, true, 1, pinnedLocalOnly = true))
+    }
+
     @Test fun priorOverlapAgesThePlayheadAndRequiresRealReserveAndAnUnreadCut() {
         val clock = ArchiveBufferPolicy.NativeDemand(1_000L, 12_500L, 1f, true, 0L)
         fun checkClock(sample: ArchiveBufferPolicy.NativeDemand = clock, age: Long = 500L,

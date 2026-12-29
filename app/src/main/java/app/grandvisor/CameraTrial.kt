@@ -65,7 +65,19 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         }
         val scope = if (owner.remote || owner.route in setOf(CameraOutput.Route.GRANDVISOR,CameraOutput.Route.GOOGLE))
             "Sender only · receiver timing unavailable" else "${times.size}/$count verified · ${times.count{it<700}} under 700 ms · ${times.count{it<1000}} under 1 s$pct"
-        return "${mode.name} · $scope"
+        // Keep ordinary observation timing intact, but separate a truly
+        // cold chain from a fresh segment whose manifest was already here.
+        val cohorts = if (mode == Mode.OBSERVE && !owner.remote &&
+            owner.route in setOf(CameraOutput.Route.PHONE,CameraOutput.Route.TV)) {
+            listOf("PICKER" to "Manual", "DIRECTOR" to "Director").joinToString("") { (key, title) ->
+                val cold = rows.filter { it.controller == key && it.cold && it.category == "FRESH_NETWORK" &&
+                    it.prepMs == 0L }
+                val verified = cold.filter { it.qualified }.mapNotNull { it.elapsed }
+                "\n$title cold · ${verified.size}/${cold.size} verified · ${verified.count { it < 700 }} under 700 ms" +
+                    " · ${verified.count { it < 1000 }} under 1 s"
+            }
+        } else ""
+        return "${mode.name} · $scope$cohorts"
     }
 
     /** Every checkpoint is self-contained so a rotated export still has all picks. */

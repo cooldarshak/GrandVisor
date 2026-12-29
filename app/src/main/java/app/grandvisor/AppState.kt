@@ -8179,14 +8179,14 @@ class AppState(
             now-arrival in 0L..1_500L && receipt.activeVideoDecoders == 1
     } == true
 
-    // This runs from the regular recovery tick, including while an A7 random
-    // check is waiting for its phase. It has no access to the random order or
-    // picker draft. Neither the benchmark nor Apply waits for a worker.
+    // Scripted trials control their own preparation. Never run the idle
+    // metadata sweep between the randomized choice phases. Ordinary picker
+    // and Director requests still benefit from idle preparation.
     private val idleHeaderWorkers = ParallelCameraPreparation<String>()
     private val idleHeaders = CameraHeaderSweep()
 
     private fun maintainCameraHeaders(now: Long, stable: Boolean, reserve: Long) {
-        if (!stable || settings.cameraLevel == CameraLevel.OFF || picker != null ||
+        if (!stable || a7Job?.isActive == true || settings.cameraLevel == CameraLevel.OFF || picker != null ||
             cameraPublication != null || !planA22SelectionSettled || archiveCompositionStarting || busy ||
             browsing || arranging || benchmarkSeekPending || speedHeld || playbackSpeed != 1f || castBusy ||
             !settings.nativeRustStitching || settings.decoderMode != DecoderMode.SINGLE || !api.hasMultiview ||
@@ -9986,28 +9986,33 @@ class AppState(
         val random = kotlin.random.Random.Default
         val cold = experiment == CameraTrial.Mode.COLD
         val shuffled = available.shuffled(random)
-        val candidates = if (cold) {
-            val graph = owner.archiveVideoGraph ?: return status("No active replay.")
-            val target = graph.nextPickerMediaWindow(owner.player.currentPosition, 1f)
-                ?: return status("Wait for a stable replay window.")
-            val dataScope = PlanRMediaTransport.metadataCacheScope()
+        val coldFlights = if (cold) {
+            val token = api.ascendon ?: return status("No current account.")
+            val entitlement = api.entitlement ?: return status("No current playback entitlement.")
+            finiteArchiveMetadataReuse.scope(userAgent,token,entitlement).metadataFlights()
                 ?: return status("Camera cache state unavailable.")
-            val whenChecked = System.nanoTime()
-            shuffled.filter { channel ->
-                val stream = runCatching { session.channelStream(channel,content) }.getOrNull() ?: return@filter false
-                val request = stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to 270)
-                graph.incomingSupply(target, mapOf(request), dataScope, whenChecked, null)?.singleOrNull() ==
-                    app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.MASTER
-            }
-        } else shuffled
-        if (candidates.isEmpty()) return status("No cold cameras available. Try a different replay.")
-        val unexpected = candidates.take(minOf(roomForFeeds, ReplayAdditions.MAX_ADDS))
+        } else null
+        fun stillCold(channel: Channel): Boolean {
+            val graph = owner.archiveVideoGraph ?: return false
+            val target = graph.nextPickerMediaWindow(owner.player.currentPosition, 1f) ?: return false
+            val dataScope = PlanRMediaTransport.metadataCacheScope() ?: return false
+            val stream = runCatching { session.channelStream(channel,content) }.getOrNull() ?: return false
+            val request = stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to 270)
+            return !isPlaying(content,channel) && graph.incomingSupply(target, mapOf(request), dataScope,
+                System.nanoTime(), null)?.singleOrNull() == app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.MASTER
+        }
+        val candidates = if (cold) shuffled.filter(::stillCold) else shuffled
+        if (candidates.isEmpty()) return status("No cold cameras in this window. Try a different replay.")
+        val deck = ArrayDeque(candidates)
+        val unexpected = candidates.take(minOf(roomForFeeds, ReplayAdditions.MAX_ADDS)).toMutableList()
         val buckets = ReplayAdditions.phases(unexpected.size, random)
         val initialId = latestSelectionId
         layoutSheetOpen=false
+        idleHeaders.cancel(android.os.SystemClock.elapsedRealtime())
+        idleHeaderWorkers.clear()
         parallelCameras.clear()
         clearPublishedPreparation()
-        a7Job=scope.launch {
+        a7Job=scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var sheet: FeedPicker? = null
             var lastId=initialId
             var prepMs=0L
@@ -10113,7 +10118,8 @@ class AppState(
                     results.add("#${channel.racingNumber} declined")
                     return true
                 }
-                results.add("#${channel.racingNumber} ${elapsed?.let { kotlin.math.ceil(it).toLong().toString() + " ms" } ?: "unconfirmed"} ($category)")
+                val proof = if (cold && !coldProof) "COLD UNVERIFIED" else category
+                results.add("#${channel.racingNumber} ${elapsed?.let { kotlin.math.ceil(it).toLong().toString() + " ms" } ?: "unconfirmed"} ($proof)")
                 return elapsed!=null && main.audible && tiles.any { it.channel==channel }
             }
             try {
@@ -10139,7 +10145,9 @@ class AppState(
                 if (forced) trialGraph.trialPacingUntilMs=android.os.SystemClock.elapsedRealtime()+180_000L
                 logCameraSpan("A7_CATCH_TEST enabled=true senderOnly=$senderOnly roster=${unexpected.size} " +
                     "target=${ReplayAdditions.MAX_ADDS} programme=1 mode=$mode")
-                for ((index,channel) in unexpected.withIndex()) {
+                fun idleForColdPick() = idleHeaderWorkers.drained() && parallelCameras.drained() &&
+                    coldFlights?.idleForTrial() == true
+                for (index in unexpected.indices) {
                     status("Checking unexpected onboard ${index+1} of ${unexpected.size}")
                     if (!waitFor(12_000) { settled() && owner.player.totalBufferedDuration >= PickerPredecode.MIN_BUFFER_MS })
                         return@launch status("Programme changed or did not settle")
@@ -10149,6 +10157,8 @@ class AppState(
                         if (!waitFor(6_000) { settled() && cameraRecovery.level >= minimum })
                             return@launch status("Preparation limited by ${cameraRecovery.reason}. ${run.summary()}")
                     }
+                    if (cold && !waitFor(4_000L) { settled() && idleForColdPick() })
+                        return@launch status("Camera reads still active. Stopped before choice. ${run.summary()}")
                     val queue = owner.archiveVideoGraph?.currentQueue()
                     val position = owner.player.currentPosition
                     val phase = CameraDemand.phase(queue?.cuts.orEmpty(),position,buckets[index],random)
@@ -10158,6 +10168,15 @@ class AppState(
                     if (phase != null) kotlinx.coroutines.delay(phase.delayMs)
                     if (!settled() || owner.player.totalBufferedDuration < 4_000L)
                         return@launch status("Programme changed before the next pick")
+                    val channel = if (cold) {
+                        if (!idleForColdPick()) return@launch status("New camera read before choice. ${run.summary()}")
+                        val availableBefore = deck.size
+                        val nextCold = ReplayAdditions.drawCold(deck,::stillCold)
+                            ?: return@launch status("No more cold cameras. ${run.summary()}")
+                        unexpected[index] = nextCold
+                        logCameraSpan("A7_COLD_PICK idle=true skipped=${availableBefore-deck.size-1} remaining=${deck.size}")
+                        nextCold
+                    } else unexpected[index]
                     before=planA31SelectionEndpoints()
                     breaks=scene.outputBreaks
                     sampleFaults=cameraEvidence.faults
@@ -10210,6 +10229,7 @@ class AppState(
                     sheet?.selected?.firstOrNull() == unexpected.getOrNull(attempted-1)) closePicker()
             }
         }
+        a7Job?.start()
     }
     internal fun observedSelectionMotion(id:Long):Boolean {
         if (id<=0 || id!=selectionTraceSerial) return false
@@ -11248,13 +11268,17 @@ class AppState(
             label != main.feed.sourceStream.profileLabel && !settings.hasQualityOverride(label) &&
                 previewCeiling(label) > height && owner.archiveSceneSession?.actualSourceDimensions?.get(label)?.second == height
         }
-        val label = CameraDemand.nextUpgrade(wanted,projection.upgradeAttempts) ?: return false
+        val targets = wanted.mapNotNull { (key, old) ->
+            CameraDemand.upgradeHeight(old,owner.archiveSceneSession?.offeredSourceDimensions?.get(key).orEmpty(),
+                previewCeiling(key),tiles.size,projection.upgradeAttempts[key] ?: 0)?.let { key to it }
+        }.toMap()
+        val label = CameraDemand.nextUpgrade(targets,projection.upgradeAttempts) ?: return false
         projection.nextUpgradeMs = now + RetainedArchiveProjection.UNDO_MS
         projection.upgradeAttempts[label] = (projection.upgradeAttempts[label] ?: 0) + 1
         if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-            "A6_PREVIEW_UPGRADE generation=${atlas.generation} height=${wanted[label]} attempt=${projection.upgradeAttempts[label]}")
+            "A6_PREVIEW_UPGRADE generation=${atlas.generation} height=${wanted[label]} target=${targets[label]} attempt=${projection.upgradeAttempts[label]}")
         startArchiveSingleDecoderComposition(main.contentId, preserveProgrammeOnSelection = true,
-            upgradePreviews = mapOf(label to wanted.getValue(label)))
+            upgradePreviews = mapOf(label to wanted.getValue(label)), upgradeHeight = targets.getValue(label))
         return true
     }
 
@@ -12123,6 +12147,7 @@ class AppState(
         onSelectionInstalled: (() -> Unit)? = null,
         standby: PickerLane? = null,
         upgradePreviews: Map<String,Int> = emptyMap(),
+        upgradeHeight: Int = 0,
         qualityChange: Boolean = false,
     ) {
         cancelQualityRestart()
@@ -12733,6 +12758,7 @@ class AppState(
                 var preparedPreviewHeights: Map<String,Int> = emptyMap()
                 var preparedDirectorHeights: Map<String,Int> = emptyMap()
                 var ordinaryAddition = false
+                var retiredCameras = emptySet<String>()
                 startup.start(
                     preflight = {
                         // Capture the selected position once. Slow preparation must not chase an
@@ -12809,7 +12835,14 @@ class AppState(
                             }?.let { mapOf(label to it) }
                         }.orEmpty()
                         val previewHeights = when {
-                            upgradePreviews.isNotEmpty() -> fixedExisting
+                            upgradePreviews.isNotEmpty() -> {
+                                val (label, old) = upgradePreviews.entries.single()
+                                if (label in pinned || label == programmeLabel || label !in desired ||
+                                    previousScene?.actualSourceDimensions?.get(label)?.second != old ||
+                                    upgradeHeight <= old || upgradeHeight > previewCeiling(label))
+                                    throw IOException("Stale camera upgrade")
+                                fixedExisting + (label to upgradeHeight)
+                            }
                             else -> incumbentHeights + standby?.previewHeights.orEmpty()
                         } + retainedProgramme + survivors
                         val exactLocalHeights = if (coldFit.isNotEmpty()) desired - coldFit
@@ -12856,7 +12889,17 @@ class AppState(
                         val capturePosition = preparedWindow?.positionMs ?: probePositionMs
                         // The previous selection is immutable for this capture. The
                         // deadline watcher reads it every 50ms on the main thread.
-                        val incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty()
+                        val priorInstalled = clearProjection?.takeIf {
+                            it.generation == host.feed.installedArchiveAtlas?.generation && !qualityChange
+                        }
+                        val previousLabels = previousScene?.sourceLabels?.toSet().orEmpty()
+                        // Only the outgoing silent Director members or an already
+                        // masked slot may be absent from the next reference set.
+                        retiredCameras = ReplayAdditions.retiringCameras(previousLabels, desired.keys,
+                            priorInstalled?.removed.orEmpty().mapTo(mutableSetOf()) { it.offer.profileLabel },
+                            if (directorEdit) priorInstalled?.directorHeights.orEmpty().keys else emptySet(),
+                            programmeLabel, pinned)
+                        val incumbentLabels = previousLabels - retiredCameras
                         // Only the owner that is actually maintaining the programme may
                         // request reconstruction. Never infer ownership from a Cast button.
                         ordinaryAddition = (selectionAddition || directorEdit || retainedClearSplice) &&
@@ -12864,9 +12907,6 @@ class AppState(
                             (!castPlaybackHandedOff || canDirectBakedOutput()) &&
                             !controlledPlaybackExperiment && diagnosticAnchorMs == null && compact.isEmpty() && selected.size == desired.size &&
                             ReplayAdditions.canReconstruct(incumbentLabels, desired.keys, cameraLabels, directorEdit)
-                        val priorInstalled = clearProjection?.takeIf {
-                            it.generation == host.feed.installedArchiveAtlas?.generation && !qualityChange
-                        }
                         val carriedPreviews = priorInstalled?.visiblePreviewHeights.orEmpty()
                         // Automatic silent onboards must keep fitting as a group,
                         // even after a warm camera was previously chosen at full size.
@@ -13221,7 +13261,7 @@ class AppState(
                                                 }, hiddenTileIds = standby?.drafts?.mapTo(mutableSetOf()) { it.id }
                                                     ?: expansion?.mask?.hiddenIds().orEmpty(),
                                                 ordinaryAddition = ordinaryAddition && observedActiveVideoDecoders == 1,
-                                                director = directorAdmission != null)) {
+                                                retiredCameras = retiredCameras, director = directorAdmission != null)) {
                                             cameraBlock = CameraBlock.QUEUE
                                             return@arm
                                         }
@@ -19565,6 +19605,8 @@ class AppState(
             residentDirectorCameras(programme,candidates.flatMap { it.second }) else emptySet()
         val batch = directorWholeShots(candidates, freeSlots, canBatch = canBatch,
             programmeUtc = utc, prepared = { it.first in preparedCameras }, ready = ::ready,
+            recoveryEligible = !protectedComposed && !independentPlayers && !isLive &&
+                graph?.adaptiveVideoEligible == true && graph.frameRate == 50.0 && !isTclG09(),
             detectedAt = { directorDetectedAt[it.identity()] })
         val candidate = batch.firstOrNull()
         if (DiagnosticLogs.recording) detected.filter { shot -> batch.none { it.first.sameEvent(shot) } }.forEach { shot ->

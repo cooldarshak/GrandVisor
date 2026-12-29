@@ -17,6 +17,41 @@ class ReplayAdditionsTest {
             mask and 2 != 0, mask and 4 != 0, mask and 8 != 0, mask and 16 != 0))
     }
 
+    @Test fun coldRosterRechecksEachChoiceAndDoesNotRecycleWarmOrConsumedDrivers() {
+        val deck = ArrayDeque(listOf("23","55","77","10","31"))
+        val warm = mutableSetOf("23")
+        assertEquals("55",ReplayAdditions.drawCold(deck) { it !in warm })
+        warm += "77"
+        assertEquals("10",ReplayAdditions.drawCold(deck) { it !in warm })
+        assertNull(ReplayAdditions.drawCold(deck) { false })
+        assertNull(ReplayAdditions.drawCold(deck) { true })
+    }
+
+    @Test fun replacingDirectorAndHiddenSlotsStillRequiresTheUnchangedProgrammeAndRetainedMembers() {
+        val old = setOf("main","pinned","prior","masked")
+        val next = setOf("main","pinned","new")
+        fun retire(visible: Set<String>, authorized: Set<String>) =
+            ReplayAdditions.retiringCameras(old,visible,setOf("masked"),authorized,"main",setOf("pinned"))
+        val expired = retire(next,setOf("prior"))
+        assertEquals(setOf("prior","masked"),expired)
+        assertTrue(ReplayAdditions.canReconstruct(old-expired,next,setOf("new"),true))
+        assertTrue(retire(next,emptySet()).isEmpty())
+        assertTrue(retire(next-"main",old).isEmpty())
+        assertTrue(retire(next-"pinned",old).isEmpty())
+        assertTrue(retire(old-"prior",old).isEmpty())
+    }
+
+    @Test fun wideAutoPreviewRequestsAnActualIncreaseOrSkipsTheHandoff() {
+        val ladder = listOf(480 to 270,640 to 360,960 to 540,1920 to 1080)
+        assertEquals(540,CameraDemand.upgradeHeight(270,ladder,Int.MAX_VALUE,9,0))
+        assertEquals(360,CameraDemand.upgradeHeight(270,ladder,Int.MAX_VALUE,9,1))
+        assertEquals(360,CameraDemand.upgradeHeight(270,ladder,360,9,0))
+        assertNull(CameraDemand.upgradeHeight(270,ladder,270,9,0))
+        assertNull(CameraDemand.upgradeHeight(270,ladder.take(1),1080,9,0))
+        assertNull(CameraDemand.upgradeHeight(360,ladder,360,9,0))
+        assertNull(CameraDemand.upgradeHeight(270,ladder,1080,9,2))
+    }
+
     @Test fun eightPicksExerciseEachPartOfTheIntervalTwice() {
         for (seed in 0..99) {
             val phases = ReplayAdditions.phases(8,Random(seed))

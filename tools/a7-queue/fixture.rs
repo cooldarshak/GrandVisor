@@ -38,15 +38,16 @@ fn camera_replacement_inputs() {
     let sources: Vec<_> = (0..9).map(clip).collect();
     let cfg = Initialization::parse(&sources[0].0).unwrap().configuration;
     let prefix = Parameters::parse(cfg.parameter_sets()).unwrap().prefix;
-    for (cols, rows) in [(2, 1), (3, 3)] {
+    for (cols, rows) in [(2, 1), (3, 1), (3, 3)] {
         let tiles = cols * rows;
         fs::create_dir_all(tiles.to_string()).unwrap();
-        // The old layout repeats the last visible tile until its new
-        // neighbour arrives. All the other moving tiles must remain identical.
+        // The 2 -> 3 transition changes the coded size. The other cases
+        // add a tile in a repeated cell without changing the output format.
         for count in [tiles - 1, tiles] {
             let init: Vec<_> = sources[..count].iter().map(|s| s.0.as_slice()).collect();
             let fragments: Vec<_> = sources[..count].iter().map(|s| s.1.as_slice()).collect();
-            let cells: Vec<_> = (0..tiles)
+            let cols = if tiles == 3 && count == 2 { 2 } else { cols };
+            let cells: Vec<_> = (0..cols * rows)
                 .map(|i| Cell {
                     feed: i.min(count - 1),
                     tile: 0,

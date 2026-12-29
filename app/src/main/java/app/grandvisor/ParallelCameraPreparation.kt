@@ -25,6 +25,10 @@ internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) 
         attempted.clear()
     }
 
+    // Cancelled IO can outlive clear(). Every permit is returned only when
+    // the corresponding worker has finished publishing or discarding its data.
+    fun drained() = jobs.isEmpty() && permits.availablePermits == workers
+
     fun active(key: K): Boolean = jobs[key]?.isActive == true
 
     /** A press may displace guesses, but never another requested camera or

@@ -13,6 +13,31 @@ const MAX_FRAGMENT: usize = 64 * 1024 * 1024;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(any(target_os = "android", test))]
 const MAX_LIVE: usize = 12;
+// Twelve ordinary reader backings can remain pinned across an edit. Permit
+// one small early unit and one completed parent (or two overlapping parents)
+// to move from their already charged progressive workspace. No additional
+// bytes are reserved. The same 64 MiB arena and incremental headroom apply.
+#[cfg(any(target_os = "android", test))]
+const MAX_WITH_HANDOFF: usize = MAX_LIVE + 2;
+
+#[cfg(any(target_os = "android", test))]
+enum Admission {
+    Worker(usize),
+    Progressive(usize),
+}
+
+// Single-byte JNI declines. 1–15 are reserved by clear_atlas::DeliveryError.
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum AdoptionError {
+    InvalidPacket = 16,
+    Headroom = 17,
+    Slots = 18,
+    Bytes = 19,
+    Unavailable = 20,
+}
+
 #[cfg(any(target_os = "android", test))]
 const MAX_FREE: usize = 2;
 #[cfg(any(target_os = "android", test))]
@@ -95,8 +120,8 @@ struct Arena {
     release_count: u64,
     release_wiped_bytes: u64,
     // Fixed slots follow the unique backing, not each retained JVM view.
-    // At most MAX_LIVE slots; no new per-fragment allocation.
-    birth: [Option<(i64, std::time::Instant)>; MAX_LIVE],
+    // Includes bounded handoff descriptors. No new per-fragment allocation.
+    birth: [Option<(i64, std::time::Instant)>; MAX_WITH_HANDOFF],
     released_age_ms: u64,
     released_max_age_ms: u64,
     fallback_copies: u64,
@@ -258,21 +283,47 @@ impl Arena {
     // Capacity includes the small packet prefix and any reused backing slack.
     fn adopt(&mut self,capacity:usize,packet_len:usize,offset:usize,size:usize,
              incremental:usize,take:impl FnOnce()->Option<Vec<u8>>)->Option<i64> {
-        let result=self.adopt_checked(capacity,packet_len,offset,size,incremental,take);
-        if result.is_none() {
-            self.adopt_rejected=self.adopt_rejected.saturating_add(1);
-        }
-        result
+        self.adopt_checked(capacity,packet_len,offset,size,Admission::Worker(incremental),take).ok()
     }
+
+    fn adopt_progressive(&mut self, packet: Vec<u8>, offset: usize, incremental: usize)
+        -> Result<i64, AdoptionError> {
+        let size = packet.len().saturating_sub(offset);
+        self.adopt_checked(packet.capacity(), packet.len(), offset, size,
+            Admission::Progressive(incremental), || Some(packet))
+    }
+
+    fn reject_adoption(&mut self, reason: AdoptionError) -> Result<i64, AdoptionError> {
+        self.adopt_rejected = self.adopt_rejected.saturating_add(1);
+        Err(reason)
+    }
+
     fn adopt_checked(&mut self,capacity:usize,packet_len:usize,offset:usize,size:usize,
-                     incremental:usize,take:impl FnOnce()->Option<Vec<u8>>)->Option<i64> {
-        if size==0 || offset.checked_add(size)?!=packet_len || packet_len>capacity ||
-            capacity>MAX_BYTES || capacity>incremental || self.live.len()>=MAX_LIVE ||
-            !reusable_capacity(packet_len,capacity) {return None;}
-        let serial=self.serial.checked_add(1)?;
-        if capacity>MAX_BYTES.saturating_sub(self.charged) {self.trim();}
-        if capacity>MAX_BYTES.saturating_sub(self.charged) {return None;}
-        let bytes=take()?;
+                     admission:Admission,take:impl FnOnce()->Option<Vec<u8>>)->Result<i64,AdoptionError> {
+        let (incremental, slots) = match admission {
+            Admission::Worker(headroom) => (headroom, MAX_LIVE),
+            // The last slot is for full validated media, never a queued unit.
+            // The handoff extension is bounded independently of body length.
+            Admission::Progressive(headroom) => (headroom, match (offset, capacity) {
+                (0, n) if n <= 2 * 1024 * 1024 => MAX_WITH_HANDOFF - 1,
+                (1.., n) if n <= 4 * 1024 * 1024 => MAX_WITH_HANDOFF,
+                _ => MAX_LIVE,
+            }),
+        };
+        if size == 0 || offset.checked_add(size) != Some(packet_len) || !reusable_capacity(packet_len, capacity) {
+            return self.reject_adoption(AdoptionError::InvalidPacket);
+        }
+        if capacity > MAX_BYTES { return self.reject_adoption(AdoptionError::Bytes); }
+        if capacity > incremental { return self.reject_adoption(AdoptionError::Headroom); }
+        if self.live.len() >= slots { return self.reject_adoption(AdoptionError::Slots); }
+        let Some(serial) = self.serial.checked_add(1) else {
+            return self.reject_adoption(AdoptionError::Unavailable);
+        };
+        if capacity > MAX_BYTES.saturating_sub(self.charged) { self.trim(); }
+        if capacity > MAX_BYTES.saturating_sub(self.charged) {
+            return self.reject_adoption(AdoptionError::Bytes);
+        }
+        let Some(bytes) = take() else { return self.reject_adoption(AdoptionError::Unavailable); };
         // The engine validates these exact immutable slot dimensions while
         // taking the Vec. A mismatch is a programming error, not a fallback.
         assert_eq!(bytes.capacity(),capacity);
@@ -285,7 +336,7 @@ impl Arena {
         self.ranges.insert(serial,offset..packet_len);
         self.adopted=self.adopted.saturating_add(1);
         self.adopted_bytes=self.adopted_bytes.saturating_add(size as u64);
-        Some(serial)
+        Ok(serial)
     }
     fn allocate_headroom(&mut self, size:usize, incremental:usize)->Option<i64> {
         // Resident backing is already reflected in the OS headroom sample.
@@ -473,12 +524,9 @@ pub(crate) fn adopt(capacity:usize,packet_len:usize,offset:usize,size:usize,
 /// Move completed progressive output into the same bounded arena without
 /// changing the independent persistent atlas worker's idle-cache policy.
 #[cfg(target_os = "android")]
-pub(crate) fn adopt_progressive(packet: Vec<u8>, offset: usize, incremental: usize) -> Option<i64> {
-    let size = packet.len().checked_sub(offset)?;
-    let capacity = packet.capacity();
-    let len = packet.len();
-    let mut a = arena().lock().ok()?;
-    a.adopt(capacity, len, offset, size, incremental, || Some(packet))
+pub(crate) fn adopt_progressive(packet: Vec<u8>, offset: usize, incremental: usize) -> Result<i64, AdoptionError> {
+    let mut a = arena().lock().map_err(|_| AdoptionError::Unavailable)?;
+    a.adopt_progressive(packet, offset, incremental)
 }
 
 pub(crate) fn output_buffer(size:usize,ceiling:usize)->Option<Vec<u8>> {
@@ -633,6 +681,59 @@ mod tests {
         a.trim();
         assert_eq!(a.charged, 0);
     }
+    #[test]
+    fn full_reader_set_keeps_one_handoff_parent_available_after_a_unit() {
+        let mut a = Arena::default();
+        let readers: Vec<_> = (0..MAX_LIVE).map(|_| a.allocate(64).unwrap()).collect();
+        for id in &readers {
+            a.live.get_mut(id).unwrap().fill(0xa5);
+            assert!(a.mark_viewed(*id));
+        }
+        assert!(a.allocate(1).is_none());
+        assert!(a.adopt(64,64,0,64,MAX_BYTES,||panic!("ordinary worker exceeded limit")).is_none());
+        let unit = a.adopt_progressive(vec![3; 32], 0, 32).unwrap();
+        assert_eq!(a.adopt_progressive(vec![3; 32], 0, 32), Err(AdoptionError::Slots));
+        let bytes = vec![7; 1024];
+        let ptr = bytes.as_ptr();
+        let parent = a.adopt_progressive(bytes, 16, 1024).unwrap();
+        assert_eq!(a.live[&parent].as_ptr(), ptr);
+        assert_eq!(a.ranges[&parent], 16..1024);
+        assert_eq!(a.live.len(), MAX_WITH_HANDOFF);
+        assert_eq!(a.charged, MAX_LIVE * 64 + 32 + 1024);
+        assert_eq!(a.adopt_progressive(vec![7; 1024], 16, 1024), Err(AdoptionError::Slots));
+        assert!(a.release(unit));
+        let next = a.adopt_progressive(vec![9; 1024], 16, 1024).unwrap();
+        assert!(!a.release(unit));
+        a.trim_pressure();
+        for id in readers {
+            assert_eq!(a.live[&id], [0xa5; 64]);
+            assert!(a.release(id));
+        }
+        assert_eq!(a.live[&parent], [7; 1024]);
+        assert!(a.release(parent));
+        assert!(a.release(next));
+        assert_eq!(a.charged, 0);
+        assert!(a.birth.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn handoff_rejects_malformed_packet_or_short_headroom_and_cannot_extend_byte_budget() {
+        let mut a = Arena::default();
+        let readers: Vec<_> = (0..MAX_LIVE).map(|_| a.allocate(64).unwrap()).collect();
+        assert_eq!(a.adopt_progressive(vec![1; 64], 65, 64), Err(AdoptionError::InvalidPacket));
+        assert_eq!(a.adopt_progressive(vec![1; 64], 16, 63), Err(AdoptionError::Headroom));
+        // Mimic the rest of the arena already being held by published media.
+        let original = a.charged;
+        a.charged = MAX_BYTES - 63;
+        assert_eq!(a.adopt_progressive(vec![1; 64], 16, 64), Err(AdoptionError::Bytes));
+        assert_eq!(a.charged, MAX_BYTES - 63);
+        a.charged = original;
+        assert_eq!(a.adopt_progressive(vec![1; 4 * 1024 * 1024 + 1], 16, MAX_BYTES), Err(AdoptionError::Slots));
+        assert_eq!(a.adopt_rejected, 4);
+        for id in readers { assert!(a.release(id)); }
+        assert_eq!(a.charged, 0);
+    }
+
     #[test]
     fn owned_output_adoption_keeps_same_pointer_and_charges_once() {
         let mut arena=Arena::default();

@@ -119,7 +119,9 @@ function watchVideoFrame(epoch){
   videoCallback=video.requestVideoFrameCallback((_,metadata)=>{
     if(epoch!==loadEpoch||failed)return;
     frameMediaTime=metadata.mediaTime;
-    frameSerial++;requestDraw();watchVideoFrame(epoch);
+    frameSerial++;
+    scheduler.videoFrame();
+    if(epoch===loadEpoch&&!failed)watchVideoFrame(epoch);
   });
 }
 function resetFrameOwner(waitForData=true){
@@ -159,7 +161,7 @@ function initialize(){
 }
 let resources;
 try{resources=initialize();}catch(error){failed=true;message(error.message);}
-function render(){
+function render(videoTick=false){
   if(!failed&&scene&&loadReady&&video.readyState>=2&&(!channel?.hasOutputHandoff()||!video.seeking)&&
       (reported||channel?.isAdopted())){
     try{
@@ -201,7 +203,7 @@ function render(){
         gl.drawArrays(gl.TRIANGLES,0,triangleCount);
         if(gl.getError()!==gl.NO_ERROR)throw Error('The TV could not render this HEVC video texture.');
         drawGate.presented(frame,layoutRevision,w,h);
-        if(hasVideoCallback&&frameSerial>0)channel?.drawnFrame(frameMediaTime);
+        if(videoTick&&hasVideoCallback&&frameSerial>0)channel?.drawnFrame(frameMediaTime);
       }
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.

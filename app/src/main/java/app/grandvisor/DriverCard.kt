@@ -1,6 +1,11 @@
 package app.grandvisor
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -339,8 +344,8 @@ internal fun OnboardBadgeContent(
             Spacer(Modifier.width(gap))
             position?.let { pos ->
                 BakedTrackedText(visual,"position","$pos", style = positionStyle,
-                    maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(2.dp))
-                        .background(Color.White).padding(horizontal = 2.dp * scale))
+                    maxLines = 1, modifier = Modifier.background(Color.White, RoundedCornerShape(2.dp))
+                        .padding(horizontal = 2.dp * scale))
                 Spacer(Modifier.width(gap))
             }
             BakedTrackedText(visual,"number",number, style = numberStyle, maxLines = 1)
@@ -364,14 +369,27 @@ internal fun OnboardBadgeContent(
         }
         // Three genuine timing-sector colours: yellow, personal-best green, session-best
         // purple. No invented sector values or animation on missing timing data.
-        if (showSectors) Row(Modifier.fillMaxWidth().padding(top = 3.dp * scale),
-            horizontalArrangement = Arrangement.spacedBy(3.dp * scale)) {
-            repeat(3) { index ->
-                val sector = sectorData?.getOrNull(index)
-                Box(Modifier.weight(1f).height((if (compact) 2.5f else 4f).dp * scale)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(sector?.pace?.color() ?: SECTOR_EMPTY))
-            }
+        if (showSectors) OnboardSectors(
+            sectorData?.getOrNull(0)?.pace, sectorData?.getOrNull(1)?.pace, sectorData?.getOrNull(2)?.pace,
+            compact, scale)
+    }
+}
+
+// Stable inputs keep this drawing out of lap-clock and speed updates.
+// A single draw replaces a weighted Row and three clipped layers per driver.
+@Composable
+private fun OnboardSectors(first: Pace?, second: Pace?, third: Pace?, compact: Boolean, scale: Float) {
+    Canvas(Modifier.fillMaxWidth().padding(top = 3.dp * scale)
+        .height((if (compact) 2.5f else 4f).dp * scale)) {
+        val gap = (3.dp * scale).roundToPx().toFloat()
+        val bar = (size.width - 2f * gap) / 3f
+        if (bar <= 0f || size.height <= 0f) return@Canvas
+        val radius = CornerRadius(minOf(2.dp.toPx(), bar / 2, size.height / 2))
+        repeat(3) { index ->
+            val offset = if (layoutDirection == LayoutDirection.Rtl) 2-index else index
+            val pace = when (index) { 0 -> first; 1 -> second; else -> third }
+            drawRoundRect(pace?.color() ?: SECTOR_EMPTY, Offset(offset * (bar + gap), 0f),
+                Size(bar, size.height), radius)
         }
     }
 }

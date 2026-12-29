@@ -35,6 +35,7 @@ class ArchiveMetadataFlightsTest {
             Thread(leader).start()
             try {
                 assertTrue(ready.await(5,TimeUnit.SECONDS))
+                assertFalse(flights.idleForTrial())
                 for ((network, requested) in listOf("mobile" to range, "wifi" to (10L to 100L))) {
                     val other = flights.read(uri,network,role,requested,{network},null,100) { result(2) }
                     assertArrayEquals(byteArrayOf(2), other.bytes)
@@ -51,6 +52,7 @@ class ArchiveMetadataFlightsTest {
                 release.countDown()
                 val a = leader.get(3,TimeUnit.SECONDS)
                 val b = follower.get(3,TimeUnit.SECONDS)
+                assertTrue(flights.idleForTrial())
                 a.bytes.fill(0)
                 assertArrayEquals(if (outcome == ArchiveResponseFreshness.Outcome.CACHE_CONTROL_DENIED)
                     byteArrayOf(3) else byteArrayOf(1), b.bytes)

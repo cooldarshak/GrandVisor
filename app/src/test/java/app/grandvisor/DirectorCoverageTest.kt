@@ -149,6 +149,18 @@ class DirectorCoverageTest {
         assertEquals(listOf(b),select(3, prepared = setOf("44","16")).map { it.first })
     }
 
+    @Test fun recoveryKeepsTheFirstPairWholeAndLeavesTheThirdColdLaneForTheNextCut() {
+        val first = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
+        val second = DirectorShot(DirectorView.OVERTAKES, listOf("44","16"), 1_500L)
+        fun lanes(shown: Set<String>, prepared: Boolean) = directorWholeShots(
+            directorCameraCandidates(listOf(first,second),shown,6) { it },
+            6,true,3_000L,prepared = { prepared },ready = { false }, recoveryEligible = true)
+            .flatMap { it.second }
+        assertEquals(listOf("23","16"),lanes(emptySet(),false))
+        assertEquals(listOf("44"),lanes(first.drivers.toSet(),false))
+        assertEquals(listOf("23","16","44"),lanes(emptySet(),true))
+    }
+
     @Test fun overlappingConfirmedPassesStayEligibleIndependently() {
         val source = timing(emptyMap())
         val director = DirectorCoverage()

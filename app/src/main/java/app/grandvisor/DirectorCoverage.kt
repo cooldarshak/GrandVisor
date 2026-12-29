@@ -534,7 +534,8 @@ internal fun DirectorShot.needsObservation(utc: Long, detected: Long, dwellMs: L
  * starving an older pair with a continuous stream of freshly cached shots. */
 internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,List<T>>>, freeSlots: Int,
                                          canBatch: Boolean, programmeUtc: Long? = null, prepared: (T) -> Boolean,
-                                         ready: (T) -> Boolean, detectedAt: (DirectorShot) -> Long? = { null }): List<Pair<DirectorShot,List<T>>> {
+                                         ready: (T) -> Boolean, recoveryEligible: Boolean = false,
+                                         detectedAt: (DirectorShot) -> Long? = { null }): List<Pair<DirectorShot,List<T>>> {
     if (freeSlots <= 0) return emptyList()
     val eligible = candidates.filter { it.second.isNotEmpty() && it.second.size <= freeSlots }
     val installed = eligible.filter { it.second.all(ready) }
@@ -560,6 +561,12 @@ internal fun <T : Any> directorWholeShots(candidates: List<Pair<DirectorShot,Lis
             (programmeUtc == null || !togetherOnOneCut(result.first().first, shot, programmeUtc))) continue
         val missing = cameras.filterNot(used::contains)
         if (missing.isEmpty() || used.size + missing.size > freeSlots) continue
+        // The clear reconstruction proof admits at most two new lanes.
+        // A third download must not make the first battle miss its cut.
+        // Other complete events remain queued, and prepared or already
+        // playing groups may still be revealed together.
+        if (recoveryEligible && installed.isEmpty() && result.isNotEmpty() && used.size + missing.size > 2 &&
+            (used.any { !ready(it) && !prepared(it) } || missing.any { !ready(it) && !prepared(it) })) continue
         used.addAll(missing)
         result.add(shot to missing)
         if (!canBatch || used.size == freeSlots || installed.isEmpty() && result.size == 2) break

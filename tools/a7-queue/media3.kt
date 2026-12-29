@@ -2,6 +2,7 @@ package androidx.media3.exoplayer.mediacodec
 import java.nio.ByteBuffer
 import android.media.MediaCodec
 interface MediaCodecAdapter {
+ fun getOutputFormat():android.media.MediaFormat
  fun dequeueOutputBufferIndex(bufferInfo:MediaCodec.BufferInfo):Int
  fun dequeueInputBufferIndex():Int
  fun getInputBuffer(index:Int):ByteBuffer?
@@ -12,6 +13,7 @@ interface MediaCodecAdapter {
  fun flush()
 }
 open class ForwardingMediaCodecAdapter(val inner:MediaCodecAdapter):MediaCodecAdapter {
+ override fun getOutputFormat() = inner.getOutputFormat()
  override fun dequeueOutputBufferIndex(bufferInfo:MediaCodec.BufferInfo)=inner.dequeueOutputBufferIndex(bufferInfo)
  override fun dequeueInputBufferIndex()=inner.dequeueInputBufferIndex()
  override fun getInputBuffer(index:Int)=inner.getInputBuffer(index)

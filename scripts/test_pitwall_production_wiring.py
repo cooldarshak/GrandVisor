@@ -486,7 +486,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("WindowOutput(init,emptyList(),nativeMedia=owned)",stream)
         self.assertIn("NativeFragmentLease.fromProgressive(id,mediaSize)",stream)
         self.assertIn("fun matches(other: NativeFragmentLease)",lease)
-        self.assertIn("a.adopt(capacity, len, offset, size, incremental",arena)
+        self.assertIn("a.adopt_progressive(packet, offset, incremental)",arena)
+        self.assertIn("Admission::Progressive(incremental), || Some(packet)",arena)
+        self.assertIn("capacity > MAX_BYTES.saturating_sub(self.charged)",arena)
+        self.assertIn("capacity > incremental",arena)
         self.assertNotIn("NativeProgressiveDownload.finish(owned)",stream)
 
     def test_no_new_direct_reference_stitching_entry_points(self):

@@ -43,6 +43,21 @@ class NativeProtectedPartialBatchTest {
         return output.array()
     }
 
+    @Test fun lookupUsesOwnerIdentityAndStillRequiresTheExactSpliceAndFilter() {
+        val key = lanes.first()
+        val hash = key.hashCode()
+        // Changing a synthetic byte before planning must have no bearing
+        // on the owner's identity hash. A copied sample is a new owner.
+        key.sample[key.sample.lastIndex] = 0x7a
+        assertEquals(hash, key.hashCode())
+        val owners = setOf(key)
+        assertTrue(key.copy() in owners)
+        assertFalse(key.copy(sample = key.sample.copyOf()) in owners)
+        assertFalse(key.copy(tail = key.tail + 1) in owners)
+        assertFalse(key.copy(filter = false) in owners)
+        assertFalse(key.copy(mapped = key.mapped.copy(index = 1)) in owners)
+    }
+
     @Test fun lateCameraGeneratesOnlyItsOwnHeadersAndReassemblesInDestinationOrder() {
         val cache = NativeProtectedPlan.EarlySlices(sources, sets, ::generate)
         val plan = NativeProtectedPlan(sets, { true }, { fail() }, true,
