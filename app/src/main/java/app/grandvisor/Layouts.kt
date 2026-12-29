@@ -347,6 +347,39 @@ object Layouts {
         if (automatic && visibleOnboards > REFERENCE_ONBOARD_COUNT &&
             (mode == LayoutMode.FEATURED || mode == LayoutMode.TV)) LayoutMode.F1_MAP_COLUMNS else mode
 
+    /**
+     * Fit the three groups as a single rectangle. A full-width row joins
+     * a stack exactly as tall as the main picture. On wide canvases the
+     * stack can instead extend to the floor, with the row under main only.
+     * Both use the same 16:9 scale and keep the source order unchanged.
+     */
+    private fun wrappedCameras(cameras: Int, width: Float, height: Float): List<Slot> {
+        val side = cameras / 2
+        val bottom = cameras - side
+        // Heights expressed as equivalent 16:9 widths make both joins exact.
+        val available = height * 16f / 9f
+        val mainShare = side.toFloat() / (side + 1)
+        val rowAspect = mainShare + 1f / bottom
+        val rowLayoutWidth = min(width, available / rowAspect)
+        val mainHeightShare = bottom.toFloat() / (bottom + 1)
+        val stackAspect = mainHeightShare + 1f / side
+        val stackLayoutHeight = min(available, width / stackAspect)
+        val fullRow = rowLayoutWidth * rowLayoutWidth * rowAspect >=
+            stackLayoutHeight * stackLayoutHeight * stackAspect
+
+        val mainWidth = if (fullRow) rowLayoutWidth * mainShare else stackLayoutHeight * mainHeightShare
+        val sideWidth = if (fullRow) mainWidth / side else stackLayoutHeight / side
+        val bottomWidth = if (fullRow) rowLayoutWidth / bottom else mainWidth / bottom
+        val left = ((width - mainWidth - sideWidth) / 2f).coerceAtLeast(0f)
+        val main = Slot(left, 0f, mainWidth)
+        val firstSide = Slot(left + mainWidth, 0f, sideWidth)
+        return buildList(cameras + 1) {
+            add(main)
+            repeat(side) { add(firstSide.copy(y = it * firstSide.h)) }
+            repeat(bottom) { add(Slot(left + it * bottomWidth, main.h, bottomWidth)) }
+        }
+    }
+
     /** The tower is already subtracted. The track floats on the main
      * picture and never affects rail, row or programme dimensions. */
     internal fun cameraRail(mode: LayoutMode, n: Int, width: Float, height: Float, map: Boolean,
@@ -355,13 +388,11 @@ object Layouts {
         val cameras = n - 1
         val expanded = visibleOnboards > REFERENCE_ONBOARD_COUNT
         val columns = if (mode == LayoutMode.F1_MAP_COLUMNS && expanded) 2 else 1
-        val bottom = when {
-            mode != LayoutMode.F1_MAP_WRAP || !expanded -> 0
-            cameras <= 5 -> 3
-            cameras <= 7 -> 4
-            else -> (cameras + 1) / 2
+        if (mode == LayoutMode.F1_MAP_WRAP && expanded && cameras > REFERENCE_ONBOARD_COUNT) {
+            val slots = wrappedCameras(cameras, width, height)
+            return Arrangement(slots, if (map) logoMapOver(slots.first()) else null)
         }
-        val side = cameras - bottom
+        val side = cameras
         val rows = (side + columns - 1) / columns
         val ratio = 16f / 9f
         val gap = min(width,height) * 0.003f
@@ -370,23 +401,18 @@ object Layouts {
             val main = Slot((width - w) / 2f, (height - w / ratio) / 2f, w)
             return Arrangement(listOf(main), if (map) logoMapOver(main) else null)
         }
-        val bottomWidth = if (bottom == 0) 0f else
-            min((width - gap * (bottom - 1)) / bottom, height * 0.26f * ratio)
-        val upper = height - if (bottom == 0) 0f else bottomWidth / ratio + gap
         val maxSide = width * if (columns == 2) 0.217f else 0.265f
         val rowCount = if (expanded) rows else maxOf(REFERENCE_ONBOARD_COUNT, rows)
-        val w = min(maxSide, (upper - gap * (rowCount - 1)) * ratio / rowCount)
-        val railWidth = if (side == 0) 0f else w * columns + gap * (columns - 1)
+        val w = min(maxSide, (height - gap * (rowCount - 1)) * ratio / rowCount)
+        val railWidth = w * columns + gap * (columns - 1)
         val x = width - railWidth
-        val mainArea = if (railWidth == 0f) width else x - gap
-        val main = min(mainArea, upper * ratio)
-        val top = (upper - rows * (w / ratio + gap) + gap) / 2f
-        val left = (width - bottom * (bottomWidth + gap) + gap) / 2f
+        val mainArea = x - gap
+        val main = min(mainArea, height * ratio)
+        val top = (height - rows * (w / ratio + gap) + gap) / 2f
         val slots = buildList {
-            add(Slot((mainArea - main) / 2f, if (bottom > 0) 0f else (upper - main / ratio) / 2f, main))
+            add(Slot((mainArea - main) / 2f, (height - main / ratio) / 2f, main))
             repeat(side) { i -> add(Slot(x + (i % columns) * (w + gap),
                 top + (i / columns) * (w / ratio + gap), w)) }
-            repeat(bottom) { i -> add(Slot(left + i * (bottomWidth + gap), upper + gap, bottomWidth)) }
         }
         return Arrangement(slots, if (map) logoMapOver(slots.first()) else null)
     }

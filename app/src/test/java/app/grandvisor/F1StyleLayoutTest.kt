@@ -4,6 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class F1StyleLayoutTest {
+    @Test fun expandedMapWrapHasOneContinuousPictureWithNoInternalBars() {
+        // Match the 1280 x 597 capture and the original 2316 x 1080 surface,
+        // then exercise TV, resizable windows, portrait and the receiver origin.
+        for ((width,height) in listOf(1280f to 597f,2316f to 1080f,1920f to 1080f,
+            3840f to 2160f,853f to 481f,1080f to 2316f)) {
+            for (tower in listOf(0f,0.27363f,0.34f)) for (count in listOf(5,6,7,8,9,7,5)) {
+                val mode=LayoutMode.F1_MAP_WRAP
+                val plan=Layouts.withF1Panels(mode,count+1,width,height,tower>0f,true,tower*width,100f)
+                val slots=plan.slots
+                val main=slots.first()
+                assertEquals(0f,main.y,0.001f)
+                assertEquals(Layouts.logoMapOver(main),plan.map)
+                assertEquals(slots,Layouts.place(mode,count+1,plan.feeds.w,plan.feeds.h))
+                val viewport=plan.feeds.copy(x=13f,y=7f)
+                val receiver=Layouts.pairedRail(mode,count+1,count,viewport,true,null)
+                assertEquals(slots.map { it.copy(x=it.x+13f,y=it.y+7f) },receiver)
+                assertTrue(Layouts.restoredSlotsFit(receiver,viewport,emptyList()))
+                val rail=slots.drop(1).takeWhile { it.x >= main.x+main.w-0.01f }
+                val row=slots.drop(rail.size+1)
+                assertTrue(rail.isNotEmpty() && row.isNotEmpty())
+                assertEquals(main.x+main.w,rail.first().x,0.01f)
+                assertEquals(main.x,row.first().x,0.01f)
+                assertEquals(main.h,row.first().y,0.01f)
+                rail.zipWithNext { a,b -> assertEquals(a.y+a.h,b.y,0.01f) }
+                row.zipWithNext { a,b -> assertEquals(a.x+a.w,b.x,0.01f) }
+                val right=slots.maxOf { it.x+it.w }
+                val bottom=slots.maxOf { it.y+it.h }
+                val envelope=(right-main.x)*bottom
+                val covered=slots.sumOf { (it.w*it.h).toDouble() }
+                assertEquals(envelope.toDouble(),covered,envelope*0.00001)
+                assertTrue(kotlin.math.abs(right-main.x-plan.feeds.w)<0.01f ||
+                    kotlin.math.abs(bottom-plan.feeds.h)<0.01f)
+            }
+        }
+    }
+
     @Test fun reservedTowerStartupHeightIsClampedAndRoundTripsWithoutInflatingEmptySlots() {
         assertNull(Layouts.reservedTowerHeightShare(100f, 0f, 100f))
         assertNull(Layouts.reservedTowerHeightShare(Float.NaN, 500f, 100f))
