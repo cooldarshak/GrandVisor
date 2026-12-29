@@ -179,7 +179,34 @@ internal class RecoveryPictures private constructor(
         return (0 until n).filter { samples[it].keep }
     }
 
+    /**
+     * The existing decoder has already consumed [sent] incumbent inputs. Only
+     * reissue a short suffix that still belongs to the adapter. Include every
+     * newly visible non-reference picture and keep decode order intact. Charge
+     * the entire burst against the shorter deadline, including reorder slack.
+     */
+    class Schedule(val first: Int, val packets: List<Int>)
+
+    fun schedule(sent: Int, normal: List<Int>, normalLeadUs: Long, coverUs: Long,
+                 lastOwnedUsBeforeBoundary: Long, rate: Double): Schedule {
+        val ordinary = Schedule(sent, normal)
+        if (lastOwnedUsBeforeBoundary !in STEP until MAX_OVERLAP * STEP ||
+            lastOwnedUsBeforeBoundary % STEP != 0L || !closedPrefix(sent)) return ordinary
+        val lastGap = (lastOwnedUsBeforeBoundary / STEP).toInt()
+        for (overlap in minOf(MAX_OVERLAP, sent - 1) downTo lastGap + 1) {
+            val lead = normalLeadUs - overlap * STEP
+            if (lead !in MIN_FRAMES * STEP..coverUs) continue
+            val first = sent - overlap
+            // PTS can be reordered. A sample at decode index first-1 may
+            // belong to the visible interval, so filter on the Rust PTS map.
+            val packets = (0 until sent).filter { samples[it].keep || order[it] >= first }
+            if (canFinish(lead, packets.size, rate)) return Schedule(first, packets)
+        }
+        return ordinary
+    }
+
     companion object {
+        const val MAX_OVERLAP = 6
         const val STEP = 20_000L
         const val GROUP_US = 96 * STEP
         const val MIN_FRAMES = 8
@@ -323,6 +350,14 @@ internal class RecoveryReceipts(private val fromUs:Long,val untilUs:Long) {
         return (delta/RecoveryPictures.STEP).toInt().takeIf { it in status.indices }
     }
     fun submitted(ptsUs:Long) { index(ptsUs)?.let { status[it]=1 } }
-    fun decoded(ptsUs:Long) { index(ptsUs)?.let { if(status[it]==1.toByte())status[it]=2 } }
-    fun renderable(ptsUs:Long):Boolean = index(ptsUs)?.let { status[it]==2.toByte() }==true
+    fun decoded(ptsUs:Long, replaced:Boolean=false) {
+        index(ptsUs)?.let { if(status[it]==1.toByte()) status[it]=if (replaced) 3 else 2 }
+    }
+    fun renderable(ptsUs:Long):Boolean = index(ptsUs)?.let { status[it].toInt() >= 2 }==true
+    // Only the private input that actually won an unreleased queue slot
+    // carries this tag. The logical presentation clock never includes it.
+    fun codecTimeUs(ptsUs:Long):Long =
+        if (index(ptsUs)?.let { status[it] == 3.toByte() } == true) ptsUs + REPLACEMENT_TAG else ptsUs
+
+    companion object { const val REPLACEMENT_TAG = 2L }
 }

@@ -4,9 +4,11 @@ import app.grandvisor.PlanRProductionProfile
 import java.util.LinkedHashMap
 
 internal fun allowProtectedPrefixPlanning(profile: PlanRProductionProfile?, requested: Boolean,
-                                          requireNativeOutput: Boolean, provisionalInitialization: Boolean): Boolean =
+                                          requireNativeOutput: Boolean, provisionalInitialization: Boolean,
+                                          privateEmptySelection: Boolean = false): Boolean =
     profile == PlanRProductionProfile.PROGRESSIVE_NATIVE ||
-        profile == null && requested && requireNativeOutput && !provisionalInitialization
+        profile == null && requested && requireNativeOutput &&
+            (!provisionalInitialization || privateEmptySelection)
 
 /**
  * Runtime path from selected, authorized F1 CMAF responses to a protected composed CMAF fragment.
@@ -552,7 +554,8 @@ internal object ProtectedHevcLiveComposition {
      * cache until independent complete discovery has confirmed all reports. */
     @Synchronized
     fun beginColdAlignedPreparation(group:String,labels:List<String>,initializations:List<CmafBoxInspector.Report>,
-                                    initBytes:List<ByteArray>,isCurrent:()->Boolean):AlignedPreparation?{
+                                    initBytes:List<ByteArray>,prepareProtectedPrefixes:Boolean=false,
+                                    isCurrent:()->Boolean):AlignedPreparation?{
         val session=sessions[group]?.takeUnless{it.retired}?:return null
         if(!isCurrent()||session.coldOwner!=null||labels!=session.labels||
             initializations.size!=labels.size||initBytes.size!=labels.size||
@@ -568,7 +571,8 @@ internal object ProtectedHevcLiveComposition {
                 captureInitialization(session,session.feeds.getValue(labels[index]),initBytes[index],initializations[index])
             }
             val states=labels.map{session.feeds.getValue(it)}
-            val tx=EarlyAlignedPreparation(session,states.map{it.sourceRevision},isCurrent,owner)
+            val tx=EarlyAlignedPreparation(session,states.map{it.sourceRevision},isCurrent,owner,
+                prepareProtectedPrefixes = prepareProtectedPrefixes)
             if(!tx.acceptsPrefixes){tx.close();return null}
             admitted=true
             return tx
@@ -844,7 +848,11 @@ internal object ProtectedHevcLiveComposition {
         private val trial=app.grandvisor.PlanRProduction.current
         private val prefixRequested = session.nativeHeaderRequested && !session.nativeHeaderRejected &&
             allowProtectedPrefixPlanning(trial?.profile, prepareProtectedPrefixes,
-                session.requireNativeOutput, provisionalInitialization = coldOwner != null)
+                session.requireNativeOutput, provisionalInitialization = coldOwner != null,
+                // Only beginColdAlignedPreparation can reserve this empty, unpublished
+                // selection. No released surface or secure sample is ever replaced.
+                privateEmptySelection = coldOwner != null && session.coldOwner === coldOwner &&
+                    !session.hasPublishedOutput && session.composedFragments == 0L)
         private val reservation=if(prefixRequested)
             session.nativeContext?.let{context->NativeStitchingDeviceBudget.sample(context)}
                 ?.takeUnless{it.lowRam||it.lowMemory||NativeStitchingDeviceBudget.observePressure(it)}
@@ -872,7 +880,8 @@ internal object ProtectedHevcLiveComposition {
         override fun prefix(label:String,bytes:ByteArray,committed:Int){
             arrivedByLabel[label]=committed to bytes.size
             synchronized(ProtectedHevcLiveComposition){
-            // Opt-in, steady, already-proven native representation only.
+            // Private, epoch-bound native preparation. A provisional owner must
+            // still compare its recovered triplets with the complete response.
             // Optional failures use the original complete-response proof.
             val g=geometry?:return@synchronized
             val cache=earlyNative?:return@synchronized

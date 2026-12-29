@@ -84,6 +84,18 @@ class HevcPictureSequenceAlignerTest {
             requireNativeOutput = false, provisionalInitialization = true))
     }
 
+    @Test fun coldInbandPrefixWorkIsPrivateAndRequiresTheProductionNativeOwner() {
+        fun allowed(requested: Boolean, native: Boolean, isolated: Boolean) =
+            allowProtectedPrefixPlanning(null, requested, native, provisionalInitialization = true,
+                privateEmptySelection = isolated)
+        assertFalse(allowed(true, true, false))
+        assertFalse(allowed(false, true, true))
+        assertFalse(allowed(true, false, true))
+        assertTrue(allowed(true, true, true))
+        assertFalse(allowProtectedPrefixPlanning(PlanRProductionProfile.NO_EARLY_INSPECTION, true,
+            true, provisionalInitialization = true, privateEmptySelection = true))
+    }
+
     @Test fun rejectsVariableTimestampOffsetAcrossMatchedPictures() {
         val master = window("main", 50_000L, 0, 0L)
         val shifted = window(

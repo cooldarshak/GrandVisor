@@ -14,6 +14,39 @@ class ArchiveCameraInitTest {
     private val exact = body.key("selected-init")
     private val flight = ArchiveFragmentFlights.Key(exact, "wifi", "new", 1_000_000)
 
+    @Test fun priorAndNormalCanResolveOneMapBeforeOrAfterStartingTheirSeparateFlights() {
+        for (early in listOf(false,true)) {
+            val transfers = ArchiveFragmentFlights()
+            ArchiveCameraInit<String>().use { normal ->
+                if (early) normal.resolve("selected-init")
+                val prior = checkNotNull(normal.priorBinding())
+                prior.use {
+                    val other = ArchiveFragmentFlights.Key(exact, "wifi", "new", 0)
+                    assertTrue(normal.attach { transfers.publish(flight) })
+                    assertTrue(it.attach { transfers.publish(other) })
+                    if (!early) normal.resolve("selected-init")
+                    val (digest, source) = checkNotNull(it.await())
+                    assertEquals("selected-init", digest)
+                    assertNotSame(source, checkNotNull(normal.await()).second)
+                    normal.close()
+                    val subscriber = checkNotNull(transfers.join(other, 4))
+                    val bytes = byteArrayOf(1,2,3,4)
+                    source.finish(bytes, ArchiveResponseFreshness.Outcome.FRESH, "wifi")
+                    assertArrayEquals(bytes, subscriber.take(100))
+                }
+            }
+        }
+    }
+
+    @Test fun failedInitReleasesThePriorBindingWithoutAFlight() {
+        val gate = ArchiveCameraInit<String>()
+        val prior = checkNotNull(gate.priorBinding())
+        assertTrue(prior.attach { error("Should not start") })
+        gate.close()
+        assertNull(prior.await())
+        prior.close()
+    }
+
     @Test fun bindingWaitsForTheSelectedMapInEitherOrder() {
         for (mapFirst in listOf(false,true)) {
             val transfers = ArchiveFragmentFlights()

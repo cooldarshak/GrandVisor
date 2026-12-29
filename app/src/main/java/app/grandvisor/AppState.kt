@@ -9984,8 +9984,24 @@ class AppState(
             }
         if (available.size<2) return status("Two available onboards without quality overrides are required.")
         val random = kotlin.random.Random.Default
+        val cold = experiment == CameraTrial.Mode.COLD
         val shuffled = available.shuffled(random)
-        val unexpected = shuffled.take(minOf(roomForFeeds, ReplayAdditions.MAX_ADDS))
+        val candidates = if (cold) {
+            val graph = owner.archiveVideoGraph ?: return status("No active replay.")
+            val target = graph.nextPickerMediaWindow(owner.player.currentPosition, 1f)
+                ?: return status("Wait for a stable replay window.")
+            val dataScope = PlanRMediaTransport.metadataCacheScope()
+                ?: return status("Camera cache state unavailable.")
+            val whenChecked = System.nanoTime()
+            shuffled.filter { channel ->
+                val stream = runCatching { session.channelStream(channel,content) }.getOrNull() ?: return@filter false
+                val request = stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to 270)
+                graph.incomingSupply(target, mapOf(request), dataScope, whenChecked, null)?.singleOrNull() ==
+                    app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.MASTER
+            }
+        } else shuffled
+        if (candidates.isEmpty()) return status("No cold cameras available. Try a different replay.")
+        val unexpected = candidates.take(minOf(roomForFeeds, ReplayAdditions.MAX_ADDS))
         val buckets = ReplayAdditions.phases(unexpected.size, random)
         val initialId = latestSelectionId
         layoutSheetOpen=false
@@ -10062,9 +10078,10 @@ class AppState(
                 val choiceMs=report.optJSONObject("switchTiming")?.optJSONObject("pickerActivation")
                     ?.optDouble("choiceToApplyMs")?.takeIf { it.isFinite() && it >= 0 }
                 val elapsed = ReplayAdditions.elapsedFromChoice(ms, choiceMs)
-                val qualified=!senderOnly && elapsed!=null && elapsed<700 && spanOk && evidence.optBoolean("continuityObserved") &&
+                val coldProof = !cold || evidence.optBoolean("coldCamera")
+                val qualified=coldProof && !senderOnly && elapsed!=null && elapsed<700 && spanOk && evidence.optBoolean("continuityObserved") &&
                     category=="FRESH_NETWORK"
-                val freshUnder1000 = !senderOnly && category=="FRESH_NETWORK" &&
+                val freshUnder1000 = coldProof && !senderOnly && category=="FRESH_NETWORK" &&
                     elapsed != null && elapsed < 1000 && spanOk && evidence.optBoolean("continuityObserved")
                 run {
                     val request=trialGraph.catchUpRequest
@@ -10127,7 +10144,7 @@ class AppState(
                     if (!waitFor(12_000) { settled() && owner.player.totalBufferedDuration >= PickerPredecode.MIN_BUFFER_MS })
                         return@launch status("Programme changed or did not settle")
                     if (roomForFeeds < 1) return@launch status("No free camera slot")
-                    if (experiment != null) {
+                    if (experiment != null && !cold) {
                         val minimum = if (experiment == CameraTrial.Mode.PREPARED) CameraLevel.COMPRESSED else CameraLevel.METADATA
                         if (!waitFor(6_000) { settled() && cameraRecovery.level >= minimum })
                             return@launch status("Preparation limited by ${cameraRecovery.reason}. ${run.summary()}")
@@ -10151,7 +10168,7 @@ class AppState(
                     logCameraSpan("A7_TRIAL attempt=$attempted driver=${channel.racingNumber} bucket=${buckets[index]} " +
                         "intervalMs=${phase?.intervalMs} targetMs=${phase?.targetMs} waitMs=${phase?.delayMs} " +
                         "positionMs=$dispatched nextCutMs=${next?.let { it/1000-dispatched }}")
-                    if (experiment != null) {
+                    if (experiment != null && !cold) {
                         val start=android.os.SystemClock.elapsedRealtime()
                         val ready=prepareCameraExperiment(content,channel,experiment==CameraTrial.Mode.PREPARED)
                         prepMs=android.os.SystemClock.elapsedRealtime()-start
@@ -12914,6 +12931,9 @@ class AppState(
                                         }
                                     }
                                 }),
+                                earlyPrior = previousVideoGraph?.let { graph ->
+                                    { window -> graph.priorPickerWindow(window) }
+                                },
                                 currentReserve = {
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()

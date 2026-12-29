@@ -29,11 +29,17 @@ internal class CatchUpCodecAdapter(
     private var barrier=0
 
     private class Run(val request:CatchUpRequest,val data:RecoveryPictures,
-                      val base:Long,val prefix:List<Int>,var next:Int) {
+                      val base:Long,val prefix:List<Int>,var next:Int,firstTick:Int) {
         var sent=0
         val shift=base-data.startUs
         val startNs=System.nanoTime()
-        val revealUs=base+next*RecoveryPictures.STEP
+        val boundaryUs=base+next*RecoveryPictures.STEP
+        val earliestUs=base+firstTick*RecoveryPictures.STEP
+        var revealUs=boundaryUs
+        var lastIncumbentUs=Long.MIN_VALUE
+        val replacements=HashSet<Long>()
+        val pending=ArrayDeque<Output>()
+        var decided=earliestUs==boundaryUs
         val endUs=base+RecoveryPictures.GROUP_US
         var first=false
         var observed=false
@@ -82,23 +88,101 @@ internal class CatchUpCodecAdapter(
                 "coded=${source.codedWidth}x${source.codedHeight} remaining=${ready.size}")
     }
 
+    private fun abandonOverlap(run: Run, reason: String) {
+        if (run.decided) return
+        run.decided = true
+        while (run.pending.isNotEmpty()) delegate.releaseOutputBuffer(run.pending.removeFirst().index, false)
+        run.request.record("QUEUE_RETAINED", "reason=$reason boundaryUs=${run.boundaryUs-run.shift}")
+    }
+
+    /**
+     * Private inputs carry a +2 us tag. They never go directly to Media3.
+     * Keep the incumbent until a complete, matching suffix exists. Shorten
+     * the suffix if its first slots have already gone to the renderer.
+     */
+    private fun privateOutput(run: Run, index: Int, info: MediaCodec.BufferInfo): Boolean {
+        val tag = info.presentationTimeUs
+        if (hidden.remove(tag)) {
+            delegate.releaseOutputBuffer(index, false)
+            return true
+        }
+        if (!run.replacements.remove(tag)) {
+            // A vendor can round a private timestamp back onto an old tick
+            // or deliver a tag twice. Permit only as-yet unseen incumbent
+            // frames on this closed prefix. Never discard control buffers.
+            if (tag in run.base until run.boundaryUs && info.size > 0 &&
+                info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() == 0) {
+                if (tag <= run.lastIncumbentUs || (tag - run.base) % RecoveryPictures.STEP != 0L) {
+                    delegate.releaseOutputBuffer(index, false)
+                    abandonOverlap(run, "PRIVATE_TIMESTAMP")
+                    return true
+                }
+                run.lastIncumbentUs = tag
+            }
+            return false
+        }
+        val time = tag - RecoveryReceipts.REPLACEMENT_TAG
+        if (run.decided || !window.advancing || window.offsetUs != run.shift ||
+            window.request !== run.request || info.size <= 0 ||
+            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() != 0) {
+            delegate.releaseOutputBuffer(index, false)
+            abandonOverlap(run, "OWNER_OR_OUTPUT")
+            return true
+        }
+        val next = time + RecoveryPictures.STEP
+        if (ready.isEmpty() || time < ready.first.info.presentationTimeUs || time < window.rendererUs) {
+            delegate.releaseOutputBuffer(index, false)
+            if (next == run.boundaryUs) abandonOverlap(run, "LATE")
+            return true
+        }
+        if (run.pending.isNotEmpty() && run.pending.last.info.presentationTimeUs + RecoveryPictures.STEP != time) {
+            delegate.releaseOutputBuffer(index, false)
+            abandonOverlap(run, "ORDER")
+            return true
+        }
+        info.presentationTimeUs = time
+        run.pending.addLast(Output(index, info))
+        if (next != run.boundaryUs) return true
+        // Validate the whole tail before releasing even one old buffer.
+        val incoming = run.pending.descendingIterator()
+        val old = ready.descendingIterator()
+        while (incoming.hasNext()) {
+            if (!old.hasNext() || old.next().info.presentationTimeUs != incoming.next().info.presentationTimeUs) {
+                abandonOverlap(run, "NO_MATCH")
+                return true
+            }
+        }
+        val count = run.pending.size
+        run.revealUs = run.pending.first.info.presentationTimeUs
+        repeat(count) { delegate.releaseOutputBuffer(ready.removeLast().index, false) }
+        ready.addAll(run.pending)
+        run.pending.clear()
+        run.decided = true
+        run.request.savedUs = run.endUs - run.revealUs
+        run.request.record("QUEUE_REPLACED", "pictures=$count advancedUs=${run.boundaryUs-run.revealUs}")
+        return true
+    }
+
     private fun pollDuringReserve(run: Run) {
         if (run.observed || !run.watch || barrier != 0 || run.sent == 0) return
-        val info = MediaCodec.BufferInfo()
-        // At most one visible buffer replaces the one just removed from ready.
-        repeat(4) {
+        // Nonblocking. A bounded number of private outputs plus at most
+        // one public buffer, with no sleeps or extra input requests.
+        repeat(if (run.decided) 4 else RecoveryPictures.MAX_OVERLAP + 2) {
+            val info = MediaCodec.BufferInfo()
             val index = delegate.dequeueOutputBufferIndex(info)
             if (index < 0) {
                 if (index != MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    abandonOverlap(run, "FORMAT")
                     barrier = index
                     run.watch = false
                     bursts.clear()
                 }
                 return
             }
-            if (hidden.remove(info.presentationTimeUs)) delegate.releaseOutputBuffer(index,false)
-            else {
+            if (!privateOutput(run, index, info)) {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) run.watch = false
+                if (!run.watch || info.presentationTimeUs >= run.boundaryUs)
+                    abandonOverlap(run, "BOUNDARY")
                 observeBurst(run, info)
                 ready.addLast(Output(index,info))
                 return
@@ -109,21 +193,27 @@ internal class CatchUpCodecAdapter(
     override fun dequeueOutputBufferIndex(bufferInfo:MediaCodec.BufferInfo):Int {
         val bridge=active
         sampleReserve(window.request)
+        // Poll before handing an incumbent slot away. A late replacement
+        // cannot touch an output owned by Media3, including its held picture.
+        val polling = bridge != null && !bridge.decided && ready.isNotEmpty()
+        if (bridge != null && polling) pollDuringReserve(bridge)
         ready.pollFirst()?.let {
             val o=it.info
             bufferInfo.set(o.offset,o.size,o.presentationTimeUs,o.flags)
-            if (bridge != null) pollDuringReserve(bridge)
+            if (bridge != null) {
+                if (!polling) pollDuringReserve(bridge)
+                while (bridge.pending.isNotEmpty() &&
+                    bridge.pending.first.info.presentationTimeUs <= o.presentationTimeUs)
+                    delegate.releaseOutputBuffer(bridge.pending.removeFirst().index, false)
+                if (ready.isEmpty()) abandonOverlap(bridge, "DRAINED")
+            }
             return rendererOutput(it.index, bufferInfo)
         }
         if(barrier!=0) return barrier.also { barrier=0 }
         while(true) {
             val index=delegate.dequeueOutputBufferIndex(bufferInfo)
             if(index<0)return index
-            val time=bufferInfo.presentationTimeUs
-            if(hidden.remove(time)) {
-                delegate.releaseOutputBuffer(index,false)
-                continue
-            }
+            if (bridge != null && privateOutput(bridge,index,bufferInfo)) continue
             return rendererOutput(index, bufferInfo)
         }
     }
@@ -134,7 +224,7 @@ internal class CatchUpCodecAdapter(
         if (bridge != null && time >= bridge.revealUs && info.size > 0 &&
             info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() == 0) {
             observeBurst(bridge, info)
-            window.visible?.receipts?.decoded(time-bridge.shift)
+            window.visible?.receipts?.decoded(time-bridge.shift, replaced=time < bridge.boundaryUs)
             if (!bridge.first) {
                 bridge.first=true
                 bridge.request.record("DECODED","decodeUs=${(System.nanoTime()-bridge.startNs)/1000} " +
@@ -207,7 +297,8 @@ internal class CatchUpCodecAdapter(
             request.outcome="FORMAT_BARRIER"
             return null
         }
-        if(ready.size<RecoveryPictures.MIN_FRAMES || ready.any { it.info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0 }){
+        if(ready.size<RecoveryPictures.MIN_FRAMES || ready.any {
+                it.info.size <= 0 || it.info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv()!=0 }){
             request.outcome="RESERVE_SHORT"
             return null
         }
@@ -242,15 +333,18 @@ internal class CatchUpCodecAdapter(
             request.outcome="ACCESS_UNIT_SIZE"
             return null
         }
-        if(request.plan !== data || !request.commit(reveal-shift)) {
+        val schedule = data.schedule(n, prefix, lead, cover, reveal - ready.last.info.presentationTimeUs, boundedRate)
+        val earliest = base + schedule.first * RecoveryPictures.STEP
+        if(request.plan !== data || !request.commit(earliest-shift)) {
             request.outcome="FENCE_OR_PRESSURE"
             return null
         }
-        val run=Run(request,data,base,prefix,n)
-        window.visible=ArchiveCameraReadAhead.Recovered(request.source,reveal-shift,request.cutUs)
+        val run=Run(request,data,base,schedule.packets,n,schedule.first)
+        run.lastIncumbentUs = ready.last.info.presentationTimeUs
+        window.visible=ArchiveCameraReadAhead.Recovered(request.source,earliest-shift,request.cutUs)
         request.savedUs=run.endUs-reveal
-        request.maskCount=n-prefix.size
-        request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${prefix.size} " +
+        request.maskCount=n-run.prefix.size
+        request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${run.prefix.size} queued=${n-schedule.first} " +
             "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$boundedRate advertisedFps=$rate " +
             "neededFrames=$need earlierUs=${request.savedUs}")
         return run
@@ -266,15 +360,17 @@ internal class CatchUpCodecAdapter(
         while(run.sent<run.prefix.size) {
             val tick=run.prefix[run.sent++]
             val bytes=run.data.units[tick]
-            // +1 us distinguishes every private input from the exact 20 ms
-            // programme lattice. Even on older Android, these outputs cannot
-            // be mistaken for visible frames or count towards a selection.
-            val tag=run.base+run.data.order[tick]*RecoveryPictures.STEP+1L
-            hidden.add(tag)
+            val time=run.base+run.data.order[tick]*RecoveryPictures.STEP
+            val overlap = time >= run.earliestUs
+            val tag = time + if (overlap) RecoveryReceipts.REPLACEMENT_TAG else 1L
+            if (overlap) {
+                run.replacements.add(tag)
+                window.visible?.receipts?.submitted(time-run.shift)
+            } else hidden.add(tag)
             val input=requireNotNull(delegate.getInputBuffer(index))
             input.clear()
             input.put(bytes)
-            val flag=if(Build.VERSION.SDK_INT>=34) MediaCodec.BUFFER_FLAG_DECODE_ONLY else 0
+            val flag=if(!overlap && Build.VERSION.SDK_INT>=34) MediaCodec.BUFFER_FLAG_DECODE_ONLY else 0
             delegate.queueInputBuffer(index,0,bytes.size,tag,flag)
             index=delegate.dequeueInputBufferIndex()
             if(index<0)return index
@@ -286,7 +382,7 @@ internal class CatchUpCodecAdapter(
         val run=active
         if(size>0 && flags and (MediaCodec.BUFFER_FLAG_CODEC_CONFIG or MediaCodec.BUFFER_FLAG_END_OF_STREAM)==0) {
             history.add(ptsUs)
-            if(run!=null && run.next<run.data.units.size && ptsUs in run.revealUs until run.endUs) {
+            if(run!=null && run.next<run.data.units.size && ptsUs in run.boundaryUs until run.endUs) {
                 // One picture in, one out. The incumbent and new composition
                 // use the same validated programme, sample clock and GOP.
                 val i=run.next++
@@ -307,6 +403,7 @@ internal class CatchUpCodecAdapter(
 
     override fun release() {
         try {
+            active?.let { abandonOverlap(it, "RELEASE") }
             while(ready.isNotEmpty()) delegate.releaseOutputBuffer(ready.removeFirst().index,false)
         } finally {
             window.reset()

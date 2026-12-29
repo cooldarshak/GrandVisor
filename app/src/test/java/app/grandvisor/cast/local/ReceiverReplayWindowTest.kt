@@ -289,6 +289,42 @@ class ReceiverReplayWindowTest {
         }
     }
 
+    @Test fun receiverOverlapsVideoMapAndBodyAndRestagesOnlyChangedMotionResources() = runBlocking {
+        val manifest = manifest(audioFirstMs = 3_000)
+        val opens = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val videoStarted = java.util.concurrent.CountDownLatch(1)
+        val network = DataSource.Factory {
+            val delegate = ByteArrayDataSource(ByteArray(32))
+            object : DataSource by delegate {
+                override fun open(dataSpec: DataSpec): Long {
+                    val resource = requireNotNull(dataSpec.uri.lastPathSegment)
+                    opens.add(resource)
+                    if (resource == "v1.m4s") videoStarted.countDown()
+                    if (resource == "init.mp4") {
+                        assertTrue("Video read waited for the map", videoStarted.await(4,
+                            java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    return delegate.open(dataSpec)
+                }
+            }
+        }
+        val cache = ReceiverReplayStartup { 0L }
+        try {
+            val budget = ReceiverReplayStartup.MAX_MOTION_BYTES
+            cache.prepareMotion(manifest, 10_000L, 13_000L, 0, network, budget)
+            assertTrue(cache.coversCut(manifest, 10_000L, 13_000L, 0))
+            cache.prepareMotion(manifest, 10_000L, 16_000L, 0, network, budget)
+            assertTrue(cache.coversCut(manifest, 10_000L, 16_000L, 0))
+            assertFalse(cache.coversCut(manifest, 10_000L, 13_000L, 0))
+            assertEquals(6, opens.size)
+            assertEquals(1, opens.count { it == "init.mp4" })
+            assertEquals(1, opens.count { it == "audio-init.mp4" })
+            assertEquals(128, cache.seal())
+            cache.prepareMotion(manifest, 10_000L, 13_000L, 0, network, budget)
+            assertEquals(6, opens.size)
+        } finally { cache.close() }
+    }
+
     private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(
         Uri.parse("https://example.test/manifest.mpd"),
         """

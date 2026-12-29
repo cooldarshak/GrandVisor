@@ -43,13 +43,31 @@ internal class ClearCmafArchiveComposition(
         }
         checkCurrent()
         require(transferSource == null || feeds.all { it.mediaFragments.size == 1 })
-        val reports = feeds.map { feed -> CmafBoxInspector.inspect(feed.initializationSegment).also {
-            require(it.errors.isEmpty() && it.tracks.size == 1 && !it.tracks.single().encrypted)
-        } }
+        // The capture owner inspected each exact immutable initialization and
+        // completed body as it arrived. Reusing the proof saves a serial second
+        // inspection after the slowest lane. All other callers inspect here.
+        val reports = feeds.map { feed ->
+            val init = feed.validatedInitialization?.takeIf { transferSource != null }
+                ?: CmafBoxInspector.inspect(feed.initializationSegment)
+            require(init.initializationSegmentPresent && init.errors.isEmpty() &&
+                init.tracks.size == 1 && !init.tracks.single().encrypted)
+            init
+        }
+        fun inspect(index: Int, bytes: ByteArray): HevcClearCmafGridComposer.InspectedMedia {
+            val original = feeds[index]
+            val init = reports[index]
+            val staged = original.inspectedMedia?.singleOrNull()
+            if (transferSource != null && original.mediaFragments.singleOrNull() === bytes && staged != null) {
+                // Fails closed on an init from another rendition or a replaced body.
+                staged.reportFor(bytes, init)
+                return staged
+            }
+            return HevcClearCmafGridComposer.InspectedMedia.inspect(bytes, init)
+        }
         val source = reports.first()
         val track = source.tracks.single { it.handler == "vide" }
         require(!track.encrypted) { "Clear runtime rejects encrypted source tracks" }
-        val firstInspected = HevcClearCmafGridComposer.InspectedMedia.inspect(feeds.first().mediaFragments.first(),source)
+        val firstInspected = inspect(0, feeds.first().mediaFragments.first())
         val fragment = firstInspected.reportFor(feeds.first().mediaFragments.first(),source).also {
             require(it.errors.isEmpty())
         }.fragments.single()
@@ -96,7 +114,8 @@ internal class ClearCmafArchiveComposition(
         val previous = if (independentlyDecodable) 0 else sourceHistory[feeds.first().label]?.size ?: 0
         require(previous < 3) { "Clear HLS archive did not provide a random-access picture within the bounded source window" }
         val composingFeeds = feeds.map { feed ->
-            feed.copy(mediaFragments = (if (independentlyDecodable) emptyList() else sourceHistory[feed.label].orEmpty()) + feed.mediaFragments)
+            feed.copy(mediaFragments = (if (independentlyDecodable) emptyList() else sourceHistory[feed.label].orEmpty()) + feed.mediaFragments,
+                inspectedMedia = null, validatedInitialization = null)
         }
         val request = HevcClearCmafGridComposer.Request(
             composingFeeds, mixed?.grid ?: HevcOutputGridDimensions(columns * (if (fullPictures) sourceColumns else 1), rows * (if (fullPictures) sourceRows else 1)),
@@ -127,7 +146,7 @@ internal class ClearCmafArchiveComposition(
                 feed.copy(validatedInitialization = init,
                     inspectedMedia = feed.mediaFragments.map { bytes ->
                         if (index == 0 && bytes === feeds.first().mediaFragments.first()) firstInspected
-                        else HevcClearCmafGridComposer.InspectedMedia.inspect(bytes, init)
+                        else inspect(index, bytes)
                     })
             })
             if (productionNative) nativeClear.composeProduction(validated, expectedInit, foreground = true,

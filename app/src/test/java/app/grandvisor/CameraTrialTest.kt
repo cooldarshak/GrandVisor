@@ -70,6 +70,41 @@ class CameraTrialTest {
         }
     }
 
+    @Test fun coldCameraRequiresEveryRequestOnThisLaneAndIncludesChoiceTime() {
+        val r=report("FRESH_NETWORK",690.0).put("addedSources",JSONArray().put("driver"))
+        val timing=r.getJSONObject("switchTiming")
+        timing.getJSONObject("atIntent").put("incomingCount",1)
+            .put("incomingAlreadyInstalled",0).put("pendingPreviouslySelected",0)
+        timing.getJSONObject("pickerActivation").put("freshOnboardAtChoice",true).put("predecodeAtApply","NONE")
+        timing.put("verifiedReadinessAtActivation",JSONObject().put("incomingSupply",JSONArray().put("MASTER")))
+        val reads=JSONArray()
+        timing.put("reads",reads)
+        for ((index,role) in listOf("MASTER","VIDEO_PLAYLIST","VIDEO","INIT").withIndex()) {
+            assertFalse(A7PhoneEvidence.coldCamera(r))
+            reads.put(JSONObject().put("role",role).put("lane",1).put("requestId",index+1)
+                .put("completed",true).put("bytes",50).put("beginMs",2).put("endMs",30))
+        }
+        assertTrue(A7PhoneEvidence.coldCamera(r))
+        val init=reads.getJSONObject(3)
+        init.put("lane",0)
+        assertFalse(A7PhoneEvidence.coldCamera(r))
+        init.put("lane",1).put("source","JOINED")
+        assertFalse(A7PhoneEvidence.coldCamera(r))
+        init.remove("source")
+        init.put("beginMs",-2)
+        assertFalse(A7PhoneEvidence.coldCamera(r))
+        init.put("beginMs",2)
+        val d=CameraTrial(CameraTrial.Mode.COLD,phone,42L)
+        val e=r.getJSONObject("a7")
+        d.record(r,"1",0,true,false)
+        e.put("coldCamera",A7PhoneEvidence.coldCamera(r))
+        d.record(r,"2",0,true,false)
+        d.record(r,"3",10,true,false)
+        d.record(r,"4",0,false,false)
+        assertTrue(d.summary(), d.summary().contains("1/4 verified · 0 under 700 ms · 1 under 1 s"))
+        assertTrue(d.picks().getJSONObject(1).getBoolean("coldCamera"))
+    }
+
     @Test fun directorMustMatchTheActiveEventAndUseItsOwnNetworkReceipt() {
         val events = DirectorEventCoverage()
         val key = DirectorEventCoverage.Key(DirectorView.OVERTAKES,1400,listOf("2","8"))

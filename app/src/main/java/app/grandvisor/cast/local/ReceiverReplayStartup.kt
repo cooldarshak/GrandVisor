@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** One-use startup bytes for a single paired replay load. All requests go
  * through the same scoped relay transport. Widevine still owns licences and
@@ -28,6 +30,7 @@ internal class ReceiverReplayStartup(
 ) : AutoCloseable {
     private data class Entry(val bytes: ByteArray, val expiresAtMs: Long)
     private val staged = LinkedHashMap<Uri, Entry>()
+    private val motion = Mutex()
     private var accepting = true
     private var closed = false
 
@@ -39,26 +42,62 @@ internal class ReceiverReplayStartup(
         fill(resources, factory, MAX_BYTES)
     }
 
+    /** A new joint cut may become necessary while the first exact LAN
+     * transfer is running. Keep only unexpired, byte-identical resources of
+     * this immutable relay offer. Drop obsolete media before reserving more. */
+    @Synchronized private fun retained(resources: List<Uri>, budget: Int): Map<Uri, Int>? {
+        if (!accepting || closed) return null
+        val at = now()
+        var remaining = budget
+        val entries = staged.iterator()
+        while (entries.hasNext()) {
+            val (uri, entry) = entries.next()
+            if (uri !in resources || at >= entry.expiresAtMs || entry.bytes.size > remaining) {
+                entries.remove()
+                release(entry.bytes)
+            } else remaining -= entry.bytes.size
+        }
+        return staged.mapValues { it.value.bytes.size }
+    }
+
     /** Scope the stage to one exact receiver cut. Only the media transports
      * may exceed the manifest cap. No decoded output or key material is held.
      * Give each lane its own byte ceiling so concurrent reads cannot race a
      * shared check and exceed the reserved heap. */
     suspend fun prepareMotion(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
                               factory: DataSource.Factory, budget: Int) {
-        if (budget !in 1..MAX_MOTION_BYTES) return
-        val resources = startupResources(manifest, originMs, positionMs, programme)?.toList() ?: return
-        if (budget <= MAX_BYTES || resources.size != 4) {
-            runInterruptible(Dispatchers.IO) { fill(resources, factory, budget) }
+        if (budget !in 1..MAX_MOTION_BYTES) {
+            motion.withLock { retained(emptyList(), 0) }
             return
         }
-        coroutineScope {
-            // Launch programme audio first. Each lane reads its initializer before its media.
-            launch { runInterruptible(Dispatchers.IO) {
-                fill(listOf(resources[0], resources[2]), factory, AUDIO_BYTES)
-            } }
-            launch { runInterruptible(Dispatchers.IO) {
-                fill(listOf(resources[1], resources[3]), factory, budget - AUDIO_BYTES)
-            } }
+        val resources = startupResources(manifest, originMs, positionMs, programme)?.toList() ?: return
+        motion.withLock {
+            val held = retained(resources, budget) ?: return
+            if (budget <= MAX_BYTES || resources.size != 4) {
+                runInterruptible(Dispatchers.IO) {
+                    fill(resources.filterNot { it in held }, factory, budget - held.values.sum())
+                }
+                return
+            }
+            // The paired relay has three transport workers. Start the largest
+            // body without waiting on its initialization. Media3 never sees
+            // this candidate until all four exact resources are present.
+            val audio = listOf(resources[0], resources[2])
+            val audioRemaining = AUDIO_BYTES - audio.sumOf { held[it] ?: 0 }
+            val initBytes = held[resources[1]] ?: VIDEO_INIT_BYTES
+            val mediaBytes = budget - AUDIO_BYTES - initBytes
+            if (audioRemaining < 0 || (held[resources[3]] ?: 0) > mediaBytes) return
+            coroutineScope {
+                launch { runInterruptible(Dispatchers.IO) {
+                    fill(audio.filterNot { it in held }, factory, audioRemaining)
+                } }
+                if (resources[3] !in held) launch { runInterruptible(Dispatchers.IO) {
+                    fill(listOf(resources[3]), factory, mediaBytes)
+                } }
+                if (resources[1] !in held) launch { runInterruptible(Dispatchers.IO) {
+                    fill(listOf(resources[1]), factory, initBytes)
+                } }
+            }
         }
     }
 
@@ -191,6 +230,7 @@ internal class ReceiverReplayStartup(
 
     companion object {
         private const val MAX_BYTES = 2 * 1024 * 1024
+        private const val VIDEO_INIT_BYTES = 128 * 1024
         private const val AUDIO_BYTES = 512 * 1024
         const val MAX_MOTION_BYTES = 8 * 1024 * 1024
         const val MAX_AGE_MS = 5_000L

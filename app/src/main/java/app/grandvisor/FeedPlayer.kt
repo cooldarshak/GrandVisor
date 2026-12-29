@@ -690,7 +690,8 @@ class FeedPlayer(
         val blocked = when {
             !ordinaryAddition && !comparison -> "EDIT_SHAPE"
             scene == null || !spec.adaptive || !incumbent.adaptiveVideoEligible || remotePlaybackSuspended -> "OWNER"
-            spec.progressiveEpoch != null -> "PROGRESSIVE"
+            spec.progressiveEpoch != null &&
+                !spec.source.canRecoverProgressive(spec.group, spec.startUs) -> "PROGRESSIVE_UNPROVEN"
             hiddenTileIds.isNotEmpty() -> "HIDDEN"
             scene.frameRate != 50.0 || spec.source.frameRate != 50.0 || scene.clockLabel != spec.source.clockLabel -> "CLOCK"
             !scene.recoveryThermalRoom || !spec.source.recoveryThermalRoom -> "THERMAL"
@@ -1775,7 +1776,9 @@ class FeedPlayer(
                 val now = System.nanoTime()
                 // Only the explicitly submitted bridge interval belongs to the
                 // replacement prior to Media3's scheduled format transition.
-                val early=archiveRenderer.readAhead.visible?.let { bridge ->
+                val rendered = archiveRenderer.readAhead.visible
+                val codecTimeUs = rendered?.receipts?.codecTimeUs(presentationTimeUs) ?: presentationTimeUs
+                val early=rendered?.let { bridge ->
                     if (presentationTimeUs>=bridge.receipts.untilUs) archiveRenderer.readAhead.visible=null
                     bridge.source.takeIf { bridge.receipts.renderable(presentationTimeUs) }
                 }
@@ -1791,8 +1794,8 @@ class FeedPlayer(
                 val surfaceReleaseNs = clock.previewMetadata(presentationTimeUs, releaseTimeNs,
                     archiveVodSession != null && outputCadence.composedSingle)
                 sceneCodecCorrelation.atlasFence.codecFrame(frameId, frameWidth, frameHeight,
-                    presentationTimeUs, surfaceReleaseNs, now)
-                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, surfaceReleaseNs, now, frameId)
+                    presentationTimeUs, surfaceReleaseNs, now, codecTimeUs)
+                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, surfaceReleaseNs, now, frameId, codecTimeUs)
                 if (!DiagnosticLogs.recording) return
                 archiveVodSession?.takeIf { format.id==it.codecFormatId }?.startupMediaStageOnce(
                     HevcArchiveVodSession.StartupMediaStage.MEDIA3_FIRST_VIDEO_FRAME_RELEASE_REQUEST)

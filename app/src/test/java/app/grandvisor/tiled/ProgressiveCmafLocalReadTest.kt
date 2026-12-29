@@ -6,6 +6,20 @@ import java.nio.ByteBuffer
 import java.io.IOException
 
 class ProgressiveCmafLocalReadTest {
+    @Test fun retryNeverCarriesPreparedRecoveryIdentityEvenForTheSameNumberAndEpoch() {
+        fun candidate() = ProgressiveCmafLocalRead(1, 1, 0, -1, { true }, { fail("Unexpected poison") })
+        candidate().use { prepared ->
+            candidate().use { retry -> assertNotSame(prepared.readIdentity, retry.readIdentity) }
+        }
+    }
+
+    @Test fun progressiveFlagsKeepPictureCropAndLoopFilteringIndependent() {
+        assertEquals(0.toShort(), progressivePictureFlags(false, false))
+        assertEquals(1.toShort(), progressivePictureFlags(true, false))
+        assertEquals(0x8000.toShort(), progressivePictureFlags(false, true))
+        assertEquals(0x8001.toShort(), progressivePictureFlags(true, true))
+    }
+
     @Test fun nativeUnitAdmissionWaitsForEveryPictureInTheUnit() {
         assertFalse(progressiveUnitReady(0, 0))
         assertTrue(progressiveUnitReady(0, 1))

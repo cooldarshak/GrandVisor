@@ -20,6 +20,21 @@ class CameraEvidenceTest(unittest.TestCase):
             self.assertEqual(3 if local else 0,exp["qualifiedWithPreparation"]["moving"])
         self.assertEqual(1,data["otherRecords"]["malformedExperiment"])
 
+    def test_cold_requires_matched_post_selection_receipts_and_excludes_preparation(self):
+        def pick(proven, prep=0):
+            return dict(controller="PICKER",category="FRESH_NETWORK",motionMs=550,
+                        withPreparationMs=550+prep,verified=True,steady=True,coldCamera=proven,prepMs=prep)
+        import json
+        line = "A7_EXPERIMENT " + json.dumps(dict(mode="COLD",route="PHONE",run=3,
+            secure=False,live=False,remote=False,picks=[pick(True),pick(False),pick(True,10)]))
+        data=report([line, "A7_CATCH_UP stage=QUEUE_RETAINED edit=MANUAL",
+                     "A7_CATCH_UP stage=QUEUE_REPLACED edit=DIRECTOR"])
+        run=data["experiments"][0]
+        self.assertEqual(3,run["attempts"])
+        self.assertEqual(1,run["qualifiedWithPreparation"]["under700"])
+        self.assertEqual(1,data["decoderStagesByEdit"]["DIRECTOR"]["QUEUE_REPLACED"])
+        self.assertEqual(1,data["decoderStagesByEdit"]["MANUAL"]["QUEUE_RETAINED"])
+
     def test_indexed_and_ordinary_clocks_remain_separate_across_rotations(self):
         def sample(duration, mode="INDEXED", route="screen=TV senderOnly=false",
                    qualified="true", category="FRESH_NETWORK"):

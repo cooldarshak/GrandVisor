@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun queuedPictureMatchesOnlyItsExactCodecTagOrPlannedRelease() {
+        for (early in listOf(false,true)) for (stamp in listOf(1_000_000L,1_001_000L,1_002_000L,1_999_900L)) {
+            val c=SceneCodecTimestampCorrelation { 10L }
+            val owner=Any()
+            c.attach(owner)
+            if (early) c.onTextureLatched(owner,stamp,2_000_000)
+            c.onCodecFrame(1000,1_999_900,1_999_800,codecTimeUs=1002)
+            if (!early) c.onTextureLatched(owner,stamp,2_000_000)
+            assertEquals(if(stamp==1_002_000L || stamp==1_999_900L) 1L else 0L,c.snapshotAndReset().matchedLatches)
+        }
+    }
+
     @Test fun aSwapPublishedDuringTheRecoverySampleIsFreshButNeverFutureProof() {
         var clock = 10L
         val correlation = SceneCodecTimestampCorrelation { clock }

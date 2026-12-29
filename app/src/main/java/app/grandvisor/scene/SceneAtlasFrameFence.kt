@@ -43,6 +43,7 @@ internal class SceneAtlasFrameFence {
     private var lastSubmittedPtsUs = -1L
     private var uniqueSubmissions = 0L
     private val pts = LongArray(128) { Long.MIN_VALUE }
+    private val codecPts = LongArray(128)
     private val releases = LongArray(128)
     private val callbacks = LongArray(128)
     private val representations = arrayOfNulls<String>(128)
@@ -301,12 +302,13 @@ internal class SceneAtlasFrameFence {
     }
 
     @Synchronized fun codecFrame(id: String?, width: Int, height: Int,
-                                 ptsUs: Long, releaseNs: Long, callbackNs: Long) {
+                                 ptsUs: Long, releaseNs: Long, callbackNs: Long, codecTimeUs: Long = ptsUs) {
         val atlas = staged?.target?.takeIf { it.codecFormatId == id } ?: installed ?: return
         if (surface == null || surfaceGeneration != atlas.generation ||
             ptsUs < 0L || ptsUs > Long.MAX_VALUE / 1000L || callbackNs <= 0L) return
         val slot = (next++ % pts.size).toInt()
         pts[slot] = ptsUs * 1000L
+        codecPts[slot] = codecTimeUs * 1000L
         releases[slot] = releaseNs
         callbacks[slot] = callbackNs
         representations[slot] = id
@@ -335,7 +337,7 @@ internal class SceneAtlasFrameFence {
         for (offset in 0 until minOf(next, pts.size.toLong()).toInt()) {
             val slot = ((next - 1 - offset) % pts.size).toInt()
             if (callbacks[slot] > latchNs ||
-                !matchesCodecSurfaceTimestamp(timestampNs, pts[slot], releases[slot], latchNs)) continue
+                !matchesCodecSurfaceTimestamp(timestampNs, codecPts[slot], releases[slot], latchNs)) continue
             if (match >= 0) return false
             match = slot
         }

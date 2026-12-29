@@ -42,6 +42,30 @@ internal object A7PhoneEvidence {
         }) "FRESH_NETWORK" else "UNVERIFIED"
     }
 
+    // A fresh video may still reuse its master, variant and initialization.
+    // A cold-camera claim requires this edit's own complete chain. Never
+    // infer a connection handshake from an application-level cache miss.
+    fun coldCamera(report: JSONObject): Boolean {
+        val timing = report.optJSONObject("switchTiming") ?: return false
+        if (timing.optJSONObject("verifiedReadinessAtActivation")?.optJSONArray("incomingSupply")
+                ?.optString(0) != "MASTER" || category(report) != "FRESH_NETWORK") return false
+        val lane = timing.optJSONObject("atIntent")?.optInt("visibleCount",-1) ?: return false
+        val reads = timing.optJSONArray("reads") ?: return false
+        val roles = setOf("MASTER","VIDEO_PLAYLIST","INIT")
+        val seen = mutableSetOf<String>()
+        for (i in 0 until reads.length()) {
+            val read = reads.optJSONObject(i) ?: return false
+            if (read.optInt("lane",-1) != lane) continue
+            val role=read.optString("role")
+            if (role !in roles) continue
+            if (read.has("source") || !read.optBoolean("completed") ||
+                read.optLong("requestId",-1) <= 0 || read.optLong("bytes",-1) <= 0 ||
+                !(read.optDouble("beginMs") >= 0.0 && read.optDouble("endMs") >= read.optDouble("beginMs"))) return false
+            seen.add(role)
+        }
+        return seen == roles
+    }
+
     fun steadyProgramme(report: JSONObject, evidence: JSONObject): Boolean {
         val a = report.optJSONObject("outputCallbacksBefore")?.optJSONObject("programme")
         val b = report.optJSONObject("outputCallbacksAfter")?.optJSONObject("programme")
@@ -110,7 +134,8 @@ internal object A7PhoneEvidence {
                     "VIDEO" -> "METADATA_ONLY"
                     else -> "UNQUALIFIED"
                 }
-                result.put("missingAtApply", missing?.takeIf { state != "UNQUALIFIED" })
+                result.put("coldCamera",freshNetwork && coldCamera(report))
+                    .put("missingAtApply", missing?.takeIf { state != "UNQUALIFIED" })
                     .put("freshMetadataAtApply", if (freshNetwork) state else "UNQUALIFIED")
                 val continuous = steadyProgramme(report,result) &&
                     report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0

@@ -1037,9 +1037,17 @@ class PitwallReceiverActivity : ComponentActivity() {
                     // Reserve the next complete automatic programme boundary before
                     // renderer and audio read-ahead reach it. This is a queue window,
                     // not permission to wait on a later period or to trim played data.
-                    val windowMs = if (automaticCamera && wholeProgramme != null)
-                        ReceiverReplayWindow.automaticCutWindowMs(incumbent.totalBufferedDuration)
-                    else REPLACEMENT_NEAR_CUT_MS
+                    val bufferedMs = incumbent.totalBufferedDuration
+                    val windowMs = when {
+                        wholeProgramme == null -> REPLACEMENT_NEAR_CUT_MS
+                        automaticCamera -> ReceiverReplayWindow.automaticCutWindowMs(bufferedMs)
+                        // A near edge may already be in the audio sink. Search
+                        // one extra near window for a still-unread joint edge.
+                        // The manual LAN wait below remains a single window.
+                        bufferedMs >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS ->
+                            minOf(2L * REPLACEMENT_NEAR_CUT_MS, ReceiverReplayWindow.automaticCutWindowMs(bufferedMs))
+                        else -> REPLACEMENT_NEAR_CUT_MS
+                    }
                     if (windowMs <= 0L) return null
                     // A fresh trace can veto an already consumed boundary during
                     // preparation. queueReplayCut rechecks it on both loopers.
@@ -1108,6 +1116,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (offeredFormat != null) nativeComposedRepresentation(candidateMetadata)?.let { expected ->
                     require(expected == offeredFormat.id) { "The replacement relay video identity changed" }
                 }
+                var stagedMotionMs: Long? = null
                 var manualMotionTimeline: PreparedReplayTimeline? = null
                 if (replayOrigin != null && initialTimeline != null && priorPlayer != null) {
                     val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
@@ -1138,6 +1147,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         val motionTransport = if (warmCut != null && (automaticCamera || manualMotion))
                             relayDataFactory(nextBody, preflight = true, startupMedia = true) else null
                         startup = cache
+                        if (motionTransport != null) stagedMotionMs = warmMs
                         // Speculate only during work already required for the
                         // candidate. The normal load never waits for this job.
                         startupJob = launch {
@@ -1312,18 +1322,65 @@ class PitwallReceiverActivity : ComponentActivity() {
                     replayOrigin != null && programme != null && requested.playing &&
                     !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
                     priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
-                    val queuedCut = alignedCut(reusableTimeline, requested.positionMs, programme)
+                    val firstCut = alignedCut(reusableTimeline, requested.positionMs, programme)
                     val cache = startup
-                    if (queuedCut != null && cache != null && continuation != null && !authorizationStarted &&
+                    if (firstCut != null && cache != null && continuation != null && !authorizationStarted &&
                         finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
                         automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme)) {
                         val leadMs = schedulingLeadMs(priorPlayer)
-                        val waitMs = queuedCut.programmePositionMs - requested.positionMs - leadMs
+                        var queuedCut = firstCut
+                        val waitStartedMs = android.os.SystemClock.elapsedRealtime()
+                        val runwayMs = firstCut.programmePositionMs - requested.positionMs - leadMs
+                        val waitMs = if (automaticCamera) runwayMs else minOf(REPLACEMENT_NEAR_CUT_MS, runwayMs)
                         if (waitMs > 0L && !cache.coversCut(reusableTimeline.manifest, replayOrigin, queuedCut.programmePositionMs, programme)) {
                             // Keep playing while the existing LAN warmup finishes. Never wait through the cut.
                             withTimeoutOrNull(waitMs) { startupJob?.join() }
                         }
                         if (!ownsCandidate()) return@launch
+                        requested = requestedPosition()
+                        // PCM can consume the original edge while the LAN is
+                        // active. Retarget once on the same verified timeline,
+                        // without clipping the incumbent or touching its codec.
+                        val refreshed = alignedCut(reusableTimeline, requested.positionMs, programme)
+                        val priorStage = stagedMotionMs
+                        if (refreshed != null && priorStage != null &&
+                            refreshed.programmePositionMs > priorStage &&
+                            reusableTimeline === initialTimeline && startupJob?.isCompleted == true &&
+                            startupJob?.isCancelled == false && !candidate.explicitlySought &&
+                            requested.playing && requested.speed == 1f && priorPlayer.isPlaying &&
+                            finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
+                            automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme) &&
+                            (automaticCamera || ReceiverReplayWindow.manualMotionReady(true, true, priorPlayer.totalBufferedDuration,
+                                refreshed.programmePositionMs - requested.positionMs, leadMs))) {
+                            val spentMs = android.os.SystemClock.elapsedRealtime() - waitStartedMs
+                            val availableMs = minOf(REPLACEMENT_NEAR_CUT_MS - spentMs,
+                                refreshed.programmePositionMs - requested.positionMs - leadMs)
+                            if (availableMs > 0L) {
+                                try {
+                                    val factory = relayDataFactory(nextBody, preflight = true, startupMedia = true)
+                                    withTimeoutOrNull(availableMs) {
+                                        val budget = withContext(Dispatchers.IO) {
+                                            ReceiverReplayStartup.motionBudget(app.grandvisor.tiled.NativeStitchingDeviceBudget
+                                                .sample(applicationContext))
+                                        }
+                                        if (ownsCandidate()) cache.prepareMotion(reusableTimeline.manifest, replayOrigin,
+                                            refreshed.programmePositionMs, programme, factory, budget)
+                                    }
+                                    queuedCut = refreshed
+                                    if (DiagnosticLogs.recording) {
+                                        val resident = cache.coversCut(reusableTimeline.manifest, replayOrigin,
+                                            queuedCut.programmePositionMs, programme)
+                                        Log.i("PitwallReceiver", "CAST_REPLAY_RETARGET automatic=$automaticCamera " +
+                                            "protected=${request != null} advanceMs=${refreshed.programmePositionMs - priorStage} " +
+                                            "wholeCutResident=$resident")
+                                    }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (error: Exception) {
+                                    Log.i("PitwallReceiver", "CAST_REPLAY_RETARGET_SKIPPED type=${error.javaClass.simpleName}")
+                                }
+                                if (!ownsCandidate()) return@launch
+                            }
+                        }
                         val canQueue = if (continuation.resized) {
                             // Only use the same authorized, adaptive hardware codec.
                             // Recheck after the LAN reads, before clipping the incumbent.

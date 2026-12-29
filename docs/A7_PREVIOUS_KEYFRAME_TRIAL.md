@@ -1,8 +1,20 @@
 # A7 previous keyframe experiment
 
-## Real-feed checks after build 172
+## Production checks after build 173
 
-On a phone or Android TV, enable diagnostic recording and open **Layout → Diagnostics → Show advanced diagnostics → Camera timing**. Use your own authorized F1 session. For A and B, select a clear 50 fps HEVC replay at 1×, one audible main feed and single decoder mode. Enable camera preparation through buffered video. Turn Smart Director off. Remove individual quality overrides on the test onboards. Start each run from the same replay position with similar device temperature and network conditions. The tests randomize the cameras. Record the identity and phase of each pick when comparing runs.
+The regular camera picker and Smart Director use the same playback owner. No diagnostic setting is needed to use recovery. For a controlled measurement, use the Camera timing checks below. The new fourth option **D · Cold camera** chooses up to eight missing masters in the current clear replay. It does no trial-specific preparation. It requires the selected lane's own new master, variant playlist, initialization and media requests, starting from a confirmed master miss. A metadata hit, shared download, wrong lane, missing receipt or intervening preparation disqualifies the cold result. This measures a camera absent from the app cache. The connection and CDN may already be warm.
+
+### What to check in the recording
+
+* Follow the same edit ID from the manual choice or Director detection to the second advancing composition. Check `A7_PRIOR`, `A7_PROGRESSIVE_PROBE` and `GB_CLEAR_NATIVE_FRAGMENT`. The indexed path can reconstruct during transfer and reuse validated output. It still requires exact completion before publication. A progressive successor can use a separately verified, contiguous previous group. It cannot supply missing reference pictures.
+* For eligible 50 fps adaptive clear HEVC, check `A7_CATCH_UP`. `COMMITTED` permits a decode attempt. `QUEUE_REPLACED` records how many matching, unreleased frames the adapter actually exchanged and the media time gained before the regular reconstruction boundary. `QUEUE_RETAINED` preserves the incumbent on a late or invalid exchange. Neither event establishes on-screen motion. Check the actual swap and subsequent advancing frame. The regular cut stays available when admission fails.
+* No application frame can recall an image released to a Surface or held by Media3. Check the original programme picture and sound during a pending edit, after removing a camera and after a seek. Stop if the decoder count increases, programme audio stalls, or old pictures reappear after a replacement. Run tests with the map and tower active on TV.
+* Live and secure paths stage only authorized, published data. Protected HLS and DASH reuse validated native preparation and keep encrypted samples and secure output under the existing playback owner. GrandVisor Cast prepares the aligned receiver transition and rechecks its deadline. Google Cast can benefit from local reconstruction for sender-composed video. Receiver-owned output uses its supported transitions. Report receiver motion separately. Do not infer it from sender timings or treat a secure path as a clear codec queue.
+* Run `bash tools/a7-queue/run.sh` for the controlled two- and nine-tile host check. The fixture compares decoded main pictures and tests queue ownership. It has no network, Android hardware or audio sink. Use device reports for the under-700-ms goal.
+
+## Real-feed checks
+
+On a phone or Android TV, enable diagnostic recording and open **Layout → Diagnostics → Show advanced diagnostics → Camera timing**. Use your own authorized F1 session. For A, B and D, select a clear 50 fps HEVC replay at 1×, one audible main feed and single decoder mode. Enable camera preparation through buffered video. Turn Smart Director off. Remove individual quality overrides on the test onboards. Start each run from the same replay position with similar device temperature and network conditions. The tests randomize the cameras. Record the identity and phase of each pick when comparing runs.
 
 | Check | What happens | What counts |
 | --- | --- | --- |

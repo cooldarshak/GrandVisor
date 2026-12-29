@@ -66,7 +66,7 @@ def scan_text(path, source):
 MAIN_PREFIX = "app/src/main/java/app/grandvisor/"
 REVIEWED_GUARDS = {
     "CatchUpCodecAdapter.kt": [
-        ("if(Build.VERSION.SDK_INT>=34) MediaCodec.BUFFER_FLAG_DECODE_ONLY else 0",
+        ("if(!overlap && Build.VERSION.SDK_INT>=34) MediaCodec.BUFFER_FLAG_DECODE_ONLY else 0",
          "API34+ suppresses reference-only output in the codec. API31–33 release tagged outputs without rendering."),
     ],
     "Calendar.kt": [("SDK_INT >= 33", "notification permission API33")],

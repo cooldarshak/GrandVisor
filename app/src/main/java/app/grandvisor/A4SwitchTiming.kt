@@ -258,15 +258,15 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         }
     }
 
-    fun metadataJoined(role: Role, waitMs: Long) {
+    fun metadataJoined(role: Role, waitMs: Long, lane: Int? = null) {
         val end = elapsedMs()
-        add(reads,64,JSONObject().put("role",role.name).put("source","JOINED")
+        add(reads,64,JSONObject().put("role",role.name).put("lane",lane).put("source","JOINED")
             .put("waitMs",waitMs).put("beginMs",(end - waitMs).coerceAtLeast(0.0))
             .put("endMs",end).put("completed",true))
     }
 
-    fun metadataHit(role: Role) {
-        add(reads,64,JSONObject().put("role",role.name).put("source","CACHE")
+    fun metadataHit(role: Role, lane: Int? = null) {
+        add(reads,64,JSONObject().put("role",role.name).put("lane",lane).put("source","CACHE")
             .put("endMs",elapsedMs()).put("completed",true))
     }
 

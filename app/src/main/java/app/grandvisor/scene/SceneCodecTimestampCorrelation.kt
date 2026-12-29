@@ -147,6 +147,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         val word = slot ushr 6
         mask[word] = if (live) mask[word] or bit else mask[word] and bit.inv()
     }
+    private val codecPts = LongArray(CAPACITY)
     private val releases = LongArray(CAPACITY)
     private val callbacks = LongArray(CAPACITY)
     private val formatIds = arrayOfNulls<String>(CAPACITY)
@@ -305,9 +306,11 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     private val callbackToLatch = TimingBuckets()
     private val latchToSwap = TimingBuckets()
 
-    @Synchronized fun onCodecFrame(ptsUs: Long, plannedNs: Long, callbackNs: Long, formatId: String? = null) {
+    @Synchronized fun onCodecFrame(ptsUs: Long, plannedNs: Long, callbackNs: Long, formatId: String? = null,
+                                   codecTimeUs: Long = ptsUs) {
         if (!active || callbackNs < epochStartedNs || ptsUs < 0 || ptsUs > Long.MAX_VALUE / 1000L) return
         val ptsNs = ptsUs * 1000L
+        val codecNs = codecTimeUs * 1000L
         codecCount++
         // Accept only an exact, unique candidate across both timestamp domains.
         // Never infer an offset or pair by callback arrival order.
@@ -318,7 +321,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             while (bits != 0L) {
                 val index = word * 64 + java.lang.Long.numberOfTrailingZeros(bits)
                 bits = bits and (bits - 1)
-                if (!matchesCodecSurfaceTimestamp(earlyLatchPts[index], ptsNs, plannedNs, earlyLatchTimes[index])) continue
+                if (!matchesCodecSurfaceTimestamp(earlyLatchPts[index], codecNs, plannedNs, earlyLatchTimes[index])) continue
                 candidateIndex = index
                 candidateCount++
             }
@@ -339,7 +342,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             // unique presentation after an ambiguous callback.
             ambiguous++
             for (slot in earlyLatchPts.indices) {
-                if (matchesCodecSurfaceTimestamp(earlyLatchPts[slot], ptsNs, plannedNs, earlyLatchTimes[slot])) {
+                if (matchesCodecSurfaceTimestamp(earlyLatchPts[slot], codecNs, plannedNs, earlyLatchTimes[slot])) {
                     earlyLatchPts[slot] = Long.MIN_VALUE
                     setLive(earlySlots, slot, false)
                 }
@@ -348,6 +351,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         }
         val slot = (next % CAPACITY).toInt()
         pts[slot] = ptsNs
+        codecPts[slot] = codecNs
         setLive(codecSlots,slot,true)
         releases[slot] = plannedNs
         callbacks[slot] = callbackNs
@@ -373,7 +377,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             while (bits != 0L) {
                 val slot = word * 64 + java.lang.Long.numberOfTrailingZeros(bits)
                 bits = bits and (bits - 1)
-                if (!matchesCodecSurfaceTimestamp(timestampNs,pts[slot],releases[slot],nowNs)) continue
+                if (!matchesCodecSurfaceTimestamp(timestampNs,codecPts[slot],releases[slot],nowNs)) continue
                 candidateSlot = slot
                 candidateCount++
             }
@@ -390,11 +394,11 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             // distinct media timestamps. Quarantine only a cross-domain
             // collision, where either interpretation could claim the image.
             val crossDomain = pts.indices.any { pts[it] != Long.MIN_VALUE && releases[it] == timestampNs } &&
-                pts.indices.any { pts[it] == timestampNs &&
-                    matchesCodecSurfaceTimestamp(timestampNs, pts[it], releases[it], nowNs) }
+                pts.indices.any { pts[it] != Long.MIN_VALUE && codecPts[it] == timestampNs &&
+                    matchesCodecSurfaceTimestamp(timestampNs, codecPts[it], releases[it], nowNs) }
             if (crossDomain) for (slot in pts.indices) {
                 if (pts[slot] != Long.MIN_VALUE &&
-                    matchesCodecSurfaceTimestamp(timestampNs, pts[slot], releases[slot], nowNs)) {
+                    matchesCodecSurfaceTimestamp(timestampNs, codecPts[slot], releases[slot], nowNs)) {
                     pts[slot] = Long.MIN_VALUE
                     formatIds[slot] = null
                     setLive(codecSlots, slot, false)

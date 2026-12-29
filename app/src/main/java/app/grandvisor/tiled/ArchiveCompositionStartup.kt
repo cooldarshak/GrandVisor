@@ -309,3 +309,14 @@ internal class ArchiveRetirementSteps(primaryFailure: Throwable? = null) {
     }
     fun finish() { failure?.let { throw it } }
 }
+
+
+/** Earlier media is optional. Age the incumbent observation while metadata
+ * is resolving and leave room for both active playback and decoder lead. */
+internal fun priorOverlapEligible(sample: ArchiveBufferPolicy.NativeDemand, ageMs: Long,
+                                  cutUs: Long, rendererUs: Long): Boolean {
+    if (ageMs !in 0L..2_000L || !sample.advancing || sample.speed != 1f ||
+        sample.positionMs < 0L || sample.bufferedMs < 12_000L + ageMs || rendererUs < 0L ||
+        cutUs < rendererUs || cutUs - rendererUs < 300_000L) return false
+    return cutUs - ArchiveTimelineSearch.msToUs(sample.positionMs) - ageMs * 1000L in 600_000L..2_520_000L
+}

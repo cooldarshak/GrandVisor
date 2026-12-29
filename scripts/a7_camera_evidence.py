@@ -200,7 +200,9 @@ def camera_runs(snapshots):
                 source = "UNVERIFIED"
             ok = (not sender and row.get("verified") is True and row.get("steady") is True and
                   (mode != "PREPARED" or source == "PREPARED") and
-                  (mode != "METADATA" or source == "FRESH_NETWORK"))
+                  (mode != "METADATA" or source == "FRESH_NETWORK") and
+                  (mode != "COLD" or (source == "FRESH_NETWORK" and row.get("coldCamera") is True and
+                                      row.get("prepMs") == 0)))
             duration = row.get("motionMs") if ok else None
             total = row.get("withPreparationMs") if ms(duration) else None
             clocks[operation + "/" + source].append((duration, ok, None))
@@ -241,7 +243,7 @@ def report(source):
                 run = json.loads(line.split(" ", 1)[1])
                 picks = run["picks"]
                 mode, route = run["mode"], run["route"]
-                if (mode not in ("PREPARED","METADATA","OBSERVE","INDEXED","PRODUCTION") or
+                if (mode not in ("PREPARED","METADATA","OBSERVE","INDEXED","PRODUCTION","COLD") or
                         route not in ("PHONE","TV","GRANDVISOR","GOOGLE") or type(run["run"]) is not int or
                         any(type(run[k]) is not bool for k in ("live","secure","remote")) or
                         not isinstance(picks,list) or len(picks)>30):
@@ -282,6 +284,7 @@ def report(source):
             stage = fields.get("stage")
             if origin in {"COMPARISON", "MANUAL", "DIRECTOR", "LEGACY"} and stage in {
                 "ARMED", "PREPARED", "COMMITTED", "DECODED", "EARLY_SWAP", "NORMAL_SWAP",
+                "QUEUE_REPLACED", "QUEUE_RETAINED",
                 "RUST_REJECT", "PREPARE_DECLINED", "PREVIOUS_PARENT_UNAVAILABLE",
                 "NO_RETAINED_PREVIOUS", "BURST_HEADROOM", "INVALID_PRELUDE", "UNSUPPORTED_GOP",
             }:

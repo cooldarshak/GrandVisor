@@ -8,6 +8,21 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun priorOverlapAgesThePlayheadAndRequiresRealReserveAndAnUnreadCut() {
+        val clock = ArchiveBufferPolicy.NativeDemand(1_000L, 12_500L, 1f, true, 0L)
+        fun checkClock(sample: ArchiveBufferPolicy.NativeDemand = clock, age: Long = 500L,
+                       cut: Long = 2_100_000L, renderer: Long = 1_800_000L) =
+            priorOverlapEligible(sample, age, cut, renderer)
+        assertTrue(checkClock())
+        assertFalse(checkClock(age = 501L))
+        assertFalse(checkClock(renderer = 1_800_001L))
+        assertFalse(checkClock(renderer = -1L))
+        assertFalse(checkClock(cut = 4_020_001L))
+        assertFalse(checkClock(clock.copy(bufferedMs = 12_499L)))
+        assertFalse(checkClock(clock.copy(advancing = false)))
+        assertFalse(checkClock(clock.copy(speed = 1.5f)))
+    }
+
     @Test fun ordinaryCameraEditsKeepInnerCutsOnlyWithTimeToCompleteTheParent() {
         val parent = 2_113_920_000L
         val clock = ArchiveStartupClock(2_112_627L, 1f, true, upcomingCameraChange = true,

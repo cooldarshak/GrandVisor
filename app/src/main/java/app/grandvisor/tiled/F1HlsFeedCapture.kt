@@ -451,6 +451,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
     }
 
+    // Correlate real metadata transactions with the exact incoming video lane.
+    // Only a lane ordinal is retained in diagnostic output.
+    @Volatile private var traceLanes: Map<String, Int> = emptyMap()
+
     /** Prepare one fixed replay segment and a full VOD timeline. No player/PLAY session is opened. */
     suspend fun prepareVod(
         feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, clockLabel: String,
@@ -478,7 +482,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         quickOnboards: Set<String> = emptySet(),
         runningFrameRate: Double? = null,
         coldFitOnboards: Set<String> = emptySet(),
+        earlyPrior: ((PickerMediaWindow) -> PickerMediaWindow?)? = null,
     ): HevcArchiveVodSession {
+        if (actionTrace != null) traceLanes = feeds.withIndex().associate { it.value.label to it.index }
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
         // global and never shared with a later account/session.
@@ -558,6 +564,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val overlapOwner = this
             val unfinished = java.util.concurrent.atomic.AtomicInteger(feeds.size)
             val earlyReads = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
+            // An optional prior can race the successor only on a spare IO
+            // lane. A later camera probe joins this job instead of racing it.
+            data class Prior(val lane: LoadedVod, val target: PickerMediaWindow, val task: kotlinx.coroutines.Job)
+            val priorFlight = java.util.concurrent.atomic.AtomicReference<Prior?>()
             val waiting = LinkedHashMap<Int, Pair<LoadedVod, ArchiveCameraInit<CameraMap>>>()
             val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
             fun overlapIncoming(exact: LoadedVod?, active: java.util.concurrent.atomic.AtomicInteger,
@@ -586,6 +596,33 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         val (lane, pending) = waiting.remove(index)!!
                         earlyReads.add(overlapOwner.launch {
                             val target = window() ?: return@launch
+                            if (earlyPrior != null && incoming.size == 1 && target.queueBoundaryMs == target.positionMs &&
+                                runningFrameRate == 50.0 && lane.offer.format?.height == 270 &&
+                                workers - active.get() >= 2 && initialThermalStatus in 0..2 &&
+                                app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) {
+                                val optional = overlapOwner.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) priorTask@{
+                                    val owner = coroutineContext[kotlinx.coroutines.Job] ?: return@priorTask
+                                    val prior = try { earlyPrior(target) }
+                                        catch (cancel: CancellationException) { throw cancel }
+                                        catch (_: Exception) { null } ?: return@priorTask
+                                    val binding = pending.priorBinding() ?: return@priorTask
+                                    try {
+                                        if (!priorFlight.compareAndSet(null, Prior(lane, prior, owner))) return@priorTask
+                                        runInterruptible {
+                                            readEarlyCamera(lane, prior, index, null, pending = binding) {
+                                                owner.isActive && editNetwork == metadataScope() &&
+                                                    app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
+                                            }
+                                        }
+                                    } catch (cancel: CancellationException) { throw cancel }
+                                    catch (failure: Exception) {
+                                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                            "A7_PRIOR stage=EARLY_DECLINED cause=${failure.javaClass.simpleName}")
+                                    } finally { binding.close() }
+                                }
+                                earlyReads.add(optional)
+                                optional.start()
+                            }
                             try {
                                 val task = coroutineContext[kotlinx.coroutines.Job]
                                 runInterruptible {
@@ -883,6 +920,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val probeStartedMs = android.os.SystemClock.elapsedRealtime()
                     if (observedClock?.upcomingCameraChange == true && preparedSession.adaptiveVideoEligible) {
                         preparedSession.prepareMovingCamera(observedClock, startupClock) { lane, target ->
+                            priorFlight.get()?.takeIf { it.lane.offer == selected[lane] &&
+                                it.lane.playlist === playlists[lane] && it.target == target && it.task.isActive
+                            }?.let { return@prepareMovingCamera it.task }
                             val exact = LoadedVod(selected[lane], playlists[lane], inits[lane])
                             val digest = ClearCompositionCertificates.digest(inits[lane].bytes)
                             overlapOwner.launch {
@@ -1021,6 +1061,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val read = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.VIDEO, number, index, 0L)
             val response = reader.read(uri, limit, segment.byteRangeOffset, segment.byteRangeLength,
                 speculative = true, cacheMetadata = true, validateClearFraming = true, trackClearMemory = true,
+                progressive = binding.prefixObserver(),
                 recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION, switchRead = read)
             try {
                 if (!current() || response.uri != uri) return
@@ -1047,6 +1088,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                     "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored parallelInit=${pending != null}")
             } finally {
+                binding.close()
                 response.bytes.fill(0)
                 response.closeCharge()
             }
@@ -1572,6 +1614,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // fetched fragments when a different feed fails. Avoid serial I/O.
             val media = MutableList(selected.size) { ByteArray(0) }
             val reports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+            val inspectedClear = arrayOfNulls<HevcClearCmafGridComposer.InspectedMedia>(selected.size)
             val resolvedDuringFetch=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
             val preparedReports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
             val transactionInits=inits.map{it.verifiedInband?:it.report}
@@ -1594,9 +1637,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             try {
                 val captureOwner = coroutineContext
                 val overlapProtectedPlanning = prepareProtectedPrefixes()
-                val coldProtectedInit = early && clearOutput==null &&
-                    (trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE ||
-                        trial == null && overlapProtectedPlanning) &&
+                val prefixCandidate = trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE ||
+                    trial == null && overlapProtectedPlanning
+                val coldProtectedInit = early && clearOutput==null && prefixCandidate &&
                     inits.all{init->
                         val track=init.report.tracks.singleOrNull{it.handler=="vide"}
                         val config=track?.hevcConfiguration
@@ -1620,8 +1663,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // All download callbacks serialize candidate admission; they
                 // pass only their own arrived prefix to the composer.
                 val coldPossible=transaction==null&&early&&clearOutput==null&&
-                    trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE&&
-                    selected.indices.any{needsInband(it)}&&inits.all{init->
+                    prefixCandidate&&selected.indices.any{needsInband(it)}&&inits.all{init->
                         val track=init.report.tracks.singleOrNull{it.handler=="vide"}
                         init.report.errors.isEmpty()&&track?.encrypted==true&&track.protectionScheme=="cbcs"
                     }
@@ -1637,7 +1679,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     if(coldReports.any{it==null})return
                     coldAttempted=true
                     coldTransaction=ProtectedHevcLiveComposition.beginColdAlignedPreparation(group,labels,
-                        coldReports.map{requireNotNull(it)},inits.map{it.bytes}){
+                        coldReports.map{requireNotNull(it)},inits.map{it.bytes},
+                        prepareProtectedPrefixes=overlapProtectedPlanning){
                         captureOwner[kotlinx.coroutines.Job]?.isActive!=false&&app.grandvisor.PlanRProduction.current===trial
                     }.also{earlyGroup=it}
                 }
@@ -1645,8 +1688,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 mapArchiveFeedsBounded(selected.indices.toList(), concurrency = 4) { index ->
                     coroutineContext.ensureActive()
                     val segment = segments[index]
-                    val discovery=if(early&&needsInband(index)&&
-                        trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE){
+                    val discovery=if(early&&needsInband(index)&&prefixCandidate){
                         Hev1InbandParameterSetRecovery.PrefixDiscovery(labels[index],inits[index].bytes,
                             inits[index].report){captureOwner[kotlinx.coroutines.Job]?.isActive!=false}
                             .also{discoveries[index]=it}
@@ -1674,10 +1716,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     }
                     if(early)inspectors.withPermit {
                         runInterruptible {
-                            reports[index]=CmafBoxInspector.inspect(media[index],inits[index].report)
+                            val init = inits[index].report
+                            // Inspect a completed lane while slower camera transfers
+                            // are still active. Retain the identity-bound result through
+                            // Rust admission, never sharing a clear proof with CBCS.
+                            reports[index] = if (init.tracks.singleOrNull()?.encrypted == false) {
+                                val inspected = HevcClearCmafGridComposer.InspectedMedia.inspect(media[index], init)
+                                inspectedClear[index] = inspected
+                                inspected.reportFor(media[index], init)
+                            } else CmafBoxInspector.inspect(media[index], init)
                             if(needsInband(index)){
-                                val resolved=discovery?.complete(media[index],requireNotNull(reports[index]))
-                                    ?:Hev1InbandParameterSetRecovery.resolve(labels[index],inits[index].bytes,
+                                // A cold candidate used provisional headers. Rewalk
+                                // the complete response independently before approval.
+                                val confirmed = if (coldPossible) null else
+                                    discovery?.complete(media[index],requireNotNull(reports[index]))
+                                val resolved=confirmed ?:Hev1InbandParameterSetRecovery.resolve(labels[index],inits[index].bytes,
                                         media[index],inits[index].report)
                                 // Prior geometry is speculative until the
                                 // entire current fragment re-proves its exact
@@ -1867,7 +1920,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     if (clear) {
                         val owner=coroutineContext
                         clearComposition.compose(selected.mapIndexed { index, offer ->
-                            HevcClearCmafGridComposer.Feed(inits[index].bytes, listOf(media[index]), offer.feed.label)
+                            HevcClearCmafGridComposer.Feed(inits[index].bytes, listOf(media[index]), offer.feed.label,
+                                validatedInitialization = inits[index].report,
+                                inspectedMedia = inspectedClear[index]?.let { listOf(it) })
                         }, isCurrent = { owner[kotlinx.coroutines.Job]?.isActive!=false }) { index -> media[index] = ByteArray(0) }
                     } else {
                         val owner=coroutineContext
@@ -2079,7 +2134,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,
-                      role: A4SwitchTiming.Role = A4SwitchTiming.Role.PROGRAMME): HlsPlaylist {
+                      role: A4SwitchTiming.Role = A4SwitchTiming.Role.PROGRAMME,
+                      lane: Int? = null): HlsPlaylist {
         val key=FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),master)
         val store = preparedProgrammePlaylists
         finiteReuse?.playlistHit(key,speculativeMetadata,metadataScope(),requireNetworkScope=true,includeRaw=store!=null)?.let { hit ->
@@ -2091,7 +2147,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (store != null && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "ARCHIVE_PROGRAMME_PLAYLIST_STAGE store=${store.observationId} resource=${store.observationKey(uri)} result=${admission ?: "RAW_UNAVAILABLE"}")
             metadataSchedulerShadow?.cacheHit(1,false)
-            actionTrace?.switchTiming?.metadataHit(role)
+            actionTrace?.switchTiming?.metadataHit(role, lane)
             return hit.value
         }
         val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
@@ -2109,7 +2165,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             ByteArray(0), acquisitionScope, snapshot = true)
                 }
                 receipt.consumedPlaylist()
-                actionTrace?.switchTiming?.metadataHit(role)
+                actionTrace?.switchTiming?.metadataHit(role, lane)
                 if (app.grandvisor.DiagnosticLogs.recording)
                     android.util.Log.i("PitwallPlanT","PICKER_PARENT_CONSUMED role=$role")
                 return parent.value
@@ -2133,7 +2189,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 if (app.grandvisor.DiagnosticLogs.recording)
                     android.util.Log.i("PitwallPlanT","PICKER_METADATA_JOINED role=$role bytes=${joined.bytes.size}")
                 finiteReuse?.selectedReads?.joinedRead()
-                actionTrace?.switchTiming?.metadataJoined(role, android.os.SystemClock.elapsedRealtime() - joinStart)
+                actionTrace?.switchTiming?.metadataJoined(role, android.os.SystemClock.elapsedRealtime() - joinStart, lane)
                 joined
             } else {
                 joined?.bytes?.fill(0)
@@ -2142,7 +2198,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     readPrerequisite(uri, acquisitionScope, role) {
                         reader.read(uri, MAX_MANIFEST_BYTES,
                             speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null,
-                            switchRead = actionTrace?.switchTiming?.Read(role))
+                            switchRead = actionTrace?.switchTiming?.Read(role, lane=lane))
                     }.also { result = it }
                 } finally {
                     picker?.finish(result,metadataScope())
@@ -2273,7 +2329,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     private fun loadOffers(feed: F1DashFeedCapture.Feed, requireMaster: Boolean = false): List<Offer> {
-        val playlist = parse(Uri.parse(feed.manifestUrl),role = A4SwitchTiming.Role.MASTER)
+        val playlist = parse(Uri.parse(feed.manifestUrl),role = A4SwitchTiming.Role.MASTER, lane = traceLanes[feed.label])
         actual[feed.label] = ManifestProtocol.HLS
         android.util.Log.i("GrandVisorPlaybackOffer", "${feed.label}: actualManifest=HLS acquisition=NATIVE_HLS_CMAF")
         return when (playlist) {
@@ -2372,7 +2428,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private fun loadMedia(offer: Offer): HlsMediaPlaylist {
         val key = FiniteArchiveMetadataReuse.PlaylistKey(offer.uri.toString(), offer.master)
         val playlist = vodPlaylists[key] ?: run {
-            val parsed = parse(offer.uri, offer.master, A4SwitchTiming.Role.VIDEO_PLAYLIST) as? HlsMediaPlaylist ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
+            val parsed = parse(offer.uri, offer.master, A4SwitchTiming.Role.VIDEO_PLAYLIST, traceLanes[offer.feed.label]) as? HlsMediaPlaylist ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
             if (parsed.hasEndTag) vodPlaylists[key] = parsed
             parsed
         }
@@ -2461,7 +2517,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (joined != null && selected === finiteReuse?.selectedReads && acquisitionScope == metadataScope() &&
                 (joined.metadataExpiresAtMs == 0L || joined.metadataExpiresAtMs > android.os.SystemClock.elapsedRealtime())) {
                 selected?.joinedRead()
-                actionTrace?.switchTiming?.metadataJoined(A4SwitchTiming.Role.INIT, android.os.SystemClock.elapsedRealtime() - joinStart)
+                actionTrace?.switchTiming?.metadataJoined(A4SwitchTiming.Role.INIT, android.os.SystemClock.elapsedRealtime() - joinStart, traceLanes[offer.feed.label])
                 joined
             } else {
                 joined?.bytes?.fill(0)
@@ -2471,7 +2527,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         A4SwitchTiming.Role.INIT, range) {
                         reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
                             speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
-                            switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT))
+                            switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT, lane=traceLanes[offer.feed.label]))
                     }.also { result=it }
                 } finally { producer?.finish(result,metadataScope()) }
             }
@@ -2493,7 +2549,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
             hit?.confirmValidated(metadataScope())
-            if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT)
+            if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT, traceLanes[offer.feed.label])
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
             initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
                 expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()},hit != null || response?.uri == uri)

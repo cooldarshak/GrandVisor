@@ -6,10 +6,10 @@ import org.json.JSONObject
 /** Evidence is scoped to a single output. The requested test never determines
  * the observed category. A compressed hit must reach the incoming lane. */
 internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val startedNs: Long) {
-    enum class Mode { INDEXED, PRODUCTION, PREPARED, METADATA, OBSERVE }
+    enum class Mode { INDEXED, PRODUCTION, PREPARED, METADATA, OBSERVE, COLD }
     data class Row(val id: Long, val driver: String, val controller: String, val category: String,
                    val status: String, val elapsed: Double?, val prepMs: Long, val steady: Boolean,
-                   val early: Boolean?, val qualified: Boolean)
+                   val early: Boolean?, val qualified: Boolean, val cold: Boolean = false)
     private val rows = ArrayList<Row>()
     val count get() = rows.size
     val full get() = count >= 30
@@ -31,13 +31,14 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         val verified = when (mode) {
             Mode.PREPARED -> category == "PREPARED" && exactCacheHit(timing)
             Mode.METADATA -> category == "FRESH_NETWORK" && evidence.optString("missingAtApply")=="VIDEO"
+            Mode.COLD -> category == "FRESH_NETWORK" && evidence.optBoolean("coldCamera") && prepMs == 0L
             Mode.OBSERVE -> true
             else -> category == "FRESH_NETWORK"
         }
         val pass = verified && elapsed!=null && steady && evidence.optBoolean("continuityObserved") &&
             !evidence.optBoolean("senderOnly") && !owner.remote && owner.route in setOf(CameraOutput.Route.PHONE, CameraOutput.Route.TV)
         rows.add(Row(report.optLong("id",-1),driver,controller,category,report.optString("outcome"),
-            elapsed,prepMs,steady,early,pass))
+            elapsed,prepMs,steady,early,pass,evidence.optBoolean("coldCamera")))
     }
 
     private fun exactCacheHit(timing: JSONObject?): Boolean {
@@ -76,6 +77,6 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
                 .put("category",r.category).put("outcome",r.status).put("prepMs",r.prepMs)
                 .put("withPreparationMs",r.elapsed?.plus(r.prepMs) ?: JSONObject.NULL)
                 .put("motionMs",r.elapsed ?: JSONObject.NULL).put("steady",r.steady)
-                .put("earlier",r.early ?: JSONObject.NULL).put("verified",r.qualified))
+                .put("coldCamera",r.cold).put("earlier",r.early ?: JSONObject.NULL).put("verified",r.qualified))
         })
 }

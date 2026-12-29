@@ -3549,6 +3549,8 @@ private fun LayoutSheet(app: AppState) {
                         PlayerSecondaryButton("B · Fresh video with metadata ready") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.METADATA) }
                         PlayerSecondaryButton(if (app.observingCameraChanges) "C · Stop and save" else "C · Observe manual and Director adds") { app.observeCameraChanges() }
                         Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast timing covers the sender only.",style=UiType.footnote)
+                        PlayerSecondaryButton("D · Cold camera") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.COLD) }
+                        Text("Use the same setup as A and B. D picks cameras without a cached master. It counts only verified new manifest, playlist, initialization and video requests.", style=UiType.footnote)
                         PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck() }
                         PlayerSecondaryButton("Compare ordinary feed additions") { app.runA7PhoneCheck(indexed = false) }
                         Text("The two comparison runs choose unexpected cameras. Catch-up forces indexed delivery. Compare uses ordinary playback settings.", style=UiType.footnote)

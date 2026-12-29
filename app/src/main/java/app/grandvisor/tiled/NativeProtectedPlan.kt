@@ -66,13 +66,14 @@ internal class NativeProtectedPlan(
                 }
             }finally{worker.clearBatch()}
         }
-        fun take(sources:List<List<ByteArray>>,output:List<ByteArray>,inputs:List<BatchInput>):ArrayDeque<BatchResult>?{
-            if(disabled||!sameSets(this.output,output)||this.sources.size!=sources.size||
+        fun take(sources:List<List<ByteArray>>,output:List<ByteArray>,inputs:List<BatchInput>,
+                 allowPartial: Boolean = false):ArrayDeque<BatchResult>?{
+            if(disabled||pending.isEmpty()||!sameSets(this.output,output)||this.sources.size!=sources.size||
                 sources.indices.any{!sameSets(this.sources[it],sources[it])}||
-                inputs.toSet().size!=inputs.size||inputs.any{it !in pending})return null
+                inputs.toSet().size!=inputs.size||(!allowPartial && inputs.any{it !in pending}))return null
             val result=ArrayDeque<BatchResult>()
             inputs.forEach{input->
-                val prefix=pending.remove(input)!!
+                val prefix=pending.remove(input) ?: return@forEach
                 bytes-=prefix.size
                 result.addLast(BatchResult(input,prefix))
             }
@@ -116,18 +117,19 @@ internal class NativeProtectedPlan(
     fun prepareBatch(sources: List<List<ByteArray>>, inputs: List<BatchInput>) {
         clearBatch()
         if (!direct || failed || !enabled()) return
-        earlySlices?.take(sources,outputSets,inputs)?.let{ready->
-            batch=ready
-            matchedBatches++
-            earlyMatchedSlices+=ready.size
-            return
-        }
+        // Validate ordering, clear ranges and limits across the entire picture,
+        // including hits. A slow lane can arrive after the others have staged
+        // their exact slice headers. Generate just the missing destinations.
+        val chunks = try { batchChunks(sources, outputSets, inputs, maxBatchSlices) }
+            catch (_: RuntimeException) { fail(); return }
         val prepared = ArrayDeque<BatchResult>()
+        val staged = earlySlices?.take(sources, outputSets, inputs, allowPartial = true)
         var transferred = false
         try {
-            val chunks = try { batchChunks(sources, outputSets, inputs, maxBatchSlices) }
-                catch (_: RuntimeException) { fail(); return }
-            for (chunk in chunks) {
+            val covered = staged?.takeIf { it.isNotEmpty() }?.mapTo(HashSet()) { it.input.destination }
+            for (full in chunks) {
+                val chunk = if (covered == null) full else full.filterNot { it.destination in covered }
+                if (chunk.isEmpty()) continue
                 val result = candidate(3, { encodeBatch(sources, outputSets, chunk) }, { output ->
                     val b = ByteBuffer.wrap(output).order(ByteOrder.BIG_ENDIAN)
                     require(b.remaining() >= 4 && b.int == chunk.size)
@@ -157,12 +159,32 @@ internal class NativeProtectedPlan(
                 } finally { result.forEach { it.prefix.fill(0) } }
             }
             if (!enabled()) return
-            require(prepared.size == inputs.size)
-            batch = prepared
+            // Transfer ownership atomically in original destination order.
+            // On rejection neither the fresh nor cached subset can escape.
+            batch = if (staged.isNullOrEmpty()) {
+                require(prepared.size == inputs.size)
+                prepared
+            } else {
+                require(prepared.size + staged.size == inputs.size)
+                var hit = 0
+                var miss = 0
+                val merged = ArrayDeque<BatchResult>(inputs.size)
+                for (input in inputs) {
+                    val next = if (hit < staged.size && staged[hit].input === input)
+                        staged[hit++] else prepared[miss++]
+                    require(next.input === input)
+                    merged.addLast(next)
+                }
+                earlyMatchedSlices += hit
+                merged
+            }
             matchedBatches++
             transferred = true
         } finally {
-            if (!transferred) prepared.forEach { it.prefix.fill(0) }
+            if (!transferred) {
+                prepared.forEach { it.prefix.fill(0) }
+                staged?.forEach { it.prefix.fill(0) }
+            }
         }
     }
 

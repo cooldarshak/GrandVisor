@@ -16,6 +16,91 @@ class ArchiveFragmentFlightsTest {
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
 
+    private class Prefix : ProgressiveReadObserver {
+        val first = CountDownLatch(1)
+        val reads = mutableListOf<Triple<Int, Int, Long>>()
+        var target: ByteArray? = null
+        var declines = 0
+        override fun buffer(bytes: ByteArray) = fail("Extent required")
+        override fun declaredBuffer(bytes: ByteArray, exactExtent: Boolean) {
+            assertTrue(exactExtent)
+            assertNull(target)
+            target = bytes
+        }
+        override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
+            assertSame(target, bytes)
+            reads += Triple(offset, count, arrivedAt)
+            first.countDown()
+        }
+        override fun decline() { declines++ }
+    }
+
+    @Test fun lateSubscriberUsesTheSamePrivateOwnerBeforeAndAfterValidatedEof() {
+        val source = checkNotNull(flights.publish(key()))
+        source.prefix(bytes, 2, 110L)
+        val subscriber = checkNotNull(flights.join(key(), 4))
+        val observer = Prefix()
+        val take = FutureTask { subscriber.takeIndexed(2_000, null, observer) }
+        Thread(take).start()
+        assertTrue(observer.first.await(1, TimeUnit.SECONDS))
+        assertNotSame(bytes, observer.target)
+        assertArrayEquals(byteArrayOf(1,2,0,0), observer.target)
+        source.prefix(bytes, 4, 193L)
+        assertFalse(take.isDone)
+        source.finish(bytes, missing, "wifi")
+        bytes.fill(0)
+        val result = take.get(1, TimeUnit.SECONDS)
+        assertSame(observer.target, result)
+        assertArrayEquals(byteArrayOf(1,2,3,4), result)
+        assertEquals(listOf(Triple(0,2,110L), Triple(2,2,193L)), observer.reads)
+        assertEquals(0, observer.declines)
+    }
+
+    @Test fun provisionalBodiesNeverReachTheAttestedSubscriber() {
+        for (reason in listOf("network", "replaced", "cancel", "epoch", "unknownEnd")) {
+            val registry = ArchiveFragmentFlights()
+            val source = checkNotNull(registry.publish(key()))
+            val subscriber = checkNotNull(registry.join(key(), 4))
+            source.prefix(bytes, 2, 20L)
+            val observer = Prefix()
+            val take = FutureTask { subscriber.takeIndexed(2_000, null, observer) }
+            Thread(take).start()
+            assertTrue(observer.first.await(1, TimeUnit.SECONDS))
+            if (reason != "unknownEnd") source.prefix(bytes, 4, 30L)
+            val replacement = byteArrayOf(9,8,7,6)
+            when (reason) {
+                "network" -> source.finish(bytes, missing, "cell")
+                "replaced" -> source.finish(replacement, missing, "wifi")
+                "cancel" -> source.close()
+                "epoch" -> registry.clear()
+                else -> source.finish(bytes, missing, "wifi")
+            }
+            val result = take.get(1, TimeUnit.SECONDS)
+            when (reason) {
+                "replaced" -> assertArrayEquals(replacement, result)
+                "unknownEnd" -> assertArrayEquals(bytes, result)
+                else -> assertNull(result)
+            }
+            assertEquals(1, observer.declines)
+            assertArrayEquals(ByteArray(4), observer.target)
+            assertEquals(listOf(Triple(0,2,20L)), observer.reads)
+        }
+    }
+
+    @Test fun partialJoinDeadlineCancelsOnlyItsOwnObserver() {
+        val source = checkNotNull(flights.publish(key()))
+        val subscriber = checkNotNull(flights.join(key(), 4))
+        val observer = Prefix()
+        source.prefix(bytes, 2, 33L)
+        var runway = 50L
+        assertNull(subscriber.takeIndexed(1_000, { runway.also { runway = 0L } }, observer))
+        assertEquals(1, observer.declines)
+        assertArrayEquals(ByteArray(4), observer.target)
+        val replacement = checkNotNull(flights.join(key(), 4))
+        source.finish(bytes, missing, "wifi")
+        assertArrayEquals(bytes, replacement.take(100))
+    }
+
     @Test fun aCutLosingRunwayDetachesOnlyItsSubscriber() {
         val publisher = flights.publish(key())!!
         val waiting = flights.join(key(), 4)!!

@@ -9,6 +9,15 @@ pub(crate) fn progressive_handle_is_active(active_id:Option<i64>,handle:i64)->bo
     active_id==Some(handle)
 }
 
+// Keep the existing loop-filter bit independent of the ordinary atlas
+// packet's full-canvas flag. All remaining bits are reserved.
+fn progressive_picture_options(flags: u16) -> Result<(bool, bool), Error> {
+    if flags & !0x8001 != 0 {
+        return Err(Error::Limit);
+    }
+    Ok((flags & 1 != 0, flags & 0x8000 != 0))
+}
+
 #[cfg_attr(not(target_os="android"),allow(dead_code))]
 pub(crate) struct NetworkProgressive {
     stream:ProgressiveAtlas<'static>,
@@ -32,9 +41,9 @@ impl NetworkProgressive {
         let feeds=usize::from(reader.u16()?);
         let cols=usize::from(reader.u16()?);
         let rows=usize::from(reader.u16()?);
-        let flag=reader.u16()?;
+        let (loop_filter, full_canvas) = progressive_picture_options(reader.u16()?)?;
         if track==0||sequence==0||!(2..=MAX_FEEDS).contains(&feeds)||
-            !(1..=20).contains(&cols)||!(1..=22).contains(&rows)||flag>1{return Err(Error::Limit);}
+            !(1..=20).contains(&cols)||!(1..=22).contains(&rows){return Err(Error::Limit);}
         let mut columns=[0u32;20];
         let mut row_sizes=[0u32;22];
         for item in &mut columns[..cols]{*item=reader.u32()?;}
@@ -58,10 +67,10 @@ impl NetworkProgressive {
         }
         reader.finish()?;
         if total>input_limit{return Err(Error::Limit);}
-        let atlas=Atlas::new_with_filter(&inits[..feeds],Grid{
+        let atlas=Atlas::new_with_picture_options(&inits[..feeds],Grid{
             width,height,columns:&columns[..cols],rows:&row_sizes[..rows],
             cells:&cells[..cols*rows],frame_rate:rate,
-        },track,flag!=0)?;
+        },track,loop_filter,full_canvas)?;
         if !expected.is_empty()&&atlas.initialization()!=expected{return Err(Error::Metadata);}
         let initialization=atlas.initialization().to_vec();
         let stream=atlas.into_progressive(&lengths[..feeds],sequence,output_limit)?;
@@ -131,9 +140,93 @@ mod tests{
     }
 
     #[test]
+    fn canvas_and_seam_are_independent_and_reserved_bits_are_rejected() {
+        for flags in 0..=u16::MAX {
+            let expected = match flags {
+                0 => Some((false, false)),
+                1 => Some((true, false)),
+                0x8000 => Some((false, true)),
+                0x8001 => Some((true, true)),
+                _ => None,
+            };
+            assert_eq!(progressive_picture_options(flags).ok(), expected);
+        }
+    }
+
+    #[test]
     fn rejects_invalid_configuration_and_capacity(){
         assert!(NetworkProgressive::open(b"GBS1",1024,1024).is_err());
         assert!(NetworkProgressive::open(b"GBS1",0,1024).is_err());
         assert!(NetworkProgressive::open(b"GBS1",1024,MAX_ATLAS_BYTES+1).is_err());
+    }
+
+    /// Run against the independent JVM output generated for gb_clear_grid.
+    /// The camera lane trickles in after the complete programme is resident.
+    #[test]
+    #[ignore = "requires GRANDVISOR_PROGRESSIVE_FIXTURE_DIR with the generated grid + full-canvas CMAF fixtures"]
+    fn cold_indexed_camera_reconstructs_before_eof_and_matches_jvm() {
+        use crate::{cmaf_input::Initialization, hevc_parameters::Parameters};
+        use std::{env, fs, path::PathBuf};
+        let root = PathBuf::from(env::var_os("GRANDVISOR_PROGRESSIVE_FIXTURE_DIR").unwrap());
+        let inputs = [0, 1].map(|i| fs::read(root.join(format!("feed-{i}-init.mp4"))).unwrap());
+        let parameters = inputs.each_ref().map(|init| {
+            let track = Initialization::parse(init).unwrap();
+            Parameters::parse(track.configuration.parameter_sets()).unwrap()
+        });
+        let width: u32 = parameters.iter().map(|p| p.prefix.coded_width).sum();
+        let height = parameters[0].prefix.coded_height;
+        let columns: Vec<_> = parameters.iter().flat_map(|p| p.tile_columns.iter()).collect();
+        let rows = &parameters[0].tile_rows;
+        for (flags, expected) in [(0_u16, root.clone()), (0x8000, root.join("full-canvas"))] {
+            let init = fs::read(expected.join("grid-init.mp4")).unwrap();
+            for part in 0..2_u32 {
+                let media = [0, 1].map(|i| fs::read(root.join(format!("feed-{i}-fragment-{part}.m4s"))).unwrap());
+                let reference = fs::read(expected.join(format!("grid-fragment-{part}.m4s"))).unwrap();
+                let mut packet = b"GBS1".to_vec();
+                for value in [9, part + 1, width, height, 25, 1] {
+                    packet.extend_from_slice(&value.to_be_bytes());
+                }
+                for value in [2, columns.len() as u16, rows.len() as u16, flags] {
+                    packet.extend_from_slice(&value.to_be_bytes());
+                }
+                for value in columns.iter().copied().chain(rows.iter()) {
+                    packet.extend_from_slice(&value.to_be_bytes());
+                }
+                for row in 0..rows.len() {
+                    for (feed, source) in parameters.iter().enumerate() {
+                        let n = source.tile_columns.len();
+                        for col in 0..n {
+                            packet.extend_from_slice(&(feed as u16).to_be_bytes());
+                            packet.extend_from_slice(&((row * n + col) as u16).to_be_bytes());
+                        }
+                    }
+                }
+                packet.extend_from_slice(&0u32.to_be_bytes()); // No assumed initialization
+                for (source, body) in inputs.iter().zip(&media) {
+                    packet.extend_from_slice(&(source.len() as u32).to_be_bytes());
+                    packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                    packet.extend_from_slice(source);
+                }
+                let mut capture = NetworkProgressive::open(&packet, MAX_ATLAS_BYTES, MAX_ATLAS_BYTES).unwrap();
+                let mut early = 0;
+                for (lane, body) in media.iter().enumerate() {
+                    for (index, chunk) in body.chunks(4096).enumerate() {
+                        let pictures = capture.push_with(lane, chunk.len(), |dst| {
+                            dst.copy_from_slice(chunk);
+                            true
+                        }).unwrap();
+                        if lane == 1 && (index + 1) * 4096 < body.len() {
+                            early = pictures;
+                        }
+                    }
+                }
+                assert!(early > 0);
+                let result = capture.finish().unwrap();
+                assert_eq!(result[..4], (init.len() as u32).to_be_bytes());
+                assert_eq!(result[4..4 + init.len()], init);
+                assert_eq!(result[4 + init.len()..], reference);
+                println!("cold=1 canvas={flags} part={part} before_eof={early} matched=true");
+            }
+        }
     }
 }

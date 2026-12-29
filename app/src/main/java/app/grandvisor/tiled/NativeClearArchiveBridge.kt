@@ -473,8 +473,13 @@ internal class NativeClearArchiveBridge(
             return ValidatedNativeOutput(report, fragments, sps, samples)
             }
 
-            var reusedProgressive = matchingStream && trial != null && streamed != null &&
-                progressiveReuse.allows(trial,selected.epoch,exactPrior) &&
+            // Production indexed edits have no reader for partial output.
+            // A completed Rust reconstruction must bind all source owners,
+            // geometry and timing. Never relax the diagnostic parity gate.
+            val indexed = matchingStream && trial == null && streamed?.indexed == true &&
+                foreground && retainMedia && (prior == null || exactPrior)
+            var reusedProgressive = matchingStream && streamed != null &&
+                (indexed || trial != null && progressiveReuse.allows(trial,selected.epoch,exactPrior)) &&
                 streamed.earlyPictures > 0 && streamed.overlapMs > 0L
             if (reusedProgressive) {
                 checkCurrent(selected.epoch)
@@ -587,20 +592,21 @@ internal class NativeClearArchiveBridge(
             }
             verifiedInputBytes = inputSize
             verifiedOutputBytes = actual.toInt()
-            if (reusedProgressive) progressiveReuse.direct()
+            if (reusedProgressive && trial != null) progressiveReuse.direct()
             else if (streamed != null && trial != null) progressiveReuse.compared(trial,selected.epoch,networkMatch)
             else progressiveReuse.reset()
+            val prefix = networkMatch || reusedProgressive
             val statsEngine = engine.takeUnless { reusedProgressive }
             val stats = statsEngine?.copyStats()
             Log.i("GrandVisorSingleDecoder", "GB_CLEAR_NATIVE_FRAGMENT generation=${selected.epoch} " +
                 "nativeInputBytes=${stats?.nativeInputBytes ?: -1} nativeOutputBytes=${stats?.nativeOutputBytes ?: -1} " +
                 "javaInputBytes=${stats?.javaInputBytes ?: -1} javaOutputBytes=${stats?.javaOutputBytes ?: -1} " +
                 "arenaReservedBytes=${statsEngine?.budget?.reservedBytes ?: -1} arenaPayloadBytes=${statsEngine?.allocatedPayloadBytes() ?: -1} " +
-                "inputDelivery=COMPLETE_DOWNLOAD progressivePacket=$progressive referenceCompared=false exactCertificate=false " +
+                "inputDelivery=${if (indexed && reusedProgressive) "INDEXED_PREFIX" else "COMPLETE_DOWNLOAD"} progressivePacket=$progressive referenceCompared=false exactCertificate=false " +
                 "proof=INDEPENDENT_NATIVE_VALIDATION networkPrefixExact=$networkMatch networkPrefixReused=$reusedProgressive " +
                 "exactParityCompareUs=${parityCompareNs/1000} exactParityCompareRan=$parityCompareRan " +
-                "earlyPictures=${if(networkMatch) streamed?.earlyPictures else 0} " +
-                "overlapMs=${if(networkMatch) streamed?.overlapMs else 0L} earlyPlayback=false " +
+                "earlyPictures=${if(prefix) streamed?.earlyPictures else 0} " +
+                "overlapMs=${if(prefix) streamed?.overlapMs else 0L} earlyPlayback=false " +
                 "sequence=${request.firstOutputSequenceNumber} " +
                 "inputBytes=$inputSize outputBytes=${out.sizes.sumOf { it.toLong() }} fragments=$count " +
                 "geometryCacheHit=$geometryCacheHit geometryCacheHits=${geometryCache.hits} geometryBuilds=${geometryCache.builds} " +
@@ -613,8 +619,8 @@ internal class NativeClearArchiveBridge(
             output = null
             return Produced(result, selected.epoch, out.nativeMedia, report, fragments,
                 planRProof=trial, progressiveProof=progressive || networkMatch || reusedProgressive,
-                networkPictures=if(networkMatch) checkNotNull(streamed).earlyPictures else 0,
-                networkOverlapMs=if(networkMatch) checkNotNull(streamed).overlapMs else 0L,
+                networkPictures=if(prefix) checkNotNull(streamed).earlyPictures else 0,
+                networkOverlapMs=if(prefix) checkNotNull(streamed).overlapMs else 0L,
                 nativeIndependent=true)
         } catch (cancelled: InterruptedException) {
             closeOwned()

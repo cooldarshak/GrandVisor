@@ -177,6 +177,40 @@ class PreviousKeyframeTest {
         assertFalse(sample(1_090_000L, 1_600_000L))
     }
 
+    @Test fun onlyReplacedPicturesHaveATaggedSurfaceTimestamp() {
+        val r=RecoveryReceipts(base,base+60_000)
+        r.submitted(base)
+        assertEquals(base,r.codecTimeUs(base))
+        r.decoded(base,true)
+        assertEquals(base+2L,r.codecTimeUs(base))
+        assertTrue(r.renderable(base))
+        assertFalse(r.renderable(base+2))
+        r.submitted(base+20_000)
+        r.decoded(base+20_000)
+        assertEquals(base+20_000,r.codecTimeUs(base+20_000))
+        r.decoded(base+40_000,true)
+        assertFalse(r.renderable(base+40_000))
+    }
+
+    @Test fun earlierQueueCandidateIncludesAllReorderedVisiblePicturesAndPaysForThem() {
+        val sent = 28
+        val prefix = data.prefix(sent)
+        val plan = data.schedule(sent, prefix, 280_000, 240_000, 40_000, 225.0)
+        assertEquals(22, plan.first)
+        assertEquals((0 until sent).filter { samples[it].keep || samples[it].ptsTick >= plan.first },plan.packets)
+        assertEquals((22 until 28).toList(),plan.packets.map { data.order[it] }.filter { it>=22 }.sorted())
+        assertTrue(plan.packets.size>prefix.size)
+        // No earlier switch if work cannot fit or the queue ends too early.
+        assertEquals(25, data.schedule(sent,prefix,280_000,240_000,40_000,100.0).first)
+        val slower = data.schedule(sent,prefix,280_000,240_000,40_000,80.0)
+        assertEquals(sent,slower.first)
+        assertEquals(prefix,slower.packets)
+        for (gap in listOf(-1L,0L,20_001L,120_000L))
+            assertEquals(sent,data.schedule(sent,prefix,280_000,240_000,gap,225.0).first)
+        // The last decoder-owned slot is still behind the renderer deadline.
+        assertEquals(sent,data.schedule(sent,prefix,160_000,160_000,20_000,260.0).first)
+    }
+
     @Test fun everyPossibleCutRequiresAllPrecedingPresentationTicks() {
         val journal=PictureHistory()
         repeat(300) {journal.add(offset+base-20_000)}

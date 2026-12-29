@@ -125,6 +125,9 @@ internal class ProgressiveCmafLocalRead(
     private val retryProofs:List<ProgressiveUnitProof> = emptyList(),
     private val saveRetry:((List<ProgressiveUnitProof>)->Boolean)?=null
 ):AutoCloseable{
+    // Opaque identity only. A retry owns another token even if the number,
+    // epoch and prefix digest happen to match the previous resource.
+    internal val readIdentity = Any()
     private data class Pending(val start:Int,val lease:FragmentReadLease)
     private val lock=java.lang.Object()
     private val proofs=ArrayList<ProgressiveUnitProof>().apply{addAll(retryProofs)}

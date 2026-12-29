@@ -14,6 +14,16 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var open: ((T) -> ArchiveFragmentFlights.Publisher?)? = null
     private var publisher: ArchiveFragmentFlights.Publisher? = null
     private var closed = false
+    private var sibling: ArchiveCameraInit<T>? = null
+
+    // One prior and one normal body can start on the same selected map.
+    // Their flights, response owners, cancellation and close are independent.
+    @Synchronized fun priorBinding(): ArchiveCameraInit<T>? {
+        if (closed || sibling != null) return null
+        val prior = ArchiveCameraInit<T>()
+        if (ready.count == 0L) prior.resolve(verified) else sibling = prior
+        return prior
+    }
 
     @Synchronized fun resolve(init: T?) {
         if (closed || ready.count == 0L) return
@@ -22,6 +32,8 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
             if (init != null) publisher = open?.invoke(init)
         } finally {
             ready.countDown()
+            sibling?.resolve(init)
+            sibling = null
         }
     }
 
@@ -35,6 +47,25 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         return true
     }
 
+    // Publish only known extents, after the exact initialization is bound.
+    // Early bytes remain private until complete media inspection succeeds.
+    fun prefixObserver() = object : ProgressiveReadObserver {
+        private var exact: ByteArray? = null
+        override fun buffer(bytes: ByteArray) = Unit
+        override fun declaredBuffer(bytes: ByteArray, exactExtent: Boolean) {
+            exact = bytes.takeIf { exactExtent }
+        }
+        override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
+            if (bytes === exact) synchronized(this@ArchiveCameraInit) {
+                publisher?.prefix(bytes, offset + count, arrivedAt)
+            }
+        }
+        override fun decline() {
+            exact = null
+            synchronized(this@ArchiveCameraInit) { publisher?.withdraw() }
+        }
+    }
+
     // Called inside runInterruptible, after the response socket has closed.
     // A cancelled edit still runs the reader's wipe and reservation cleanup.
     fun await(): Pair<T, ArchiveFragmentFlights.Publisher>? {
@@ -44,6 +75,8 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
 
     @Synchronized override fun close() {
         closed = true
+        sibling?.resolve(null)
+        sibling = null
         open = null
         verified = null
         ready.countDown()

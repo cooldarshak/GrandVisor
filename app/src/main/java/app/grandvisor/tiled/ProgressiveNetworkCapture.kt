@@ -97,7 +97,17 @@ internal class ProgressiveNetworkCapture(
         deliveryForecast=forecast
         diagnosticFaultScope=faultScope
     }
+    // Indexed edits have no incremental Media3 resource. Their only output
+    // is a privately composed parent, adopted after exact EOF validation.
+    @Volatile var indexed = false
+        private set
+    @Synchronized fun prepareIndexed() {
+        check(trial == null && deliverySink == null && handle == 0L)
+        indexed = true
+    }
+
     private fun publishAvailable(){
+        if (indexed) return
         val sink=deliverySink
         if(sink==null){recordDeliveryDecline("LOCAL_UNIT_NO_ELIGIBLE_READER");return}
         if(!exactExtents.all{it}){recordDeliveryDecline("LOCAL_UNIT_UNKNOWN_RESPONSE_EXTENT");return}
@@ -240,7 +250,8 @@ internal class ProgressiveNetworkCapture(
         val earlyPictures:Int,val overlapMs:Long,private var initialization:ByteArray?,private var media:NativeFragmentLease?,
         private var reservation:AutoCloseable?,
         private var sourceInits:List<ByteArray>,
-        private var sourceBuffers:List<ByteArray>
+        private var sourceBuffers:List<ByteArray>,
+        val indexed: Boolean = false
     ):AutoCloseable {
         /** All source arrays remain owned by this exact completed fetch until
          * the caller finishes independent output inspection. Never match a
@@ -329,6 +340,11 @@ internal class ProgressiveNetworkCapture(
         // A validated cache hit already owns a complete entity. Register it
         // as complete before any drain so it cannot invent network overlap.
         fun cached(bytes: ByteArray) {
+            // A joining fetch may already have supplied this exact private
+            // allocation incrementally, including its validated final extent.
+            synchronized(this@ProgressiveNetworkCapture) {
+                if (buffers[index] === bytes && committed[index] == bytes.size) return
+            }
             arrived.set(index,bytes.size)
             register(index,bytes,true)
             append(index,bytes,0,bytes.size,0L)
@@ -463,7 +479,9 @@ internal class ProgressiveNetworkCapture(
         if(retired||handle<=0L||!isCurrent()||buffers.indices.any{committed[it]!=buffers[it]?.size||submitted[it]!=committed[it]}){
             reject("INCOMPLETE_PREFIX");return null
         }
-        if (trial == null && deliveryOrdinal == 0) {
+        if (trial == null && deliveryOrdinal == 0 &&
+            !(indexed && exactExtents.all { it } && earlyPictures > 0 &&
+                firstPictureNs > 0L && lastArrivalNs - firstPictureNs >= 1_000_000L)) {
             // No bytes escaped into Media3. Retire the optional arena before
             // whole-parent composition instead of building a duplicate output.
             reject("NO_LOCAL_UNIT_RELEASE_BEFORE_PARENT")
@@ -495,7 +513,7 @@ internal class ProgressiveNetworkCapture(
                 val transferredInitBytes=inits.sumOf{it.size.toLong()}
                 val result=Result(epoch,sequence,track,rate,geometry,trial,earlyPictures,overlap,
                     descriptor.copyOfRange(12,descriptor.size),lease,reservation,
-                    inits,buffers.map{checkNotNull(it)})
+                    inits,buffers.map{checkNotNull(it)},indexed)
                 // The capture already owns private immutable initialization
                 // copies. Transfer those exact arrays to the result instead
                 // of duplicating them just before retirement.
@@ -551,7 +569,7 @@ internal class ProgressiveNetworkCapture(
         packet.putInt(track.toInt()).putInt(sequence.toInt()).putInt(geometry.width).putInt(geometry.height)
         packet.putInt(rate.first).putInt(rate.second)
         packet.putShort(sizes.size.toShort()).putShort(geometry.columns.size.toShort()).putShort(geometry.rows.size.toShort())
-            .putShort((if(geometry.loopAcrossTiles)1 else 0).toShort())
+            .putShort(progressivePictureFlags(geometry.loopAcrossTiles, geometry.fullCodedCanvas))
         geometry.columns.forEach{packet.putInt(it)};geometry.rows.forEach{packet.putInt(it)}
         ordered.forEach{packet.putShort(it.feedIndex.toShort()).putShort(it.sourceTileIndex.toShort())}
         packet.putInt(expectedInit.size).put(expectedInit)
@@ -560,6 +578,11 @@ internal class ProgressiveNetworkCapture(
         return packet.array()
     }
 }
+
+// Match the full compositor's canvas flag, keeping the progressive
+// packet's existing low bit for loop filtering.
+internal fun progressivePictureFlags(filter: Boolean, fullCanvas: Boolean): Short =
+    ((if (fullCanvas) 0x8000 else 0) or (if (filter) 1 else 0)).toShort()
 
 internal fun progressiveUnitReady(ordinal: Int, stagedPictures: Int): Boolean =
     ordinal in 0..512 && stagedPictures >= 1 + ordinal * 8

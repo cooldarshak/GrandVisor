@@ -1552,7 +1552,7 @@ class ProductionWiringTests(unittest.TestCase):
         for name in ("F1DashFeedCapture.kt","F1HlsFeedCapture.kt"):
             capture=contents(prefix+"tiled/"+name)
             self.assertIn("validateContainerFraming=true",capture)
-            self.assertIn("reports[index]=",capture)
+            self.assertRegex(capture, r"reports\[index\]\s*=")
             self.assertIn("inspectors.withPermit",capture)
             self.assertIn("trial?.rollingGroup(",capture)
         benchmark=contents(prefix+"PlanRProductionBenchmark.kt")
@@ -2186,7 +2186,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("(committedByLabel[label]?:bytes.size)<bytes.size",protected)
         self.assertIn("app.grandvisor.PlanRProduction.current===earlyTrial",protected)
         plan=contents(prefix+"NativeProtectedPlan.kt")
-        self.assertIn("earlySlices?.take(sources,outputSets,inputs)",plan)
+        self.assertIn("earlySlices?.take(sources, outputSets, inputs, allowPartial = true)", plan)
+        self.assertIn("require(prepared.size + staged.size == inputs.size)", plan)
+        self.assertIn("require(next.input === input)", plan)
         self.assertIn("inputs.any{it !in pending}",plan)
         self.assertIn("val parts = accept(entry.prefix, i.tail)",plan)
         self.assertIn("pending.values.forEach{it.fill(0)}",plan)
@@ -3273,7 +3275,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("batchChunks(sources, outputSets, inputs, maxBatchSlices)", protected)
         self.assertIn("candidate(3, { encodeBatch(sources, outputSets, chunk) }", protected)
         self.assertIn("require(prepared.size == inputs.size)", protected)
-        self.assertIn("if (!transferred) prepared.forEach { it.prefix.fill(0) }", protected)
+        rejected = protected.split("if (!transferred) {", 1)[1].split("\n            }", 1)[0]
+        self.assertIn("prepared.forEach { it.prefix.fill(0) }", rejected)
+        self.assertIn("staged?.forEach { it.prefix.fill(0) }", rejected)
 
     def test_gb_atlas_admission_uses_headroom_and_bounded_capacity_retry(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
