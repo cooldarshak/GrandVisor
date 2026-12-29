@@ -42,6 +42,35 @@ class PreviewGridOfferTest {
         assertFalse("signature" in offer.previewGrid.details)
     }
 
+    @Test fun tileDimensionsAloneDoNotSuggestAPreviewGrid() {
+        val channels = (1..26).associateWith { id ->
+            PlayInfo("https://example.test/$id/master.m3u8", null, "HLS", profileLabel = "channel-$id")
+        }
+        val feeds = JSONArray()
+        channels.forEach { (id, stream) ->
+            feeds.put(JSONObject().put("metadata", JSONObject().put("channel_id", id)).put("url", stream.url))
+        }
+        val root = JSONObject().put("tme", JSONObject().put("feeds", feeds)
+            .put("advanced", JSONObject().put("tile_size", JSONObject().put("width", 320).put("height", 192))))
+        val offer = PreviewGridOffer.inspect(root, channels)
+        assertEquals(PreviewGridOffer.Verdict.NO_SIGNAL, offer.verdict)
+        assertNull(offer.mapped)
+        assertTrue(offer.details.contains("tileSize=true"))
+        assertFalse(offer.details.contains("TME.REGION"))
+        assertEquals("Checked 26 feeds. No shared grid found.", offer.unavailableMessage(false))
+        assertEquals("Sender only. Checked 26 feeds. No shared grid found.", offer.unavailableMessage(true))
+        assertFalse(PreviewGridOffer.UNKNOWN.unavailableMessage(false).contains("Checked"))
+    }
+
+    @Test fun tileDimensionsDoNotHideAMappedSource() {
+        val root = mapped()
+        root.getJSONObject("tme").put("advanced", JSONObject().put("tile_size", JSONObject()
+            .put("width", 320).put("height", 192)))
+        val offer = PreviewGridOffer.inspect(root, streams)
+        assertEquals(PreviewGridOffer.Verdict.MAPPED_OFFER, offer.verdict)
+        assertEquals(2, requireNotNull(offer.mapped).regions.size)
+    }
+
     @Test fun signalNamesAreBoundedAndSecretsNeverBecomeGridInputsOrLogText() {
         val root = response().put("settings", JSONObject()
             .put("mosaicEXAMPLE", JSONObject().put("url","https://sensitive.example/secret"))

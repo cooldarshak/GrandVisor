@@ -9,9 +9,23 @@ import java.util.Locale
 
 /** No URL, JSON, credentials, arbitrary keys or provider strings survive this inspection. */
 internal class PreviewGridOffer private constructor(
-    val verdict: Verdict, val mapped: Mapping?, val details: String,
+    val verdict: Verdict, val mapped: Mapping?, val details: String, private val feedCount: Int = 0,
 ) {
     enum class Verdict { UNVERIFIED, NO_SIGNAL, SIGNAL_ONLY, MAPPED_OFFER }
+
+    fun unavailableMessage(senderOnly: Boolean): String {
+        val scope = if (senderOnly) "Sender only. " else ""
+        val checked = when (feedCount) {
+            0 -> ""
+            1 -> "Checked 1 feed. "
+            else -> "Checked $feedCount feeds. "
+        }
+        return scope + checked + when (verdict) {
+            Verdict.NO_SIGNAL -> "No shared grid found."
+            Verdict.SIGNAL_ONLY -> "No verified driver map for a shared grid."
+            else -> "Couldn’t verify the current F1 offer."
+        }
+    }
     class Mapping(val channel: Int, val width: Int, val height: Int, val regions: Map<Int, VideoSourceRect>) {
         /** Match VideoScene.quads exactly for an installed uniform atlas. Never
          * flatten an incomplete mixed map or infer a slot from the channel order. */
@@ -67,6 +81,7 @@ internal class PreviewGridOffer private constructor(
             var metadata = 0
             var tme = 0
             var extraLinks = 0
+            var tileSize = false
             fun visit(node: Any?, area: String, depth: Int) {
                 if (depth > 7 || remaining-- <= 0) { limited = true; return }
                 when (node) {
@@ -101,7 +116,10 @@ internal class PreviewGridOffer private constructor(
                                 "META" -> metadata++
                                 "TME" -> tme++
                             }
-                            signal(normalized)?.let { tag -> signals.add("$location.$tag") }
+                            // tme.advanced.tile_size describes a coded tile, not which
+                            // driver occupies each region. Still inspect nested fields.
+                            if (location == "TME" && normalized == "tilesize") tileSize = true
+                            else signal(normalized)?.let { tag -> signals.add("$location.$tag") }
                             if (normalized in links && location != "FEED" && child is String) extraLinks++
                             if (normalized in kinds && child is String && child.length <= 48 &&
                                 child.all { c -> c.isLetterOrDigit() || c in "_- " }) {
@@ -144,7 +162,7 @@ internal class PreviewGridOffer private constructor(
             return PreviewGridOffer(verdict, mapped, "scope=PLAY feeds=${feeds.length()} tmeKeys=$tme " +
                 "settingsKeys=$settings metadataKeys=$metadata otherLinkFields=$extraLinks bounded=$limited " +
                 "hints=${signals.sorted().joinToString(",").ifEmpty { "NONE" }} mappings=${valid.size} " +
-                "regions=${mapped?.regions?.size ?: 0}")
+                "regions=${mapped?.regions?.size ?: 0} tileSize=$tileSize", streams.size)
         }
 
         private fun mapping(node: JSONObject, source: Int, channels: Set<Int>): Mapping? {

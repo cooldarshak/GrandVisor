@@ -9974,19 +9974,20 @@ class AppState(
             previewGridStatus = "Start recording diagnostics first."
             return
         }
-        if (a7Job?.isActive == true || observingCameraChanges || PlanRBenchmarkRequest.running ||
-            PlanJBenchmarkRequest.running) return status("result=BUSY", "Finish the current test first.")
+        // Reading the cached offer cannot change a camera or contaminate Test C.
+        // Running the actual sample must remain exclusive.
+        if (a7Job?.isActive == true)
+            return status("result=BUSY reason=CAMERA_TRIAL", "Wait for the current camera test to finish.")
+        if (PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running)
+            return status("result=BUSY reason=BENCHMARK", "Finish the playback benchmark first.")
+        if (activate && observingCameraChanges)
+            return status("result=BUSY reason=OBSERVATION", "Select C · Stop and save before sampling the grid.")
         logCameraSpan("A7_GRID_OFFER $route verdict=${info.verdict} ${info.details} motion=UNVERIFIED")
         val mapping = info.mapped
         if (main == null || session == null || mapping == null) {
-            val verdict = when (info.verdict) {
-                PreviewGridOffer.Verdict.NO_SIGNAL -> "No grid signal in the current shared offer."
-                PreviewGridOffer.Verdict.SIGNAL_ONLY -> "Preview hints found. No unique synchronized camera map was verified."
-                else -> "Shared preview offer unavailable or incomplete."
-            }
-            val scope = if (output.remote || output.route == CameraOutput.Route.GRANDVISOR ||
-                output.route == CameraOutput.Route.GOOGLE) "Sender offer only. " else ""
-            return status("result=NO_MAP", "$scope$verdict No playback change.")
+            val senderOnly = output.remote || output.route == CameraOutput.Route.GRANDVISOR ||
+                output.route == CameraOutput.Route.GOOGLE
+            return status("result=NO_MAP", info.unavailableMessage(senderOnly))
         }
         if (activate && info !== expected)
             return status("result=CHANGED", "The offer changed. Check it again.")
@@ -9998,6 +9999,8 @@ class AppState(
             channels.singleOrNull { it.channelId == id }?.racingNumber
         }.toSet()
         val mapped = "Offer maps ${mapping.regions.size} cameras."
+        if (observingCameraChanges)
+            return status("result=OFFER_ONLY reason=OBSERVATION", "$mapped Select C · Stop and save before sampling.")
         if (target == null || target.isDefault || target.hasBroadcastGraphics || target.racingNumber != null ||
             drivers.size != mapping.regions.size || stream == null || stream.profileGroup != "content-$content" ||
             !api.hasMultiview || !main.channel.hasBroadcastGraphics ||

@@ -3552,9 +3552,20 @@ private fun LayoutSheet(app: AppState) {
                         Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast timing covers the sender only.",style=UiType.footnote)
                         PlayerSecondaryButton("D · Cold camera") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.COLD) }
                         Text("Use the same setup as A and B. D picks cameras without a cached master. It counts only verified new manifest, playlist, initialization and video requests.", style=UiType.footnote)
-                        PlayerSecondaryButton("E · Check shared preview grid") { app.inspectPreviewGrid() }
-                        Text("Checks the current F1 offer without opening another session. A mapped grid can be sampled on a compatible clear replay.", style=UiType.footnote)
-                        if (app.previewGridStatus.isNotBlank()) Text(app.previewGridStatus, style=UiType.footnote)
+                        PlayerSecondaryButton("E · Check shared preview grid") {
+                            app.inspectPreviewGrid()
+                            // Repeated checks can produce identical state. Acknowledge each press
+                            // even when the next line is below the phone or TV scroll boundary.
+                            android.widget.Toast.makeText(diagnosticContext, app.previewGridStatus,
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        if (app.previewGridStatus.isBlank()) {
+                            Text("Checks the current F1 offer. A second button appears if a grid can be tested.",
+                                style=UiType.footnote)
+                        } else {
+                            Text(app.previewGridStatus, style=UiType.subhead,
+                                modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        }
                         if (app.canTestPreviewGrid) PlayerSecondaryButton("Test mapped grid with main feed") {
                             app.inspectPreviewGrid(activate = true)
                         }
