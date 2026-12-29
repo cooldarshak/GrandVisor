@@ -3930,7 +3930,8 @@ internal class HevcArchiveVodSession(
             val progressiveFeed=networkCapture?.feed(i)
             val receiver = if (key != null && hit == null && pickerDelivery == null &&
                 (joinBudget > 0L || (completion?.invoke() ?: 0L) > 0L))
-                transfers?.join(key, fragmentBudget) else null
+                if (candidate) transfers?.successor(key, fragmentBudget) else transfers?.join(key, fragmentBudget)
+            else null
             val joined = pickerDelivery?.bytes ?: receiver?.takeIndexed(joinBudget, runway,
                 progressiveFeed.takeIf { networkCapture?.indexed == true }, completion) { earlyFlight = it }
             if (receiver != null && app.grandvisor.DiagnosticLogs.recording)

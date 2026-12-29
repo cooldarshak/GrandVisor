@@ -80,11 +80,12 @@ internal class DiagnosticHistory {
     }
 
     fun retain(line: String) {
+        if (line.startsWith("A7_SUITE ") && line.length <= 12 * 1024) latestCameraRuns["SUITE"] = line
         if (line.startsWith("A7_EXPERIMENT ") && line.length <= 24 * 1024) {
             // Keep just the latest checkpoint of each comparison. A single
             // later run must not evict the other arms from a rotated export.
             val mode = line.substringAfter("\"mode\":\"","").substringBefore('"')
-            if (mode in setOf("PREPARED","METADATA","OBSERVE","INDEXED","PRODUCTION"))
+            if (mode in setOf("COLD","PREPARED","METADATA","OBSERVE","INDEXED","PRODUCTION"))
                 latestCameraRuns[mode] = line
         }
         if ("Starting timing load for content=" in line) replayStart = line.take(1024)

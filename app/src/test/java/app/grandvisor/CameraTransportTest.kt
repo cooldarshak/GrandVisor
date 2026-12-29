@@ -58,10 +58,29 @@ class CameraTransportTest {
             override fun close() { closed++ }
         }
     }
+    @Test fun suiteNeverWritesDirectorOrPreparationOverridesToPreferences() {
+        val context=org.robolectric.RuntimeEnvironment.getApplication()
+        val settings=Settings(context)
+        settings.updateDirectorMode(DirectorMode.SHADOW)
+        settings.updateDirectorView(DirectorView.BATTLE_PAIR,false)
+        settings.updateCameraLevel(CameraLevel.METADATA)
+        settings.cameraTestMode=DirectorMode.OFF
+        assertEquals(DirectorMode.OFF,settings.directorMode)
+        settings.cameraTestMode=DirectorMode.AUTO
+        assertEquals(DirectorView.entries.toSet(),settings.directorViews)
+        assertEquals(CameraLevel.MOVING,settings.cameraLevel)
+        val restarted=Settings(context)
+        assertEquals(DirectorMode.SHADOW,restarted.directorMode)
+        assertFalse(DirectorView.BATTLE_PAIR in restarted.directorViews)
+        settings.cameraTestMode=null
+        assertEquals(restarted.directorViews,settings.directorViews)
+        assertEquals(CameraLevel.METADATA,settings.cameraLevel)
+    }
     @Test fun ordinaryMeasuresWindowAndEofOnTheSameGet() {
         val result=PlanRRangeReader.checkCamera(source(),uri,0,4000,true){true}
         assertTrue(result,result.startsWith("FULL_VERIFIED"))
         assertTrue(result,result.contains("windowEnd=8092"))
+        assertTrue(result,result.contains("pairBytesMs=") && result.contains("motion=UNVERIFIED"))
         assertEquals(-1L,requests.single().length)
         assertEquals(1,closed)
     }

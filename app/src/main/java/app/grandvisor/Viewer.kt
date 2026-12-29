@@ -661,6 +661,21 @@ fun ViewerScreen(app: AppState) {
 
         if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, edgeInset,
             cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output)
+        if (app.cameraSuiteRunning && !app.layoutSheetOpen) {
+            Column(Modifier.align(Alignment.TopStart).padding(12.dp).zIndex(CHROME_Z+11f)
+                .background(Ink.background.copy(alpha=0.90f),RoundedCornerShape(8.dp)).padding(8.dp)) {
+                Text(app.cameraSuiteStatus,style=UiType.footnote)
+                app.previewGridStrip?.let { strip ->
+                    androidx.compose.runtime.key(strip) {
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory = { context -> PickerPreviewView(context, strip.owner,
+                                strip.atlas, strip.regions.indices.toList(), strip) },
+                            onRelease = { it.detachOutput() },
+                            modifier = Modifier.width(280.dp).height(64.dp))
+                    }
+                }
+            }
+        }
         PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopCenter))
         // Sibling of the retained Cast overlay; never recorded into TV output.
         if (controllerOnly) {
@@ -3545,44 +3560,12 @@ private fun LayoutSheet(app: AppState) {
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!PlanRProductionBenchmark.running) {
                         Text("Camera timing", style=UiType.subhead)
-                        Text("Record diagnostics. For A and B, turn Director off and play one clear 50 fps HEVC replay with sound at 1×. Reopen the same point between runs. Each run tries up to eight onboards.",style=UiType.footnote)
-                        PlayerSecondaryButton("A · Prepared video") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.PREPARED) }
-                        PlayerSecondaryButton("B · Fresh video with metadata ready") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.METADATA) }
-                        PlayerSecondaryButton(if (app.observingCameraChanges) "C · Stop and save" else "C · Observe manual and Director adds") { app.observeCameraChanges() }
-                        Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast shows receiver layout receipts separately when available.",style=UiType.footnote)
-                        PlayerSecondaryButton("D · Cold camera") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.COLD) }
-                        Text("Use the same setup as A and B. D picks cameras without a cached master. It counts only verified new manifest, playlist, initialization and video requests.", style=UiType.footnote)
-                        PlayerSecondaryButton("E · Check shared preview grid") {
-                            app.inspectPreviewGrid()
-                            // Repeated checks can produce identical state. Acknowledge each press
-                            // even when the next line is below the phone or TV scroll boundary.
-                            android.widget.Toast.makeText(diagnosticContext, app.previewGridStatus,
-                                android.widget.Toast.LENGTH_SHORT).show()
+                        PlayerSecondaryButton(if (app.cameraSuiteRunning) "Stop camera tests" else "Run all camera tests") {
+                            if (app.cameraSuiteRunning) app.stopCameraSuite() else app.startCameraSuite()
                         }
-                        if (app.previewGridStatus.isBlank()) {
-                            Text("Checks the current F1 offer. A second button appears if a grid can be tested.",
-                                style=UiType.footnote)
-                        } else {
-                            Text(app.previewGridStatus, style=UiType.subhead,
-                                modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        }
-                        if (app.canTestPreviewGrid) PlayerSecondaryButton("Test mapped grid with main feed") {
-                            app.inspectPreviewGrid(activate = true)
-                        }
-                        app.previewGridStrip?.let { strip ->
-                            androidx.compose.runtime.key(strip) {
-                                androidx.compose.ui.viewinterop.AndroidView(
-                                    factory = { context -> PickerPreviewView(context, strip.owner,
-                                        strip.atlas, strip.regions.indices.toList(), strip) },
-                                    onRelease = { it.detachOutput() },
-                                    modifier = Modifier.fillMaxWidth().height(64.dp))
-                            }
-                        }
-                        PlayerSecondaryButton("F · Test camera byte ranges") { app.runA7PhoneCheck(rangeOnly=true) }
-                        Text("F compares one ordinary download and one indexed range on two clear 540p onboards at the same replay position. Run after D.",style=UiType.footnote)
-                        PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck() }
-                        PlayerSecondaryButton("Compare ordinary feed additions") { app.runA7PhoneCheck(indexed = false) }
-                        Text("The two comparison runs choose unexpected cameras. Catch-up forces indexed delivery. Compare uses ordinary playback settings.", style=UiType.footnote)
+                        Text("Start with the main feed and sound at 1×. This checks cold, prepared and ordinary additions, keyframes, the shared grid and byte ranges where supported. It runs Smart Director for 90 seconds and restores your settings. Leave the race playing.",style=UiType.footnote)
+                        if (app.cameraSuiteStatus.isNotBlank()) Text(app.cameraSuiteStatus,style=UiType.subhead,
+                            modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         Text(app.a7Status,style=UiType.footnote,modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     if(!PlanRProductionBenchmark.running){

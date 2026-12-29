@@ -325,7 +325,49 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val map = segment.initializationSegment ?: return@withContext false
         if (segment.hasGapTag || segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null ||
             map.drmInitData != null || map.fullSegmentEncryptionKeyUri != null) return@withContext false
-        val init = PickerReadCancellation.read { loadInit(offer,playlist,segment) }
+        // Explicit demand only. The playlist, exact time and identical map
+        // authorize the read. No body can be published until the actual init
+        // arrives and the flight is bound to its verified network and digest.
+        val requestedLane = progress?.demandLane
+        val overlap = if (sharedCamera && requestedLane != null && upcoming != null &&
+            inspectRendition == null && refreshWindow == null && !progress.rangeCheck &&
+            playlist.hasProgramDateTime && admitted()) {
+            val slot = indexedStarts(playlist,playlist.startTimeUs).lastAtOrBefore(upcoming.programmeStartUs)
+            val next = playlist.segments.getOrNull(slot)
+            val targetMap = next?.initializationSegment
+            val replay = finiteReuse.replayForCamera()
+            if (replay != null && next != null && targetMap != null &&
+                playlist.startTimeUs + next.relativeStartTimeUs == upcoming.programmeStartUs &&
+                next.durationUs == upcoming.durationUs && map.url == targetMap.url &&
+                map.byteRangeOffset == targetMap.byteRangeOffset && map.byteRangeLength == targetMap.byteRangeLength &&
+                segment.relativeDiscontinuitySequence == next.relativeDiscontinuitySequence) {
+                val pending = ArchiveCameraInit<CameraMap>()
+                launch {
+                    try {
+                        PickerReadCancellation.read {
+                            readEarlyCamera(LoadedVod(offer,playlist,null),upcoming,requestedLane,null,replay,pending) {
+                                admitted()
+                            }
+                        }
+                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (failure:Exception) {
+                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                            "A7_OVERLAP lane=$requestedLane declined=${failure.javaClass.simpleName}")
+                    } finally { pending.close() }
+                }
+                pending
+            } else null
+        } else null
+        val init = try {
+            PickerReadCancellation.read { loadInit(offer,playlist,segment) }.also {
+                if (overlap != null && admitted())
+                    overlap.resolve(cameraMap(it, ClearCompositionCertificates.digest(it.bytes)))
+            }
+        } finally {
+            // Resolve is idempotent. An init exception, revocation or
+            // cancellation must also release a body that finished first.
+            overlap?.resolve(null)
+        }
         coroutineContext.ensureActive()
         if (!admitted() || init.report.tracks.none { it.handler == "vide" && it.hevcConfiguration != null } ||
             init.report.tracks.any { it.encrypted }) return@withContext false
@@ -364,7 +406,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         // Media freshness is independent of playlist and init freshness. The
         // foreground still reloads expired metadata and must reconstruct the
         // exact same URI, range, init digest, time and discontinuity key.
-        if (upcoming == null || !playlist.hasProgramDateTime) return@withContext stored
+        if (upcoming == null || !playlist.hasProgramDateTime || overlap != null) return@withContext stored
         // Playlist and init may have taken an entire GOP. Recheck the
         // target before spending any video bytes, never jump across a seek.
         val target = if (refreshWindow == null) upcoming else refreshWindow(upcoming) ?: return@withContext stored
@@ -1583,7 +1625,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
         try {
             require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
-            val urgentLanes=app.grandvisor.CameraDemand.rollingPriority(feeds.size)
+            val urgentLanes=app.grandvisor.CameraDemand.rollingBatch(feeds.size)
             stage = "per-feed-hevc-rendition"
             // Protected HLS is not DASH. Its old chooseCommon() discarded the user's
             // independent quality choices before the mixed HEVC composer ever ran.

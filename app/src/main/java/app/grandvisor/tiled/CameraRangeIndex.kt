@@ -4,7 +4,11 @@ package app.grandvisor.tiled
  * self-contained CMAF run, explicit sizes and an unambiguous sync table. */
 internal object CameraRangeIndex {
     data class Window(val offset:Long,val size:Int,val first:Int,val end:Int,val count:Int)
-    fun window(data:ByteArray,total:Long,phaseUs:Long,durationUs:Long):Window? {
+    data class Probe(val window:Window, val firstEnd:Int, val pairEnd:Int, val nextSync:Int?)
+    fun window(data:ByteArray,total:Long,phaseUs:Long,durationUs:Long):Window? =
+        probe(data,total,phaseUs,durationUs)?.window
+
+    fun probe(data:ByteArray,total:Long,phaseUs:Long,durationUs:Long):Probe? {
         if (total !in data.size.toLong()..16_777_216L || phaseUs !in 0 until durationUs ||
             durationUs>60_000_000L) return null
         val b=java.nio.ByteBuffer.wrap(data)
@@ -54,6 +58,7 @@ internal object CameraRangeIndex {
         val sync=mutableListOf<Int>()
         offsets[0]=mdat+8
         var duration=0
+        var compositionOffset:Int?=null
         for (i in 0 until n) {
             if (flags and 256!=0) {
                 val ticks=b.getInt(at)
@@ -70,14 +75,24 @@ internal object CameraRangeIndex {
                 i==0 && first -> b.getInt(trun+20)
                 else -> defaultFlags ?: return null
             }
+            val depends=(sample ushr 24) and 3
+            if (depends==3 || depends==1 && sample and 0x10000==0) return null
             if (sample and 0x10000==0) sync.add(i)
-            if (flags and 2048!=0) at+=4
+            if (flags and 2048!=0) {
+                // This experiment maps a uniform presentation timeline. Do
+                // not silently substitute decode order for reordered PTS.
+                val delta=b.getInt(at)
+                if (compositionOffset!=null && compositionOffset!=delta) return null
+                compositionOffset=delta
+                at+=4
+            }
         }
         if (offsets[n]!=mdat+b.getInt(mdat) || sync.firstOrNull()!=0) return null
         val frame=(phaseUs*n/durationUs).toInt()
         val start=sync.lastOrNull { it<=frame } ?: return null
         val stop=sync.firstOrNull { it>=frame+2 } ?: n
         if (stop-frame<2 || offsets[stop]-offsets[start] !in 1..1_048_576) return null
-        return Window(offsets[start].toLong(),offsets[stop]-offsets[start],start,stop,n)
+        return Probe(Window(offsets[start].toLong(),offsets[stop]-offsets[start],start,stop,n),
+            offsets[start+1],offsets[frame+2],stop.takeIf { it<n && it in sync })
     }
 }

@@ -246,6 +246,69 @@ mod tests{
                 assert_eq!(result[..4], (init.len() as u32).to_be_bytes());
                 assert_eq!(result[4..4 + init.len()], init);
                 assert_eq!(result[4 + init.len()..], reference);
+                // Interleave the two HTTP bodies. Headers for both feeds
+                // and some complete output already exist when lane 0 leads.
+                let split = [0,1].map(|i| {
+                    let fragment = crate::cmaf_input::Fragment::parse(&media[i], &Initialization::parse(&inputs[i]).unwrap()).unwrap();
+                    fragment.samples[fragment.samples.len()/2].bytes.as_ptr() as usize - media[i].as_ptr() as usize
+                });
+                for first in [0,1] {
+                    let mut interleaved = NetworkProgressive::open(&packet, MAX_ATLAS_BYTES, MAX_ATLAS_BYTES).unwrap();
+                    let push=|c:&mut NetworkProgressive,lane,bytes:&[u8]|bytes.chunks(16384).fold(0,|_,chunk| {
+                        c.push_with(lane,chunk.len(),|dst| { dst.copy_from_slice(chunk); true }).unwrap()
+                    });
+                    for lane in [first,1-first] {
+                        push(&mut interleaved,lane,&media[lane][..split[lane]]);
+                    }
+                    let ready=push(&mut interleaved,0,&media[0][split[0]..]);
+                    assert!(ready>0 && ready<expected.samples.len());
+                    assert!(interleaved.stream.incumbent_rows()>0);
+                    push(&mut interleaved,1,&media[1][split[1]..]);
+                    assert_eq!(interleaved.finish().unwrap(),result);
+                }
+                // Two newcomers. The second feed shares fixture data but
+                // has its own lane and independent continuity tracker.
+                if flags == 0x8000 {
+                    let mut triple = b"GBS1".to_vec();
+                    for value in [9, part + 1, width + parameters[1].prefix.coded_width, height, 25, 1] {
+                        triple.extend_from_slice(&value.to_be_bytes());
+                    }
+                    let extra = &parameters[1].tile_columns;
+                    for value in [3, (columns.len()+extra.len()) as u16, rows.len() as u16, flags] {
+                        triple.extend_from_slice(&value.to_be_bytes());
+                    }
+                    for n in columns.iter().copied().chain(extra).chain(rows) {
+                        triple.extend_from_slice(&n.to_be_bytes());
+                    }
+                    for row in 0..rows.len() {
+                        for (lane, i) in [0,1,1].into_iter().enumerate() {
+                            let n = parameters[i].tile_columns.len();
+                            for col in 0..n {
+                                triple.extend_from_slice(&(lane as u16).to_be_bytes());
+                                triple.extend_from_slice(&((row*n+col) as u16).to_be_bytes());
+                            }
+                        }
+                    }
+                    triple.extend_from_slice(&0u32.to_be_bytes());
+                    for i in [0,1,1] {
+                        triple.extend_from_slice(&(inputs[i].len() as u32).to_be_bytes());
+                        triple.extend_from_slice(&(media[i].len() as u32).to_be_bytes());
+                        triple.extend_from_slice(&inputs[i]);
+                    }
+                    let run = |order:[usize;3]| {
+                        let mut c = NetworkProgressive::open(&triple, MAX_ATLAS_BYTES, MAX_ATLAS_BYTES).unwrap();
+                        for (idx,lane) in order.into_iter().enumerate() {
+                            for chunk in media[lane.min(1)].chunks(4096) {
+                                c.push_with(lane, chunk.len(), |d|{ d.copy_from_slice(chunk);true }).unwrap();
+                            }
+                            if idx < 2 { assert_eq!(c.stream.pictures_prepared(),0); }
+                            if idx == 0 && lane == 0 { assert!(c.stream.incumbent_rows()>0); }
+                        }
+                        c.finish().unwrap()
+                    };
+                    // Last-to-first has no leading source until all lanes are ready.
+                    assert_eq!(run([0,2,1]), run([2,1,0]));
+                }
                 let queued = units.len();
                 crate::fragment_storage::assert_pinned_prefix(units, result, 4 + init.len(), part + 1);
                 println!("cold=1 canvas={flags} part={part} before_eof={early} matched=true pinned_units={queued}");

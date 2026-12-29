@@ -10,6 +10,11 @@ internal object CameraDemand {
     fun rollingPriority(count:Int):Set<Int> =
         if (count>4) setOf(0,count-1) else emptySet()
 
+    // Prefer both incoming sides of the event in the first four lanes.
+    // The stable programme slot stays first, even on a two-worker device.
+    fun rollingBatch(count:Int):Set<Int> =
+        if (count>4) setOf(0,count-2,count-1) else emptySet()
+
     fun deliverySlots(reserve:Long,constrained:Boolean,preparing:Int):Int {
         if (reserve<6000 || preparing<0) return 0
         val cap=if (constrained || reserve<9000) 1 else 2
@@ -170,4 +175,14 @@ internal object CameraDemand {
         require(intervalMs >= 4 && bucket in 0..3)
         return random.nextLong(intervalMs * bucket / 4, intervalMs * (bucket + 1) / 4)
     }
+}
+
+// Playback-looper bookkeeping only. The URL is compared in memory and must
+// never be included in diagnostic messages or retained in persisted state.
+internal data class CameraRequest(
+    val content:Long, val channel:Channel, val director:Boolean, val epoch:Long,
+    val display:Long, val cast:Long, val permission:Long, val network:Any, val scope:Any,
+    private val locator:String, val height:Int, val parentUs:Long, val durationUs:Long
+) {
+    override fun toString()="CameraRequest(driver=${channel.racingNumber},height=$height)"
 }

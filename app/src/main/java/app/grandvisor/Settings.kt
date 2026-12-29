@@ -252,12 +252,13 @@ class Settings(context: Context) {
      * fallback for unsupported paths remain independently reported. */
     val nativeRustStitching: Boolean = true
 
-    internal var cameraLevel by mutableStateOf(CameraLevel.entries.firstOrNull {
+    internal val cameraLevel: CameraLevel get() = (cameraTestMode?.let { CameraLevel.MOVING }) ?: storedCameraLevel
+    private var storedCameraLevel by mutableStateOf(CameraLevel.entries.firstOrNull {
         it.name == prefs.getString("cameraPreparation",null)
     } ?: CameraLevel.MOVING)
         private set
     internal fun updateCameraLevel(value: CameraLevel) {
-        cameraLevel = value
+        storedCameraLevel = value
         prefs.edit().putString("cameraPreparation",value.name).apply()
     }
     var predictCameras by mutableStateOf(prefs.getBoolean("cameraPrediction",true))
@@ -440,7 +441,8 @@ class Settings(context: Context) {
         prefs.edit().putStringSet("onboardMetrics", onboardMetrics.map { it.name }.toSet()).apply()
     }
 
-    internal var directorMode by mutableStateOf(
+    internal val directorMode: DirectorMode get() = cameraTestMode ?: storedDirectorMode
+    private var storedDirectorMode by mutableStateOf(
         when (prefs.getString("smartDirectorMode", null)) {
             "SUGGEST", "AUTO" -> DirectorMode.AUTO
             "SHADOW" -> DirectorMode.SHADOW
@@ -450,9 +452,13 @@ class Settings(context: Context) {
         private set
 
     internal fun updateDirectorMode(mode: DirectorMode) {
-        directorMode = mode
+        storedDirectorMode = mode
         prefs.edit().putString("smartDirectorMode", mode.name).apply()
     }
+
+    // Never persist a diagnostic override. A process death, cancelled run or
+    // route change must leave the viewer's chosen mode and views intact.
+    internal var cameraTestMode by mutableStateOf<DirectorMode?>(null)
 
     // Absence of a preference means Auto. A viewer who explicitly picked
     // four (or six on TV) keeps that choice when upgrading.
@@ -469,7 +475,8 @@ class Settings(context: Context) {
         }.apply()
     }
 
-    internal var directorViews by mutableStateOf(
+    internal val directorViews: Set<DirectorView> get() = (if (cameraTestMode == DirectorMode.AUTO) DirectorView.entries.toSet() else null) ?: storedDirectorViews
+    private var storedDirectorViews by mutableStateOf(
         prefs.getStringSet("smartDirectorViews", null)?.let { names ->
             DirectorView.entries.filter { it.name in names }.toSet()
         } ?: DirectorView.entries.filter { view ->
@@ -481,8 +488,8 @@ class Settings(context: Context) {
     internal val directorPitOnboards get() = DirectorView.PIT_STOPS in directorViews
 
     internal fun updateDirectorView(view: DirectorView, enabled: Boolean) {
-        directorViews = if (enabled) directorViews + view else directorViews - view
-        prefs.edit().putStringSet("smartDirectorViews", directorViews.map { it.name }.toSet()).apply()
+        storedDirectorViews = if (enabled) storedDirectorViews + view else storedDirectorViews - view
+        prefs.edit().putStringSet("smartDirectorViews", storedDirectorViews.map { it.name }.toSet()).apply()
     }
 
     internal var overtakeAlertsEnabled by mutableStateOf(

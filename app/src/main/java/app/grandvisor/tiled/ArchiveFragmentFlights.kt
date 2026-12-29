@@ -23,7 +23,7 @@ internal class ArchiveFragmentFlights {
     private var retired = false
 
     inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
-        internal var receiver: Receiver? = null
+        internal val waiting = mutableSetOf<Receiver>()
         // Borrow the exact response only while its producer holds the transfer.
         // A subscriber copies new bytes under this monitor, then runs native
         // work on its own worker. No publisher ever waits on the composer.
@@ -87,7 +87,7 @@ internal class ArchiveFragmentFlights {
                 body = bytes
                 end = committed
                 at = arrivedAt
-                receiver?.signalPrefix()
+                waiting.forEach { it.signalPrefix() }
             }
         }
         internal fun withdraw() {
@@ -108,9 +108,8 @@ internal class ArchiveFragmentFlights {
                 active.remove(key)
                 val eligible = network == key.network && (freshness == ArchiveResponseFreshness.Outcome.FRESH ||
                     freshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
-                val waiting = receiver
-                receiver = null
-                waiting?.deliver(if (eligible) bytes else null, early, lastReadNs)
+                waiting.forEach { it.deliver(if (eligible) bytes else null, early, lastReadNs) }
+                waiting.clear()
             }
         }
         override fun close() = finish(null, ArchiveResponseFreshness.Outcome.NOT_REQUESTED, null)
@@ -231,7 +230,7 @@ internal class ArchiveFragmentFlights {
                 return target
             } finally {
                 synchronized(this@ArchiveFragmentFlights) {
-                    if (source.receiver === this) source.receiver = null
+                    source.waiting.remove(this)
                     receivers.remove(this)
                     retire()
                 }
@@ -248,11 +247,18 @@ internal class ArchiveFragmentFlights {
     @Synchronized fun advancingPrior(key: Key, limit: Long, nowNs: Long): Boolean =
         !retired && active[key]?.advancingBody(limit, nowNs) == true
 
-    @Synchronized fun join(key: Key, limit: Long): Receiver? {
+    fun join(key: Key, limit: Long): Receiver? = subscribe(key,limit,1)
+
+    // During consecutive edits the outgoing candidate can still be draining
+    // the exact input needed by its successor. Both consumers have their own
+    // fetch budget, scratch and cancellation. No third subscriber or cache.
+    fun successor(key: Key, limit: Long): Receiver? = subscribe(key,limit,2)
+
+    @Synchronized private fun subscribe(key:Key, limit:Long, max:Int):Receiver? {
         val source = active[key] ?: return null
-        if (source.receiver != null || receivers.size >= MAX_FLIGHTS || limit <= 0L) return null
+        if (source.waiting.size >= max || receivers.size >= MAX_FLIGHTS || limit <= 0L) return null
         return Receiver(source, limit).also {
-            source.receiver = it
+            source.waiting += it
             receivers += it
         }
     }
@@ -261,7 +267,7 @@ internal class ArchiveFragmentFlights {
         // Also retire copies delivered before this epoch ended but still
         // waiting for their subscriber. They are no longer active publishers.
         retired = true
-        active.values.forEach { it.withdraw(); it.receiver = null }
+        active.values.forEach { it.withdraw(); it.waiting.clear() }
         active.clear()
         receivers.forEach { it.retire() }
         receivers.clear()

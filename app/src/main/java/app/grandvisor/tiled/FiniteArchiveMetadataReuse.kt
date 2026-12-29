@@ -1104,6 +1104,9 @@ internal class FiniteArchiveMetadataReuse(
             }
         }
 
+        // Single-worker TV sweeps rotate through the entire roster.
+        // The optional store is separate from active programme metadata.
+        internal fun withRosterHeaders() = withIdleHeaders(tv = false)
         internal fun withIdleHeaders(tv:Boolean): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch, if (tv) 5 else 22)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -2059,9 +2062,22 @@ internal class FiniteArchiveMetadataReuse(
         }
         lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
         val prefetched = optional || warmReceipt != null
+        // Retain just-completed foreground inputs for the following edit, in
+        // the existing cache. At most two new pins for one parent, with a
+        // quarter-budget ceiling. Hard pressure and source expiry still win.
+        val handoff = !prefetched && !programme && networkScope != null && replaySnapshots &&
+            editAt?.let { now-it in 0L..2500L } == true &&
+            fragments.count { it.value.cameraUntil > now } < 2 &&
+            fragments.filterValues { it.cameraUntil > now }.values.sumOf { it.bytes.size.toLong() } + stored.size <= cap/4 &&
+            fragments.none { (old,e) -> e.cameraUntil > now && (old.startUs != key.startUs ||
+                old.discontinuity != key.discontinuity || e.networkScope != networkScope) }
         fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
             usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early),rolling=rolling,
-            cameraUntil=if (early != null && !early.timingOnly) minOf(now+2_500L,expires) else 0L)
+            cameraUntil=when {
+                early != null && !early.timingOnly -> minOf(now+2_500L,expires)
+                handoff -> minOf(now+700L,expires)
+                else -> 0L
+            })
         if (rolling) rollingStores++
         storedBytes+=bytes.size
         if (prefetched) prefetchedStoredBytes+=stored.size
@@ -2070,7 +2086,7 @@ internal class FiniteArchiveMetadataReuse(
             trace.reason=null
             if (removalSerial++ < 1024) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_CACHE_RESIDENT epoch=$mediaEpoch cacheId=${trace.id} startUs=${key.startUs} " +
-                    "programme=$programme optional=$optional bytes=${bytes.size} cap=$cap rolling=$rolling rollingStores=$rollingStores")
+                    "programme=$programme optional=$optional bytes=${bytes.size} cap=$cap rolling=$rolling rollingStores=$rollingStores handoff=$handoff")
         }
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size

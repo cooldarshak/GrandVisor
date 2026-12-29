@@ -23,6 +23,17 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
     }
     val count get() = rows.size
     val full get() = count >= 30
+    fun coverage(controller:String? = null):String {
+        val selected=rows.filter { controller == null || it.controller == controller }
+        if (selected.isEmpty()) return if (controller == "DIRECTOR") "No Director add observed" else "No verified sample"
+        if (owner.remote || owner.route !in setOf(CameraOutput.Route.PHONE, CameraOutput.Route.TV))
+            return "${selected.size} attempts · $receiverCount receiver layouts · motion unverified"
+        val timed=selected.filter { it.qualified }.mapNotNull { it.elapsed }.sorted()
+        val fresh=selected.filter { it.qualified && it.category == "FRESH_NETWORK" && it.cold && it.history=="UNSEEN_IN_EPOCH" }
+        val worst=timed.lastOrNull()?.let { " · worst ${kotlin.math.ceil(it).toLong()} ms" }.orEmpty()
+        return "${timed.size}/${selected.size} verified · ${timed.count { it < 700 }} under 700 ms$worst" +
+            if (controller != null) " · ${fresh.count { (it.elapsed ?: 700.0) < 700 }}/${fresh.size} cold under 700 ms" else ""
+    }
     fun failed(driver: String, reason: String, prepMs: Long) {
         if (!full) rows.add(Row(-1,driver,"PICKER","UNVERIFIED",reason,null,prepMs,false,null,false))
     }

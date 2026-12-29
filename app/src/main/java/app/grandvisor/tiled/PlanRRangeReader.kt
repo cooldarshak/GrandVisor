@@ -63,14 +63,19 @@ internal object PlanRRangeReader {
             if (control) return measureFull(factory,spec,phaseUs,durationUs,start,current)
             val prefix=readPart(factory,spec,0,8192)
             val at=SystemClock.elapsedRealtime()
-            val plan=try { CameraRangeIndex.window(prefix.bytes,prefix.total,phaseUs,durationUs) }
+            val probe=try { CameraRangeIndex.probe(prefix.bytes,prefix.total,phaseUs,durationUs) }
                 finally { prefix.bytes.fill(0) } ?: return "PREFIX_UNSUPPORTED"
             if (!current()) return "STALE"
+            val plan=probe.window
+            // Still diagnostic. A prefix read on the choice path costs a
+            // second round trip and can never be promoted to a cold pass.
             val body=readPart(factory,spec,plan.offset,plan.size,prefix.total,prefix.tag)
             try {
                 if (!current()) return "STALE"
                 return "RANGE_VERIFIED prefixMs=${at-start} rangeMs=${SystemClock.elapsedRealtime()-at} " +
-                    "samples=${plan.first}..${plan.end-1}/${plan.count} bytes=${plan.size}/${prefix.total}"
+                    "samples=${plan.first}..${plan.end-1}/${plan.count} bytes=${plan.size}/${prefix.total} " +
+                    "prefixPrepared=true totalMs=${SystemClock.elapsedRealtime()-start} requests=2 " +
+                    "nextSync=${probe.nextSync} continuation=UNPROVEN decision=DIAGNOSTIC_ONLY"
             } finally { body.bytes.fill(0) }
         } catch (failure:Unsupported) { return failure.reason }
         catch (failure:IOException) { return "TRANSPORT_${failure.javaClass.simpleName}" }
@@ -94,6 +99,9 @@ internal object PlanRRangeReader {
             var read=0
             var first=-1L
             var threshold=-1L
+            var entryMs=-1L
+            var pairMs=-1L
+            var probe:CameraRangeIndex.Probe?=null
             var end=-1L
             while (read<total) {
                 if (!current() || Thread.currentThread().isInterrupted) return "STALE"
@@ -105,14 +113,19 @@ internal object PlanRRangeReader {
                 val now=SystemClock.elapsedRealtime()-start
                 if (first<0) first=now
                 if (read==buffer.size) {
-                    val plan=CameraRangeIndex.window(buffer,total,phaseUs,durationUs)
-                    if (plan!=null) end=plan.offset+plan.size
+                    probe=CameraRangeIndex.probe(buffer,total,phaseUs,durationUs)
+                    probe?.window?.let { end=it.offset+it.size }
+                }
+                probe?.let {
+                    if (entryMs<0 && read>=it.firstEnd) entryMs=now
+                    if (pairMs<0 && read>=it.pairEnd) pairMs=now
                 }
                 if (end>0 && threshold<0 && read>=end) threshold=now
             }
             if (source.read(buffer,0,1)!=C.RESULT_END_OF_INPUT || !current()) return "FULL_UNVERIFIED"
             return "FULL_VERIFIED firstByteMs=$first windowAvailableMs=$threshold " +
-                "fullMs=${SystemClock.elapsedRealtime()-start} windowEnd=$end bytes=$read"
+                "fullMs=${SystemClock.elapsedRealtime()-start} windowEnd=$end bytes=$read " +
+                "entryBytesMs=$entryMs pairBytesMs=$pairMs requests=1 motion=UNVERIFIED"
         } finally {
             buffer.fill(0)
             source.close()

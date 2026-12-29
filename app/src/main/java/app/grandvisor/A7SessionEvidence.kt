@@ -28,6 +28,10 @@ internal class A7SessionEvidence {
     private var outsideDrops = 0
     private var outsideUnder = 0L
     private var outsideBreaks = 0L
+    // Keep individual sample qualification strict. A single drop or
+    // unobserved counter does not disarm all subsequent comparisons.
+    var interruptionsObserved = 0L
+        private set
     var faults = 0L
         private set
 
@@ -72,6 +76,8 @@ internal class A7SessionEvidence {
         val issue = gap || row.counters == null || d > 0 || b + u + e + v + a > 0L ||
             !row.audible || !row.playing || row.buffering || row.decoders != 1
         if (issue) faults++
+        if (b+u+e+v+a>0L || !row.audible || !row.playing || row.buffering || row.decoders != 1)
+            interruptionsObserved++
         last = row
         if (samples == 1 || row.now-logged >= 10_000 || issue && row.now-logged >= 1_000) {
             emit(report("SAMPLE",row))

@@ -2,15 +2,17 @@
 
 The target is **less than 700 ms from a manual choice or Smart Director detection to confirmed movement of the requested picture**. Measure it separately for each route. An Apply-only duration, an installed camera, a network response or a Cast acknowledgement cannot establish this result.
 
-## First phone run
+## One automatic run
 
-1. In Settings → Advanced → Camera preparation choose **Programme only** as the cold control. Turn Smart Director off. Enable diagnostic logging and start recording. Open a different clear HEVC 50 fps replay with one main feed at 1× and audible sound. Use single decoder mode and leave the onboard quality overrides unset.
-2. Go to **Layout → Diagnostics → Show advanced diagnostics → Camera timing**. Start **D · Cold camera** before opening the feed picker. The controls close while the script runs. Leave playback alone until it finishes. It tries up to eight new drivers across different points within a segment. A missing cold candidate is an exclusion. Reopening a previously used position can already have metadata.
-3. Stop recording and save the entire export. Use a new recording for each run, including any rotated files. Restore your normal Maximum preparation setting. Repeat on an equivalent replay section with **Camera information** to isolate the benefit of having the authorized playlist and initialization already available.
-4. On a fresh replay, start **C · Observe manual and Director adds**. Add one previously unused driver at a time and Apply immediately. Keep the main feed audible. Close the added camera after about ten seconds. Repeat across eight drivers, then choose **C · Stop and save**. Repeat with Smart Director enabled in a pit window and a two-car battle. Include a change during an event and verify that driver windows retire while the main feed continues. Record missed drivers and very short appearances. C stops after 30 rows.
-5. Repeat with map and tower on. Try signing out or seeking only in a separate interruption run. Old permissions, an old playback position, a changed output or a stopped programme must invalidate optional work.
+1. Enable diagnostic logging. Play one main broadcast with sound at 1× in single decoder mode. A fresh 50 fps HEVC replay gives the most coverage. Pick a stretch with battles or stops in the next few minutes. Leave the map and tower on for the TV run.
+2. Open **Layout → Diagnostics → Show advanced diagnostics → Camera timing** and press **Run all camera tests** once. No manual picks or Director changes are needed. Keep watching. Use **Stop camera tests** there to cancel.
+3. When the banner ends, read the summary under Camera timing and export the complete log with any rotated files. A finished run means the sequence ended. Read the individual entries for measurements, unavailable checks, continuity warnings and missed evidence.
 
-## Controls
+The sequence runs D first to protect the cold control, then F, B, A, forced previous-keyframe, ordinary comparison, E, automated picker and Smart Director. It samples up to four cold choices and two choices per other addition comparison, using distinct drivers where possible. It clears muted test cameras between arms. The picker calls the normal choice and Apply handlers with scripted input. This measures playback and excludes physical touch or D-pad latency.
+
+Director observes real events for 90 seconds with its views enabled. No event means no Director timing sample. The test cannot force pit stops, incidents, qualifying or overtakes on the current timeline. Overrides for Director and preparation live only in memory. The ordinary programme, per-camera quality overrides and authorization rules stay in force. A seek, ownership change, interruption, or loss of the recording can stop the sequence. A changed session is never edited for cleanup.
+
+## Measurements in the single run
 
 | Test | Question | What counts |
 | --- | --- | --- |
@@ -18,28 +20,43 @@ The target is **less than 700 ms from a manual choice or Smart Director detectio
 | B · Fresh video with metadata ready | How much does removing playlist and init work save? | The selected video still needs a network read. Report pre-work separately. |
 | C · Observe | What happens in regular playback? | Report manual, Director, reveal, refetch, missing proof and batches separately. A batch receipt does not time every driver. |
 | D · Cold camera | Can a surprise camera with no cached master beat the target? | New master, playlist, init and selected video receipts with no preparation, matching motion and continuous playback. |
-| E · Check shared preview grid | Is an authorized grid advertised? | Discovery only. An unavailable grid is valid information. |
-| F · Test camera byte ranges | Is a partial fetch worth using? | Run last with two eligible 540p onboards and at least six seconds buffered. Two randomly ordered cameras share one requested replay position. One GET times first bytes, the indexed window and EOF. The other requests an 8 KiB prefix and an exact range with a strong validator. |
-| Previous keyframe / Compare ordinary | Does reconstruction help on this device? | Compare separate fresh sessions. Inspect the preceding entry, reference proof, queue ownership, safe continuation and visible result. |
+| E · Check shared preview grid | Is an authorized grid advertised? | An authorized mapping triggers a crop check. A missing map ends this arm without guessing camera positions. |
+| F · Test camera byte ranges | Is a partial fetch worth using? | Use two eligible 540p onboards and at least six seconds buffered. Two randomly ordered cameras share one requested replay position. One GET times first bytes, the indexed window and EOF. The other requests an 8 KiB prefix and an exact range with a strong validator. |
+| Previous keyframe / Compare ordinary | Does reconstruction help on this device? | Compare distinct cameras and repeat on matched sessions. Inspect the preceding entry, reference proof, queue ownership, safe continuation and visible result. |
 
 F never installs its bytes in playback. A 200 response to a range, changed entity, ambiguous timing, missing index or stale session cannot prove a range success. A negative window time means that an indexed window was unavailable. Compare the sum of prefix and range times with the ordinary GET. Use multiple paired trials. Record position, object sizes and order. A shorter transport time alone cannot qualify a camera.
+
+## Delivery changes and limits
+
+* The replay cache now holds a short, bounded handoff for up to two selected sources within its existing capacity. It never extends the origin lifetime. An outgoing edit and a successor can independently consume the same validated transfer.
+* The header sweep can cover the full 22-driver roster on low-memory devices with one worker, subject to memory, source expiry and programme reserve. It stores parsed information and initialization separately from video. Coverage must be measured on the actual offer.
+* Choice and detection start scoped work. Apply can adopt it. Once an authorized playlist identifies the exact window and map, the clear VOD reader can overlap the initialization and media requests. Publication still requires a matching digest, time, network, freshness, and a valid clear HEVC fragment.
+* Rust can prepare complete incumbent pictures even after incoming headers arrive and while two incoming lanes lag. Output still requires all supporting pictures, matching references and continuation. The queue adapter retains the existing ownership checks. No invisible decoder or replacement player is started.
+* Rolling HLS and DASH prioritize the programme and both incoming sides of a battle. Secure or remote owners keep their approved paths. These changes do not give the sender control over another decoder.
+* F reports the entry and moving-pair **byte** thresholds and EOF from one GET. The separate range arm includes header acquisition and requires the same strong entity identity. Its additional request and unproven continuation keep it diagnostic. No byte threshold is a decoded or displayed frame.
 
 ## Inspect the evidence
 
 Run `python3 scripts/a7_camera_evidence.py path/to/export.zip` locally. The script accepts one or more text or ZIP files from the same test. Keep different sessions separate. It reports aggregates without URLs, credentials or raw log lines.
 
+* `automaticSuites` shows phase status, interruptions and sample warnings for each owner. `A7_SUITE` and per-mode `A7_EXPERIMENT` snapshots survive rotation. Preserve every failed or unconfirmed choice in comparisons.
 * `experiments[].firstUseByController` separates PICKER and DIRECTOR, prior-body history and missing inputs. Look at `UNSEEN_IN_EPOCH/COLD` and `UNSEEN_IN_EPOCH/VIDEO` separately. UNKNOWN includes old exports and exhausted history. REFETCH signals a previous visit to this body in the same scoped store. It cannot establish an unexpected cold selection. The bounded hash history can conservatively exclude a collision. No result establishes a CDN cache miss.
 * Report the number of attempts, unconfirmed edits, median, p95, worst and `under700Continuous`. Track selection failures and unverified changes alongside qualified successes. Use at least 30 attempts per controller and route before interpreting p95. A single qualified miss disproves an every-time claim.
 * `SELECTION_RESULT.a7` records choice/detection to read, network invocation, first byte and second matching EGL movement when the clocks exist. Check first-byte-to-motion and the longest observed EGL gap. Confirm one video decoder before and after, unchanged identities, advancing audio sink bytes and no decoder, audio-track, underrun, flush or playback break. App callbacks cannot prove every physical pixel or speaker sample.
 * Compare `CAMERA_CACHE_RESIDENT` rolling stores and eviction reasons, `A7_HEADERS` driver coverage, `A7_DISPATCH` dispatch or decline, `A7_LAYOUT` preparation and reuse, `A7_ASSEMBLY` incumbent rows prepared before the new feed and `A7_CATCH_UP` reconstruction outcomes. Use `A7_TRANSPORT` to inspect each F arm. `deliveryLogCounts` counts log events and can be affected by rotation. An early rewrite is work saved only if it is used and motion improves.
-* Compare identical time windows, feed counts, device, main quality and map/tower settings against #182. Stop expanding preparation if repeated network bytes, resident memory, drops, programme gaps or failed edits increase. Programme only disables optional proactive preparation. It does not roll back foreground changes.
+* Compare identical time windows, feed counts, device, main quality and map/tower settings against #182. Stop expanding preparation if repeated network bytes, resident memory, drops, programme gaps or failed edits increase. The cold control verifies actual missing inputs and request history. A previously read or expired object cannot pass as a new camera.
 
 ## Route matrix
 
 | Playback owner | Clear | Authorized protected |
 | --- | --- | --- |
-| Android phone or native TV | A–F on eligible finite HLS replay. C on ordinary live or replay. Test TV separately with D-pad, map and tower. | C on the secure playback path. Use published windows and actual decoder receipts. Clear HEVC rewriting and range probes are unavailable. |
+| Android phone or native TV | All stages on eligible finite HLS replay. Grid inspection, scripted picker and Director on live. Test TV separately with D-pad, map and tower. | C on the secure playback path. Use published windows and actual decoder receipts. Clear HEVC rewriting and range probes are unavailable. |
 | GrandVisor Cast | Record both ends. For receiver-owned playback test C at the receiver too. A composed sender and a remote receiving player have different clocks. | Keep secure playback on its authorized owner. Check C at the owner, an advancing main and permitted changes. |
 | Google Cast | Record the actual receiver and sender. Check the correlated layout receipt, both drivers and continuity on the display. | Supported authorized routes retain provider and secure-output rules. Standalone protected Chromecast remains deferred. |
 
-Run both replay and live on each available route. Live preparation is limited to published media. The common rolling HLS and DASH fetch order keeps the programme and latest camera in the first batch. A Cast sender cannot attest to the receiver's per-camera first byte, decoder count or audio sink. Report `receiverLayoutOnly` separately. Unsupported evidence stays open. Do not treat a device fixture or a successful build as a real F1 pass.
+Run both replay and live on each available route. Live preparation is limited to published media. The common rolling HLS and DASH fetch order keeps the programme and latest two cameras in the first batch. A Cast sender cannot attest to the receiver's per-camera first byte, decoder count or audio sink. Report `receiverLayoutOnly` separately. Unsupported evidence stays open. Do not treat a device fixture or a successful build as a real F1 pass.
+
+
+## Acceptance
+
+One run is a screening check. For each controller and route, collect at least 30 comparable fresh attempts across entry phases and repeat with at least 100 for qualification. Require p95 below 700 ms, verified camera movement, one decoder and uninterrupted original programme audio and video. Report failures, missing samples and worst time separately. A p95 result cannot guarantee every add. The app cannot prove physical presentation on a different display from a local renderer callback.

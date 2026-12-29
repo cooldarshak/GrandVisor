@@ -4,6 +4,24 @@ from a7_camera_evidence import report
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_one_press_suite_preserves_final_status_and_omits_untrusted_fields(self):
+        def suite(state):
+            phases=("COLD","RANGE","METADATA","PREPARED","INDEXED","ORDINARY","GRID","MANUAL","DIRECTOR")
+            entries=[dict(step=p,status="NO_SAMPLE",detail="private") for p in phases]
+            return "A7_SUITE "+json.dumps(dict(id=3,state=state,route="TV",live=False,secure=False,remote=False,
+                sampleWarnings=1,interruptions=0,steps=entries))
+        data=report([suite("RUNNING"),suite("FINISHED"),suite("RUNNING"),"A7_SUITE {}",
+            "A7_DISPATCH stage=CHOICE driver=4 dispatchMs=9","A7_DISPATCH stage=APPLY result=IN_FLIGHT",
+            "CAMERA_EARLY_INPUT parallelInit=true","CAMERA_CACHE_RESIDENT handoff=true"])
+        row,=data["automaticSuites"]
+        self.assertEqual("FINISHED",row["state"])
+        self.assertEqual(9,row["ended"])
+        self.assertEqual("NO_SAMPLE",row["steps"]["DIRECTOR"])
+        self.assertNotIn("private",str(data))
+        self.assertEqual(1,data["otherRecords"]["malformedSuite"])
+        for name in ("dispatch","requestAtChoice","reusedActiveRequest","initOverlap","handoffLease"):
+            self.assertEqual(1,data["deliveryLogCounts"][name])
+
     def test_experiment_rotation_and_sender_isolation(self):
         def row(route, n):
             pick = dict(controller="DIRECTOR",category="FRESH_NETWORK",motionMs=680,

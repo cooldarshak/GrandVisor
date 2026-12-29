@@ -242,6 +242,7 @@ def camera_runs(snapshots):
 
 
 def report(source):
+    suites = {}
     snapshots = {}
     receiver = {}
     stages = Counter()
@@ -269,6 +270,33 @@ def report(source):
             context = False
         elif line.startswith("=== CONTEXT FROM PRIOR SEGMENTS"):
             context = True
+        if line.startswith("A7_SUITE "):
+            try:
+                data=json.loads(line.split(" ",1)[1])
+                state=data["state"]
+                route=data["route"]
+                phases=("COLD","RANGE","METADATA","PREPARED","INDEXED","ORDINARY","GRID","MANUAL","DIRECTOR")
+                if (route not in ("PHONE","TV","GOOGLE","GRANDVISOR") or type(data["id"]) is not int or
+                        state not in ("RUNNING","FINISHED","CANCELLED","CLEANUP_PENDING","ERROR","STOPPED") or
+                        any(type(data[k]) is not bool for k in ("secure","remote","live")) or
+                        not isinstance(data["steps"],list) or len(data["steps"])!=len(phases) or
+                        any(type(data[k]) is not int or data[k]<0 for k in ("interruptions","sampleWarnings"))):
+                    raise ValueError
+                statuses={}
+                for expected, step in zip(phases,data["steps"]):
+                    if step["step"]!=expected or step["status"] not in (
+                            "RUNNING","NOT_RUN","OBSERVED","NO_SAMPLE","INTERRUPTED","OFFER_ONLY","UNAVAILABLE"):
+                        raise ValueError
+                    statuses[expected]=step["status"]
+                key=(data["id"],route,data["secure"],data["remote"],data["live"])
+                done=sum(v not in ("NOT_RUN","RUNNING") for v in statuses.values())
+                if key not in suites or (suites[key]["state"]=="RUNNING" and done>=suites[key]["ended"]):
+                    suites[key]=dict(state=state,ended=done,steps=statuses,route=route,
+                        secure=key[2],remote=key[3],live=key[4],interruptions=data["interruptions"],
+                        sampleWarnings=data["sampleWarnings"])
+            except (KeyError, ValueError, TypeError):
+                counts["malformedSuite"]+=1
+            continue
         if line.startswith("A7_EXPERIMENT "):
             try:
                 run = json.loads(line.split(" ", 1)[1])
@@ -299,6 +327,18 @@ def report(source):
                 ("controlAttempt", "A7_TRANSPORT arm=GET "), ("controlVerified", "result=FULL_VERIFIED ")):
             if marker in line:
                 stages[name] += 1
+        if "A7_DISPATCH stage=" in line:
+            if "dispatchMs=" in line:
+                stages["dispatch"]+=1
+                for stage in ("CHOICE","DETECTION","APPLY"):
+                    if "stage="+stage+" " in line:
+                        stages["requestAt"+stage.title()]+=1
+            if "result=IN_FLIGHT" in line:
+                stages["reusedActiveRequest"]+=1
+        if "CAMERA_EARLY_INPUT " in line and "parallelInit=true" in line:
+            stages["initOverlap"]+=1
+        if "CAMERA_CACHE_RESIDENT " in line and "handoff=true" in line:
+            stages["handoffLease"]+=1
         if "A7_ASSEMBLY " in line:
             stages["firstAssembly"] += 1
             if re.search(r"\bincumbentRows=[1-9]\d*\b", line):
@@ -464,6 +504,7 @@ def report(source):
                                      firstTogetherMedianMs=median(shown) if shown else None)
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
             "experiments": camera_runs(snapshots) or None,
+            "automaticSuites": list(suites.values()) or None,
             "directorEndedEvents": dict(together) or None,
             "directorInterruptedEvents": dict(interrupted) or None,
             "previousKeyframe": dict(catch_up) or None,
