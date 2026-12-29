@@ -2335,6 +2335,17 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(
     match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
 }
 #[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_incumbentRows(
+    _env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong)->jint {
+    let result=catch_unwind(AssertUnwindSafe(||->Option<jint>{
+        let registry=progressive_registry().lock().ok()?;
+        let (id,stream)=registry.active.as_ref()?;
+        if *id!=handle{return None;}
+        jint::try_from(stream.incumbent_rows()).ok()
+    }));
+    match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
+}
+#[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_singleBody(
     _env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong,feed:jint,end:jint)->jint {
     let result=catch_unwind(AssertUnwindSafe(||->Option<jint>{

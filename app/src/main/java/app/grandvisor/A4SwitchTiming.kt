@@ -213,6 +213,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
                      private val avcExpansion: Boolean? = null) {
         private val begin = elapsedMs()
         private var received = 0L
+        var history: String? = null
         private var completedId = 0L
         // A foreground read can become an exact cached input when the
         // original boundary moves. Keep identity within the same trace.
@@ -233,7 +234,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             val end = elapsedMs()
             val item = JSONObject().put("role", role.name).put("group",group).put("lane",lane)
                 .put("avcParentStartUs", avcParentStartUs).put("avcExpansion", avcExpansion)
-                .put("workerQueueMs",queueMs).put("beginMs",begin).put("endMs",end)
+                .put("bodyHistory",history).put("workerQueueMs",queueMs).put("beginMs",begin).put("endMs",end)
                 .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
                 .put("discardedBodyBytes",if (bytes == null) received else 0L)
             if (requestId > 0) {

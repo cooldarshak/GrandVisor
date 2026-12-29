@@ -440,7 +440,7 @@ impl Atlas {
             incoming.extend(fragments.iter().map(|f|f.samples[index]));
             self.rewrite_picture(&incoming,*source_sample,previous_end.is_none() && index == 0,
                 trackers,&mut feed_slices,header_slab,header_ceiling,&mut can_gate_filter,
-                &mut output_bytes,output.len(),&mut picture_parts)?;
+                &mut output_bytes,output.len(),&mut picture_parts,None)?;
         }
         drop(rewrite_trace);
         if (standalone || self.output.pps.loop_across_tiles)
@@ -485,11 +485,19 @@ impl Atlas {
         first_picture:bool,trackers:&mut [Tracker;MAX_FEEDS],
         feed_slices:&mut [Vec<(usize,Slice<'b>)>],header_slab:&mut Vec<u8>,
         header_ceiling:usize,can_gate_filter:&mut bool,output_bytes:&mut usize,
-        output_limit:usize,picture_parts:&mut Vec<SlabPart<'b>>)->Result<(),Error>{
-        if incoming.len()!=self.sources.len(){return Err(Error::Metadata);}
-            let mut order: Option<Identity> = None;
+        output_limit:usize,picture_parts:&mut Vec<SlabPart<'b>>,prepared:Option<&PreparedRow>)->Result<Identity,Error>{
+        // A partial call is private to prepare_incumbents. It must include
+        // the programme and every incumbent, with exactly one missing lane.
+        if incoming.is_empty() || incoming.len()>self.sources.len() ||
+            incoming.len()+1<self.sources.len() || prepared.is_some() && incoming.len()!=self.sources.len() {
+            return Err(Error::Metadata);
+        }
+            let bound=if prepared.is_some(){self.sources.len()-1}else{0};
+            let mut order = prepared.map(|row| row.position);
+            let mut saved=prepared.map(|row| row.parts.iter());
             for (feed, (source, incoming)) in self.sources.iter().zip(incoming.iter()).enumerate() {
                 match_timing(&incoming_reference, self.sources[0].timescale, incoming, source.timescale)?;
+                if feed<bound {continue;}
                 // Split before the mutable borrow: only earlier feeds contain
                 // this picture, and the first feed is the comparison reference.
                 let (earlier, current) = feed_slices.split_at_mut(feed);
@@ -507,7 +515,8 @@ impl Atlas {
                         || slice.references != first_slice.1.references
                         || slice.prediction != first_slice.1.prediction
                         || slice.prefix.no_output_of_prior != first_slice.1.prefix.no_output_of_prior
-                }) || earlier.first().is_some_and(|first| {
+                }) || prepared.is_some_and(|row| !row.matches(&first_slice.1))
+                    || prepared.is_none() && earlier.first().is_some_and(|first| {
                     first[0].1.prefix.picture != Some(picture)
                         || first[0].1.references != first_slice.1.references
                         || first[0].1.prediction != first_slice.1.prediction
@@ -529,6 +538,22 @@ impl Atlas {
             }
             for placement in &self.placements {
                 let Cell { feed, tile } = placement.cell;
+                if feed>=incoming.len(){continue;}
+                if feed<bound {
+                    let row=prepared.ok_or(Error::Metadata)?;
+                    let part=saved.as_mut().and_then(Iterator::next).ok_or(Error::Metadata)?;
+                    let start=header_slab.len();
+                    let header=row.headers.get(part.header.clone()).ok_or(Error::Extent)?;
+                    if header.len()>header_ceiling.saturating_sub(start){return Err(Error::Capacity);}
+                    header_slab.try_reserve(header.len()).map_err(|_|Error::Limit)?;
+                    header_slab.extend_from_slice(header);
+                    let tail=incoming[feed].bytes.get(part.tail.clone()).ok_or(Error::Extent)?;
+                    *output_bytes=output_bytes.checked_add(header.len()+tail.len()+self.output_nal_prefix).ok_or(Error::Limit)?;
+                    if *output_bytes>MAX_ATLAS_BYTES{return Err(Error::Limit);}
+                    if *output_bytes>output_limit{return Err(Error::Capacity);}
+                    picture_parts.push(SlabPart{header:start..header_slab.len(),tail});
+                    continue;
+                }
                 let slices = &feed_slices[feed];
                 // A complete raster-ordered source has index == tile. Some
                 // inputs contain only selected independent slices: fall back
@@ -552,12 +577,12 @@ impl Atlas {
                 if *output_bytes > output_limit { return Err(Error::Capacity); }
                 picture_parts.push(nal);
             }
-        Ok(())
+        if saved.as_mut().and_then(Iterator::next).is_some(){return Err(Error::Metadata);}
+        order.ok_or(Error::Metadata)
     }
 
-    /// Experimental, bounded append-only compositor. It does not publish a
+    /// Bounded append-only compositor. It does not publish a
     /// fragment until every source completes and full container proof passes.
-    /// No JNI/decoder/DRM route is changed by this host experiment.
     pub fn progressive(&self,lengths:&[usize],sequence:u32)->Result<ProgressiveAtlas<'_>,Error>{
         self.progressive_bounded(lengths,sequence,MAX_ATLAS_BYTES)
     }
@@ -594,7 +619,7 @@ impl<'a> ProgressiveAtlas<'a>{
             feeds.push(ProgressiveFeed{bytes,total,layout:None,validated_suffix:false,single_body:false,tail:None});
         }
         let can_gate_filter=atlas.own_seams;
-        Ok(ProgressiveAtlas{atlas,feeds,sequence,trackers:[Tracker::default();MAX_FEEDS],
+        Ok(ProgressiveAtlas{atlas,feeds,sequence,prepared:Vec::new(),attempted:false,trackers:[Tracker::default();MAX_FEEDS],
             samples:Vec::new(),payload:Vec::new(),can_gate_filter,failed:false,limit})
     }
 }
@@ -632,12 +657,87 @@ impl ProgressiveFeed {
 struct StagedSample{
     range:std::ops::Range<usize>,duration:u32,flags:u32,cto:i32,
 }
+// Only offsets into the immutable, unconsumed source samples. No self
+// references, copies of payloads or access to submitted codec input.
+struct PreparedPart {
+    header:std::ops::Range<usize>,
+    tail:std::ops::Range<usize>,
+}
+struct PreparedRow {
+    headers:Vec<u8>,
+    parts:Vec<PreparedPart>,
+    position:Identity,
+    picture:crate::hevc_prefix::PicturePrefix,
+    references:crate::hevc_references::References,
+    prediction:Option<crate::hevc_slice::PredictionIdentity>,
+    no_output:bool,
+}
+impl PreparedRow {
+    fn matches(&self,slice:&Slice<'_>)->bool {
+        Some(self.picture)==slice.prefix.picture && self.references==slice.references &&
+            self.prediction==slice.prediction && self.no_output==slice.prefix.no_output_of_prior
+    }
+}
+
 pub struct ProgressiveAtlas<'a>{
+    prepared:Vec<PreparedRow>,attempted:bool,
     atlas:AtlasOwner<'a>,feeds:Vec<ProgressiveFeed>,sequence:u32,trackers:[Tracker;MAX_FEEDS],
     samples:Vec<StagedSample>,payload:Vec<u8>,can_gate_filter:bool,failed:bool,limit:usize,
 }
 impl ProgressiveAtlas<'_>{
     pub fn pictures_prepared(&self)->usize{self.samples.len()}
+    pub fn incumbent_rows(&self)->usize{self.prepared.len()}
+
+    // Before the last camera arrives, validate and rewrite up to one GOP.
+    // All cross-feed proofs are still required when binding. A cancelled or
+    // oversized preflight leaves ordinary full reconstruction untouched.
+    fn prepare_incumbents(&mut self)->Result<(),Error> {
+        let n=self.feeds.len()-1;
+        let lead=&self.feeds[..n];
+        let count=lead[0].layout.as_ref().ok_or(Error::Metadata)?.samples.len();
+        check_slice_budget(count,self.atlas.input_slices_per_picture,self.atlas.placements.len())?;
+        let mut trackers=self.trackers;
+        let mut gate=self.can_gate_filter;
+        let mut rows=Vec::new();
+        let frames=count.min(96);
+        rows.try_reserve_exact(frames).map_err(|_|Error::Limit)?;
+        let mut slices:Vec<_>=lead.iter().map(|_|Vec::new()).collect();
+        let mut incoming=Vec::with_capacity(n);
+        let mut output=Vec::with_capacity(self.atlas.placements.len());
+        let mut remaining=(self.limit/4).min(128*1024);
+        for i in 0..frames {
+            incoming.clear();
+            for f in lead {
+                let sample=f.layout.as_ref().and_then(|v|v.samples.get(i)).ok_or(Error::Metadata)?;
+                incoming.push(sample.borrow(&f.bytes)?);
+            }
+            output.clear();
+            let mut headers=Vec::new();
+            let mut size=0;
+            let position=self.atlas.rewrite_picture(&incoming,incoming[0],i==0,&mut trackers,
+                &mut slices,&mut headers,remaining,&mut gate,&mut size,self.limit,&mut output,None)?;
+            remaining=remaining.checked_sub(headers.len()).ok_or(Error::Capacity)?;
+            let first=&slices[0].first().ok_or(Error::Metadata)?.1;
+            let mut parts=Vec::new();
+            parts.try_reserve_exact(output.len()).map_err(|_|Error::Limit)?;
+            for (part,placement) in output.iter().zip(self.atlas.placements.iter().filter(|p| p.cell.feed<n)) {
+                let source=incoming[placement.cell.feed].bytes;
+                let offset=(part.tail.as_ptr() as usize).checked_sub(source.as_ptr() as usize).ok_or(Error::Extent)?;
+                let end=offset.checked_add(part.tail.len()).ok_or(Error::Extent)?;
+                if end>source.len(){return Err(Error::Extent);}
+                parts.push(PreparedPart{header:part.header.clone(),tail:offset..end});
+            }
+            if parts.len()!=output.len(){return Err(Error::Metadata);}
+            rows.push(PreparedRow{headers,parts,position,picture:first.prefix.picture.ok_or(Error::Metadata)?,
+                references:first.references.clone(),prediction:first.prediction.clone(),
+                no_output:first.prefix.no_output_of_prior});
+        }
+        self.prepared=rows;
+        self.trackers=trackers;
+        self.can_gate_filter=gate;
+        Ok(())
+    }
+
 
     // The independent moof+mdat is wholly contained in one HTTPS response.
     // No second request, no inferred suffix and no change to the parent proof.
@@ -706,6 +806,12 @@ impl ProgressiveAtlas<'_>{
                 &input.bytes,self.atlas.sources[feed].context)?;
             input.validated_suffix=true;
         }
+        if !self.attempted && self.samples.is_empty() && self.feeds.len()>1 &&
+            self.feeds.last().is_some_and(|f| f.layout.is_none()) &&
+            self.feeds[..self.feeds.len()-1].iter().all(|f|f.bytes.len()==f.total && f.layout.is_some()) {
+            self.attempted=true;
+            let _=self.prepare_incumbents();
+        }
         if self.feeds.iter().any(|f|f.layout.is_none()){return Ok(());}
         let reference=self.feeds[0].layout.as_ref().ok_or(Error::Metadata)?;
         let count=reference.samples.len();
@@ -744,7 +850,7 @@ impl ProgressiveAtlas<'_>{
             let mut total=self.payload.len();
             self.atlas.rewrite_picture(&incoming,incoming[0],index==0,&mut self.trackers,
                 &mut slices,&mut headers,self.limit,&mut self.can_gate_filter,
-                &mut total,self.limit,&mut parts)?;
+                &mut total,self.limit,&mut parts,self.prepared.get(index))?;
             if total.checked_add(metadata_bytes).ok_or(Error::Limit)?>self.limit{return Err(Error::Capacity);}
             // Experimental staging copies only the finished rewritten sample;
             // no invalid or incomplete sample is ever exposed to a decoder.

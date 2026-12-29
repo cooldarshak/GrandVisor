@@ -597,7 +597,7 @@ internal class F1DashFeedCapture(
         if (caps.any { it != null && it > maximumVideoHeight })
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
         val common = if (caps.distinct().size == 1) {
-            val loaded = mapArchiveFeedsBounded(feeds) { loadFeed(it, positionMs) }
+            val loaded = mapArchiveFeedsBounded(feeds, priority=app.grandvisor.CameraDemand.rollingPriority(feeds.size)) { loadFeed(it, positionMs) }
             val size = chooseCommonHevcSize(loaded, caps.first())
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
             loaded.map { item -> item to item.representationFor(size.first, size.second) }
@@ -605,7 +605,7 @@ internal class F1DashFeedCapture(
         val owned = arrayOfNulls<ByteArray>(feeds.size)
         val ready = arrayOfNulls<InitState>(feeds.size)
         try {
-            val selected = mapArchiveFeedsBounded(feeds.indices.toList()) { i ->
+            val selected = mapArchiveFeedsBounded(feeds.indices.toList(),priority=app.grandvisor.CameraDemand.rollingPriority(feeds.size)) { i ->
                 val (loaded, representation) = common?.get(i) ?: loadFeed(feeds[i], positionMs).let {
                     it to independentRepresentation(it)
                 }

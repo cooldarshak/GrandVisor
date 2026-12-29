@@ -328,7 +328,7 @@ internal class FiniteArchiveMetadataReuse(
     private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
                                      var undoUntil:Long = 0L, val programme:Boolean = false,
-                                     val usage: FragmentUsage, var cameraUntil:Long = 0L) {
+                                     val usage: FragmentUsage, var cameraUntil:Long = 0L, val rolling:Boolean=false) {
         val storedAtNs = System.nanoTime()
         fun reserved(now:Long) = undoUntil>now || cameraUntil>now || warmReceipt!=null
     }
@@ -338,6 +338,12 @@ internal class FiniteArchiveMetadataReuse(
     private class CacheTrace(val id:Long, var reason:String?=null)
     private val removalHistory = LinkedHashMap<Long, CacheTrace>(128, 0.75f, true)
     private var removalSerial = 0L
+    // A bounded negative proof only. No URL, bytes or grant is retained. A
+    // collision can disqualify a cold trial but can never authorize a hit.
+    private val priorBodies = linkedSetOf<Int>()
+    private var historySaturated = false
+    private var rollingStores=0L
+    private var rollingHits=0L
     private var rewindKept = 0L
     private var rewindHits = 0L
     private fun historyKey(key:FragmentKey) = (key.hashCode().toLong() shl 32) xor key.startUs
@@ -718,6 +724,10 @@ internal class FiniteArchiveMetadataReuse(
         pendingCameraBytes.clear()
         lastDemandBudget=0L
         removalHistory.clear()
+        priorBodies.clear()
+        historySaturated=false
+        rollingStores=0L
+        rollingHits=0L
         removalSerial=0L
         rewindKept=0L
         rewindHits=0L
@@ -805,14 +815,24 @@ internal class FiniteArchiveMetadataReuse(
             if(retireNativeMetadataLocked())count(Lookup.NATIVE_METADATA_PAYLOAD_FALLBACK)
         }
     }
-    @Synchronized fun scope(userAgent:String,ascendon:String,entitlement:String):Scope{
+    private fun scopeKey(userAgent:String,ascendon:String,entitlement:String):ByteArray{
         val digest=MessageDigest.getInstance("SHA-256")
         for(value in listOf(userAgent,ascendon,entitlement)){
             val bytes=value.toByteArray(Charsets.UTF_8)
             digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
             digest.update(bytes);bytes.fill(0)
         }
-        val key=digest.digest()
+        return digest.digest()
+    }
+    // A dispatch delayed by IO must never rotate a newer sign-in's store.
+    @Synchronized fun activeScope(userAgent:String,ascendon:String,entitlement:String):Scope? {
+        val key=scopeKey(userAgent,ascendon,entitlement)
+        return try {
+            if (auth?.contentEquals(key)==true) Scope(this,generation) else null
+        } finally { key.fill(0) }
+    }
+    @Synchronized fun scope(userAgent:String,ascendon:String,entitlement:String):Scope{
+        val key=scopeKey(userAgent,ascendon,entitlement)
         if(auth?.contentEquals(key)!=true){clearLocked();auth=key}else key.fill(0)
         return Scope(this,generation)
     }
@@ -979,8 +999,25 @@ internal class FiniteArchiveMetadataReuse(
                 owner.playbackCursor = PlaybackCursor(positionUs,owner.nowMs(),epoch,media,advancing)
         }
 
-        // Only an actual camera preparation can renew the edit interval.
-        // Media3 load polls and lookahead workers cannot keep a tier alive.
+        // Claim a diagnostic object once, even if the provider declines
+        // ranges. The same object must not subsequently qualify as cold.
+        internal fun markProbe(key:CameraBody):Boolean = synchronized(owner) {
+            if (epoch!=owner.generation || !owner.mediaAllowed || owner.historySaturated) return@synchronized false
+            if (owner.priorBodies.size>=4096) {
+                owner.historySaturated=true
+                return@synchronized false
+            }
+            owner.priorBodies.add(key.hashCode())
+        }
+        internal fun bodyHistory(key:CameraBody):String = synchronized(owner) {
+            when {
+                epoch!=owner.generation || !owner.mediaAllowed -> "UNKNOWN"
+                key.hashCode() in owner.priorBodies -> "REFETCH"
+                owner.historySaturated -> "UNKNOWN"
+                else -> "UNSEEN_IN_EPOCH"
+            }
+        }
+
         fun noteCameraEdit() = synchronized(owner) {
             if (epoch==owner.generation && owner.mediaAllowed && owner.replaySnapshots)
                 owner.editAt=owner.nowMs()
@@ -1666,8 +1703,9 @@ internal class FiniteArchiveMetadataReuse(
             }
             android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_CACHE_LOOKUP epoch=$mediaEpoch cacheId=${trace.id} reason=$reason startUs=${key.startUs} " +
-                    "optional=$optional cap=$cap programme=${entry?.programme}")
+                    "optional=$optional cap=$cap programme=${entry?.programme} rolling=${entry?.rolling} rollingHits=$rollingHits")
         }
+        if (entry != null && entry.rolling && !optional) rollingHits++
         if (entry != null && !optional && entry.programme) {
             val now = rewindFromUs ?: cursor(nowMs())
             if (now != null && key.startUs < now - key.durationUs && protectedProgramme(key,entry,now)) rewindHits++
@@ -1814,6 +1852,10 @@ internal class FiniteArchiveMetadataReuse(
             (early.ticket != ticket || early.size != bytes.size)) return reject("STALE")
         if(!mediaAllowed)return reject("PRESSURE")
         if(ttl<=0||bytes.isEmpty())return reject("EXPIRED_OR_EMPTY")
+        if (networkScope!=null && replaySnapshots) {
+            if (priorBodies.size < 4096) priorBodies.add(key.body().hashCode()) else historySaturated=true
+        }
+        var rolling=false
         val lifetime=ttl.coerceAtMost(when {
             warmReceipt != null -> 4_000L
             replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
@@ -1918,9 +1960,24 @@ internal class FiniteArchiveMetadataReuse(
             // copy. Do not bypass it solely because every other body is
             // nearer. An undo or active camera reservation still wins.
             val nextProgramme=programme && (key.startUs-at)/key.durationUs < 2L
+            // A new layout often refetches the already buffered tail. Retain
+            // one rolling window of *requested* inputs within the same cap.
+            // Reclaim only completed old cameras or older distant copies.
+            // Never compete with main rewind, the next two groups or a
+            // selected camera. A hit cannot renew freshness or admission.
+            val editing = editAt?.let { now-it in 0L..10_000L } == true &&
+                key.startUs >= at && (key.startUs-at)/key.durationUs < 8L
+            fun rotated(old: FragmentKey, value: FragmentEntry):Boolean {
+                if (!editing || old.discontinuity!=key.discontinuity || value.networkScope!=networkScope ||
+                    old.durationUs != key.durationUs || old.startUs>=key.startUs) return false
+                val lead=old.startUs-at
+                return !value.programme && lead <= -old.durationUs ||
+                    lead/old.durationUs >= 2 && (programme || !value.programme) &&
+                    (key.startUs-old.startUs)/old.durationUs >= 2
+            }
             fun reclaimable(old: FragmentKey, value: FragmentEntry) =
                 !value.reserved(now) && !protectedProgramme(old,value,at) &&
-                    (old.startUs>key.startUs || old.startUs-at <= -10_000_000L-old.durationUs ||
+                    (rotated(old,value) || old.startUs>key.startUs || old.startUs-at <= -10_000_000L-old.durationUs ||
                         (nextProgramme && !value.programme && value.networkScope==networkScope &&
                             old.discontinuity==key.discontinuity))
             var free=cap-fragmentBytes
@@ -1975,7 +2032,10 @@ internal class FiniteArchiveMetadataReuse(
                 fragmentBytes-=victim.bytes.size
                 if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size
                 victim.bytes.fill(0)
-                removed(old,"CLOSER_DEMAND")
+                if (rotated(old,victim)) {
+                    rolling=true
+                    removed(old,"LAYOUT_ROTATION")
+                } else removed(old,"CLOSER_DEMAND")
             }
         }
         if (nowMs()>=expires) {
@@ -2000,8 +2060,9 @@ internal class FiniteArchiveMetadataReuse(
         lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
         val prefetched = optional || warmReceipt != null
         fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
-            usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early),
+            usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early),rolling=rolling,
             cameraUntil=if (early != null && !early.timingOnly) minOf(now+2_500L,expires) else 0L)
+        if (rolling) rollingStores++
         storedBytes+=bytes.size
         if (prefetched) prefetchedStoredBytes+=stored.size
         if (app.grandvisor.DiagnosticLogs.recording) {
@@ -2009,7 +2070,7 @@ internal class FiniteArchiveMetadataReuse(
             trace.reason=null
             if (removalSerial++ < 1024) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_CACHE_RESIDENT epoch=$mediaEpoch cacheId=${trace.id} startUs=${key.startUs} " +
-                    "programme=$programme optional=$optional bytes=${bytes.size} cap=$cap")
+                    "programme=$programme optional=$optional bytes=${bytes.size} cap=$cap rolling=$rolling rollingStores=$rollingStores")
         }
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size

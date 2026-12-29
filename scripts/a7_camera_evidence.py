@@ -190,6 +190,9 @@ def camera_runs(snapshots):
         clocks = defaultdict(list)
         cold = defaultdict(list)
         totals = []
+        delivery = defaultdict(list)
+        first_bytes = defaultdict(list)
+        dispatch = defaultdict(list)
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -199,7 +202,12 @@ def camera_runs(snapshots):
                 operation = "OTHER"
             if source not in ("PREPARED", "FRESH_NETWORK", "INSTALLED", "MOVING", "MULTIPLE_OR_REMOVAL"):
                 source = "UNVERIFIED"
+            history = row.get("history")
+            if history not in ("REFETCH", "UNSEEN_IN_EPOCH"):
+                history = "UNKNOWN"
+            new_body = "history" not in row or history == "UNSEEN_IN_EPOCH"
             ok = (not sender and row.get("verified") is True and row.get("steady") is True and
+                  (mode not in ("COLD", "METADATA") or new_body) and
                   (mode != "PREPARED" or source == "PREPARED") and
                   (mode != "METADATA" or source == "FRESH_NETWORK") and
                   (mode != "COLD" or (source == "FRESH_NETWORK" and row.get("coldCamera") is True and
@@ -207,12 +215,27 @@ def camera_runs(snapshots):
             duration = row.get("motionMs") if ok else None
             total = row.get("withPreparationMs") if ms(duration) else None
             clocks[operation + "/" + source].append((duration, ok, None))
-            if (source == "FRESH_NETWORK" and row.get("coldCamera") is True and
+            # Build 183+ proves first use in this media epoch independently
+            # of a post-Apply request. Preserve legacy reports separately.
+            if source == "FRESH_NETWORK" and not sender:
+                supply = row.get("missing")
+                if supply not in ("MASTER", "PLAYLIST", "INIT", "VIDEO"):
+                    supply = "UNKNOWN"
+                kind = ("COLD" if row.get("coldCamera") is True and supply == "MASTER" and
+                        row.get("prepMs") == 0 and history == "UNSEEN_IN_EPOCH" else supply)
+                key = "/".join((operation, history, kind))
+                delivery[key].append((duration, ok, None))
+                first_bytes[key].append((row.get("firstByteMs"), False, None))
+                dispatch[key].append((row.get("readMs"), False, None))
+            if (source == "FRESH_NETWORK" and new_body and row.get("coldCamera") is True and
                     row.get("prepMs") == 0 and operation in ("PICKER", "DIRECTOR")):
                 cold[operation].append((duration, ok, None))
             totals.append((total if ms(total) and total >= duration else None, ok, None))
         results.append(dict(mode=mode, route=route, secure=secure, live=live, senderOnly=sender,
                             attempts=len(rows), qualifiedWithPreparation=cohort(totals),
+                            firstUseByController={k: dict(choiceToMotion=cohort(v),
+                                choiceToRead=cohort(dispatch[k]), choiceToFirstByte=cohort(first_bytes[k]))
+                                for k, v in sorted(delivery.items())},
                             coldByController={k: cohort(v) for k, v in sorted(cold.items())},
                             qualifiedBySource={k: cohort(v) for k, v in sorted(clocks.items())}))
     return results
@@ -220,6 +243,8 @@ def camera_runs(snapshots):
 
 def report(source):
     snapshots = {}
+    receiver = {}
+    stages = Counter()
     director = DirectorCoverage()
     groups = defaultdict(list)
     counts = Counter()
@@ -258,11 +283,31 @@ def report(source):
                 key = (mode, route, run["secure"], run["live"], sender, run["run"])
                 if len(picks) >= len(snapshots.get(key,())):
                     snapshots[key] = picks
+                    if sender and type(run.get("receiverLayouts")) is int and run["receiverLayouts"] >= 0:
+                        last = run.get("lastReceiverMs")
+                        receiver[key] = dict(mode=mode, route=route, live=run["live"], secure=run["secure"],
+                                             layouts=run["receiverLayouts"], lastSendToMotionMs=last if ms(last) else None)
             except (KeyError, ValueError, TypeError):
                 counts["malformedExperiment"] += 1
             continue
         if context:
             continue
+        for name, marker in (
+                ("dispatch", "A7_DISPATCH trace="), ("headers", "A7_HEADERS driver="),
+                ("layoutPrepared", "A7_LAYOUT result=PREPARED"), ("layoutUsed", "A7_LAYOUT result=REUSED"),
+                ("rangeAttempt", "A7_TRANSPORT arm=Range "), ("rangeVerified", "result=RANGE_VERIFIED "),
+                ("controlAttempt", "A7_TRANSPORT arm=GET "), ("controlVerified", "result=FULL_VERIFIED ")):
+            if marker in line:
+                stages[name] += 1
+        if "A7_ASSEMBLY " in line:
+            stages["firstAssembly"] += 1
+            if re.search(r"\bincumbentRows=[1-9]\d*\b", line):
+                stages["existingRowsRewrittenEarly"] += 1
+        if "CAMERA_CACHE_RESIDENT " in line and "rolling=true" in line:
+            stages["rollingStore"] += 1
+        if "A7_DISPATCH " in line and ("fallback=" in line or "declined=" in line):
+            stages["dispatchFallback"] += 1
+
         if "GrandVisorDirector:" in line or line.startswith("DIRECTOR_") or (
                 "SELECTION_BEGIN " in line or "SELECTION_ERROR " in line):
             director.observe(line)
@@ -421,7 +466,9 @@ def report(source):
             "experiments": camera_runs(snapshots) or None,
             "directorEndedEvents": dict(together) or None,
             "directorInterruptedEvents": dict(interrupted) or None,
-            "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,
+            "previousKeyframe": dict(catch_up) or None,
+            "deliveryLogCounts": dict(stages) or None,
+            "receiverLayoutOnly": [receiver[k] for k in sorted(receiver)] or None, "priorStages": dict(prior) or None,
             "trialsByMode": {k: dict(v) for k, v in modes.items()} or None,
             "freshChoiceToMotionMs": {k: cohort(v) for k, v in verified_choices.items()} or None,
             "coldTrialExclusions": {k: dict(v) for k, v in sorted(cold_exclusions.items())} or None,

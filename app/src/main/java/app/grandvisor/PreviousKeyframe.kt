@@ -181,8 +181,13 @@ internal class CatchUpRequest(
         }
         val previous = pieces.singleOrNull { it.endUs==cutUs }
             ?: return declineProof("NO_RETAINED_PREVIOUS")
-        if (previous.size !in 1..(4 shl 20) || source.frameRate != 50.0 ||
-            cutUs-previous.startUs != RecoveryPictures.GROUP_US) return declineProof("UNSUPPORTED_GOP")
+        if (source.frameRate != 50.0) return declineProof("GOP_RATE","fps=${source.frameRate}")
+        if (cutUs-previous.startUs != RecoveryPictures.GROUP_US)
+            return declineProof("GOP_DURATION","durationUs=${cutUs-previous.startUs}")
+        val runtime=Runtime.getRuntime()
+        val room=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
+        if (!RecoveryPictures.acceptSize(previous.size,room))
+            return declineProof("GOP_SIZE","bytes=${previous.size} heapRoom=$room")
         val now=System.nanoTime()
         try {
             val fragment=ByteArray(previous.size)
@@ -265,6 +270,11 @@ internal class RecoveryPictures private constructor(
     }
 
     companion object {
+        // Wide layouts can exceed 4 MiB per GOP. Budget input, optional
+        // normalization and Annex B output before allocating the proof.
+        fun acceptSize(size:Int,room:Long):Boolean = size in 1..(8 shl 20) &&
+            (size<=(4 shl 20) || room >= (64L shl 20) + size*4L)
+
         const val MAX_OVERLAP = 6
         const val STEP = 20_000L
         const val GROUP_US = 96 * STEP

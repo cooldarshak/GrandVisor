@@ -2923,6 +2923,7 @@ class AppState(
                         val current = localConnection ?: return
                         if (castSceneConfirmed && current.secureSession != null && castCoordinator.accepts(localLoadId))
                             pairedMotionReceipt.receive(current, localLoadId, body, android.os.SystemClock.elapsedRealtime())?.let {
+                                recordReceiverMotion(it)
                                 android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
                             }
                         return
@@ -3946,6 +3947,7 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
+                            recordReceiverMotion(it)
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
                     }
@@ -8208,12 +8210,12 @@ class AppState(
             PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running || !PlanRProduction.prefetch ||
             !PlanRProduction.reuse || archiveWorkThermalStatus !in 0..2 || thermal >= 4 ||
             reserve < CameraDemand.idleHeaderFloor(isTv || isLive || protectedRollingSceneActive) ||
-            pickerLowRam || isTv && !tvHudPacing.canStartCamera(System.nanoTime())) {
+            pickerLowRam && reserve < 12_000L || isTv && !tvHudPacing.canStartCamera(System.nanoTime())) {
             idleHeaders.cancel(now)
             idleHeaderWorkers.clear()
             return
         }
-        val limit = if (isTv || thermal >= 3 || reserve < 9_000L) 1 else 2
+        val limit = if (isTv || pickerLowRam || thermal >= 3 || reserve < 9_000L) 1 else 2
         val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return
         val content = programme.contentId
         val session = sessions[content] ?: return
@@ -8252,7 +8254,7 @@ class AppState(
         val dataScope = PlanRMediaTransport.metadataCacheScope() ?: return
         val cache = finiteArchiveMetadataReuse.scope(agent,token,entitlement)
         if (!cache.snapshotsEnabled()) return
-        val tv = isTv
+        val tv = isTv || pickerLowRam
         val count = tiles.size + 1
         val draft = FeedPicker(content,"Camera information")
         val position = owner.player.currentPosition
@@ -8261,7 +8263,7 @@ class AppState(
             forecastHeaders + directorPitVisits.map { it.driver } +
                 directorCoverageShots.filter { it.view in settings.directorViews }.flatMap { it.drivers }
         else emptyList()
-        val candidates = idleHeaders.next(now,roster.keys.toList(),tv,limit,detected)
+        val candidates = idleHeaders.next(now,roster.keys.toList(),tv,limit,detected,fullRoster = !pickerLowRam)
         for (ticket in candidates) {
             val channel = roster.getValue(ticket.driver)
             val stream = runCatching { session.channelStream(channel,content) }.getOrNull()
@@ -8274,14 +8276,14 @@ class AppState(
                 idleHeaders.finish(ticket,false,now)
                 continue
             }
-            val height = pickerMetadataHeight(draft,label,count)
-            val small = graph.reservedAtlasSlots == null && canWarmSmall(label)
+            val height = cameraCeiling(draft,label,count,true)
+            val small = false
             val driver = channel.racingNumber
             val launched = idleHeaderWorkers.submit(scope,label,now,limit,{ failure ->
                 if (DiagnosticLogs.recording) android.util.Log.d("PitwallPlanT",
                     "A7_HEADERS driver=$driver result=DECLINED type=${failure.javaClass.simpleName}")
             }) {
-                val (warm, receipt) = cache.withIdleHeaders(tv)
+                val (warm, receipt) = cache.withIdleHeaders(pickerLowRam)
                 var ready = false
                 var refund = false
                 val started = android.os.SystemClock.elapsedRealtime()
@@ -8292,7 +8294,7 @@ class AppState(
                         if (DefaultNetworkEpoch.snapshot() != network) return@withContext "NETWORK_CHANGED"
                         if (!playing || inPip || settings.cameraLevel == CameraLevel.OFF) return@withContext "INACTIVE"
                         val sample = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context)
-                        if (sample == null || sample.lowRam || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(sample))
+                        if (sample == null || sample.lowMemory || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(sample))
                             return@withContext "MEMORY"
                         val factory = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(agent,
                             mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION)
@@ -8300,7 +8302,10 @@ class AppState(
                         try {
                             val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
                             val stored = capture.warmMetadata(feed,position,height,progress=progress,
-                                sharedCamera=true,smallOnboard=small) {
+                                inspectRendition = { report, rate ->
+                                    graph.prepareNextGeometry(report, rate, progress.averageBitrate) { job.isActive && epoch==hudClockEpoch }
+                                    true
+                                }, sharedCamera=true,smallOnboard=small) {
                                 job.isActive && receipt.isCurrent() && network == DefaultNetworkEpoch.snapshot() &&
                                     dataScope == PlanRMediaTransport.metadataCacheScope() && playOfferEpoch.owns(permission) &&
                                     principal === api && principal.ascendon == token && principal.entitlement == entitlement &&
@@ -10095,6 +10100,14 @@ class AppState(
         }.also { it.start() }
     }
 
+    private fun recordReceiverMotion(ms:Long) {
+        val observation=cameraObservation ?: return
+        if (!observingCameraChanges || cameraOutput()!=observation.owner) return
+        observation.receiverMotion(ms)
+        a7Status=observation.summary()
+        publishTrial(observation)
+    }
+
     internal fun observeCameraChanges() {
         if (observingCameraChanges) {
             cameraObservation?.let { publishTrial(it); a7Status=it.summary() }
@@ -10135,7 +10148,7 @@ class AppState(
 
     /** Real session only. This uses the same picker, atlas fence, Apply
      * handler and per-feed motion report as an ordinary camera addition. */
-    internal fun runA7PhoneCheck(indexed: Boolean = true, experiment: CameraTrial.Mode? = null) {
+    internal fun runA7PhoneCheck(indexed: Boolean = true, experiment: CameraTrial.Mode? = null, rangeOnly: Boolean = false) {
         if (observingCameraChanges) { a7Status="Stop the production observation before a scripted test."; return }
         val forced = experiment == null && indexed
         if (a7Job?.isActive == true) return
@@ -10179,6 +10192,71 @@ class AppState(
                 offer!=null && offer.licenseUrl==null && !settings.hasQualityOverride(offer.profileLabel) &&
                     ManifestProtocol.fromUrl(offer.url)==ManifestProtocol.HLS
             }
+        if (rangeOnly) {
+            val principal = api
+            val token = principal.ascendon ?: return status("Sign in to check an onboard.")
+            val entitlement = principal.entitlement ?: return status("No active entitlement.")
+            val permission=playOfferEpoch.ticket()
+            val choices=available.shuffled().take(2)
+            if (choices.size<2) return status("F needs two available clear onboards at 540p.")
+            val firstIsControl=kotlin.random.Random.nextBoolean()
+            val scopeKey=PlanRMediaTransport.metadataCacheScope() ?: return status("No active connection")
+            if (!network.known || owner.player.totalBufferedDuration<6000 ||
+                !owner.player.isPlaying || owner.recoveringProgramme || !owner.programmeAudioReady(mutedAll) ||
+                MediaOriginRecovery.programmeReads.get()!=0 || !PlanRProduction.reuse)
+                return status("Wait for the main feed to play steadily with 6 s buffered.")
+            val start=owner.player.currentPosition
+            val agent=userAgent
+            val cache=finiteArchiveMetadataReuse.scope(agent,token,entitlement)
+            status("F · Checking two authorized 540p onboards…")
+            a7Job=scope.launch {
+                val results=mutableListOf<String>()
+                for ((index,choice) in choices.withIndex()) {
+                    if (epoch!=hudClockEpoch || !playing || owner.player.totalBufferedDuration<6000 ||
+                        !owner.player.isPlaying || sessions[content]!==session || principal!==api ||
+                        !playOfferEpoch.owns(permission) || network!=DefaultNetworkEpoch.snapshot()) {
+                        results.add("Stopped · playback or session changed")
+                        break
+                    }
+                    val stream=runCatching { session.channelStream(choice,content) }.getOrNull() ?: continue
+                    val url=stream.authorizedHlsCandidateUrl ?: stream.url
+                    if (stream.licenseUrl!=null || Uri.parse(url).scheme!="https") continue
+                    val feed=F1DashFeedCapture.Feed(stream.profileLabel,url,540,stream.hlsAlternatives?.forSource(stream,url).orEmpty())
+                    val control=(index==0)==firstIsControl
+                    val arm=if (control) "GET" else "Range"
+                    val result=try {
+                        val (warm,receipt)=cache.withIdleHeaders(isTv)
+                        try {
+                            val progress=app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress().apply { rangeCheck=true; ordinaryControl=control }
+                            val factory=MediaOriginRecovery.Factory(PlanRMediaTransport.factory(agent,
+                                mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)),OriginRecoveryPriority.PREPARATION)
+                            val capture=app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,speculativeMetadata=true)
+                            val job=coroutineContext[Job] ?: return@launch
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(5000L) {
+                                    capture.warmMetadata(feed,start,540,progress=progress) {
+                                        job.isActive && epoch==hudClockEpoch && logEpoch==DiagnosticLogs.benchmarkLogEpoch &&
+                                            network==DefaultNetworkEpoch.snapshot() && scopeKey==PlanRMediaTransport.metadataCacheScope() &&
+                                            sessions[content]===session && api===principal && principal.ascendon==token &&
+                                            principal.entitlement==entitlement && principal.hasMultiview && playOfferEpoch.owns(permission) &&
+                                            receipt.isCurrent() && display==externalDisplayGeneration && !benchmarkSeekPending &&
+                                            !owner.recoveringProgramme && playing && !castPlaybackHandedOff &&
+                                            settings.directorMode==DirectorMode.OFF && MediaOriginRecovery.programmeReads.get()==0
+                                    }
+                                }
+                            } finally { capture.reset() }
+                            progress.rangeResult ?: "Unavailable or stale prefix"
+                        } finally { receipt.retireReads() }
+                    } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (failure:Exception) { "Declined · ${failure.javaClass.simpleName}" }
+                    results.add("$arm · $result")
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                        "A7_TRANSPORT arm=$arm driver=${choice.racingNumber} positionMs=$start order=$index result=$result")
+                }
+                status("F · Transport only\n"+results.joinToString("\n").ifEmpty { "No comparable windows." })
+            }
+            return
+        }
         if (available.size<2) return status("Two available onboards without quality overrides are required.")
         val random = kotlin.random.Random.Default
         val cold = experiment == CameraTrial.Mode.COLD
@@ -11432,6 +11510,8 @@ class AppState(
     }
 
     private fun withdrawCameraWork(keepInstalledPicker: Boolean = false) {
+        selectedInputJob?.cancel()
+        selectedInputJob=null
         idleHeaders.cancel(android.os.SystemClock.elapsedRealtime())
         idleHeaderWorkers.clear()
         clearPublishedPreparation()
@@ -16597,6 +16677,128 @@ class AppState(
         )
     }
 
+    // Begin the selected source independently of layout, offer UI and
+    // composition setup. This worker never owns a player, a cut or the
+    // programme. The ordinary path may join its exact authorized flight.
+    private var selectedInputJob: Job? = null
+    private fun dispatchSelectedInputs(content:Long, channels:List<Channel>, trace:SelectionPresentationTrace?,
+                                       director:Boolean) {
+        selectedInputJob?.cancel()
+        selectedInputJob=null
+        if (channels.isEmpty() || inPip || !playing || benchmarkSeekPending || !api.hasMultiview ||
+            !PlanRProduction.reuse || PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running ||
+            auth!=AuthState.SIGNED_IN || settings.decoderMode!=DecoderMode.SINGLE ||
+            archiveWorkThermalStatus !in 0..2 || thermal>=4 || avcRetentionUnderPressure) return
+        val programme=tiles.singleOrNull { it.audible && it.contentId==content } ?: return
+        if (isLive) {
+            preparePublishedWindows(programme,channels,hudClockEpoch,urgent=true)
+            return
+        }
+        if (protectedRollingSceneActive || castPlaybackHandedOff) return
+        val owner=runningClearProgramme(content,allowDirectorOutput=director || confirmedClearCameraOutput(content)) ?: return
+        val graph=owner.archiveVideoGraph?.takeIf { it.pickerPreparationEligible && it.adaptiveVideoEligible } ?: return
+        val player=owner.player
+        val reserve=player.totalBufferedDuration
+        if (!player.isPlaying || player.playbackParameters.speed!=1f || reserve<6000L || owner.buffering ||
+            owner.recoveringProgramme || !owner.programmeAudioReady(mutedAll) || observedActiveVideoDecoders!=1 ||
+            owner.activeVideoDecoderCount!=1 || MediaOriginRecovery.programmeReads.get()!=0) return
+        val session=sessions[content] ?: return
+        val principal=api
+        val token=principal.ascendon ?: return
+        val entitlement=principal.entitlement ?: return
+        val permission=playOfferEpoch.ticket()
+        val agent=userAgent
+        val network=DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val mediaScope=PlanRMediaTransport.metadataCacheScope() ?: return
+        val epoch=hudClockEpoch
+        val display=externalDisplayGeneration
+        val cast=castPreparationGeneration
+        val start=android.os.SystemClock.elapsedRealtime()
+        val at=player.currentPosition
+        val current=graph.catchUpMediaWindow(at)
+        val upcoming=graph.nextPickerMediaWindow(at,1f)
+        val target=CameraDemand.deliveryParent(at,current,upcoming) ?: return
+        val draft=FeedPicker(content,"Camera").apply { selected.addAll(channels) }
+        val base=tiles.size
+        val room=CameraDemand.deliverySlots(reserve,isTv || pickerLowRam,MediaOriginRecovery.preparationReads.get())
+        val offers=channels.take(room).mapIndexedNotNull { i, channel ->
+            if (channel.racingNumber==null || isPlaying(content,channel)) return@mapIndexedNotNull null
+            val stream=runCatching { session.channelStream(channel,content) }.getOrNull() ?: return@mapIndexedNotNull null
+            val label=stream.profileLabel
+            val url=stream.authorizedHlsCandidateUrl ?: stream.url
+            if (stream.licenseUrl!=null || stream.profileGroup!=owner.sourceStream.profileGroup ||
+                label in graph.sourceLabels || Uri.parse(url).scheme!="https" || ManifestProtocol.fromUrl(url)!=ManifestProtocol.HLS)
+                return@mapIndexedNotNull null
+            val height=cameraCeiling(draft,label,base+channels.size,director)
+            if (height !in 270..1080) return@mapIndexedNotNull null
+            Triple(i+base,height,F1DashFeedCapture.Feed(label,url,height,stream.hlsAlternatives?.forSource(stream,url).orEmpty()))
+        }
+        if (offers.isEmpty()) return
+        idleHeaderWorkers.retain { label -> offers.any { it.third.label==label } }
+        val route=cameraOutput().route
+        selectedInputJob=scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                    if (principal!==api || principal.ascendon!=token || principal.entitlement!=entitlement ||
+                        !playOfferEpoch.owns(permission) || network!=DefaultNetworkEpoch.snapshot()) return@withTimeoutOrNull
+                    val cache=finiteArchiveMetadataReuse.activeScope(agent,token,entitlement) ?: return@withTimeoutOrNull
+                    val ticket=cache.fragmentTicket() ?: return@withTimeoutOrNull
+                    fun owns()=hudClockEpoch==epoch && display==externalDisplayGeneration &&
+                        cast==castPreparationGeneration && network==DefaultNetworkEpoch.snapshot() &&
+                        mediaScope==PlanRMediaTransport.metadataCacheScope() && cache.fragmentTicket()==ticket &&
+                        auth==AuthState.SIGNED_IN && principal===api && principal.hasMultiview &&
+                        principal.ascendon==token && principal.entitlement==entitlement && playOfferEpoch.owns(permission) &&
+                        sessions[content]===session && owner.archiveVideoGraph===graph && !benchmarkSeekPending &&
+                        !owner.recoveringProgramme && MediaOriginRecovery.programmeReads.get()==0 &&
+                        !avcRetentionUnderPressure && archiveWorkThermalStatus in 0..2 && thermal<4
+                    if (!owns() || !cache.snapshotsEnabled()) return@withTimeoutOrNull
+                    cache.noteCameraEdit()
+                    val budget=app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@withTimeoutOrNull
+                    if (budget.lowMemory || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(budget))
+                        return@withTimeoutOrNull
+                    for ((lane,height,feed) in offers) launch selected@{
+                        try {
+                            val job=coroutineContext[Job] ?: return@selected
+                            if (!owns()) return@selected
+                            val state=cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
+                                target.programmeStartUs,target.durationUs,System.nanoTime())?.state
+                            if (state==app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT) return@selected
+                            val charge=2L*PickerWarmSelectionPolicy.videoLimit(height)
+                            val lease=app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(charge,
+                                app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(budget)) ?: return@selected
+                            lease.use {
+                                val (warm,receipt)=cache.withWarmReceipt()
+                                try {
+                                    val factory=MediaOriginRecovery.Factory(PlanRMediaTransport.factory(agent,
+                                        mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)),
+                                        OriginRecoveryPriority.PREPARATION)
+                                    val capture=app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,
+                                        speculativeMetadata=true,actionTrace=trace)
+                                    val progress=app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress().apply { demandLane=lane }
+                                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                        "A7_DISPATCH trace=${trace?.id} lane=$lane director=$director route=$route " +
+                                            "height=$height supply=$state parent=${target.positionMs} dispatchMs=${android.os.SystemClock.elapsedRealtime()-start}")
+                                    try {
+                                        capture.warmMetadata(feed,at,height,target,progress,sharedCamera=true) {
+                                            job.isActive && owns() && receipt.isCurrent()
+                                        }
+                                    } finally { capture.reset() }
+                                } finally { receipt.retireReads() }
+                            }
+                        } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (failure:Exception) {
+                            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                "A7_DISPATCH trace=${trace?.id} lane=$lane fallback=${failure.javaClass.simpleName}")
+                        }
+                    }
+                }
+            } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (failure:Exception) {
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT","A7_DISPATCH fallback=${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
     private fun addFeeds(contentId: Long, requested: List<Channel>, fromStart: Boolean = false,
                          actionTrace:SelectionPresentationTrace? = null,
                          pickerArchive: PickerPreparedArchive? = null, directorPit: DirectorPitAddition? = null,
@@ -16686,6 +16888,15 @@ class AppState(
         if (!selectionTransitions.isPending(transition)) {
             pickerArchive?.close()
             return
+        }
+        if (!fromStart && pickerArchive==null && pendingLane==null && startupProgramme==null &&
+            requestedMode==DecoderMode.SINGLE && promotedPickerWarm==null) {
+            try { dispatchSelectedInputs(contentId,picks,actionTrace,directorPit!=null) }
+            catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (failure:Exception) {
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                    "A7_DISPATCH declined=${failure.javaClass.simpleName}")
+            }
         }
         var captureOwnsPicker = false
         val addJob=task("Starting feeds", playbackOffer = true, reportUi = directorPit == null) {
@@ -19644,7 +19855,7 @@ class AppState(
         val limit = CameraReadPolicy.shortlistSize(isTv || thermal >= 3)
         val channels = wanted.asSequence().mapNotNull { byDriver[it]?.singleOrNull() }.take(limit).toList()
         if (isLive) preparePublishedWindows(programme, channels, hudClockEpoch)
-        else prepareParallelCameras(programme.contentId, channels, headersOnly = cameraRecovery.level == CameraLevel.METADATA)
+        else prepareParallelCameras(programme.contentId, channels, urgent = true, headersOnly = cameraRecovery.level == CameraLevel.METADATA)
     }
 
     internal fun directorCoverageTick(epoch: Long, utc: Long, shots: List<DirectorShot>, yellowOnly: Boolean,
@@ -20385,7 +20596,7 @@ class AppState(
      * The normal producer retains exclusive ownership of DRM and video. */
     private fun preparePublishedWindows(programme: Tile, channels: List<Channel>, epoch: Long,
                                         shot: DirectorShot? = null, sheet: FeedPicker? = null,
-                                        due: Map<Channel,Long> = emptyMap()) {
+                                        due: Map<Channel,Long> = emptyMap(),urgent:Boolean=false) {
         if (a7Job?.isActive == true || PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running ||
             cameraRecovery.level == CameraLevel.OFF || !isLive || !PlanRProduction.prefetch || channels.isEmpty() || !api.hasMultiview ||
             !directorLiveProgrammeHasReserve() || !playing || benchmarkSeekPending ||
@@ -20396,7 +20607,7 @@ class AppState(
                 !pairedAdvancing(android.os.SystemClock.elapsedRealtime())) ||
             castingActive && !castPlaybackHandedOff && !canDirectBakedOutput()) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (sheet == null && livePreparation?.isActive == true && livePreparedCurrent?.invoke() == true) return
+        if (!urgent && sheet == null && livePreparation?.isActive == true && livePreparedCurrent?.invoke() == true) return
         if (livePreparedChannels == channels && now-livePreparedAt in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS &&
             livePreparedCurrent?.invoke() == true) return
         val principal = api
@@ -20620,6 +20831,11 @@ class AppState(
         val cache = finiteArchiveMetadataReuse.scope(userAgent, token, entitlement)
         if (!cache.snapshotsEnabled()) return false
         val now = android.os.SystemClock.elapsedRealtime()
+        val priority = urgent || director && eventUtc.isEmpty() && !headersOnly
+        if (priority) {
+            val wanted=channels.mapNotNull { runCatching { session.channelStream(it,content).profileLabel }.getOrNull() }.toSet()
+            idleHeaderWorkers.retain { it in wanted }
+        }
         val limit = CameraDemand.parallelLimit(reserve, MediaOriginRecovery.programmeReads.get(),
             MediaOriginRecovery.preparationReads.get(), isTv, owner.recoveringProgramme)
             .coerceAtMost(if (thermal >= 3) 2 else 4)
@@ -20638,7 +20854,6 @@ class AppState(
                 runCatching { session.channelStream(candidate,content) }.getOrNull()
             }.toSet()
             parallelCameras.retain { it.content == content && it.stream in requested }
-            idleHeaderWorkers.clear()
         }
         var accepted = false
         val draft = sheet ?: FeedPicker(content, if (director) "Smart Director" else "Selected cameras").apply {
@@ -20652,7 +20867,7 @@ class AppState(
         val upcoming = graph.nextPickerMediaWindow(position,speed)
         val shortlist = if (director) CameraReadPolicy.shortlistSize(isTv || thermal >= 3)
             else roomForFeeds.coerceAtMost(9)
-        for (channel in channels.distinct().take(shortlist)) {
+        for (channel in CameraDemand.byDeadline(channels,eventUtc).take(shortlist)) {
             if (channel.racingNumber == null || isPlaying(content, channel) ||
                 pickerMetadataWarm?.channel == channel || promotedPickerWarm?.channel == channel ||
                 pickerLane?.drafts?.any { it.channel == channel } == true) continue
@@ -20665,7 +20880,8 @@ class AppState(
             val height = cameraCeiling(draft,stream.profileLabel,count,director)
             fun smallAllowed() = graph.reservedAtlasSlots == null &&
                 if (director) canWarmSmallDirector(stream.profileLabel) else canWarmSmall(stream.profileLabel)
-            val small = smallAllowed()
+            val onlyDefaultRung = experiment || headersOnly
+            val small = !onlyDefaultRung && smallAllowed()
             val dueIn = eventUtc[channel]?.minus(displayed)
             if (dueIn != null && dueIn !in 0L..CameraPreparation.REPLAY_LOOKAHEAD_MS) continue
             // Preflight the exact media parent containing the forecast
@@ -20728,7 +20944,7 @@ class AppState(
                 owner.archiveVideoGraph === graph && owner.programmeAudioReady(mutedAll) && !benchmarkSeekPending &&
                 player.totalBufferedDuration >= 6_000L && !owner.recoveringProgramme && !owner.buffering &&
                 player.playbackParameters.speed == speed && !avcRetentionUnderPressure &&
-                cameraCeiling(draft,stream.profileLabel,count,director) == height && small == smallAllowed()
+                cameraCeiling(draft,stream.profileLabel,count,director) == height && small == (!onlyDefaultRung && smallAllowed())
             val launched = parallelCameras.submit(scope,key,now,limit,{ error ->
                 if (DiagnosticLogs.recording) android.util.Log.d("GrandVisorDirector",
                     "CAMERA_PARALLEL driver=$driver result=DECLINED type=${error.javaClass.simpleName}")

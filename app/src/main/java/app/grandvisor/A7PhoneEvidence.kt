@@ -83,6 +83,48 @@ internal object A7PhoneEvidence {
             }
     }
 
+    // Keep the historical Apply metric but also expose the user-visible
+    // choice/detection clock. Never infer a zero delay from missing input.
+    private fun stages(report:JSONObject,result:JSONObject,director:Boolean,confirmed:Double?) {
+        val timing=report.optJSONObject("switchTiming") ?: return
+        val pick=timing.optJSONObject("pickerActivation")
+        val lead=if (director) report.optJSONObject("a6")?.optDouble("detectionToTraceMs")
+            else pick?.optDouble("choiceToApplyMs")
+        val start=lead?.takeIf { it.isFinite() && it>=0 } ?: return
+        val motion=confirmed?.plus(start)
+        result.put("choiceToMotionMs",motion ?: JSONObject.NULL)
+        val visible=timing.optJSONObject("atIntent")?.optInt("visibleCount",-1) ?: return
+        if (visible<=0 || timing.optJSONObject("atIntent")?.optInt("incomingCount")!=1) return
+        val traceDelay=if (director) start else start+(pick?.optDouble("applyToTraceMs") ?: Double.NaN)
+        if (!traceDelay.isFinite() || traceDelay<start) return
+        val reads=timing.optJSONArray("reads") ?: return
+        val media=(0 until reads.length()).mapNotNull { reads.optJSONObject(it) }.filter {
+            it.optInt("lane",-1)==visible && it.optString("role")=="VIDEO" && it.optLong("requestId",-1)>0
+        }
+        if (media.isEmpty()) return
+        val history=when {
+            media.any { it.optString("bodyHistory")=="REFETCH" } -> "REFETCH"
+            media.all { it.optString("bodyHistory")=="UNSEEN_IN_EPOCH" } -> "UNSEEN_IN_EPOCH"
+            else -> "UNKNOWN"
+        }
+        result.put("bodyHistory",history)
+        if (history=="REFETCH") result.put("coldCamera",false)
+        // Read admission and the network invocation can be separated by
+        // scheduling, coalescing or transport slots. Account for both.
+        val began=media.map { it.optDouble("beginMs") }.filter { it.isFinite() && it>=0 }.minOrNull() ?: return
+        result.put("choiceToReadMs",traceDelay+began)
+        val arrivals=media.mapNotNull {
+            val at=it.optDouble("beginMs")
+            val queued=it.optDouble("beforeUpstreamMs")
+            val wait=it.optDouble("upstreamToFirstByteMs")
+            if (at>=0 && queued>=0 && wait>=0 && (at+queued+wait).isFinite())
+                Pair(traceDelay+at+queued,traceDelay+at+queued+wait) else null
+        }
+        val (sent,body)=arrivals.minByOrNull { it.second } ?: return
+        result.put("choiceToNetworkMs",sent).put("choiceToFirstByteMs",body)
+        if (motion!=null && motion>=body) result.put("firstByteToMotionMs",motion-body)
+    }
+
     fun summarize(report: JSONObject): JSONObject {
         val start = report.optJSONObject("outputCallbacksBefore")
         val end = report.optJSONObject("outputCallbacksAfter")
@@ -141,7 +183,11 @@ internal object A7PhoneEvidence {
                     report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0
                 val local = report.optJSONObject("a6")?.optString("route") != "SENDER_ONLY"
                 result.put("senderOnly",!local)
+                stages(report,result,director,elapsed)
                 val fresh = local && continuous && result.optString("category") == "FRESH_NETWORK"
+                val endToEnd=result.optDouble("choiceToMotionMs")
+                result.put("choiceFreshUnder700",fresh && endToEnd>=0 && endToEnd<700.0 &&
+                    result.optString("bodyHistory")=="UNSEEN_IN_EPOCH")
                 result.put("continuityObserved",continuous)
                     .put("freshUnder700WithContinuity", fresh && elapsed != null && elapsed < 700.0)
                     .put("freshUnder1000WithContinuity", fresh && elapsed != null && elapsed < 1_000.0)

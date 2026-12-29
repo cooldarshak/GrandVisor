@@ -204,6 +204,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
         return stored
     }
+    private val rangeFactory = factory
     private val reader = CmafHttpReader(factory, traceArchive = true)
     private val metadataSchedulerShadow=if(ArchiveSchedulerShadow.enabled)ArchiveMetadataSchedulerShadow() else null
     private inline fun <T> observeMetadataRead(kind:Int,key:Any,scope:Any?,cap:Int,read:()->T):T {
@@ -247,6 +248,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                  val queueBoundaryMs: Long = positionMs)
 
     class WarmProgress {
+        var averageBitrate:Int?=null
+        var demandLane:Int?=null
+        var rangeCheck=false
+        var ordinaryControl=false
+        var rangeResult:String?=null
         @Volatile var previewCandidates: List<Int> = emptyList()
         @Volatile var sharedHeight: Int? = null
             internal set
@@ -294,6 +300,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted &&
             masterRead?.promoted != true && variantRead?.promoted != true
         if (!admitted()) return@withContext false
+        progress?.demandLane?.let { traceLanes=mapOf(feed.label to it) }
         val range = if (sharedCamera && smallOnboard) 0..height else height..height
         val candidates = PickerReadCancellation.read { authorizedOffers(feed, range) }
         coroutineContext.ensureActive()
@@ -302,6 +309,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val offer = small ?: candidates.filter { it.format == null || it.format.height == height }
             .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
         if (sharedCamera) progress?.sharedHeight = offer.format?.height
+        progress?.averageBitrate = offer.format?.averageBitrate?.takeIf { it>0 }
         if (sharedCamera && !finiteReuse.headersOnly && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
             "A7_COMPRESSED ceiling=$height chosen=${offer.format?.height} preview=${small != null}")
         if (progress != null) progress.previewCandidates = OnboardPreview.candidates(height,
@@ -323,6 +331,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             init.report.tracks.any { it.encrypted }) return@withContext false
         if (inspectRendition != null && (!playlist.hasProgramDateTime ||
                 !inspectRendition(init.report, offer.format?.frameRate ?: -1f))) return@withContext false
+        if (progress?.rangeCheck==true) {
+            val phase=positionMs*1000L-segment.relativeStartTimeUs
+            val cameraUri=UriUtil.resolveToUri(playlist.baseUri,segment.url)
+            progress.rangeResult=if (segment.byteRangeLength>=0L || offer.master==null ||
+                offer.master.sessionKeyDrmInitData.isNotEmpty() || offer.master.tags.any { it.startsWith("#EXT-X-SESSION-KEY:") } ||
+                phase !in 0 until segment.durationUs) "UNSUPPORTED_OFFER" else {
+                val probe=FiniteArchiveMetadataReuse.CameraBody(cameraUri.toString(),segment.byteRangeOffset,
+                    segment.byteRangeLength,segment.relativeStartTimeUs,segment.durationUs,
+                    playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
+                if (!finiteReuse.markProbe(probe)) "ALREADY_READ_OR_UNKNOWN"
+                else PickerReadCancellation.read { PlanRRangeReader.checkCamera(rangeFactory,cameraUri,
+                    phase,segment.durationUs,progress.ordinaryControl,::admitted) }
+            }
+            return@withContext false
+        }
         val stored = publishFiniteMetadata(warmup = true)
         // A single successful put can mean that only the master survived.
         // Confirm all three exact prerequisites before reporting coverage.
@@ -365,7 +388,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Publish only through the existing validated replay flight.
             val replay = finiteReuse.replayForCamera() ?: return@withContext stored
             PickerReadCancellation.read {
-                readEarlyCamera(LoadedVod(offer, playlist, init), target, -1,
+                readEarlyCamera(LoadedVod(offer, playlist, init), target, progress?.demandLane ?: -1,
                     ClearCompositionCertificates.digest(init.bytes), replay) {
                     admitted() && network == metadataScope()
                 }
@@ -1115,6 +1138,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     else flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label, target.programmeStartUs))
                 }) return
             val read = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.VIDEO, number, index, 0L)
+            if (read != null) read.history = reuse.bodyHistory(resource)
             val response = reader.read(uri, limit, segment.byteRangeOffset, segment.byteRangeLength,
                 speculative = true, cacheMetadata = true, validateClearFraming = true, trackClearMemory = true,
                 progressive = binding.prefixObserver(),
@@ -1559,6 +1583,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
         try {
             require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
+            val urgentLanes=app.grandvisor.CameraDemand.rollingPriority(feeds.size)
             stage = "per-feed-hevc-rendition"
             // Protected HLS is not DASH. Its old chooseCommon() discarded the user's
             // independent quality choices before the mixed HEVC composer ever ran.
@@ -1577,7 +1602,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // playlist as soon as its authorized master arrives. Retain the
             // cross-feed barrier for common quality and for segment alignment.
             stage = "source-manifests"
-            val independent = if (individual) mapArchiveFeedsBounded(feeds) { feed ->
+            val independent = if (individual) mapArchiveFeedsBounded(feeds, priority=urgentLanes) { feed ->
                 val ladder = runInterruptible { authorizedOffers(feed) }
                 val offer = chooseIndividual(listOf(ladder), heights, maximumHeight, minimumCaptureHeight).single()
                 offer to runInterruptible { loadMedia(offer) }
@@ -1588,7 +1613,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Alignment and protection still precede any init or media read.
             val resolved = arrayOfNulls<Pair<Offer,HlsMediaPlaylist>>(feeds.size)
             val selected = independent?.map { it.first } ?: run {
-                val ladders = mapArchiveFeedsBounded(feeds.indices.toList()) { index ->
+                val ladders = mapArchiveFeedsBounded(feeds.indices.toList(),priority=urgentLanes) { index ->
                     runInterruptible {
                         val ladder = authorizedOffers(feeds[index])
                         ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {
@@ -1612,7 +1637,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             stage = "video-playlists"
             val playlists = independent?.map { it.second }
-                ?: mapArchiveFeedsBounded(selected.indices.toList()) { i ->
+                ?: mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
                     resolved[i]?.takeIf { it.first === selected[i] }?.second
                         ?: runInterruptible { loadMedia(selected[i]) }
                 }
@@ -1681,7 +1706,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             stage = "cmaf-init"
             // Init metadata is immutable by rendition; the ConcurrentHashMap cache
             // prevents repeated CMAF parsing when the sliding window advances.
-            val inits = mapArchiveFeedsBounded(selected.indices.toList()) { i ->
+            val inits = mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
                 runInterruptible { loadInit(selected[i], playlists[i], segments[i]) }
             }
             // In hev1, a valid encrypted HEVC track can carry VPS/SPS/PPS in its
@@ -1762,7 +1787,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     }.also{earlyGroup=it}
                 }
                 stage = "cmaf-fragment-download"
-                mapArchiveFeedsBounded(selected.indices.toList(), concurrency = 4) { index ->
+                mapArchiveFeedsBounded(selected.indices.toList(), concurrency = 4, priority=urgentLanes) { index ->
                     coroutineContext.ensureActive()
                     val segment = segments[index]
                     val discovery=if(early&&needsInband(index)&&prefixCandidate){

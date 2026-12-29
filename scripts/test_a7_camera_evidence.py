@@ -252,3 +252,31 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(out["directorCoverage"]["rawPitPreflightErrors"],1)
         self.assertEqual(out["directorCoverage"]["rawPreflightErrors"],1)
         self.assertEqual(out["groups"],{})
+
+
+class DeliveryEvidenceTest(unittest.TestCase):
+    def test_no_credit_for_refetch_sender_legacy_or_exact_boundary(self):
+        pick = dict(controller="PICKER", category="FRESH_NETWORK", motionMs=699, prepMs=0,
+                    firstByteMs=442, readMs=42, missing="MASTER", history="UNSEEN_IN_EPOCH",
+                    withPreparationMs=699, coldCamera=True, steady=True, verified=True)
+        picks = [pick, dict(pick, motionMs=700), dict(pick, history="REFETCH"), dict(pick, history="UNKNOWN")]
+        def checkpoint(route):
+            return "A7_EXPERIMENT " + json.dumps(dict(mode="OBSERVE", route=route, run=7, secure=False,
+                live=False, remote=route=="GOOGLE", picks=picks, receiverLayouts=2, lastReceiverMs=402))
+        data = report([checkpoint("PHONE"), checkpoint("GOOGLE"), checkpoint("GOOGLE"),
+                       "A7_ASSEMBLY sequence=8 incumbentRows=96 firstBatch=2", "A7_ASSEMBLY incumbentRows=0",
+                       "A7_TRANSPORT arm=Range result=RANGE_VERIFIED prefixMs=53", "CAMERA_CACHE_RESIDENT rolling=true"])
+        self.assertEqual([2], [v["layouts"] for v in data["receiverLayoutOnly"]])
+        self.assertEqual(1, data["deliveryLogCounts"]["existingRowsRewrittenEarly"])
+        self.assertEqual(2, data["deliveryLogCounts"]["firstAssembly"])
+        self.assertEqual(1, data["deliveryLogCounts"]["rangeVerified"])
+        self.assertEqual(1, data["deliveryLogCounts"]["rollingStore"])
+        for run in data["experiments"]:
+            if run["senderOnly"]:
+                self.assertFalse(run["firstUseByController"])
+                continue
+            group = run["firstUseByController"]["PICKER/UNSEEN_IN_EPOCH/COLD"]
+            self.assertEqual(2, group["choiceToMotion"]["attempts"])
+            self.assertEqual(1, group["choiceToMotion"]["under700Continuous"])
+            self.assertEqual(442, group["choiceToFirstByte"]["p95Ms"])
+            self.assertEqual(2, run["coldByController"]["PICKER"]["attempts"])

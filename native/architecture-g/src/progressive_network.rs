@@ -28,6 +28,9 @@ pub(crate) struct NetworkProgressive {
 }
 #[cfg_attr(not(target_os="android"),allow(dead_code))]
 impl NetworkProgressive {
+    #[cfg(target_os="android")]
+    pub(crate) fn incumbent_rows(&self)->usize { self.stream.incumbent_rows() }
+
     pub(crate) fn open(packet:&[u8],input_limit:usize,output_limit:usize)->Result<Self,Error>{
         if packet.len()>MAX_ATLAS_BYTES||input_limit==0||input_limit>MAX_ATLAS_BYTES||
             output_limit==0||output_limit>MAX_ATLAS_BYTES{return Err(Error::Limit);}
@@ -219,6 +222,10 @@ mod tests{
                             dst.copy_from_slice(chunk);
                             true
                         }).unwrap();
+                        if lane == 0 && (index + 1) * 4096 >= body.len() {
+                            assert_eq!(pictures, 0);
+                            assert_eq!(capture.stream.incumbent_rows(), expected.samples.len().min(96));
+                        }
                         if lane == 1 && (index + 1) * 4096 < body.len() {
                             early = pictures;
                             while pictures > 8 * units.len() {

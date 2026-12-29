@@ -9,8 +9,18 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
     enum class Mode { INDEXED, PRODUCTION, PREPARED, METADATA, OBSERVE, COLD }
     data class Row(val id: Long, val driver: String, val controller: String, val category: String,
                    val status: String, val elapsed: Double?, val prepMs: Long, val steady: Boolean,
-                   val early: Boolean?, val qualified: Boolean, val cold: Boolean = false)
+                   val early: Boolean?, val qualified: Boolean, val cold: Boolean = false, val history:String="UNKNOWN",
+                   val firstByte:Double?=null,val supply:String="UNKNOWN",val dispatch:Double?=null)
     private val rows = ArrayList<Row>()
+    private var receiverCount=0
+    private var lastReceiver:Long?=null
+    // An acknowledgement of moving layout is useful but cannot prove which
+    // bytes were downloaded or the number of decoders running at the receiver.
+    fun receiverMotion(ms:Long) {
+        if (ms !in 0L..15000L) return
+        receiverCount++
+        lastReceiver=ms
+    }
     val count get() = rows.size
     val full get() = count >= 30
     fun failed(driver: String, reason: String, prepMs: Long) {
@@ -28,17 +38,22 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
                 confirmed, timing?.optJSONObject("pickerActivation")?.optDouble("choiceToApplyMs"))
         }
         val category = evidence.optString("category","UNVERIFIED")
+        val history=evidence.optString("bodyHistory","UNKNOWN")
+        val firstUse = !evidence.has("bodyHistory") || history=="UNSEEN_IN_EPOCH"
         val verified = when (mode) {
             Mode.PREPARED -> category == "PREPARED" && exactCacheHit(timing)
-            Mode.METADATA -> category == "FRESH_NETWORK" && evidence.optString("missingAtApply")=="VIDEO"
-            Mode.COLD -> category == "FRESH_NETWORK" && evidence.optBoolean("coldCamera") && prepMs == 0L
+            Mode.METADATA -> firstUse && category == "FRESH_NETWORK" && evidence.optString("missingAtApply")=="VIDEO"
+            Mode.COLD -> firstUse && category == "FRESH_NETWORK" && evidence.optBoolean("coldCamera") && prepMs == 0L
             Mode.OBSERVE -> true
             else -> category == "FRESH_NETWORK"
         }
         val pass = verified && elapsed!=null && steady && evidence.optBoolean("continuityObserved") &&
             !evidence.optBoolean("senderOnly") && !owner.remote && owner.route in setOf(CameraOutput.Route.PHONE, CameraOutput.Route.TV)
         rows.add(Row(report.optLong("id",-1),driver,controller,category,report.optString("outcome"),
-            elapsed,prepMs,steady,early,pass,evidence.optBoolean("coldCamera")))
+            elapsed,prepMs,steady,early,pass,evidence.optBoolean("coldCamera") && firstUse,history,
+            evidence.optDouble("choiceToFirstByteMs").takeIf { it.isFinite() && it>=0 },
+            evidence.optString("missingAtApply","UNKNOWN"),
+            evidence.optDouble("choiceToReadMs").takeIf { it.isFinite() && it>=0 }))
     }
 
     private fun exactCacheHit(timing: JSONObject?): Boolean {
@@ -50,7 +65,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
             it.optString("source")=="CACHE" && it.optBoolean("completed") && it.optLong("bytes",0)>0
         }
     }
-    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows) }
+    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
 
     fun summary(): String {
         val times = rows.filter { it.qualified }.mapNotNull { it.elapsed }.sorted()
@@ -64,7 +79,8 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
                     " · p95 with prep ${kotlin.math.ceil(total95).toLong()} ms" else ""
         }
         val scope = if (owner.remote || owner.route in setOf(CameraOutput.Route.GRANDVISOR,CameraOutput.Route.GOOGLE))
-            "Sender only · receiver timing unavailable" else "${times.size}/$count verified · ${times.count{it<700}} under 700 ms · ${times.count{it<1000}} under 1 s$pct"
+            (if (receiverCount>0) "Sender only · receiver camera identity unverified"
+             else "Sender only · receiver timing unavailable") else "${times.size}/$count verified · ${times.count{it<700}} under 700 ms · ${times.count{it<1000}} under 1 s$pct"
         // Keep ordinary observation timing intact, but separate a truly
         // cold chain from a fresh segment whose manifest was already here.
         val cohorts = if (mode == Mode.OBSERVE && !owner.remote &&
@@ -77,18 +93,27 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
                     " · ${verified.count { it < 1000 }} under 1 s"
             }
         } else ""
-        return "${mode.name} · $scope$cohorts"
+        val receiver=lastReceiver?.let { "\nReceiver · $receiverCount moving layouts · last ${it} ms from send" }.orEmpty()
+        val stages=rows.lastOrNull()?.let { row ->
+            val first=row.firstByte?.let { " · first byte ${kotlin.math.ceil(it).toInt()} ms" }.orEmpty()
+            val read=row.dispatch?.let { " · read ${kotlin.math.ceil(it).toInt()} ms" }.orEmpty()
+            "\nLast · ${row.controller} · ${row.category} · ${row.history}$read$first"
+        }.orEmpty()
+        return "${mode.name} · $scope$cohorts$receiver$stages"
     }
 
     /** Every checkpoint is self-contained so a rotated export still has all picks. */
     fun checkpoint(): String = "A7_EXPERIMENT " + JSONObject()
         .put("mode",mode.name).put("run",startedNs).put("route",owner.route.name).put("remote",owner.remote)
         .put("secure",owner.protected).put("live",owner.live).put("summary",summary())
+        .put("receiverLayouts",receiverCount).put("lastReceiverMs",lastReceiver ?: JSONObject.NULL)
         .put("picks",JSONArray().apply {
             for (r in rows) put(JSONObject().put("id",r.id).put("driver",r.driver).put("controller",r.controller)
                 .put("category",r.category).put("outcome",r.status).put("prepMs",r.prepMs)
                 .put("withPreparationMs",r.elapsed?.plus(r.prepMs) ?: JSONObject.NULL)
                 .put("motionMs",r.elapsed ?: JSONObject.NULL).put("steady",r.steady)
+                .put("history",r.history).put("missing",r.supply).put("firstByteMs",r.firstByte ?: JSONObject.NULL)
+                .put("readMs",r.dispatch ?: JSONObject.NULL)
                 .put("coldCamera",r.cold).put("earlier",r.early ?: JSONObject.NULL).put("verified",r.qualified))
         })
 }

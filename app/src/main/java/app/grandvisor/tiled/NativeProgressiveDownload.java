@@ -7,6 +7,7 @@ final class NativeProgressiveDownload {
     private NativeProgressiveDownload() {}
     static native long open(byte[] config, int inputLimit, int outputLimit);
     static native int push(long handle, int feed, byte[] data, int offset, int count);
+    static native int incumbentRows(long handle);
     static native int singleBody(long handle, int feed, int mediaEnd);
     static native int attestTail(long handle, int feed, byte[] suffix);
     static native int proveFirstIndependentUnit(long handle, int maxBytes);

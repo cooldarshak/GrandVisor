@@ -814,6 +814,21 @@ internal class HevcArchiveVodSession(
     // descriptors, searched the uniform atlas and reconstructed all tile cells.
     // Keep the immutable geometry once; each fragment still independently
     // validates its HEVC initialization, sync picture and sample timing.
+    // Runs on the existing idle metadata worker. Planning does not read a
+    // media sample or allocate a decoder. Foreground code validates again.
+    internal fun prepareNextGeometry(report:CmafBoxInspector.Report, rate:Float, bitrate:Int?,
+                                    current:()->Boolean) {
+        if (closed || !current() || reservedAtlasSlots!=null || sourceInputs.size>=10 ||
+            !rate.isFinite() || kotlin.math.abs(rate-frameRate)>0.001) return
+        val onboard=OnboardPreview.source(report)?.copy(advertisedAverageBitrate=bitrate) ?: return
+        val plan=HevcMixedArchiveAtlasPlan.choose(sourceTiles+onboard,maximumOutputWidth,
+            HevcArchiveAtlasPlan.MAX_CODED_HEIGHT, checkCancelled={
+                if (closed || !current()) throw kotlinx.coroutines.CancellationException("Geometry retired")
+            })
+        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+            "A7_LAYOUT result=${if (plan!=null) "PREPARED" else "INCOMPATIBLE"} feeds=${sourceInputs.size+1}")
+    }
+
     internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
                                   codec: String, current: () -> Boolean): String {
         val candidate = OnboardPreview.source(report) ?: return "INITIALIZATION"
@@ -3957,6 +3972,7 @@ internal class HevcArchiveVodSession(
             val timing = if (candidate) actionTrace?.switchTiming else null
             val switchRead = if (cachedSource == null)
                 timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i]) else null
+            if (switchRead != null && reuseKey != null) switchRead.history = finiteReuse?.bodyHistory(reuseKey.body())
             val response = try {
                 if (cachedSource == null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,
                     number, fetchEpoch, i) {

@@ -46,6 +46,12 @@ internal object HevcMixedArchiveAtlasPlan {
         val fillerSlots: List<Int> = emptyList(), // raster slots not occupied by a selected picture
     )
 
+    // Numeric placement only. Never retain tracks, grants, codec buffers,
+    // parameter sets, output capability or a protected session between edits.
+    private data class Shape(val width:Int,val height:Int,val columns:List<Int>,val rows:List<Int>)
+    private data class Key(val sources:List<Shape>,val order:List<Int>,val ctb:Int,val maxW:Int,val maxH:Int)
+    private val templates=LinkedHashMap<Key,Plan>(12,0.75f,true)
+
     private data class Tile(val feed: Int, val index: Int, val col: Int, val row: Int,
                             val ctbsWide: Int, val ctbsHigh: Int, val pixelsWide: Int, val pixelsHigh: Int,
                             val sourceCell: HevcSourceCellSelection)
@@ -106,6 +112,36 @@ internal object HevcMixedArchiveAtlasPlan {
                     (source.sps.width.toLong() * source.sps.height)
             }
         } else availableTiles
+        val templateKey=Key(sources.map { source ->
+            Shape(source.sps.width,source.sps.height,requireNotNull(source.pps.tileColumnWidthsInCtbs).toList(),
+                requireNotNull(source.pps.tileRowHeightsInCtbs).toList())
+        },fillerTiles.map { it.feed },ctb,maximumWidth,maximumHeight)
+        val template=synchronized(templates) { templates[templateKey] }
+        if (template!=null) {
+            // Re-run ordinary output validation against this camera and device.
+            // A matching tile shape alone cannot qualify a new source.
+            val actual=template.cells.mapIndexed { slot, cell ->
+                HevcOutputCellPlacement(all[cell.feedIndex].tiles[cell.sourceTileIndex].sourceCell,
+                    slot % template.grid.columns,slot / template.grid.columns)
+            }
+            val checked=HevcOutputGridValidator.validate(template.grid,actual)
+            if (checked.compatible && checked.geometry?.codedWidth==template.codedWidth &&
+                checked.geometry?.codedHeight==template.codedHeight && outputEligible(template.codedWidth,template.codedHeight)) {
+                val rects=all.indices.map { feed ->
+                    val origin=template.cells.indices.first { slot -> slot !in template.fillerSlots &&
+                        template.cells[slot].feedIndex==feed && template.cells[slot].sourceTileIndex==0 }
+                    val x=origin % template.grid.columns
+                    val y=origin / template.grid.columns
+                    val px=(0 until x).sumOf { i -> template.cells[i].let { all[it.feedIndex].tiles[it.sourceTileIndex].pixelsWide } }
+                    val py=(0 until y).sumOf { i -> template.cells[i*template.grid.columns].let { all[it.feedIndex].tiles[it.sourceTileIndex].pixelsHigh } }
+                    visibleRect(px,py,sources[feed].sps)
+                }
+                checkCancelled?.invoke()
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                    "A7_LAYOUT result=REUSED feeds=${sources.size} width=${template.codedWidth} height=${template.codedHeight}")
+                return template.copy(sourceRects=rects)
+            }
+        }
         val unit = availableTiles.first()
         val sameCell = availableTiles.all { it.ctbsWide == unit.ctbsWide && it.ctbsHigh == unit.ctbsHigh &&
             it.pixelsWide == unit.ctbsWide * ctb && it.pixelsHigh == unit.ctbsHigh * ctb }
@@ -296,7 +332,13 @@ internal object HevcMixedArchiveAtlasPlan {
             // distinct evidence. Do not claim an unproven minimum.
             smallestAreaProven = !searchBudgetLimited || bestArea == sourceAreaLowerBound || bestArea == rectangleLowerBound,
             rectangleLowerBoundPixels = rectangleLowerBound,
-            searchNodes = searchNodes)
+            searchNodes = searchNodes)?.also { chosen ->
+            // Do not cache a compromise forced by a previous decoder.
+            if (rejectedDecoderCapabilities==0 && !searchBudgetLimited) synchronized(templates) {
+                if (templates.size>=12 && templateKey !in templates) templates.remove(templates.keys.first())
+                templates[templateKey]=chosen
+            }
+        }
     }
 
     private fun offsets(widths: List<Int>): IntArray = IntArray(widths.size).also { result ->

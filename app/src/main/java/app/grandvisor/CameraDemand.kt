@@ -1,8 +1,35 @@
 package app.grandvisor
 
+import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
+
 /** One ordering for the optional camera jobs. The programme and requested
  * foreground edits never acquire a permit here. Callers retain offer checks. */
 internal object CameraDemand {
+    // Rolling HLS and DASH, including receiver production. Keep the
+    // programme anchor and the latest addition in the first batch.
+    fun rollingPriority(count:Int):Set<Int> =
+        if (count>4) setOf(0,count-1) else emptySet()
+
+    fun deliverySlots(reserve:Long,constrained:Boolean,preparing:Int):Int {
+        if (reserve<6000 || preparing<0) return 0
+        val cap=if (constrained || reserve<9000) 1 else 2
+        return (cap-preparing).coerceAtLeast(0)
+    }
+
+    // Fetch the parent containing the previous entry while it still has
+    // runway. Near its end spend the read on the first safe continuation.
+    fun deliveryParent(position:Long,current:PickerMediaWindow?,next:PickerMediaWindow?):PickerMediaWindow? {
+        if (current==null || current.durationUs<=0 || position<current.positionMs) return next
+        val remaining=current.durationUs/1000-(position-current.positionMs)
+        if (remaining<=0) return next
+        return if (remaining>=700 || next==null) current else next
+    }
+
+    // Stable ordering within equal deadlines preserves event pairing. A tap
+    // or a currently active event has no future due time and goes first.
+    fun <T> byDeadline(channels:List<T>,due:Map<T,Long>):List<T> =
+        channels.distinct().sortedBy { due[it] ?: Long.MIN_VALUE }
+
     fun <T : Any> viewport(available: List<T>, installed: Set<T>, focus: T?,
                            visible: List<T>, reads: Int): List<T> {
         val eligible = available.toSet() - installed

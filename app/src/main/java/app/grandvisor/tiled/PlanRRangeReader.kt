@@ -51,6 +51,74 @@ internal object PlanRRangeReader {
             entries.add(NegativeProbe(factory, key, now + NEGATIVE_TTL_MS))
         }
     }
+    /** Explicit clear-replay diagnostic. No response may enter the player,
+     * compressed cache or a cold-add timing cohort. */
+    fun checkCamera(factory: DataSource.Factory, uri: android.net.Uri, phaseUs: Long,
+                    durationUs: Long, control:Boolean, current: () -> Boolean): String {
+        if (uri.scheme!="https" || !admission.tryAcquire()) return "BUSY_OR_UNSUPPORTED"
+        val start=SystemClock.elapsedRealtime()
+        try {
+            if (!current()) return "STALE"
+            val spec=DataSpec.Builder().setUri(uri).build()
+            if (control) return measureFull(factory,spec,phaseUs,durationUs,start,current)
+            val prefix=readPart(factory,spec,0,8192)
+            val at=SystemClock.elapsedRealtime()
+            val plan=try { CameraRangeIndex.window(prefix.bytes,prefix.total,phaseUs,durationUs) }
+                finally { prefix.bytes.fill(0) } ?: return "PREFIX_UNSUPPORTED"
+            if (!current()) return "STALE"
+            val body=readPart(factory,spec,plan.offset,plan.size,prefix.total,prefix.tag)
+            try {
+                if (!current()) return "STALE"
+                return "RANGE_VERIFIED prefixMs=${at-start} rangeMs=${SystemClock.elapsedRealtime()-at} " +
+                    "samples=${plan.first}..${plan.end-1}/${plan.count} bytes=${plan.size}/${prefix.total}"
+            } finally { body.bytes.fill(0) }
+        } catch (failure:Unsupported) { return failure.reason }
+        catch (failure:IOException) { return "TRANSPORT_${failure.javaClass.simpleName}" }
+        finally { admission.release() }
+    }
+
+    // Time the progressive byte threshold and EOF on the SAME ordinary
+    // request. Keep just 8 KiB. A threshold is not proof of decoding.
+    private fun measureFull(factory:DataSource.Factory,spec:DataSpec,phaseUs:Long,durationUs:Long,
+                            start:Long,current:()->Boolean):String {
+        val source=factory.createDataSource()
+        val buffer=ByteArray(8192)
+        try {
+            val total=source.open(spec)
+            val code=(source as? PlanRHttpStatus)?.planRResponseCode() ?: (source as? HttpDataSource)?.responseCode
+            if (code!=200 || source.uri!=spec.uri || total !in 8192L..2_097_152L ||
+                header(source.responseHeaders,"Content-Range")!=null ||
+                header(source.responseHeaders,"Content-Encoding")?.equals("identity",true)==false ||
+                header(source.responseHeaders,"Content-Length")?.toLongOrNull()!=total)
+                return "FULL_UNSUPPORTED"
+            var read=0
+            var first=-1L
+            var threshold=-1L
+            var end=-1L
+            while (read<total) {
+                if (!current() || Thread.currentThread().isInterrupted) return "STALE"
+                val off=if (read<buffer.size) read else 0
+                val want=minOf(buffer.size-off,total.toInt()-read)
+                val count=source.read(buffer,off,want)
+                if (count !in 1..want) return "FULL_INCOMPLETE"
+                read+=count
+                val now=SystemClock.elapsedRealtime()-start
+                if (first<0) first=now
+                if (read==buffer.size) {
+                    val plan=CameraRangeIndex.window(buffer,total,phaseUs,durationUs)
+                    if (plan!=null) end=plan.offset+plan.size
+                }
+                if (end>0 && threshold<0 && read>=end) threshold=now
+            }
+            if (source.read(buffer,0,1)!=C.RESULT_END_OF_INPUT || !current()) return "FULL_UNVERIFIED"
+            return "FULL_VERIFIED firstByteMs=$first windowAvailableMs=$threshold " +
+                "fullMs=${SystemClock.elapsedRealtime()-start} windowEnd=$end bytes=$read"
+        } finally {
+            buffer.fill(0)
+            source.close()
+        }
+    }
+
     private class Unsupported(val reason:String):IOException("Exact strong-ETag range response unavailable")
     internal data class Extent(val start:Long,val end:Long,val total:Long)
     private data class Part(val bytes:ByteArray,val total:Long,val tag:String,val expiry:Long)

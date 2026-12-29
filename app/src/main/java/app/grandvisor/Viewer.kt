@@ -3549,7 +3549,7 @@ private fun LayoutSheet(app: AppState) {
                         PlayerSecondaryButton("A · Prepared video") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.PREPARED) }
                         PlayerSecondaryButton("B · Fresh video with metadata ready") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.METADATA) }
                         PlayerSecondaryButton(if (app.observingCameraChanges) "C · Stop and save" else "C · Observe manual and Director adds") { app.observeCameraChanges() }
-                        Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast timing covers the sender only.",style=UiType.footnote)
+                        Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast shows receiver layout receipts separately when available.",style=UiType.footnote)
                         PlayerSecondaryButton("D · Cold camera") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.COLD) }
                         Text("Use the same setup as A and B. D picks cameras without a cached master. It counts only verified new manifest, playlist, initialization and video requests.", style=UiType.footnote)
                         PlayerSecondaryButton("E · Check shared preview grid") {
@@ -3578,10 +3578,12 @@ private fun LayoutSheet(app: AppState) {
                                     modifier = Modifier.fillMaxWidth().height(64.dp))
                             }
                         }
+                        PlayerSecondaryButton("F · Test camera byte ranges") { app.runA7PhoneCheck(rangeOnly=true) }
+                        Text("F compares one ordinary download and one indexed range on two clear 540p onboards at the same replay position. Run after D.",style=UiType.footnote)
                         PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck() }
                         PlayerSecondaryButton("Compare ordinary feed additions") { app.runA7PhoneCheck(indexed = false) }
                         Text("The two comparison runs choose unexpected cameras. Catch-up forces indexed delivery. Compare uses ordinary playback settings.", style=UiType.footnote)
-                        Text(app.a7Status,style=UiType.footnote)
+                        Text(app.a7Status,style=UiType.footnote,modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     if(!PlanRProductionBenchmark.running){
                         PlayerSecondaryButton("Run automatic Plan A2 Rust benchmark"){PlanRProductionBenchmark.startA2(app)}

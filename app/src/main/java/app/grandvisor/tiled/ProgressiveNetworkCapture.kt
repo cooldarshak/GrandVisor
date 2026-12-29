@@ -460,6 +460,11 @@ internal class ProgressiveNetworkCapture(
             submittedBytes+=count
             if (submitted[i] == bytes.size) completedSources++
             if(pictures>latestPictures){
+                if (latestPictures==0 && app.grandvisor.DiagnosticLogs.recording) {
+                    val prepared = NativeProgressiveDownload.incumbentRows(handle)
+                    Log.i("PitwallPlanS","A7_ASSEMBLY sequence=$sequence incumbentRows=$prepared " +
+                        "firstBatch=$pictures feeds=${buffers.size} completeInputs=$completedSources")
+                }
                 latestPictures=pictures
                 if(buffers.indices.any{arrived.get(it)<checkNotNull(buffers[it]).size}){
                     earlyPictures=pictures
