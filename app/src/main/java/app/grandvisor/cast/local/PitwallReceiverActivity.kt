@@ -250,7 +250,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var replayStartupExpiry: Job? = null
     private var optionalReplayWarmup: Job? = null
     private class EarlyReplayPreparation(
-        val key: PairedReplayPreparationKey,
+        val key: PairedPreparationKey,
         val owner: FcastConnection,
         val incumbent: ExoPlayer,
         val grant: ReceiverWidevine?,
@@ -999,19 +999,29 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (!active || !renderingReported || decoderCount != 1 || receiverRetirementUnverified ||
             pendingAuthorization != null || loadingRequested || queuedReplayCut != null ||
             current.totalBufferedDuration < 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) return
-        val key = PairedReplayPreparationKey.parse(body) ?: return
+        val key = PairedPreparationKey.parse(body) ?: return
         if (key.previousId != playbackId()) return
-        val previous = streamMetadata() ?: return
-        val metadata = body.getJSONObject("metadata").getJSONObject("custom")
-        if (previous.optLong("contentId", -1L) != key.contentId || previous.optBoolean("live") != key.live ||
-            key.live && (previous.optLong("wallClockBaseMs", -1L) != key.wallClockBaseMs ||
-                !current.isCurrentMediaItemLive || !current.isCurrentMediaItemSeekable) ||
-            !sameQueuedProgramme(metadata, current, key.programme)) return
         val authorization = validatePlay(body, prepareOnly = true)
         val grant = widevine
-        if (authorization != key.authorization || if (authorization == null) grant != null
-            else grant?.coversContinuation(authorization) != true) return
-        val account = grant?.continuationAccount(key.contentId)
+        val account = when (key) {
+            is PairedReplayPreparationKey -> {
+                val previous = streamMetadata() ?: return
+                val metadata = body.getJSONObject("metadata").getJSONObject("custom")
+                if (previous.optLong("contentId", -1L) != key.contentId || previous.optBoolean("live") != key.live ||
+                    key.live && (previous.optLong("wallClockBaseMs", -1L) != key.wallClockBaseMs ||
+                        !current.isCurrentMediaItemLive || !current.isCurrentMediaItemSeekable) ||
+                    !sameQueuedProgramme(metadata, current, key.programme)) return
+                if (authorization != key.authorization || if (authorization == null) grant != null
+                    else grant?.coversContinuation(authorization) != true) return
+                grant?.continuationAccount(key.contentId)
+            }
+            is PairedArchivePreparationKey -> {
+                val old = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                if (authorization != null || grant != null || current.isCurrentMediaItemLive ||
+                    !PairedArchivePreparationKey.matchesIncumbent(old, key)) return
+                null
+            }
+        }
         val network = DefaultNetworkEpoch.snapshot()
         if (earlyReplayPreparation?.let { it.key == key && ownsEarlyReplay(it) } == true) return
         retireEarlyReplay()
@@ -1027,6 +1037,16 @@ class PitwallReceiverActivity : ComponentActivity() {
             try {
                 if (account != null && !account.matchesCurrent(this@PitwallReceiverActivity)) return@launch
                 if (!ownsEarlyReplay(early)) return@launch
+                if (key is PairedArchivePreparationKey) {
+                    val initializers = early.cache.prepareArchiveHls(Uri.parse(key.url), factory) ?: return@launch
+                    if (!ownsEarlyReplay(early)) return@launch
+                    early.manifestReady = true
+                    if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=STAGED " +
+                        "load=${key.playbackId} route=ARCHIVE_HLS elapsedMs=${SystemClock.elapsedRealtime() - early.startedMs}")
+                    runInterruptible(Dispatchers.IO) { early.cache.prepareArchiveInitializers(initializers, factory) }
+                    return@launch
+                }
+                check(key is PairedReplayPreparationKey)
                 val manifest = runInterruptible(Dispatchers.IO) {
                     early.cache.prepareManifest(Uri.parse(key.url), factory, EARLY_REPLAY_MANIFEST_BYTES) { candidate ->
                         candidate.dynamic == key.live && candidate.periodCount == 1 &&
@@ -1053,7 +1073,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun adoptEarlyReplay(body: JSONObject): EarlyReplayPreparation? {
         val early = earlyReplayPreparation ?: return null
         if (early.epoch != loadEpoch || !ownsEarlyReplay(early) ||
-            early.key != PairedReplayPreparationKey.parse(body)) {
+            early.key != PairedPreparationKey.parse(body)) {
             retireEarlyReplay()
             return null
         }
@@ -1067,9 +1087,10 @@ class PitwallReceiverActivity : ComponentActivity() {
         early ?: return null
         val ready = early.manifestReady && early.grant === grant && ownsEarlyReplay(early)
         if (!ready) early.close()
+        val native = early.key as? PairedReplayPreparationKey
         if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY " +
-            "step=${if (ready) "ATTACHED" else "MISSED"} load=${early.key.playbackId} live=${early.key.live} " +
-            "protected=${early.key.authorization != null} overlapMs=${loadStartedMs - early.startedMs}")
+            "step=${if (ready) "ATTACHED" else "MISSED"} load=${early.key.playbackId} live=${native?.live == true} " +
+            "protected=${native?.authorization != null} overlapMs=${loadStartedMs - early.startedMs}")
         return early.takeIf { ready }
     }
 
@@ -1251,7 +1272,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                         requireNotNull(priorPlayer), preflightGrant)
                 else null
                 workingTimeline = initialTimeline
-                val verifiedDash = initialTimeline?.manifest ?: if (preflightFactory != null) {
+                val verifiedDash = initialTimeline?.manifest ?: if (preflightFactory != null &&
+                    earlyReady?.key !is PairedArchivePreparationKey) {
                     kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
                         verifyRelayManifest(nextBody,preflightFactory)
                     }

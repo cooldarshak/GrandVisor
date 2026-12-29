@@ -24,7 +24,7 @@ import kotlin.coroutines.coroutineContext
 internal class NativeComposedCastSession(
     val feeds: List<F1DashFeedCapture.Feed>,
     val contentId: Long,
-    userAgent: String, ascendon: String, entitlement: String, factory: DataSource.Factory,
+    userAgent: String, ascendon: String, entitlement: String, private val factory: DataSource.Factory,
     address: String, peer: InetAddress, private val preferredHeight: Int, private val language: String,
     val live: Boolean, val durationMs: Long, private val dashClockOffsetMs: Long, private val hlsClockOffsetMs: Long,
     audioLabel: String, private val startAtLiveEdge: Boolean = false, val phoneWindowStartMs: Long? = null,
@@ -72,6 +72,16 @@ internal class NativeComposedCastSession(
     private val capture = F1ArchiveFeedCapture(userAgent, ascendon, entitlement, factory, 0, preferredHeight,
         fullPictures = true, nativeContext = nativeContext, nativeRequested = { nativeRequested },
         autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = { preparingProtectedWindow })
+    private val sourceAuthority = app.grandvisor.tiled.RollingFeedAuthority(userAgent, ascendon, entitlement, null)
+
+    fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =
+        factory.takeIf { sourceAuthority.matches(app.grandvisor.tiled.RollingFeedAuthority(userAgent, token, entitlement, null)) }
+
+    fun inheritRollingSources(previous: NativeComposedCastSession) {
+        capture.inheritRollingSources(previous.capture)
+    }
+    fun prebuildRollingSuccessor() = capture.prebuildRollingSuccessor()
+
     private val initialAudioIndex = feeds.indexOfFirst { it.label == audioLabel }.also { require(it >= 0) }
     private val audioReader = CmafHttpReader(factory)
     private val sidecarMetadata = CastSidecarMetadata(audioReader,{ !live && capture.clearOutput })

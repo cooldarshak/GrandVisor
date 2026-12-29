@@ -273,6 +273,35 @@ assert.equal(channel.rendered(1,10.5),true);
 custom({senderId:'controller',data:{...bakedProbe,playbackId:'baked6',clockId:'second-producer',ticket:'initial'}});
 assert.deepEqual(messages.at(-1),{type:'bakedClockReply',playbackId:'baked6',clockId:'second-producer',ticket:'initial',
   positionUtcMs:1700000010500,running:true,speed:1});
+const clearIncumbent={senderId:'controller',media:{contentId:'clear-incumbent',customData:{
+  pitwallScene:scene,playbackId:'incumbent-clear'}}};
+assert.equal(load(clearIncumbent),clearIncumbent);
+mediaInfo=clearIncumbent.media;
+const clearPreparation={type:'prepareArchiveLayout',previousId:'incumbent-clear',playbackId:'prepared-clear',scene:moved};
+const clearReplacement={senderId:'controller',media:{contentId:'clear-replacement',customData:{
+  pitwallScene:moved,playbackId:'prepared-clear'}}};
+const preparedCount=()=>messages.filter(message=>message.type==='layoutPreparationUsed').length;
+const beforePrepare=preparedCount();
+custom({senderId:'unpaired',data:clearPreparation});
+custom({senderId:'controller',data:{...clearPreparation,previousId:'stale'}});
+assert.equal(load(clearReplacement),clearReplacement);
+assert.equal(preparedCount(),beforePrepare);
+assert.equal(load(clearIncumbent),clearIncumbent);
+mediaInfo=clearIncumbent.media;
+custom({senderId:'controller',data:clearPreparation});
+assert.equal(accepted,scene);
+assert.equal(load(clearReplacement),clearReplacement);
+assert.equal(preparedCount(),beforePrepare+1);
+assert.equal(messages.at(-1).playbackId,'prepared-clear');
+assert.deepEqual(preparedGeometry,quads(moved));
+assert.equal(load(clearIncumbent),clearIncumbent);
+mediaInfo=clearIncumbent.media;
+custom({senderId:'controller',data:clearPreparation});
+const geometryChanged={...clearReplacement,media:{...clearReplacement.media,customData:{
+  ...clearReplacement.media.customData,pitwallScene:scene}}};
+assert.equal(load(geometryChanged),geometryChanged);
+assert.equal(accepted,scene);
+assert.equal(preparedCount(),beforePrepare+1);
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated

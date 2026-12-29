@@ -132,7 +132,7 @@ internal class FcastConnection(
 
     /** Optional preparation never occupies a playback-control slot on failure. */
     fun sendReplayPreparation(playBody: JSONObject): Boolean = canPrepareReplay &&
-        PairedReplayPreparationKey.parse(playBody) != null &&
+        PairedPreparationKey.parse(playBody) != null &&
         outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.REPLAY_PREPARE, playBody)))).isSuccess
 
     fun cancelReplayPreparation(previousId: String, playbackId: String): Boolean {

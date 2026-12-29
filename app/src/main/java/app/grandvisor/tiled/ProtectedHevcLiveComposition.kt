@@ -200,6 +200,8 @@ internal object ProtectedHevcLiveComposition {
         var nativeOutputParameters: HevcOutputParameterSetWriter.Output? = null
         var nativeParameterEpoch = -1L
         var progressiveGeometry: ProgressiveGeometry? = null
+        @Volatile var successorParameters: SuccessorParameters? = null
+        var stagedParameterKey: Pair<List<List<String>>, HevcOutputParameterSetWriter.Request>? = null
         val feeds = labels.associateWith(::FeedState)
         @Volatile var status: String = "WAITING_FOR_ACTIVE_PROTECTED_INIT_SEGMENTS"
         var outputInitializationSegment: ByteArray? = null
@@ -228,6 +230,8 @@ internal object ProtectedHevcLiveComposition {
             nativeOutputParameters = null
             nativeParameterEpoch = -1L
             progressiveGeometry = null
+            successorParameters = null
+            stagedParameterKey = null
             outputHistory.forEach(OutputFragment::zero)
             outputHistory.clear()
             if (localNativeHeader || castNativeHeader) NativeFragmentLease.trim()
@@ -286,6 +290,68 @@ internal object ProtectedHevcLiveComposition {
     // An overlapping local preflight must never evict a Cast or other
     // composition group. The coordinator permits only one retiring producer.
     fun hasSpareSession():Boolean = sessionIndex.size < MAX_SESSIONS
+
+    /** Only codec parameters for an empty successor slot. Candidate media,
+     * protection and programme alignment still enter through the normal proof. */
+    internal class SuccessorParameters(
+        val key: Pair<List<List<String>>, HevcOutputParameterSetWriter.Request>,
+        val output: HevcOutputParameterSetWriter.Output,
+        val sourceEpoch: Long,
+    )
+
+    fun prebuildSuccessorParameters(group: String) {
+        val inputs = synchronized(this) {
+            val session = sessions[group]?.takeIf { !it.retired && it.requireNativeOutput &&
+                it.hasPublishedOutput && it.labels.size in 2..7 &&
+                it.successorParameters?.sourceEpoch != it.nativeEpoch.get() } ?: return
+            val configurations = session.labels.map { label ->
+                session.feeds.getValue(label).track?.hevcConfiguration ?: return
+            }
+            Triple(session, configurations, session.nativeEpoch.get())
+        }
+        val (session, configurations, epoch) = inputs
+        val standby = configurations.lastOrNull { it.sps.singleOrNull()?.displayHeight == 540 }
+            ?: configurations.last()
+        val successor = configurations + standby
+        try {
+            // This private layout has no registered group, samples, DRM
+            // state, source owner or output. Do the codec work off the
+            // incumbent composition monitor.
+            val layout = Session(group, session.labels + "", session.sourceTileIndices + 0,
+                session.fullPictures, session.localNativeHeader, session.castNativeHeader,
+                session.nativeContext, session.nativeHeaderRequested)
+            val mixed = successor.map { it.sps.single().width to it.sps.single().height }.distinct().size > 1
+            val plan = if (mixed && session.fullPictures) HevcMixedArchiveAtlasPlan.choose(
+                successor.map { HevcMixedArchiveAtlasPlan.Source(it.vps.single(), it.sps.single(), it.pps.single()) },
+                maximumWidth = 4096, maximumHeight = HevcArchiveAtlasPlan.MAX_CODED_HEIGHT)
+                ?: return else null
+            val candidate = outputLayout(layout, successor, plan, mixed, codingParametersCompatible = true)
+            val key = layout.outputParametersKey ?: return
+            synchronized(this) {
+                if (!session.retired && sessions[group] === session && session.nativeEpoch.get() == epoch &&
+                    session.labels.indices.all { i ->
+                        session.feeds.getValue(session.labels[i]).track?.hevcConfiguration === configurations[i]
+                    }) session.successorParameters = SuccessorParameters(key, candidate.parameters, epoch)
+            }
+        } catch (_: RuntimeException) {
+            // Geometry is optional. The exact successor still fits normally.
+        } catch (_: LinkageError) {
+            // Keep the loaded programme running when native work is unavailable.
+        }
+    }
+
+    fun successorParameters(group: String): SuccessorParameters? =
+        sessionIndex[group]?.takeUnless { it.retired }?.let { session ->
+            session.successorParameters?.takeIf { it.sourceEpoch == session.nativeEpoch.get() }
+        }
+
+    @Synchronized fun offerSuccessorParameters(group: String, prepared: SuccessorParameters) {
+        val session = sessions[group]?.takeIf { !it.retired && !it.hasPublishedOutput } ?: return
+        if (session.labels.size != prepared.key.first.size) return
+        session.outputParametersKey = prepared.key
+        session.stagedParameterKey = prepared.key
+        session.outputParameters = prepared.output
+    }
 
     @Synchronized
     /** Production entry point: a missing memory-admission context can never
@@ -736,8 +802,14 @@ internal object ProtectedHevcLiveComposition {
         )
         val outputParameters = if (stableProfile &&
             session.outputParametersKey == (profileKey to outputRequest)) {
+            if (session.stagedParameterKey == session.outputParametersKey) {
+                session.stagedParameterKey = null
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanS",
+                    "A7_ROLLING_PREBUILD result=ADOPTED scope=CODEC_PARAMETERS feeds=${session.labels.size}")
+            }
             requireNotNull(session.outputParameters)
         } else {
+            session.stagedParameterKey = null
             (if (session.requireNativeOutput) requireNotNull(
                 NativeProtectedPlan.matchingOutputParameters(listOf(sourceVps, sourceSps, sourcePps), outputRequest, null)
             ) { "Native protected parameter-set generation rejected" }

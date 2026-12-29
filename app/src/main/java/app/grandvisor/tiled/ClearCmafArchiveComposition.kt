@@ -34,6 +34,39 @@ internal class ClearCmafArchiveComposition(
     var status: String = "WAITING_FOR_CLEAR_CMAF"
         private set
 
+    internal data class LayoutKey(val profiles: List<List<String>>, val rate: Pair<Int, Int>, val fullPictures: Boolean)
+    internal data class LayoutPlan(
+        val geometry: ProtectedHevcLiveComposition.SourceGeometry?,
+        val grid: HevcOutputGridDimensions,
+        val cells: List<HevcTizenGridComposer.CellSelection>,
+        val columns: Int,
+        val rows: Int,
+    )
+    internal class SuccessorLayout(val key: LayoutKey, val plan: LayoutPlan)
+    private class LayoutSource(val key: LayoutKey, val sets: List<HevcMixedArchiveAtlasPlan.Source>)
+    @Volatile private var layoutSource: LayoutSource? = null
+    @Volatile private var nextLayout: Pair<LayoutSource, SuccessorLayout>? = null
+    private var offeredLayout: SuccessorLayout? = null
+
+    fun hasLayoutSource() = layoutSource != null
+
+    fun prebuildSuccessorLayout() {
+        val current = layoutSource ?: return
+        if (current.sets.size !in 2..7 || nextLayout?.first === current) return
+        val donor = current.sets.indexOfLast { it.sps.displayHeight == 540 }.takeIf { it >= 0 }
+            ?: current.sets.lastIndex
+        val sets = current.sets + current.sets[donor]
+        val key = current.key.copy(profiles = current.key.profiles + listOf(current.key.profiles[donor]))
+        val plan = try { planLayout(sets, key.rate) } catch (_: RuntimeException) { return }
+        if (layoutSource === current) nextLayout = current to SuccessorLayout(key, plan)
+    }
+
+    fun successorLayout(): SuccessorLayout? = nextLayout?.takeIf { it.first === layoutSource }?.second
+
+    fun offerSuccessorLayout(prepared: SuccessorLayout) {
+        offeredLayout = prepared
+    }
+
     /** transferSource is only used by the HLS capture owner, which relinquishes
      * each exact source array before its cancellation/finally cleanup. */
     fun compose(feeds: List<HevcClearCmafGridComposer.Feed>,
@@ -74,42 +107,16 @@ internal class ClearCmafArchiveComposition(
         val timescale = requireNotNull(track.timescale)
         val sampleDuration = fragment.sampleTimings.map { requireNotNull(it.durationTicks) }.distinct().single()
         val (frameRateNumerator, frameRateDenominator) = reducePositiveHevcFrameRate(timescale, sampleDuration)
-        val configuration = requireNotNull(track.hevcConfiguration)
-        val sps = configuration.sps.single()
-        val pps = configuration.pps.single()
-        val sourceCellHeight = if (pps.tilesEnabled) {
-            minOf(sps.height, requireNotNull(pps.tileRowHeightsInCtbs).first() * sps.ctbSize)
-        } else sps.height
-        // A partial bottom CTB cannot become an interior row without changing CABAC data.
-        // Keep those feeds in one row; genuinely full source tiles can use the 2x2 grid.
-        val sourceSets = reports.map { report -> requireNotNull(report.tracks.single().hevcConfiguration).let {
-            HevcMixedArchiveAtlasPlan.Source(it.vps.single(),it.sps.single(),it.pps.single())
-        } }
-        val mixed = if (fullPictures && sourceSets.any { it.sps.width != sps.width || it.sps.height != sps.height ||
-                it.pps.tileColumnWidthsInCtbs != pps.tileColumnWidthsInCtbs ||
-                it.pps.tileRowHeightsInCtbs != pps.tileRowHeightsInCtbs }) {
-            requireNotNull(HevcMixedArchiveAtlasPlan.choose(sourceSets,4096,HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) { w,h ->
-                HevcArchiveDecoderCapability.supportsClearAtlas(w,h,timescale.toDouble()/sampleDuration)
-            }) { "Rolling clear sources have incompatible mixed atlas geometry" }
-        } else null
-        val atlas = if (fullPictures && mixed == null) requireNotNull(HevcArchiveAtlasPlan.choose(feeds.size, sps.width, sps.height, 4096, 2160)) {
-            "Complete clear source pictures exceed the HD TV atlas limit"
-        } else null
-        val sourceColumns = if (pps.tilesEnabled) pps.numTileColumns else 1
-        val sourceRows = if (pps.tilesEnabled) pps.numTileRows else 1
-        val columns = mixed?.grid?.columns?.coerceAtMost(feeds.size) ?: atlas?.columns ?: if (feeds.size == 4 && sourceCellHeight % sps.ctbSize == 0) 2 else feeds.size
-        val rows = mixed?.grid?.rows ?: atlas?.rows ?: feeds.size / columns
-        val nextGeometry = if (fullPictures) {
-            val sourceSps = sourceSets.map { it.sps }
-            val rects = mixed?.sourceRects ?: if (sourceSps.any { it.displayWidth != sps.displayWidth || it.displayHeight != sps.displayHeight ||
-                    it.conformanceWindowLeft != 0 || it.conformanceWindowTop != 0 }) {
-                sourceSps.mapIndexed { i, actual ->
-                    HevcMixedArchiveAtlasPlan.visibleRect((i % columns) * sps.width, (i / columns) * sps.height, actual)
-                }
-            } else emptyList()
-            ProtectedHevcLiveComposition.SourceGeometry(sps.width, sps.height,
-                sps.displayWidth, sps.displayHeight, columns, rows, rects)
-        } else null
+        val rate = frameRateNumerator to frameRateDenominator
+        val configs = reports.map { requireNotNull(it.tracks.single().hevcConfiguration) }
+        val sourceSets = configs.map { config ->
+            HevcMixedArchiveAtlasPlan.Source(config.vps.single(), config.sps.single(), config.pps.single())
+        }
+        val layoutKey = LayoutKey(configs.map { it.parameterSetFingerprints }, rate, fullPictures)
+            .takeIf { key -> key.profiles.all { it.isNotEmpty() } }
+        val staged = offeredLayout?.takeIf { it.key == layoutKey }
+        offeredLayout = null
+        val plan = staged?.plan ?: planLayout(sourceSets, rate)
         val independentlyDecodable = fragment.sampleTimings.first().sampleFlags?.let { (it and 0x00010000L) == 0L } == true
         val previous = if (independentlyDecodable) 0 else sourceHistory[feeds.first().label]?.size ?: 0
         require(previous < 3) { "Clear HLS archive did not provide a random-access picture within the bounded source window" }
@@ -118,13 +125,7 @@ internal class ClearCmafArchiveComposition(
                 inspectedMedia = null, validatedInitialization = null)
         }
         val request = HevcClearCmafGridComposer.Request(
-            composingFeeds, mixed?.grid ?: HevcOutputGridDimensions(columns * (if (fullPictures) sourceColumns else 1), rows * (if (fullPictures) sourceRows else 1)),
-            mixed?.cells ?: if (fullPictures) (0 until columns * rows).flatMap { slot ->
-                (0 until sourceRows).flatMap { y -> (0 until sourceColumns).map { x ->
-                    HevcTizenGridComposer.CellSelection(minOf(slot, feeds.lastIndex), y * sourceColumns + x,
-                        (slot % columns) * sourceColumns + x, (slot / columns) * sourceRows + y)
-                } }
-            } else feeds.indices.map { HevcTizenGridComposer.CellSelection(it, 0, it % columns, it / columns) },
+            composingFeeds, plan.grid, plan.cells,
             firstOutputSequenceNumber = sequence - previous,
             frameRateNumerator = frameRateNumerator, frameRateDenominator = frameRateDenominator
         )
@@ -214,7 +215,9 @@ internal class ClearCmafArchiveComposition(
             nativeClear.publish(produced.nativeEpoch) {
                 checkCurrent()
                 if (initialization == null) initialization = output.initializationSegment.copyOf()
-                geometry = nextGeometry
+                geometry = plan.geometry
+                if (layoutKey != null && layoutSource?.key != layoutKey && nativeContext != null)
+                    layoutSource = LayoutSource(layoutKey, sourceSets)
                 history += newFragments
                 feeds.forEachIndexed { index, feed ->
                     val stored = sourceHistory.getOrPut(feed.label) { mutableListOf() }
@@ -230,9 +233,11 @@ internal class ClearCmafArchiveComposition(
                     sourceHistory.values.sumOf { fragments -> fragments.sumOf { it.size.toLong() } })
                 sequence += newFragments.size
                 repeat(evictions) { history.removeAt(0).zero() }
-                status = "CLEAR_HEVC_CMAF_COMPOSED_NOT_YET_PLAYED; layout=${columns}x${rows}"
+                status = "CLEAR_HEVC_CMAF_COMPOSED_NOT_YET_PLAYED; layout=${plan.columns}x${plan.rows}"
             }
             published = true
+            if (staged != null && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanS",
+                "A7_ROLLING_PREBUILD result=ADOPTED scope=CLEAR_GEOMETRY feeds=${feeds.size}")
             if (requested && eligible)
                 reportRoute(requested, if (produced.nativeEpoch != null) "RUST" else "JVM",
                     if (produced.nativeEpoch != null) "VALIDATED_CLEAR_ROLLING" else nativeClear.decision.reason)
@@ -243,6 +248,49 @@ internal class ClearCmafArchiveComposition(
                 finally { newOwned.forEach { it.close() }; output.mediaFragments.forEach { it.fill(0) } }
             }
         }
+    }
+
+    private fun planLayout(sourceSets: List<HevcMixedArchiveAtlasPlan.Source>, rate: Pair<Int, Int>): LayoutPlan {
+        val sps = sourceSets.first().sps
+        val pps = sourceSets.first().pps
+        val sourceCellHeight = if (pps.tilesEnabled) {
+            minOf(sps.height, requireNotNull(pps.tileRowHeightsInCtbs).first() * sps.ctbSize)
+        } else sps.height
+        // A partial bottom CTB cannot become an interior row without changing CABAC data.
+        // Keep those feeds in one row; genuinely full source tiles can use the 2x2 grid.
+        val mixed = if (fullPictures && sourceSets.any { it.sps.width != sps.width || it.sps.height != sps.height ||
+                it.pps.tileColumnWidthsInCtbs != pps.tileColumnWidthsInCtbs ||
+                it.pps.tileRowHeightsInCtbs != pps.tileRowHeightsInCtbs }) {
+            requireNotNull(HevcMixedArchiveAtlasPlan.choose(sourceSets,4096,HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) { w,h ->
+                HevcArchiveDecoderCapability.supportsClearAtlas(w,h,rate.first.toDouble() / rate.second)
+            }) { "Rolling clear sources have incompatible mixed atlas geometry" }
+        } else null
+        val atlas = if (fullPictures && mixed == null) requireNotNull(HevcArchiveAtlasPlan.choose(sourceSets.size, sps.width, sps.height, 4096, 2160)) {
+            "Complete clear source pictures exceed the HD TV atlas limit"
+        } else null
+        val sourceColumns = if (pps.tilesEnabled) pps.numTileColumns else 1
+        val sourceRows = if (pps.tilesEnabled) pps.numTileRows else 1
+        val columns = mixed?.grid?.columns?.coerceAtMost(sourceSets.size) ?: atlas?.columns ?: if (sourceSets.size == 4 && sourceCellHeight % sps.ctbSize == 0) 2 else sourceSets.size
+        val rows = mixed?.grid?.rows ?: atlas?.rows ?: sourceSets.size / columns
+        val geometry = if (fullPictures) {
+            val sourceSps = sourceSets.map { it.sps }
+            val rects = mixed?.sourceRects ?: if (sourceSps.any { it.displayWidth != sps.displayWidth || it.displayHeight != sps.displayHeight ||
+                    it.conformanceWindowLeft != 0 || it.conformanceWindowTop != 0 }) {
+                sourceSps.mapIndexed { i, actual ->
+                    HevcMixedArchiveAtlasPlan.visibleRect((i % columns) * sps.width, (i / columns) * sps.height, actual)
+                }
+            } else emptyList()
+            ProtectedHevcLiveComposition.SourceGeometry(sps.width, sps.height,
+                sps.displayWidth, sps.displayHeight, columns, rows, rects)
+        } else null
+        val grid = mixed?.grid ?: HevcOutputGridDimensions(columns * (if (fullPictures) sourceColumns else 1), rows * (if (fullPictures) sourceRows else 1))
+        val cells = mixed?.cells ?: if (fullPictures) (0 until columns * rows).flatMap { slot ->
+                (0 until sourceRows).flatMap { y -> (0 until sourceColumns).map { x ->
+                    HevcTizenGridComposer.CellSelection(minOf(slot, sourceSets.lastIndex), y * sourceColumns + x,
+                        (slot % columns) * sourceColumns + x, (slot / columns) * sourceRows + y)
+                } }
+            } else sourceSets.indices.map { HevcTizenGridComposer.CellSelection(it, 0, it % columns, it / columns) }
+        return LayoutPlan(geometry, grid, cells, columns, rows)
     }
 
     fun outputTiming(): CmafWindowTiming? = CmafWindowTiming.from(history)
@@ -264,6 +312,9 @@ internal class ClearCmafArchiveComposition(
 
     fun reset() {
         nativeClear.close()
+        layoutSource = null
+        nextLayout = null
+        offeredLayout = null
         initialization?.fill(0); initialization = null; geometry = null
         history.forEach { it.zero() }; history.clear()
         sourceHistory.values.forEach { fragments -> fragments.forEach { it.fill(0) } }; sourceHistory.clear()

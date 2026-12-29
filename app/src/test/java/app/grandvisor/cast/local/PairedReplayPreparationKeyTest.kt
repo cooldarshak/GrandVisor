@@ -59,6 +59,26 @@ class PairedReplayPreparationKeyTest {
         }
     }
 
+    @Test fun clearHlsKeepsTheExactPreviousLoadProgrammeAndRelay() {
+        val previous = JSONObject().put("playbackId", "incumbent")
+            .put("pitwallClearArchive", JSONObject().put("version", 1).put("contentId", 7L).put("programme", 11))
+        val archive = previous.getJSONObject("pitwallClearArchive")
+        val custom = JSONObject().put("playbackId", "candidate")
+            .put("pitwallClearArchive", JSONObject(archive.toString()).put("previousId", "incumbent"))
+        val body = JSONObject().put("container", "application/x-mpegURL")
+            .put("url", "https://192.168.0.4/p/lease/master.m3u8")
+            .put("metadata", JSONObject().put("custom", custom))
+        val prepared = PairedPreparationKey.parse(body) as PairedArchivePreparationKey
+        org.junit.Assert.assertTrue(PairedArchivePreparationKey.matchesIncumbent(previous, prepared))
+        archive.put("programme", 12)
+        org.junit.Assert.assertFalse(PairedArchivePreparationKey.matchesIncumbent(previous, prepared))
+        custom.put("pitwallLicense", JSONObject())
+        assertNull(PairedPreparationKey.parse(body))
+        custom.remove("pitwallLicense")
+        body.put("url", "https://192.168.0.4/p/changed/master.m3u8")
+        assertNotEquals(prepared, PairedPreparationKey.parse(body))
+    }
+
     private fun offer(live: Boolean, protected: Boolean): JSONObject {
         val metadata = JSONObject().put("playbackId", "candidate")
             .put(if (live) "pitwallLiveContinuation" else "pitwallReplayContinuation", "incumbent")

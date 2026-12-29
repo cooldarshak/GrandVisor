@@ -21,6 +21,64 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReceiverReplayWindowTest {
+    @Test fun pairedArchiveStagesClearPlaylistsAndOnlyExactLocalMaps() = runBlocking {
+        val entry = Uri.parse("https://example.test/p/lease/master.m3u8")
+        val audio = "a-0123456789abcdef01234567"
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Programme",DEFAULT=YES,URI="audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="hvc1.1.6.L120,mp4a.40.2",AUDIO="audio"
+            video.m3u8
+        """.trimIndent()
+        fun playlist(map: String) = """
+            #EXTM3U
+            #EXT-X-VERSION:7
+            #EXT-X-TARGETDURATION:2
+            #EXT-X-MAP:URI="$map"
+            #EXTINF:1.92,
+            segment.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val resources = mutableMapOf("master.m3u8" to master, "video.m3u8" to playlist("init.mp4"),
+            "audio.m3u8" to playlist(audio), audio to "init audio", "init.mp4" to "init video")
+        val opened = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val factory = DataSource.Factory {
+            object : DataSource by ByteArrayDataSource(byteArrayOf(1)) {
+                private var source = ByteArrayDataSource(byteArrayOf(1))
+                override fun open(dataSpec: DataSpec): Long {
+                    val name = requireNotNull(dataSpec.uri.lastPathSegment)
+                    opened.add(name)
+                    source = ByteArrayDataSource(resources.getValue(name).encodeToByteArray())
+                    return source.open(dataSpec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int) = source.read(buffer, offset, length)
+                override fun getUri(): Uri? = source.uri
+                override fun close() = source.close()
+            }
+        }
+        ReceiverReplayStartup { 0L }.use { cache ->
+            val maps = requireNotNull(cache.prepareArchiveHls(entry, factory))
+            assertEquals(setOf(audio, "init.mp4"), maps.map { it.lastPathSegment }.toSet())
+            cache.prepareArchiveInitializers(maps, factory)
+            val claimed = mutableListOf<Uri>()
+            val prepared = cache.factory(factory) { claimed.add(it) }
+            fun consume(uri: Uri) {
+                val source = prepared.createDataSource()
+                try { source.open(DataSpec.Builder().setUri(uri).build()) } finally { source.close() }
+            }
+            consume(entry)
+            maps.forEach(::consume)
+            assertEquals(setOf(entry) + maps, claimed.toSet())
+            assertEquals(5, opened.size)
+            consume(entry)
+            assertEquals(6, opened.size)
+        }
+        resources["video.m3u8"] = playlist("init.mp4").replace("#EXTINF",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"private-key\"\n#EXTINF")
+        ReceiverReplayStartup { 0L }.use { cache -> assertNull(cache.prepareArchiveHls(entry, factory)) }
+        assertFalse(opened.contains("private-key"))
+    }
+
     @Test fun preparesOneManifestAndOnlyTheExactProgrammeInitializersBeforeFinalPlayback() {
         val opens = mutableListOf<String?>()
         val preparedReads = mutableListOf<Uri>()
@@ -28,7 +86,7 @@ class ReceiverReplayWindowTest {
         val manifestBytes = manifestXml().toByteArray()
         val factory = DataSource.Factory {
             object : DataSource by ByteArrayDataSource(byteArrayOf(1, 2, 3)) {
-                private var source = ByteArrayDataSource(ByteArray(0))
+                private var source = ByteArrayDataSource(byteArrayOf(1))
 
                 override fun open(spec: DataSpec): Long {
                     opens += spec.uri.lastPathSegment

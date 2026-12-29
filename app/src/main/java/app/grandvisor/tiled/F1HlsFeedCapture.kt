@@ -143,7 +143,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 private val tvReplaySpeed: Float? = null,
                                 private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null,
                                 private val prepareProtectedPrefixes: () -> Boolean = { false },
-                                private val rollingAuthority: RollingFeedAuthority? = null) {
+                                private val rollingAuthority: RollingFeedAuthority? = null,
+                                private val rollingSources: RollingSourceHistory? = null) {
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
     private data class PreparedOffers(
         val offers: List<Offer>, val selected: Offer, val playlist: HlsMediaPlaylist, val expiryMs: Long,
@@ -156,6 +157,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
     private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
                        val reuseExpiresMs:Long=0L,val reuseNetworkScope:Any?=null, val exactResponse:Boolean=true){
+        val rollingId by lazy { RollingSourceHistory.initializationId(bytes) }
         // Local to this exact init object; never persisted across authorization
         // or an EXT-X-MAP replacement. A new media fragment must re-prove it.
         var verifiedInband:CmafBoxInspector.Report?=null
@@ -237,6 +239,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private val capabilityLogAt = LinkedHashMap<Pair<String, Int>, Long>()
     private val clearComposition = ClearCmafArchiveComposition(fullPictures = fullPictures,
         nativeContext = nativeContext?.applicationContext, nativeRequested = nativeRequested)
+    fun hasClearLayoutSource() = clearComposition.hasLayoutSource()
+    fun prebuildClearSuccessorLayout() = clearComposition.prebuildSuccessorLayout()
+    fun clearSuccessorLayout() = clearComposition.successorLayout()
+    fun offerClearSuccessorLayout(layout: ClearCmafArchiveComposition.SuccessorLayout) =
+        clearComposition.offerSuccessorLayout(layout)
+
     private val compositionDispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { task ->
         Thread({
             // Active rolling composition is playback-critical: prefer it over
@@ -1802,6 +1810,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Indexed owned storage ensures cancellation still zeroes successfully
             // fetched fragments when a different feed fails. Avoid serial I/O.
             val media = MutableList(selected.size) { ByteArray(0) }
+            val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
+            val sourceKeys = if (rollingSources != null && handoffNetwork.known) selected.indices.map { index ->
+                val playlist = playlists[index]
+                val segment = segments[index]
+                val init = inits[index]
+                if (!playlist.hasProgramDateTime || !init.exactResponse) null else RollingSourceHistory.Key(
+                    selected[index].feed.manifestUrl, playlist.baseUri,
+                    UriUtil.resolveToUri(playlist.baseUri, segment.url), segment.byteRangeOffset, segment.byteRangeLength,
+                    init.uri, init.offset, init.length, playlist.startTimeUs + segment.relativeStartTimeUs,
+                    segment.durationUs, discontinuities[index].toLong())
+            } else emptyList()
+            val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(selected.size)
+            val reusedSources = BooleanArray(selected.size)
             val reports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
             val inspectedClear = arrayOfNulls<HevcClearCmafGridComposer.InspectedMedia>(selected.size)
             val resolvedDuringFetch=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
@@ -1883,9 +1904,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             .also{discoveries[index]=it}
                     }else null
                     runInterruptible {
-                        media[index] = reader.read(
+                        val key = sourceKeys.getOrNull(index)
+                        val reused = key?.let { rollingSources?.read(it, inits[index].rollingId) }
+                        if (reused != null) {
+                            handoffBodies[index] = reused
+                            reusedSources[index] = true
+                            media[index] = reused.bytes
+                        } else {
+                            val response = reader.read(
                             UriUtil.resolveToUri(playlists[index].baseUri, segment.url),
                             MAX_MEDIA_BYTES, segment.byteRangeOffset, segment.byteRangeLength,
+                            cacheMetadata = key != null,
                             validateContainerFraming=true,
                             protectedPrefix=if(transaction?.acceptsPrefixes==true||discovery!=null||coldPossible){
                                 {bytes:ByteArray,committed:Int->
@@ -1901,7 +1930,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     }
                                 }
                             }else null
-                        ).bytes
+                            )
+                            media[index] = response.bytes
+                            if (key != null && response.uri == key.media &&
+                                response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
+                                handoffBodies[index] = RollingSourceHistory.Body(response.bytes,
+                                    inits[index].rollingId, response.metadataExpiresAtMs)
+                            }
+                        }
                     }
                     if(early)inspectors.withPermit {
                         runInterruptible {
@@ -2139,6 +2175,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 requireNotNull(coldReports[index]) else resolvedReports[index]
                         }
                     }
+                    coroutineContext.ensureActive()
+                    rollingSources?.publishVerified(sourceKeys.mapIndexedNotNull { index, key ->
+                        if (key == null) null else handoffBodies[index]?.let { key to it }
+                    }, handoffNetwork)
                 }
                 composeMs = android.os.SystemClock.elapsedRealtime() - composeStartedMs
                 trial?.rollingGroup(reports.count{it!=null})
@@ -2169,7 +2209,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
                         ?.let { (it - before).coerceAtLeast(0L) }
                 }
-                android.util.Log.i("GrandVisorSingleDecoder", "HLS_CMAF_CAPTURE feeds=${feeds.size} protection=${if (clear) "CLEAR" else "CBCS"} aligned=PASS composed=${if (clear) clearComposition.hasOutput() else ProtectedHevcLiveComposition.hasOutput(group)} fetchMs=$fetchMs composeMs=$composeMs totalMs=${android.os.SystemClock.elapsedRealtime() - startedMs} archiveClockMs=$positionMs segmentStartUs=${aligned.first().absoluteStartUs} " +
+                android.util.Log.i("GrandVisorSingleDecoder", "HLS_CMAF_CAPTURE feeds=${feeds.size} protection=${if (clear) "CLEAR" else "CBCS"} aligned=PASS composed=${if (clear) clearComposition.hasOutput() else ProtectedHevcLiveComposition.hasOutput(group)} fetchMs=$fetchMs composeMs=$composeMs totalMs=${android.os.SystemClock.elapsedRealtime() - startedMs} archiveClockMs=$positionMs segmentStartUs=${aligned.first().absoluteStartUs} retainedSources=${reusedSources.count { it }} " +
                     "processAllocBytesDuringSegment=${allocated ?: -1L} processGcDuringSegment=${collections ?: -1L} " +
                     "sourceBytes=$capturedSourceBytes sourceHistoryTransferBytes=${if (clear) capturedSourceBytes else 0L} ioConcurrency=4 compositionWorker=BELOW_UI_PRIORITY")
                 snapshot(group, format, aligned.first().absoluteStartUs, feeds.size)

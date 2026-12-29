@@ -1,5 +1,8 @@
 package app.grandvisor.tiled
 
+import android.os.SystemClock
+import app.grandvisor.DefaultNetworkEpoch
+import app.grandvisor.DefaultNetworkEpochReducer
 import app.grandvisor.ManifestProtocol
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -30,18 +33,36 @@ internal class F1ArchiveFeedCapture(
         app.grandvisor.PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to ascendon, "entitlementtoken" to entitlement)),
         recoveryPriority)
     private val rollingAuthority = RollingFeedAuthority(userAgent, ascendon, entitlement, dataSourceFactory)
+    private val rollingSources = nativeContext?.takeUnless { finiteOnly }?.let { context ->
+        RollingSourceHistory(rollingAuthority, reserve = { bytes ->
+            val memory = NativeStitchingDeviceBudget.sample(context)
+            if (memory == null || memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory) ||
+                app.grandvisor.MediaOriginRecovery.programmeReads.get() > 0) null
+            else SpeculativeMemoryAdmission.process.tryReserve(bytes, SpeculativeMemoryAdmission.limit(memory))
+        })
+    }
+    @Volatile private var rollingGroup: String? = null
+    private var preparedSuccessor: PreparedSuccessor? = null
+    private var lastLayoutAttemptMs = -3_200L
+    private data class PreparedSuccessor(
+        val protected: ProtectedHevcLiveComposition.SuccessorParameters?,
+        val clear: ClearCmafArchiveComposition.SuccessorLayout?,
+        val network: DefaultNetworkEpochReducer.Snapshot,
+        val readyAtMs: Long,
+    )
+
     @Volatile private var programmePriority = false
     private val preparePrefixes = { !programmePriority && prepareProtectedPrefixes() }
     private val dashCapture = if (finiteOnly) null else
         F1DashFeedCapture(userAgent, ascendon, entitlement, dataSourceFactory = factory,
             maximumVideoHeight = maximumHeight, minimumVideoHeight = minimumHeight, autoPreferredHeight = autoPreferredHeight,
             autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = preparePrefixes,
-            rollingAuthority = rollingAuthority)
+            rollingAuthority = rollingAuthority, rollingSources = rollingSources)
     private val hlsCapture = if (finiteOnly) null else
         F1HlsFeedCapture(factory, maximumHeight, minimumCaptureHeight = minimumHeight,
             fullPictures = fullPictures, nativeContext = nativeContext, nativeRequested = nativeRequested,
             autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps,
-            prepareProtectedPrefixes = preparePrefixes, rollingAuthority = rollingAuthority)
+            prepareProtectedPrefixes = preparePrefixes, rollingAuthority = rollingAuthority, rollingSources = rollingSources)
     private val dash get() = checkNotNull(dashCapture)
     private val hls get() = checkNotNull(hlsCapture)
     private var usingHls = false
@@ -51,6 +72,44 @@ internal class F1ArchiveFeedCapture(
             else dashCapture?.offeredSourceDimensions.orEmpty().ifEmpty { finiteOffers }
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
+
+    fun inheritRollingSources(previous: F1ArchiveFeedCapture) {
+        if (!rollingAuthority.matches(previous.rollingAuthority)) return
+        previous.rollingSources?.let { rollingSources?.inherit(it) }
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val priorGroup = previous.rollingGroup ?: return
+        val protected = ProtectedHevcLiveComposition.successorParameters(priorGroup)
+        val clear = previous.hlsCapture?.clearSuccessorLayout()
+        if (protected != null || clear != null) {
+            preparedSuccessor = PreparedSuccessor(protected, clear, network, SystemClock.elapsedRealtime())
+        }
+    }
+
+    fun prebuildRollingSuccessor() {
+        val group = rollingGroup ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastLayoutAttemptMs < 3_200L ||
+            !ProtectedHevcLiveComposition.hasOutput(group) && hlsCapture?.hasClearLayoutSource() != true) return
+        lastLayoutAttemptMs = now
+        PrebuiltCameraCut.submit {
+            if (rollingGroup == group) {
+                if (hlsCapture?.hasClearLayoutSource() == true) hls.prebuildClearSuccessorLayout()
+                else ProtectedHevcLiveComposition.prebuildSuccessorParameters(group)
+            }
+        }
+    }
+
+    private fun beginRollingCapture(group: String) {
+        if (rollingGroup == group) return
+        rollingGroup = group
+        val staged = preparedSuccessor ?: return
+        preparedSuccessor = null
+        if (DefaultNetworkEpoch.snapshot() == staged.network &&
+            SystemClock.elapsedRealtime() - staged.readyAtMs in 0L..3_200L) {
+            staged.protected?.let { ProtectedHevcLiveComposition.offerSuccessorParameters(group, it) }
+            staged.clear?.let { hlsCapture?.offerClearSuccessorLayout(it) }
+        }
+    }
 
     /** Timing hint and opaque single-use continuation within an authorized owner. */
     internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed): RollingFeedPreparation? =
@@ -115,6 +174,7 @@ internal class F1ArchiveFeedCapture(
 
     suspend fun captureNext(group: String, feeds: List<F1DashFeedCapture.Feed>,
                             published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot {
+        beginRollingCapture(group)
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
         if (usingHls) return hls.captureAtPosition(group, feeds, 0, live = true, published = published)
         val snapshot = dash.captureNext(group, feeds, published)
@@ -128,6 +188,7 @@ internal class F1ArchiveFeedCapture(
     suspend fun captureLiveAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, dashPositionMs: Long,
                                       hlsPositionMs: Long,
                                       published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot {
+        beginRollingCapture(group)
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
         if (usingHls) return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false,
             published = published)
@@ -166,6 +227,7 @@ internal class F1ArchiveFeedCapture(
                                   growingReference: GrowingHlsClock.Reference? = null,
                                   allowGrowing: Boolean = false,
                                   published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot {
+        beginRollingCapture(group)
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
         if (usingHls) return hls.captureAtPosition(group, feeds, playbackPositionMs,
             growingReference = growingReference, allowGrowing = allowGrowing, published = published)
@@ -197,10 +259,13 @@ internal class F1ArchiveFeedCapture(
     fun widevinePssh(): ByteArray? = if (usingHls) hls.widevinePssh() else dash.widevinePssh()
     override fun reset() {
         usingHls = false
+        rollingGroup = null
+        preparedSuccessor = null
         finiteOffers = emptyMap()
         val retirement=ArchiveRetirementSteps()
         retirement.run { dashCapture?.reset() }
         retirement.run { hlsCapture?.reset() }
+        retirement.run { rollingSources?.close() }
         retirement.finish()
     }
 }

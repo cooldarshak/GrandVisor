@@ -3236,20 +3236,31 @@ class AppState(
             localConnection?.rejectControl()
         }
     }
+    private fun pairedArchiveLoadBody(
+        relay: app.grandvisor.cast.SceneCastRelay, scene: VideoScene?, time: Long, nextLoadId: String,
+        previousLoadId: String?, content: Long, programme: Int?,
+    ): JSONObject {
+        val holdAudio = !castPlaybackHandedOff
+        val custom = JSONObject().put("playbackId", nextLoadId)
+        scene?.let { custom.put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(it)) }
+        if (programme != null) custom.put("pitwallClearArchive", JSONObject().put("version", 1)
+            .put("contentId", content).put("programme", programme).apply {
+                previousLoadId?.let { put("previousId", it) }
+            })
+        return JSONObject()
+            .put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
+            .put("time", time / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
+            .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
+    }
+
     private fun loadLocalCastMedia(
-        relay: app.grandvisor.cast.SceneCastRelay,
-        scene: VideoScene,
+        relay: app.grandvisor.cast.SceneCastRelay, scene: VideoScene, nextLoadId: String,
+        previousLoadId: String?, content: Long, programme: Int?,
     ) {
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val time = castFramePositionMs.coerceAtLeast(0L)
-        val nextLoadId = java.util.UUID.randomUUID().toString()
         val holdAudio = !castPlaybackHandedOff
-        val body = JSONObject()
-            .put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
-            .put("time", time / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
-            .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
-                .put("custom", JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
-                    .put("playbackId", nextLoadId)))
+        val body = pairedArchiveLoadBody(relay, scene, time, nextLoadId, previousLoadId, content, programme)
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))
         beginLocalCastLoad(nextLoadId, holdAudio)
@@ -4259,6 +4270,17 @@ class AppState(
         val usingLocalReceiver = localChosen
         val originalConnection = localConnection
         val originalGoogleReceiver = googleCastRemoteClient
+        val originalGoogleSession = googleCastSession
+        val previousGoogleLoad = googleLoadId.takeIf {
+            !usingLocalReceiver && usesLayoutCastReceiver && castPlaybackHandedOff && castSceneConfirmed &&
+                castRelay != null && it.isNotBlank()
+        }
+        val pairedLoadId = java.util.UUID.randomUUID().toString()
+        val previousPairedArchive = localLoadId.takeIf {
+            usingLocalReceiver && castPlaybackHandedOff && castSceneConfirmed && castRelay != null && it.isNotBlank()
+        }
+        val archiveContent = castTiles.first().contentId
+        val archiveProgramme = castTiles.singleOrNull { it.audible }?.channel?.channelId
         castBusy = true; castStatus = "Preparing ${castTiles.size} feed${if (castTiles.size == 1) "" else "s"} for the TV…"
         message = castStatus
         val generation = castCoordinator.beginPreparation()
@@ -4272,6 +4294,8 @@ class AppState(
         castPreparationJob = scope.launch {
             var relay: app.grandvisor.cast.SceneCastRelay? = null
             var ownedSession: app.grandvisor.tiled.HevcArchiveVodSession? = null
+            var pairedPreparationSent = false
+            var pairedLoadSent = false
             try {
                 val expectedLabels = selection.map { it.second }.toSet()
                 val activeComposition = (singleDecoderScenePlayer?.archiveSessionForCast() ?: castRelay?.session)
@@ -4331,16 +4355,30 @@ class AppState(
                 else castSenderAddress(googleCastSession?.castDevice?.inetAddress)
                 val factory = PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
                 val layout = kotlinx.coroutines.coroutineScope {
-                    val audioReady = async(kotlinx.coroutines.Dispatchers.IO) {
-                        val programme = requestedProgramme ?: session.clockLabel
-                        session.awaitProgramme(programme)
-                        relay = app.grandvisor.cast.SceneCastRelay(session, app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
-                            peer = if (usingLocalReceiver) originalConnection?.socket?.inetAddress else null,
-                            tls = if (usingLocalReceiver) requireNotNull(originalConnection?.secureSession) else null,
-                            programmeLabel = programme)
-                        requireNotNull(relay).validateAudio()
+                    val audioReady = async {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val programme = requestedProgramme ?: session.clockLabel
+                            session.awaitProgramme(programme)
+                            relay = app.grandvisor.cast.SceneCastRelay(session, app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
+                                peer = if (usingLocalReceiver) originalConnection?.socket?.inetAddress else null,
+                                tls = if (usingLocalReceiver) requireNotNull(originalConnection?.secureSession) else null,
+                                programmeLabel = programme)
+                            requireNotNull(relay).validateAudio()
+                        }
+                        if (originalConnection?.canPrepareReplay == true && previousPairedArchive != null &&
+                            previousPairedArchive == localLoadId && archiveProgramme != null && ownsPreparation()) {
+                            val body = pairedArchiveLoadBody(requireNotNull(relay), null, castFramePositionMs.coerceAtLeast(0L),
+                                pairedLoadId, previousPairedArchive, archiveContent, archiveProgramme)
+                            pairedPreparationSent = originalConnection.sendReplayPreparation(body)
+                        }
                     }
                     val scene = if (usingLocalReceiver || usesLayoutCastReceiver) awaitCastLayout { castVideoScene(session) } else null
+                    if (scene != null && previousGoogleLoad != null && previousGoogleLoad == googleLoadId &&
+                        originalGoogleSession != null && originalGoogleSession === googleCastSession && ownsPreparation()) {
+                        val message = JSONObject().put("type", "prepareArchiveLayout").put("previousId", previousGoogleLoad)
+                            .put("playbackId", pairedLoadId).put("scene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
+                        runCatching { originalGoogleSession.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, message.toString()) }
+                    }
                     audioReady.await()
                     scene
                 }
@@ -4361,7 +4399,11 @@ class AppState(
                 if (castTiles.associate { it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight } != requestedHeights)
                     throw kotlinx.coroutines.CancellationException("Cast source quality changed during preparation")
                 castResources.ensureReplacementCapacity()
-                if (localChosen) loadLocalCastMedia(requireNotNull(relay), requireNotNull(layout))
+                if (localChosen) {
+                    loadLocalCastMedia(requireNotNull(relay), requireNotNull(layout), pairedLoadId,
+                        previousPairedArchive, archiveContent, archiveProgramme)
+                    pairedLoadSent = true
+                }
                 castResources.retireBaked()
                 castResources.retireArchive(relay)
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
@@ -4373,7 +4415,7 @@ class AppState(
                 if (localChosen) {
                     castStatus = "Waiting for the TV's first rendered frame…"; message = castStatus
                     startCastSceneUpdates(requireNotNull(relay))
-                } else loadGoogleCastMedia(requireNotNull(relay), layout)
+                } else loadGoogleCastMedia(requireNotNull(relay), layout, nextLoadId = pairedLoadId)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 if (relay != null && castRelay === relay) releaseCastRelay()
                 castResources.closeArchiveSession(relay)
@@ -4397,6 +4439,8 @@ class AppState(
                     message = castStatus
                 }
             } finally {
+                if (pairedPreparationSent && !pairedLoadSent && previousPairedArchive != null)
+                    originalConnection?.cancelReplayPreparation(previousPairedArchive, pairedLoadId)
                 ownedSession?.close()
                 if (generation == castPreparationGeneration) {
                     castBusy = false; castPreparationJob = null
@@ -4637,6 +4681,7 @@ class AppState(
     private fun loadGoogleCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay,
         layoutScene: VideoScene? = if (usesLayoutCastReceiver) castVideoScene(relay.session) else null,
+        nextLoadId: String = java.util.UUID.randomUUID().toString(),
     ) {
         val client = googleCastRemoteClient ?: return
         val timingDescriptor = if (googleTimingCandidate())
@@ -4671,7 +4716,7 @@ class AppState(
         }
         val presentationTransfer = googlePresentationTransfer
         clearGoogleTimingLoad()
-        googleLoadId = java.util.UUID.randomUUID().toString()
+        googleLoadId = nextLoadId
         if (timingDescriptor != null) googleTimingLoadId = googleLoadId
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
@@ -5287,7 +5332,12 @@ class AppState(
             var receiverPreparationSent = false
             var receiverLoadSent = false
             try {
-                val factory = published?.transport ?: PlanRMediaTransport.factory(userAgent,
+                val priorWithSameProgramme = incumbent?.takeIf {
+                    continueProgramme && it.contentId == contentId && it.live == live &&
+                        it.ownsInstalledOffer(audio.feed.sourceStream)
+                }
+                val factory = published?.transport ?: priorWithSameProgramme?.successorTransport(userAgent, token, entitlement)
+                    ?: PlanRMediaTransport.factory(userAgent,
                     mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
                 owned = app.grandvisor.cast.NativeComposedCastSession(
                     captureFeeds,
@@ -5302,6 +5352,7 @@ class AppState(
                     nativeContext = context, initialNativeRequested = settings.nativeRustStitching,
                     autoBandwidthBps = compositionBandwidthBudget(selectedQualities), trackLiveHandoffCoverage = live)
                 val next = requireNotNull(owned)
+                priorWithSameProgramme?.let(next::inheritRollingSources)
                 preparingNativeCast = next
                 fun validateCastSelection() {
                     if (localConnection !== connection || generation != castPreparationGeneration ||
@@ -8239,15 +8290,27 @@ class AppState(
     private var forecastHeaders: List<String> = emptyList()
 
     private fun maintainPrebuiltCameraCut(stable: Boolean, reserve: Long) {
-        if (!stable || reserve < 12_000L || !settings.nativeRustStitching ||
+        if (!stable || !settings.nativeRustStitching ||
             settings.cameraLevel < CameraLevel.METADATA || !PlanRProduction.reuse ||
             !api.hasMultiview || auth != AuthState.SIGNED_IN || playbackSpeed != 1f || inPip ||
-            isLive || protectedRollingSceneActive || castPlaybackHandedOff || castBusy ||
+            castBusy ||
             picker?.selected?.isNotEmpty() == true || archiveCompositionStarting ||
             selectionTransitions.pending != null || cameraPublication != null || busy || arranging ||
             benchmarkSeekPending || PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running ||
             archiveWorkThermalStatus !in 0..2 || thermal >= 4 || avcRetentionUnderPressure ||
             isTv && !tvHudPacing.canStartCamera(System.nanoTime())) return
+        if (isLive || protectedRollingSceneActive || castPlaybackHandedOff) {
+            if (reserve < CameraDemand.idleHeaderFloor(true)) return
+            if (castPlaybackHandedOff) {
+                if (pairedAdvancing(android.os.SystemClock.elapsedRealtime())) {
+                    nativeComposedCast?.prebuildRollingSuccessor()
+                }
+            } else if (observedActiveVideoDecoders == 1) {
+                (playbackWork.capture as? F1ArchiveFeedCapture)?.prebuildRollingSuccessor()
+            }
+            return
+        }
+        if (reserve < 12_000L) return
         val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return
         val owner = runningClearProgramme(programme.contentId,allowDirectorOutput=true) ?: return
         val graph = owner.archiveVideoGraph ?: return
@@ -15113,6 +15176,8 @@ class AppState(
         val overlap = (pendingRemoval || additive) &&
             if (directorEdit == null) canOverlapProtectedCapture() else hasProtectedCaptureSlot()
         if (directorEdit != null && (!overlap || !playbackWork.canRefreshInstalled())) return
+        if (overlap && !wirelessPreparation && successorId == null && protectedCompositionAudioMaster === audioMaster)
+            (playbackWork.capture as? F1ArchiveFeedCapture)?.let(capture::inheritRollingSources)
         val captureTicket=playbackWork.prepareCapture(capture,refreshInstalled=overlap) {
             ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
         }
@@ -21135,8 +21200,12 @@ class AppState(
         if (!current()) return
         livePreparation?.cancel()
         publishedFeedHandoff?.close()
-        val transport = if (receiver) PlanRMediaTransport.factory(userAgent,
-            mapOf("ascendontoken" to token, "entitlementtoken" to entitlement)) else null
+        val transport = if (receiver) {
+            nativeComposedCast?.takeIf {
+                it.contentId == programme.contentId && it.ownsInstalledOffer(programme.feed.sourceStream)
+            }?.successorTransport(userAgent, token, entitlement) ?: PlanRMediaTransport.factory(userAgent,
+                mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
+        } else null
         val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport) {
             authorized() && android.os.SystemClock.elapsedRealtime() - now in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }

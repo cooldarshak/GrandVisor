@@ -2311,7 +2311,10 @@ class ProductionWiringTests(unittest.TestCase):
                                 aligned.index("beginAlignedPreparation(group"))
                 self.assertLess(aligned.index("beginAlignedPreparation(group"),
                                 aligned.index("currentTransaction.set(it)"))
-                self.assertLess(aligned.index("owned[index] = readBounded("),aligned.index("init?.await()"))
+                self.assertLess(aligned.index("val response = reader.read(request, MAX_MEDIA_FRAGMENT_BYTES"),
+                                aligned.index("if (retained == null) runInterruptible { freshRead() }"))
+                self.assertLess(aligned.index("if (retained == null) runInterruptible { freshRead() }"),
+                                aligned.index("init?.await()"))
                 self.assertLess(aligned.index("init?.await()"),aligned.index("CmafBoxInspector.inspect("))
                 self.assertLess(aligned.index("CmafBoxInspector.inspect("),
                                 aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
@@ -2420,7 +2423,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("isCurrent = { !session.retired && isCurrent() }",protected)
         clear=contents(prefix+"tiled/ClearCmafArchiveComposition.kt")
         self.assertIn("nativeClear.publish(produced.nativeEpoch) {\n                checkCurrent()",clear)
-        self.assertLess(clear.index("checkCurrent()",clear.index("nativeClear.publish(")),clear.index("geometry = nextGeometry"))
+        self.assertLess(clear.index("checkCurrent()",clear.index("nativeClear.publish(")),clear.index("geometry = plan.geometry"))
         hls=contents(prefix+"tiled/F1HlsFeedCapture.kt")
         self.assertIn("clearComposition.latestOutputVersion()",hls)
         self.assertIn("isCurrent = { owner[kotlinx.coroutines.Job]?.isActive!=false }",hls)

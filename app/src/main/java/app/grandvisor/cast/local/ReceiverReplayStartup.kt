@@ -12,12 +12,17 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.dash.manifest.Representation
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import app.grandvisor.DiagnosticLogs
 import app.grandvisor.MediaMemoryAccounting
 import app.grandvisor.tiled.CmafHttpReader
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -67,6 +72,72 @@ internal class ReceiverReplayStartup(
         val chosen = startupRepresentations(manifest, programme) ?: return
         val resources = initializers(chosen) ?: return
         fill(resources, factory, AUDIO_BYTES + VIDEO_INIT_BYTES)
+    }
+
+    /** A paired clear archive publishes immutable playlists in one exact
+     * relay directory. This stage has no player, network credentials or DRM. */
+    suspend fun prepareArchiveHls(master: Uri, factory: DataSource.Factory): Set<Uri>? {
+        val audio = archiveResource(master, "audio.m3u8") ?: return null
+        val video = archiveResource(master, "video.m3u8") ?: return null
+        runInterruptible(Dispatchers.IO) {
+            stageHls(master, factory) { playlist ->
+                val hls = playlist as? HlsMultivariantPlaylist
+                hls != null && hls.variants.singleOrNull()?.url == video &&
+                    hls.audios.singleOrNull()?.url == audio && hls.sessionKeyDrmInitData.isEmpty()
+            }
+        } ?: return null
+        val playlists = coroutineScope {
+            val selectedAudio = async { runInterruptible(Dispatchers.IO) { stageHlsMedia(audio, factory) } }
+            val selectedVideo = async { runInterruptible(Dispatchers.IO) { stageHlsMedia(video, factory) } }
+            listOf(selectedAudio.await() ?: return@coroutineScope null, selectedVideo.await() ?: return@coroutineScope null)
+        } ?: return null
+        return playlists.mapNotNullTo(linkedSetOf()) { playlist ->
+            val maps = playlist.segments.mapNotNull { it.initializationSegment }
+            val map = maps.firstOrNull()?.takeIf { candidate ->
+                candidate.byteRangeOffset == 0L && candidate.byteRangeLength == C.LENGTH_UNSET.toLong() &&
+                    maps.all { it.url == candidate.url && it.byteRangeOffset == candidate.byteRangeOffset &&
+                        it.byteRangeLength == candidate.byteRangeLength }
+            }
+            map?.url?.let { archiveResource(master, it) }
+        }
+    }
+
+    fun prepareArchiveInitializers(initializers: Set<Uri>, factory: DataSource.Factory) {
+        fill(initializers, factory, AUDIO_BYTES + VIDEO_INIT_BYTES)
+    }
+
+    private fun stageHlsMedia(uri: Uri, factory: DataSource.Factory): HlsMediaPlaylist? =
+        stageHls(uri, factory) { playlist ->
+            val media = playlist as? HlsMediaPlaylist
+            media != null && media.hasEndTag && media.segments.isNotEmpty() && media.protectionSchemes == null &&
+                media.segments.all { it.drmInitData == null && it.fullSegmentEncryptionKeyUri == null &&
+                    it.initializationSegment?.drmInitData == null &&
+                    it.initializationSegment?.fullSegmentEncryptionKeyUri == null } &&
+                media.tags.none { it.startsWith("#EXT-X-KEY:") || it.startsWith("#EXT-X-SESSION-KEY:") }
+        } as? HlsMediaPlaylist
+
+    private fun stageHls(uri: Uri, factory: DataSource.Factory, accept: (HlsPlaylist) -> Boolean): HlsPlaylist? {
+        if (!mayStage(uri)) return null
+        val response = CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(), MAX_HLS_PLAYLIST_BYTES,
+            verifyEnd = true)
+        val bytes = response.bytes
+        var transferred = false
+        try {
+            if (response.uri != uri) return null
+            val playlist = ByteArrayInputStream(bytes).use { HlsPlaylistParser().parse(uri, it) }
+            if (!accept(playlist)) return null
+            transferred = remember(uri, bytes)
+            return playlist.takeIf { transferred }
+        } finally {
+            if (!transferred) bytes.fill(0)
+        }
+    }
+
+    private fun archiveResource(master: Uri, name: String): Uri? {
+        if (master.lastPathSegment != "master.m3u8" || !ARCHIVE_RESOURCE.matches(name)) return null
+        val directory = master.encodedPath?.substringBeforeLast('/') ?: return null
+        return master.buildUpon().encodedPath("$directory/$name")
+            .clearQuery().fragment(null).build()
     }
 
     /** A new joint cut may become necessary while the first exact LAN
@@ -299,6 +370,8 @@ internal class ReceiverReplayStartup(
         private const val VIDEO_INIT_BYTES = 128 * 1024
         private const val AUDIO_BYTES = 512 * 1024
         private const val DYNAMIC_MANIFEST_AGE_MS = 750L
+        private const val MAX_HLS_PLAYLIST_BYTES = 448 * 1024
+        private val ARCHIVE_RESOURCE = Regex("(?:audio[.]m3u8|video[.]m3u8|init[.]mp4|a-[a-f0-9]{24})")
         const val MAX_MOTION_BYTES = 8 * 1024 * 1024
         const val MAX_AGE_MS = 5_000L
 

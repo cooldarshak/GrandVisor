@@ -60,6 +60,7 @@ internal class F1DashFeedCapture(
     private val prepareProtectedPrefixes: () -> Boolean = { false },
     private val rollingAuthority: RollingFeedAuthority =
         RollingFeedAuthority(userAgent, ascendon, entitlement, dataSourceFactory),
+    private val rollingSources: RollingSourceHistory? = null,
 ) : CmafCaptureLifecycle {
     data class Feed(
         val label: String,
@@ -144,6 +145,7 @@ internal class F1DashFeedCapture(
     private data class InitState(
         val key: InitializationKey,
         val report: CmafBoxInspector.Report,
+        val rollingId: String?,
     )
 
     private val httpFactory: DataSource.Factory = dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
@@ -390,6 +392,18 @@ internal class F1DashFeedCapture(
         require(feeds.size == aligned.size)
         val owned = arrayOfNulls<ByteArray>(feeds.size)
         val reports = arrayOfNulls<CmafBoxInspector.Report>(feeds.size)
+        val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
+        val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(feeds.size)
+        val reusedSources = BooleanArray(feeds.size)
+        val sourceKeys = if (rollingSources != null && handoffNetwork.known) aligned.mapIndexed { i, selected ->
+            val feed = feeds[i]
+            val media = feed.index.getSegmentUrl(selected.number)
+            val init = feed.initializationUri
+            RollingSourceHistory.Key(feed.feed.manifestUrl, feed.representation.format.id.orEmpty(),
+                media.resolveUri(feed.baseUrl), media.start, media.length,
+                init.resolveUri(feed.baseUrl), init.start, init.length, selected.absoluteStartUs,
+                feed.index.getDurationUs(selected.number, feed.periodDurationUs), feed.period.startMs)
+        } else emptyList()
         val trial = app.grandvisor.PlanRProduction.current
         val early = app.grandvisor.PlanRProduction.earlyInspection
         val inspectors = Semaphore(2)
@@ -446,18 +460,45 @@ internal class F1DashFeedCapture(
                         // Transfer the bytes to the indexed owner inside the
                         // interruptible call, before coroutine cancellation can
                         // discard a successfully returned buffer.
-                        runInterruptible {
-                            if (!initializationVerified.get()) mediaReadStartedBeforeInitialization.set(true)
-                            owned[index] = readBounded(
-                                feed, feed.index.getSegmentUrl(aligned[index].number),
-                                MAX_MEDIA_FRAGMENT_BYTES,
-                                if (archive) "archive media fragment" else "media fragment",
-                                mediaFraming=true,
-                                programmeSegmentGroup=archive,
-                                protectedPrefix = prefix,
-                            )
+                        val key = sourceKeys.getOrNull(index)
+                        val retained = runInterruptible {
+                            key?.let { rollingSources?.read(it) }?.also { owned[index] = it.bytes }
                         }
+                        fun freshRead() {
+                            if (!initializationVerified.get()) mediaReadStartedBeforeInitialization.set(true)
+                            val range = feed.index.getSegmentUrl(aligned[index].number)
+                            val request = DashUtil.buildDataSpec(feed.representation, feed.baseUrl, range, 0, emptyMap())
+                            val response = reader.read(request, MAX_MEDIA_FRAGMENT_BYTES, verifyEnd = true,
+                                cacheMetadata = key != null, validateContainerFraming = true,
+                                programmeSegmentGroup = archive, protectedPrefix = prefix)
+                            owned[index] = response.bytes
+                            if (response.bytes.size < 8)
+                                throw PermanentCaptureException("${feed.feed.label}: media fragment is too small to contain a CMAF box")
+                            if (key != null && response.uri == key.media &&
+                                response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
+                                handoffBodies[index] = RollingSourceHistory.Body(response.bytes, "",
+                                    response.metadataExpiresAtMs)
+                            }
+                        }
+                        if (retained == null) runInterruptible { freshRead() }
                         init?.await()
+                        val sourceInit = requireNotNull(initializationByLabel[feed.feed.label])
+                        if (retained != null) {
+                            if (retained.initId == sourceInit.rollingId &&
+                                android.os.SystemClock.elapsedRealtime() < retained.expiresAtMs &&
+                                handoffNetwork == app.grandvisor.DefaultNetworkEpoch.snapshot()) {
+                                handoffBodies[index] = retained
+                                reusedSources[index] = true
+                            } else {
+                                retained.bytes.fill(0)
+                                owned[index] = null
+                                runInterruptible { freshRead() }
+                            }
+                        }
+                        handoffBodies[index]?.takeIf { it.initId.isEmpty() }?.let { fetched ->
+                            handoffBodies[index] = RollingSourceHistory.Body(fetched.bytes,
+                                requireNotNull(sourceInit.rollingId), fetched.expiresAtMs)
+                        }
                         if (early) inspectors.withPermit {
                             runInterruptible {
                                 val init=initializationByLabel[feed.feed.label]
@@ -500,6 +541,10 @@ internal class F1DashFeedCapture(
                 else ProtectedHevcLiveComposition.recordAlignedMediaGroup(group,alignedMedia){
                     owner[kotlinx.coroutines.Job]?.isActive!=false
                 }
+                coroutineContext.ensureActive()
+                rollingSources?.publishVerified(sourceKeys.mapIndexedNotNull { index, key ->
+                    handoffBodies[index]?.let { key to it }
+                }, handoffNetwork)
                 alignedMedia.map{it.label}
             }
             val composeMs = android.os.SystemClock.elapsedRealtime() - composedStarted
@@ -508,7 +553,7 @@ internal class F1DashFeedCapture(
                 "DASH_CMAF_CAPTURE feeds=${feeds.size} protection=CBCS " +
                 "archive=$archive ioParallel=true initReadOverlap=${mediaReadStartedBeforeInitialization.get()} " +
                 "compositionWorker=BELOW_UI_PRIORITY " +
-                "fetchMs=$fetchMs composeMs=$composeMs " +
+                "fetchMs=$fetchMs composeMs=$composeMs retainedSources=${reusedSources.count { it }} " +
                 "sourceBytes=${owned.sumOf { it?.size?.toLong() ?: 0L }}")
             return labels
         } finally {
@@ -724,7 +769,7 @@ internal class F1DashFeedCapture(
                             "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
                                 "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
                         }
-                        ready[i] = InitState(key, report)
+                        ready[i] = InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
                     }
                     item
                 }

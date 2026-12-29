@@ -38,6 +38,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   const manager=context.getPlayerManager();
   let playbackId='', contentId='', baked=false, outputHandoff=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
+  let preparedLayout=null;
   let revision=0, pendingMotion=null;
   const beginMotion=(id,count,targetUtcMs=null)=>{
     revision=id;
@@ -80,9 +81,14 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if(data?.pitwallLicense!=null||data?.pitwallDirect===true)
         throw Error('This feed needs the signed-in GrandVisor TV receiver.');
       const isBaked=data?.pitwallBaked===true;
-      const {scene:next,geometry}=validate(data?.pitwallScene,isBaked);
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
+      const candidate=preparedLayout;
+      if(candidate?.id===id||candidate?.deadline<=performance.now())preparedLayout=null;
+      const staged=!isBaked&&candidate?.id===id&&candidate.previous===playbackId&&
+        candidate.sender===request.senderId&&candidate.deadline>performance.now()&&
+        candidate.signature===JSON.stringify(data?.pitwallScene);
+      const {scene:next,geometry}=staged?candidate.layout:validate(data?.pitwallScene,isBaked);
       const handoff=data?.pitwallOutputHandoff===true;
       const clockId=data?.pitwallBakedClockId;
       if(clockId!==undefined&&(!isBaked||!id||typeof clockId!=='string'||!clockId||clockId.length>80||
@@ -96,6 +102,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
       }
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
+      preparedLayout=null;
       bakedClockId=clockId??'';
       revision=0;pendingMotion=null;
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
@@ -105,6 +112,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if(descriptor!==undefined)timing.begin(id,request.senderId);
       statsSequence=0;lastStatsMs=-1;lastAdoptionProbeMs=-1;
       onScene(next,true,geometry);
+      if(staged)try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutPreparationUsed',playbackId:id});}catch{}
       return request;
     } catch(error){report(error.message,request.senderId,requestedId,sourceByWindow.size>0);return null;}
   });
@@ -116,6 +124,17 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         capabilities.set(event.senderId,data.nonce);
         context.sendCustomMessage(NAMESPACE,event.senderId,{type:'timingCapabilities',version:1,
           nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true});
+      }else if(data?.type==='prepareArchiveLayout'){
+        if(!baked&&playbackId&&adopted()&&event.senderId===sceneSender&&data.previousId===playbackId&&
+          typeof data.playbackId==='string'&&data.playbackId.length>0&&data.playbackId.length<=80&&data.playbackId!==playbackId){
+          // Only geometry is prepared. CAF keeps the current media element
+          // and independently chooses when to adopt a subsequent LOAD.
+          try{
+            const layout=validate(data.scene,false);
+            preparedLayout={id:data.playbackId,previous:playbackId,sender:event.senderId,
+              signature:JSON.stringify(data.scene),layout,deadline:performance.now()+3000};
+          }catch{/* Optional preparation cannot fail the incumbent. */}
+        }
       }else if(data?.type==='bakedMotionProbe'){
         if(bakedClockId&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&Number.isSafeInteger(data.layoutRevision)&&data.layoutRevision>revision&&
