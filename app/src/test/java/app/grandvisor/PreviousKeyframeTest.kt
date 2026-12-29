@@ -49,7 +49,7 @@ class PreviousKeyframeTest {
         assertFalse(RecoveryPictures.canFinish(240_000, 82, 260.66))
     }
 
-    @Test fun directorPairPreservesAllExistingDimensionsThroughEightFeeds() {
+    @Test fun directorPairPreservesAllExistingDimensionsThroughTenFeeds() {
         val six = (0 until 6).associate { "feed$it" to if (it == 0) 1920 to 1080 else 480 to 270 }
         val eight = six + mapOf("stroll" to (480 to 270), "bottas" to (480 to 270))
         assertTrue(sameProgrammeAddition(six, eight, "feed0", director = true))
@@ -57,8 +57,88 @@ class PreviousKeyframeTest {
         assertFalse(sameProgrammeAddition(six, eight + ("feed0" to (960 to 540)), "feed0", director = true))
         assertFalse(sameProgrammeAddition(six, eight - "feed2" + ("new" to (480 to 270)), "feed0", director = true))
         val extra = "extra" to (480 to 270)
-        assertFalse(sameProgrammeAddition(six + extra, eight + extra, "feed0", director = true))
+        assertTrue(sameProgrammeAddition(six + extra, eight + extra, "feed0", director = true))
+        val two = mapOf(extra, "extra2" to (960 to 540))
+        assertTrue(sameProgrammeAddition(six + two, eight + two, "feed0", director = true))
+        assertFalse(sameProgrammeAddition(six + two + ("other" to (480 to 270)),
+            eight + two + ("other" to (480 to 270)), "feed0", director = true))
         assertFalse(sameProgrammeAddition(six, eight + extra, "feed0", director = true))
+        assertTrue(largePairReady(8, 10, 12_000L, true))
+        assertFalse(largePairReady(8, 10, 11_999L, true))
+        assertFalse(largePairReady(7, 9, 12_000L, false))
+        assertFalse(largePairReady(9, 11, 12_000L, true))
+        assertTrue(largePairReady(6, 8, 8_000L, false))
+        assertTrue(largePairReady(9, 10, 8_000L, false))
+    }
+
+    @Test fun proofMustRaceTheExactOpenedParentsAndCannotReturnAfterRetirement() {
+        val normal = Any()
+        val previous = Any()
+        fun key() = RecoveryParents(7, normal, previous)
+        for (finishFirst in listOf(false, true)) {
+            val gate = RecoveryProofGate<String>()
+            assertEquals(RecoveryProofGate.Action.BUILD, gate.enter(key(), loader = false))
+            if (finishFirst) assertTrue(gate.finish("proof"))
+            assertNull(gate.ready)
+            assertEquals(RecoveryProofGate.Action.JOIN, gate.enter(key(), loader = true))
+            if (!finishFirst) {
+                assertNull(gate.ready)
+                assertTrue(gate.finish("proof"))
+            }
+            assertEquals("proof", gate.ready)
+            gate.retire()
+            assertNull(gate.ready)
+            assertFalse(gate.finish("late"))
+            assertEquals(RecoveryProofGate.Action.STALE, gate.enter(key(), loader = true))
+        }
+        for (stale in listOf(RecoveryParents(8,normal,previous), RecoveryParents(7,Any(),previous),
+            RecoveryParents(7,normal,Any()))) {
+            val gate = RecoveryProofGate<String>()
+            gate.enter(key(), loader = false)
+            assertEquals(RecoveryProofGate.Action.STALE, gate.enter(stale, loader = true))
+            assertFalse(gate.finish("late"))
+            assertNull(gate.ready)
+        }
+        val direct = RecoveryProofGate<String>()
+        assertEquals(RecoveryProofGate.Action.BUILD, direct.enter(key(), loader = true))
+        assertTrue(direct.finish("on-open"))
+        assertEquals("on-open", direct.ready)
+    }
+
+    @Test fun build172CanAskForMoreCoverButNeverCountUnconfirmedInput() {
+        val rate = 154.85
+        for ((units, frames) in listOf(26 to 13, 23 to 12)) {
+            assertEquals(frames, RecoveryPictures.requiredReady(units,rate))
+            assertFalse(RecoveryPictures.canFinish(200_000L,units,rate))
+            assertFalse(RecoveryPictures.canFinish((frames - 1) * 20_000L,units,rate))
+            assertTrue(RecoveryPictures.canFinish(frames * 20_000L,units,rate))
+            assertEquals(frames - 10, RecoveryPictures.extraPackets(frames,10, 380_000L))
+            assertEquals(0, RecoveryPictures.extraPackets(frames,10, 160_000L))
+        }
+        assertNull(RecoveryPictures.requiredReady(60,rate))
+        assertNull(RecoveryPictures.requiredReady(0,rate))
+        assertNull(RecoveryPictures.requiredReady(10,Double.NaN))
+        assertEquals(0, RecoveryPictures.extraPackets(null,10,1_000_000L))
+        assertEquals(0, RecoveryPictures.extraPackets(15,10,1_000_000L))
+        assertEquals(0, RecoveryPictures.extraPackets(8,7,1_000_000L))
+    }
+
+    @Test fun onlyRepeatedRecentSameSizeBurstEvidenceCanLowerTheDeclaredRate() {
+        val history = RecoveryBurstRate()
+        fun rate(now:Long = 2_000_000_000L, width:Int = 1920, cap:Double = 155.0) =
+            history.bounded(width, 2176, now, cap)
+        assertNull(history.observe(1920,2176,10,0L,1L))
+        assertEquals(120.0,history.observe(1920,2176,12,100_000_000L,1_000_000_000L))
+        assertEquals(155.0,rate(),0.0)
+        history.observe(1920,2176,2,100_000_000L,1_500_000_000L)
+        assertEquals(155.0,rate(),0.0)
+        history.observe(1920,2176,24,100_000_000L,2_000_000_000L)
+        assertEquals(120.0,rate(),0.0)
+        assertEquals(100.0,rate(cap = 100.0),0.0)
+        assertEquals(155.0,rate(width = 960),0.0)
+        assertEquals(155.0,rate(now = 32_000_000_001L),0.0)
+        history.clear()
+        assertEquals(155.0,rate(),0.0)
     }
 
     @Test fun onlyAnUnreleasedContiguousRenderedOutputAddsDecodedHeadroom() {

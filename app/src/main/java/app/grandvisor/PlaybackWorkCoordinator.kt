@@ -184,7 +184,7 @@ internal class PlaybackWorkCoordinator(
         }.invokeOnCompletion{completed.complete(false)}
     }
 
-    /** Only background pruning of an installed picture is interruptible. The
+    /** Only background pruning or a quality upgrade of installed tiles is interruptible. The
      * transfer claim is irreversible even if its publication fence has cleared. */
     fun markCameraRetirement(ticket: CaptureTicket, retirement: CameraRetirement) {
         val owner = checkNotNull(currentCapture)

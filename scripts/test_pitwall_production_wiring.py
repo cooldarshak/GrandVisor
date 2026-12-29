@@ -204,7 +204,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (archiveCompositionStarting", reveal)
         preempt = app.split("private fun prioritizeDirectorEvent(", 1)[1].split(
             "private fun noteDirectorCameraPublication(", 1)[0]
-        for guard in ("currentCameraRetirement(", "directorMayStartCamera()", "directorCutHasReserve(",
+        maintenance = app.split("private fun currentCameraMaintenance(",1)[1].split(
+            "private fun installedCameraProjection(",1)[0]
+        for guard in ("currentCameraRetirement(contentId)", "ownsCameraRetirement(it.qualityUpgrade)",
+                      "it.removed.isEmpty()", "it.visiblePreviewHeights.isNotEmpty()", "it === upgrade"):
+            self.assertIn(guard,maintenance)
+        yield_edit = app.split("private fun prioritizeCameraEdit(",1)[1].split(
+            "private var retentionPressureUntilMs",1)[0]
+        self.assertLess(yield_edit.index("retainIncumbentDuringSupersession("),
+                        yield_edit.index("yieldCameraRetirement(ticket)"))
+        self.assertIn("if (upgrade) projection.qualityUpgrade else projection.retirement",yield_edit)
+        for guard in ("currentCameraMaintenance(", "directorMayStartCamera()", "directorCutHasReserve(",
                       "directorOfferCompatible(", "projection.yieldedToDirector"):
             self.assertLess(preempt.index(guard), preempt.index("prioritizeCameraEdit("))
 

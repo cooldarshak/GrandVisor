@@ -20,6 +20,15 @@ internal object ReceiverReplayWindow {
         (bufferedMs.coerceAtLeast(0L) - app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
             .coerceIn(0L, 1_920L)
 
+    /** Manual picks may use the paired receiver's bounded two-lane reader
+     * only for the same authorized programme and an unread joint cut. The
+     * receiver still checks both manifests and the live PCM frontier again. */
+    fun manualMotionReady(sameProgramme: Boolean, authorized: Boolean, bufferedMs: Long,
+                          cutInMs: Long, schedulingMs: Long): Boolean =
+        sameProgramme && authorized && schedulingMs > 0 && cutInMs > schedulingMs &&
+            bufferedMs >= 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
+            cutInMs <= automaticCutWindowMs(bufferedMs)
+
     data class AlignedCut(val programmeTimeUs: Long, val oldWindowEndUs: Long,
                           val oldPeriodEndUs: Long, val newWindowStartUs: Long) {
         val programmePositionMs: Long get() = (programmeTimeUs + 999L) / 1_000L

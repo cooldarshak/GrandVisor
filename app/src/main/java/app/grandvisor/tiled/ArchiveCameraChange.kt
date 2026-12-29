@@ -278,19 +278,40 @@ internal object ArchiveCameraChange {
         complete && !prefixLast && prefixGroup == loadingGroup && prefixEndUs == loadingStartUs
 
     data class RetainedCut(val positionUs: Long, val internal: Boolean, val shortLead: Boolean)
+    data class RetainedPlan(val normal: RetainedCut, val following: RetainedCut?)
 
     /** Call with an owned parent, then recheck its lease and the renderer
      * watermark at arm. Prefer its still-unread first IDR to a later GOP. */
     fun retainedCut(positionUs: Long, speed: Float, readUs: Long, startUs: Long, endUs: Long,
-                    queuedParents: List<Long>, queuedCuts: List<Long>, proved: List<ArchiveGop>): RetainedCut? {
-        if (readUs < 0 || positionUs < 0 || !indexedCutsAllowed(speed)) return null
+                    queuedParents: List<Long>, queuedCuts: List<Long>, proved: List<ArchiveGop>): RetainedCut? =
+        retainedPlan(positionUs, speed, readUs, startUs, endUs, queuedParents, queuedCuts) { cut ->
+            proved.any { it.startUs == cut }
+        }?.normal
+
+    /** Keep the verified successor in the same decision. A renderer advance
+     * while rechecking the first IDR must not skip the rest of this parent.
+     * Previous-GOP recovery is always attached to the chosen normal cut,
+     * never a reason to select a later cut over an available earlier one. */
+    fun retainedPlan(positionUs: Long, speed: Float, readUs: Long, startUs: Long, endUs: Long,
+                     queuedParents: List<Long>, queuedCuts: List<Long>, proved: (Long) -> Boolean): RetainedPlan? {
+        if (readUs < 0 || positionUs < 0 || startUs < 0 || endUs <= startUs || !indexedCutsAllowed(speed)) return null
         val standard = queueLeadUs(speed)
         val lead = indexedLeadUs(speed, pinned = true)
+        var first = endUs
+        var following = endUs
         if (startUs in queuedParents && startUs - positionUs > lead && unread(startUs, readUs))
-            return RetainedCut(startUs, internal = false, shortLead = startUs - positionUs <= standard)
-        val cut = indexedCut(queuedCuts, proved, positionUs, startUs, endUs, speed, pinned = true, readUs = readUs)
-            ?: return null
-        return RetainedCut(cut, internal = true, shortLead = cut - positionUs <= standard)
+            first = startUs
+        for (cut in queuedCuts) {
+            if (cut <= startUs || cut >= following || cut == first || cut - positionUs <= lead ||
+                !unread(cut, readUs) || !proved(cut)) continue
+            if (cut < first) {
+                following = first
+                first = cut
+            } else following = cut
+        }
+        if (first == endUs) return null
+        fun entry(time: Long) = RetainedCut(time, internal = time > startUs, shortLead = time - positionUs <= standard)
+        return RetainedPlan(entry(first), following.takeIf { it < endUs }?.let(::entry))
     }
     /** Leave four seconds of wall-clock programme in reserve. This affects
      * only future speculative reads. Active reads and player demand continue. */

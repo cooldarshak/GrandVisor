@@ -176,7 +176,7 @@ class F1HlsFeedCaptureTest {
         val decoder = installFixtureHevcDecoder()
         try {
             assertTrue("fixture capacity",HevcArchiveDecoderCapability.supportsClearAtlas(1024,960,25.0,decoder))
-            for (scenario in listOf("preview","pin","rate","geometry","decoder")) {
+            for (scenario in listOf("preview","pin","rate","geometry","decoder","period")) {
                 val aligned = scenario != "geometry"
                 val anchor = if (aligned) File(dir!!,"feed_aligned_programme.hevc") else null
                 val files = network(2,annexBFile=anchor).files.toMutableMap()
@@ -186,6 +186,11 @@ class F1HlsFeedCaptureTest {
                     files[root + "small/" + url.removePrefix(root)] = data
                 files[master] = (files.getValue(master).decodeToString() + low.getValue(master).decodeToString()
                     .substringAfter("#EXTM3U\n").replace("video.m3u8","small/video.m3u8")).toByteArray()
+                if (scenario == "period") {
+                    val key = root + "small/video.m3u8"
+                    files[key] = files.getValue(key).decodeToString().replace(
+                        "#EXTINF:1.0,\ns1.m4s", "#EXT-X-DISCONTINUITY\n#EXTINF:1.0,\ns1.m4s").toByteArray()
+                }
                 val pin = scenario == "pin"
                 val mismatch = scenario == "rate"
                 val input = if (!mismatch) files else files.mapValues { (url, data) ->
@@ -199,7 +204,10 @@ class F1HlsFeedCaptureTest {
                 val (mirror, receipt) = scope.withWarmReceipt()
                 val warm = F1HlsFeedCapture(net.factory,finiteReuse=mirror,speculativeMetadata=true,metadataScope={"wifi"})
                 try {
-                    assertTrue(warm.warmMetadata(feeds(2).last(),100,540,sharedCamera=true,smallOnboard=!pin){true})
+                    val progress = F1HlsFeedCapture.WarmProgress()
+                    assertTrue(warm.warmMetadata(feeds(2).last(),100,540,progress=progress,
+                        sharedCamera=true,smallOnboard=!pin){true})
+                    assertEquals(if (pin) 540 else 270, progress.sharedHeight)
                 } finally { warm.reset(); receipt.retireReads() }
                 val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
                 try {
@@ -731,6 +739,7 @@ class F1HlsFeedCaptureTest {
                     fail("An incoming camera cannot inherit an incompatible timeline")
                 } catch (expected: ArchiveVodMediaException) {
                     assertTrue(expected.reason, expected.reason.contains("PERIOD"))
+                    assertEquals(ArchiveTimelineBarrier("channel-1",1000),expected.barrier)
                     assertFalse(expected.retryable)
                 }
                 assertTrue(network.requested.none { it.endsWith("s1.m4s") })
@@ -841,6 +850,7 @@ class F1HlsFeedCaptureTest {
         val requested: List<String> get() = synchronized(requestLog) { requestLog.toList() }
         var onlyCacheMedia = false
         var beforeOpen: ((DataSpec) -> Unit)? = null
+        var afterClose: ((Uri) -> Unit)? = null
         val factory = DataSource.Factory {
             object : DataSource {
                 private var delegate: ByteArrayDataSource? = null
@@ -855,7 +865,11 @@ class F1HlsFeedCaptureTest {
                 override fun getUri(): Uri? = delegate?.uri
                 override fun getResponseHeaders(): Map<String,List<String>> =
                     if (onlyCacheMedia && !uri.toString().endsWith(".m4s")) emptyMap() else headers
-                override fun close() { delegate?.close() }
+                override fun close() {
+                    val read = delegate?.uri
+                    delegate?.close()
+                    if (read != null) afterClose?.invoke(read)
+                }
             }
         }
     }
@@ -972,6 +986,33 @@ class F1HlsFeedCaptureTest {
             assertTrue(network.requested.none { it.contains("CONTENT/PLAY") || it.contains("license") })
             packaged.zero(); output.zero(); capture.reset()
         }
+    }
+
+    @Test fun mixedLiveRungsResolveIndependentlyButNoGapCanReachTheDecoder() = runBlocking {
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"hvc1.1.6.L93.B0\",RESOLUTION=960x540\nvideo.m3u8\n"
+        val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n#EXT-X-GAP\n#EXTINF:2,\nv.m4s\n"
+        val net = Network(buildMap {
+            repeat(2) { i ->
+                put("https://media.test/f$i/master.m3u8", master.toByteArray())
+                put("https://media.test/f$i/video.m3u8", video.toByteArray())
+            }
+        })
+        val incomingPlaylist = java.util.concurrent.CountDownLatch(1)
+        net.beforeOpen = { spec ->
+            when (spec.uri.toString()) {
+                "https://media.test/f0/master.m3u8" -> check(incomingPlaylist.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                "https://media.test/f1/video.m3u8" -> incomingPlaylist.countDown()
+            }
+        }
+        val mixed = feeds(2).mapIndexed { i, feed -> if (i == 1) feed.copy(preferredHeight = 540) else feed }
+        val capture = F1HlsFeedCapture(net.factory)
+        try {
+            val result = capture.captureAtPosition("live-independent", mixed, 0, live = true)
+            assertNotNull(result.failure)
+            assertEquals(0, result.capturedFeeds)
+            assertEquals(4, net.requested.count { it.endsWith(".m3u8") })
+            assertTrue(net.requested.none { it.endsWith(".m4s") })
+        } finally { capture.reset() }
     }
 
     @Test fun capturesNextContiguousHlsSegmentAndReusesTheVodManifests() = runBlocking {
@@ -1231,6 +1272,58 @@ seg.m4s
             assertEquals((960 to 540), session.actualSourceDimensions.getValue("channel-0"))
             assertEquals((960 to 540), session.actualSourceDimensions.getValue("channel-1"))
         } finally { session.close(); capture.reset() }
+    }
+
+    @Test fun incomingBodyCanFinishBeforeItsOwnMapButOnlyAValidMapCanPublishIt() = runBlocking<Unit> {
+        val files = archiveSwitchInputs(groupCount = 3)
+        val base = "https://media.test/f1/"
+        val uri = base + "s1.m4s"
+        val map = base + "init.mp4"
+        val digest = ClearCompositionCertificates.digest(files.getValue(map))
+        val key = FiniteArchiveMetadataReuse.FragmentKey(uri,0,C.LENGTH_UNSET.toLong(),digest,2_000_000,2_000_000,0)
+        val start = java.time.Instant.parse("2026-01-01T00:00:02Z").epochSecond * 1_000_000L
+        val target = F1HlsFeedCapture.PickerMediaWindow(2_000,start,2_000_000)
+        val budget = 12L * 1024 * 1024
+        for (scenario in listOf("clear","bad-map","changed-network","low-reserve","hot")) {
+            val net = Network(if (scenario == "bad-map") files + (map to ByteArray(16)) else files)
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
+            val scope = cache.scope("ua","auth","ticket")
+            val network = java.util.concurrent.atomic.AtomicReference("wifi")
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope=network::get)
+            val closed = java.util.concurrent.CountDownLatch(1)
+            val allow = scenario != "hot" && scenario != "low-reserve"
+            assertNull(scope.fragment(key,budget,"wifi"))
+            net.afterClose = { if (it.toString() == uri) closed.countDown() }
+            net.beforeOpen = { spec ->
+                if (spec.uri.toString() == map && allow) {
+                    assertTrue("Incoming body waited for its own map", closed.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    assertFalse(scope.hasCameraFragments(listOf(key),budget,"wifi"))
+                    assertNull(scope.activeTransfers()!!.join(ArchiveFragmentFlights.Key(key,"wifi","channel-1",start),budget))
+                    if (scenario == "changed-network") network.set("mobile")
+                }
+            }
+            try {
+                try {
+                    capture.prepareVod(feeds(2),0,"channel-0",commentary="en",incumbentLabels=setOf("channel-0"),
+                        initialThermalStatus=if (scenario == "hot") 3 else 0,
+                        programmeReserveMs=if (scenario == "low-reserve") 11_000L else 20_000L,
+                        earlyWindow={target}, startupClock={
+                            if (scenario == "clear") kotlinx.coroutines.withTimeout(3_000) {
+                                while (!scope.hasCameraFragments(listOf(key),budget,"wifi")) kotlinx.coroutines.delay(2)
+                            }
+                            ArchiveStartupClock(0,1f,false)
+                        }).close()
+                    assertNotEquals("bad-map",scenario)
+                } catch (invalid: PermanentCaptureException) {
+                    if (scenario != "bad-map") throw invalid
+                }
+                assertEquals(scenario,if (allow) 1 else 0,net.requested.count { it == uri })
+                assertEquals(1,net.requested.count { it == map })
+                assertEquals(scenario == "clear",scope.hasCameraFragments(listOf(key),budget,"wifi"))
+                assertFalse(scope.hasCameraFragments(listOf(key.copy(initDigest="old")),budget,"wifi"))
+                assertFalse(scope.hasCameraFragments(listOf(key),budget,"mobile"))
+            } finally { capture.reset(); cache.clear() }
+        }
     }
 
     @Test fun onlyRungForIncumbentCanLoadDuringIncomingMasterWithoutRepeatingInit() = runBlocking<Unit> {

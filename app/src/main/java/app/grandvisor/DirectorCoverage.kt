@@ -28,7 +28,10 @@ internal enum class DirectorView(val title: String, val defaultOn: Boolean, val 
 
 internal data class DirectorControlEvent(val utc: Long, val driver: String?, val message: String,
                                          val others: List<String> = emptyList())
-internal data class DirectorShot(val view: DirectorView, val drivers: List<String>, val utc: Long, val detail: String = view.title) {
+internal data class DirectorShot(val view: DirectorView, val drivers: List<String>, val utc: Long, val detail: String = view.title,
+                                 // Identity remains the original event time, including when a
+                                 // contest only becomes actionable many seconds later.
+                                 val preparationUtc: Long = utc) {
     val hasParticipants get() = when (view) {
         DirectorView.CLOSE_BATTLES, DirectorView.OVERTAKES, DirectorView.BATTLE_PAIR,
         DirectorView.PIT_EXIT, DirectorView.RESTART -> drivers.size >= 2 && drivers[0] != drivers[1]
@@ -166,9 +169,10 @@ internal fun directorControlEvent(message: org.json.JSONObject, utc: Long): Dire
 /** Evaluate only source observations at or before the viewer's playback clock. */
 internal class DirectorCoverage {
     private data class Battle(val drivers: List<String>, val first: Long, val lastObserved: Long,
-                              val gap: Int, val closed: Boolean) {
-        fun shot(utc: Long) = if (closed && utc - first >= 1_000L)
-            DirectorShot(DirectorView.BATTLE_PAIR, drivers, first) else null
+                              val gap: Int, val closed: Boolean, val qualified: Long?) {
+        fun shot() = qualified?.let {
+            DirectorShot(DirectorView.BATTLE_PAIR, drivers, first, preparationUtc = it)
+        }
     }
     private data class Restart(val utc: Long, val drivers: List<String>, val green: Long? = null)
     private data class PitExit(val entered: Long, val exited: Long, val previousRank: Int)
@@ -325,10 +329,12 @@ internal class DirectorCoverage {
                 if (lead.distance-chase.distance !in .0001..0.035 || gap !in 1..1_500 ||
                     chasing != null && leading != null && chasing > leading + 1_500) continue
             }
-            battles[key] = Battle(old?.drivers ?: listOf(chase.id,lead.id), old?.first ?: utc, utc,
-                gap, old?.closed == true || old != null && gap + 15 < old.gap)
+            val first = old?.first ?: utc
+            val closed = old?.closed == true || old != null && gap + 15 < old.gap
+            val qualified = old?.qualified ?: utc.takeIf { closed && it - first >= 1_000L }
+            battles[key] = Battle(old?.drivers ?: listOf(chase.id,lead.id), first, utc, gap, closed, qualified)
         }
-        return battles.values.sortedBy { it.gap }.mapNotNull { it.shot(it.lastObserved) }
+        return battles.values.sortedBy { it.gap }.mapNotNull { it.shot() }
     }
 
     private companion object {

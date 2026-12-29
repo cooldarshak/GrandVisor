@@ -123,6 +123,16 @@ internal class ArchiveCameraReadAhead {
             else -> 0L
         }
         val reserve = queuedUs - positionUs
+        // After a confirmed open, a short decoded FIFO can benefit from
+        // a few ordinary inputs. Never consume across a protected entry
+        // or relax a renderer, deadline or delivery guard for this request.
+        if (preparingRecovery && !atCut && guardedCutUs - queuedUs > 240_000L) {
+            val pending = request
+            if (pending?.plan != null && pending.savedUs == 0L && pending.swapUs < 0L &&
+                offsetUs >= 0 && pending.cutUs - (queuedUs - offsetUs) > RecoveryPictures.MIN_GAIN_US + 60_000L &&
+                pending.extraPackets in 1..3 && reserve < RESERVE_US + 20_000L * pending.extraPackets)
+                return false
+        }
         if (reserve !in (RESERVE_US - grace)..1_000_000L) return false
         // A healthy pending addition also needs a short decode prefix away
         // from the next IDR. Keep the ordinary 300 ms of renderer lead. The

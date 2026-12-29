@@ -17,6 +17,27 @@ class TowerRegionVisualKeysTest {
         ahead = "+0.670", bestLap = SectorCell("1:22.100", Pace.PURPLE)
     )
     private val tyre = Tyre("SOFT", 4)
+    @Test fun drawOnlyTelemetryPreservesCommandOrderAndInvalidatesStyleChanges() {
+        val original = TowerRowText.prepare(driver.tla, state, 200, 4, Settings.KMH)
+        for (split in listOf(false, true)) {
+            val rows = TowerRowCommands(split)
+            fun keys(text: TowerRowText = original, tyre: Tyre = this.tyre, selected: Boolean = false,
+                     scale: Float = 1f, card: CardState = state) =
+                rows.keys(driver, card, text, tyre, selected, 2f, scale)
+            val initial = keys()
+            assertSame(initial, keys(card = state.copy(runningMs = 500)))
+            val speed = keys(original.copy(speed = "210", gearText = "5"))
+            assertEquals(listOf(if (split) 2 else 0), initial.indices.filter { initial[it] != speed[it] })
+            assertArrayEquals(initial, keys())
+            val pit = keys(card = state.copy(inPit = true))
+            assertFalse(initial.contentEquals(pit))
+            assertFalse(initial.contentEquals(keys(selected = true)))
+            assertFalse(initial.contentEquals(keys(scale = 1.5f)))
+            assertFalse(initial.contentEquals(keys(tyre = Tyre("HARD", 2))))
+            assertFalse(initial.contentEquals(keys(original.copy(sectors = emptyList()))))
+        }
+    }
+
     @Test fun unchangedWorkerSectorsAreReusedWithoutMutatingPreviousLapText() {
         val current = state.sectors
         val previous = current.toMutableList().also { it[0] = it[0]!!.copy(previousTime = "31.1") }

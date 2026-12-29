@@ -1,0 +1,89 @@
+package app.grandvisor.tiled
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
+import org.junit.Assert.*
+import org.junit.Test
+
+class ArchiveCameraInitTest {
+    private val body = FiniteArchiveMetadataReuse.CameraBody("segment", 13, 4, 0, 1000, 0)
+    private val exact = body.key("selected-init")
+    private val flight = ArchiveFragmentFlights.Key(exact, "wifi", "new", 1_000_000)
+
+    @Test fun bindingWaitsForTheSelectedMapInEitherOrder() {
+        for (mapFirst in listOf(false,true)) {
+            val transfers = ArchiveFragmentFlights()
+            ArchiveCameraInit<String>().use { gate ->
+                if (mapFirst) gate.resolve("selected-init")
+                assertTrue(gate.attach { digest ->
+                    transfers.publish(ArchiveFragmentFlights.Key(body.key(digest), "wifi", "new", 1_000_000))
+                })
+                if (!mapFirst) {
+                    assertNull(transfers.join(flight, 4))
+                    gate.resolve("selected-init")
+                }
+                assertNull(transfers.join(ArchiveFragmentFlights.Key(body.key("old-init"), "wifi", "new", 1_000_000), 4))
+                val subscriber = checkNotNull(transfers.join(flight, 4))
+                val (digest, publisher) = checkNotNull(gate.await())
+                assertEquals("selected-init", digest)
+                val bytes = byteArrayOf(1,2,3,4)
+                publisher.finish(bytes, ArchiveResponseFreshness.Outcome.FRESH, "wifi")
+                assertArrayEquals(bytes, subscriber.take(100))
+            }
+            assertNull(transfers.join(flight, 4))
+        }
+    }
+
+    @Test fun failedMapOrRejectedFlightCannotPublish() {
+        ArchiveCameraInit<String>().use { gate ->
+            assertTrue(gate.attach { error("Rejected initialization opened a flight") })
+            gate.resolve(null)
+            assertNull(gate.await())
+        }
+        ArchiveCameraInit<String>().use { gate ->
+            gate.resolve("selected-init")
+            assertFalse(gate.attach { null })
+            assertNull(gate.await())
+        }
+    }
+
+    @Test fun cancellationWhileWaitingClosesTheClaimAndIgnoresALateMap() = runBlocking<Unit> {
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("agent","auth","ticket")
+        val ticket = checkNotNull(scope.fragmentTicket())
+        val transfers = checkNotNull(scope.activeTransfers())
+        // Only foreground demand supplies the cache budget.
+        assertNull(scope.reserveCameraBody(body,ticket,"wifi",4))
+        assertNull(scope.fragment(exact,8,"wifi"))
+        val gate = ArchiveCameraInit<String>()
+        val opened = CountDownLatch(1)
+        val worker = async(Dispatchers.IO) {
+            runInterruptible {
+                checkNotNull(scope.reserveCameraBody(body,ticket,"wifi",4)).use {
+                    gate.use {
+                        check(gate.attach { transfers.publish(flight) })
+                        opened.countDown()
+                        gate.await()
+                    }
+                }
+            }
+        }
+        try {
+            assertTrue(opened.await(3,TimeUnit.SECONDS))
+            assertNull(scope.reserveEarly(exact,ticket,"wifi",4))
+            assertNull(scope.reserveEarly(body.key("different"),ticket,"wifi",4))
+            assertFalse(scope.hasCameraFragments(listOf(exact),8,"wifi"))
+        } finally {
+            worker.cancel()
+            worker.join()
+        }
+        gate.resolve("selected-init")
+        assertNull(transfers.join(flight,4))
+        checkNotNull(scope.reserveEarly(exact,ticket,"wifi",4)).close()
+        assertTrue(scope.rememberReplayFragment(exact,byteArrayOf(1,2,3,4),1_000,8,ticket,"wifi",false))
+        assertNull(scope.reserveCameraBody(body,ticket,"wifi",4))
+    }
+}

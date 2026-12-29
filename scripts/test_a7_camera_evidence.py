@@ -4,6 +4,22 @@ from a7_camera_evidence import report
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_experiment_rotation_and_sender_isolation(self):
+        def row(route, n):
+            pick = dict(controller="DIRECTOR",category="FRESH_NETWORK",motionMs=680,
+                        withPreparationMs=1100,steady=True,verified=True)
+            return "A7_EXPERIMENT " + json.dumps(dict(mode="OBSERVE",route=route,run=5,
+                   secure=False,live=True,remote=False,picks=[pick]*n))
+        data = report(["=== CONTEXT FROM PRIOR SEGMENTS",row("TV",3),"=== END CONTEXT",
+                       row("GOOGLE",1),row("TV",1),row("TV",3),"A7_EXPERIMENT broken"])
+        self.assertEqual(2,len(data["experiments"]))
+        for exp in data["experiments"]:
+            local = exp["route"] == "TV"
+            self.assertEqual(3 if local else 0,exp["qualifiedBySource"]["DIRECTOR/FRESH_NETWORK"]["under700"])
+            self.assertEqual(0,exp["qualifiedWithPreparation"]["under1000"])
+            self.assertEqual(3 if local else 0,exp["qualifiedWithPreparation"]["moving"])
+        self.assertEqual(1,data["otherRecords"]["malformedExperiment"])
+
     def test_indexed_and_ordinary_clocks_remain_separate_across_rotations(self):
         def sample(duration, mode="INDEXED", route="screen=TV senderOnly=false",
                    qualified="true", category="FRESH_NETWORK"):

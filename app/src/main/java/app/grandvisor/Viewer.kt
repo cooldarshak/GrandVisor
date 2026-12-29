@@ -912,210 +912,8 @@ internal fun ViewerLayers(
             Box(Modifier.fillMaxSize().then(videoTransform)) { ViewerComposedCaptions(app) }
         }
         Box(Modifier.fillMaxSize()) uiLayer@ {
-        // Video, overlays and touch targets share the same canvas at every control opacity.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .then(videoTransform)
-                .mapGestures(app, density)
-        ) {
-            // The pop-out is this same screen with one feed filling it: the feed keeps its video
-            // surface, so its decoder carries on rather than restarting from the next keyframe.
-            val popped = if (app.inPip) app.pipTile() else null
-            val badgeClock = if (shouldShareOnboardBadgeClock(app.inPip, app.timing != null,
-                    visibleOnboards)) {
-                rememberMapTimeState(app)
-            } else null
-            val host = app.protectedRollingScenePlayer ?: app.singleDecoderScenePlayer
-            val atlas = host?.let(app::installedAtlasFor)
-            val submitted = viewerOutput?.submitted?.takeIf {
-                atlas != null && it.atlasGeneration == atlas.generation && it.sourceRevision == atlas.sourceRevision
-            }
-            // Baked Capture owns an independent video plane; a local
-            // multi-feed activation state cannot suppress its tile painters.
-            // When that route has a tracked atlas, exact submitted windows
-            // are still the required camera/geometry evidence.
-            val independentCapture = captureOverlay != null || controllerOnly
-            val preview = if(independentCapture) null else app.preparingPreviewTile
-            val avcPresentation = app.avcHandoff.presentation.takeUnless { independentCapture || app.inPip }
-            val displayedWindows = submitted?.windows ?: avcPresentation?.scene?.windows
-            val displayedLabels = atlas?.sourceLabels ?: avcPresentation?.labels
-            val painterProjection = remember(displayedWindows, displayedLabels) {
-                ViewerPainterProjection(displayedWindows, displayedLabels)
-            }
-            fun presentedWindow(tile: Tile) = painterProjection.window(tile.id, tile.feed.sourceStream.profileLabel)
-            fun visible(tile: Tile, window: app.grandvisor.scene.VideoWindow?) =
-                viewerTileControlVisible(hidden=tile.protectedCompositionHidden,
-                    pipVisible=popped==null||tile===popped, tracksAtlasOutput=host!=null&&viewerOutput!=null || avcPresentation != null,
-                    hasSubmittedWindow=window!=null, independentCapture=independentCapture,
-                    awaitingLocalMultiview=app.awaitingLocalMultiview, localPreview=tile===preview)
-            fun presentedSlot(tile: Tile, window: app.grandvisor.scene.VideoWindow?) = when {
-                preview === tile -> app.retainedDirectPreviewSlot(tile, width, height) ?: previewSlot(width, height)
-                window != null && (window.x != tile.x || window.y != tile.y || window.width != tile.w) ->
-                    Slot(window.x, window.y, window.width)
-                else -> if(independentCapture)null else tvStartupSlot(app, width, height)
-            }
-            // Match the committed encoded window's painter order. On baked
-            // capture explicitly move keyed children into that order as well:
-            // a retained parent RenderNode must record the exact changed order,
-            // not merely a new root revision with old child stacking.
-            val paintTiles = if (captureOverlay != null || displayedWindows != null)
-                painterProjection.painterOrder(app.tiles, { it.id }, { it.feed.sourceStream.profileLabel }, { it.z })
-            else app.tiles
-            // The requested Tile may already have been replaced or removed,
-            // while the installed atlas still displays its previous picture.
-            // Snapshot chrome comes only from that atlas's verified mapping.
-            val retainedTiles = if (independentCapture || app.inPip || submitted == null || atlas == null)
-                emptyList() else submitted.windows.mapNotNull { window ->
-                    val old = app.installedClearTilePresentation(atlas, window) ?: return@mapNotNull null
-                    if (app.tiles.any { it.id == old.id && it.feed.sourceStream.profileLabel == old.sourceLabel }) null
-                    else old to window
-                }
-            paintTiles.forEach { tile ->
-                val window = presentedWindow(tile)
-                if (visible(tile, window)) {
-                    key(tile.id) { TileView(app, tile, controlsOnly = true,
-                        presetSlot = presentedSlot(tile, window), presentedHeight = window?.height,
-                        presentedWindow = window, presentedWindows = displayedWindows, badgeClock = badgeClock) }
-                }
-            }
-            retainedTiles.forEach { (tile, window) -> key("retained-content",tile.id) {
-                RetainedTileContent(app,tile,window,submitted!!.windows,badgeClock)
-            } }
-            if (app.inPip) return@Box
-
-            // Laptop mode: the half below the hinge is the timing tower and the map. It rises in
-            // as the feeds glide into place and sinks away when the phone opens flat, while the
-            // usual map fades the other way; one curve, one duration, as the feeds.
-            val laptop = app.laptopActive && app.hinge != null
-            // The last hinge seen, so the panel still knows its place while it leaves.
-            var lastHinge by remember { mutableStateOf(app.hinge) }
-            app.hinge?.let { lastHinge = it }
-            val swap = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
-            val slide = remember(screenMotionMs) { tween<IntOffset>(screenMotionMs, easing = EaseOut) }
-            val showMap = remember(swap) { fadeIn(swap) }
-            val hideMap = remember(swap) { fadeOut(swap) }
-            val showLaptop = remember(swap) { showMap + slideInVertically(slide) { it / 2 } }
-            val hideLaptop = remember(swap) { hideMap + slideOutVertically(slide) { it / 2 } }
-            AnimatedVisibility(
-                laptop,
-                Modifier.zIndex(1e9f),
-                enter = showLaptop,
-                exit = hideLaptop,
-            ) {
-                if(transition.isRunning)BakedUnknownLayer()
-                val top = lastHinge?.second ?: height
-                Box(Modifier.fillMaxSize().bakedVisual("laptop-panel",listOf(top,width,height))) {
-                    LaptopPanel(
-                        app, app.timing,
-                        Modifier
-                            .offset { IntOffset(0, top.roundToInt()) }
-                            .requiredSize(with(density) { width.toDp() }, with(density) { (height - top).coerceAtLeast(0f).toDp() }),
-                    )
-                    // Laptop mode's own map window: moved, resized and turned like the regular one.
-                    app.timing?.takeIf { it.outline.size >= 8 }?.let { MapPanelView(app, it) }
-                }
-            }
-            // The feeds' headers, above the map so its cars never cover a speaker or a menu.
-            val painterProof = if (BuildConfig.DEBUG) LocalHudProofTilePainter.current else null
-            Box(Modifier.fillMaxSize().zIndex(1.5e9f).then(
-                if(painterProof==null)Modifier else Modifier.drawWithContent {
-                    painterProof.trace("HEADER_PARENT_DRAW order="+paintTiles.joinToString(",") { tile ->
-                        "${tile.id}:${presentedWindow(tile)?.z ?: tile.z}"
-                    }+" size=$size")
-                    drawContent()
-                })) {
-                paintTiles.forEach { tile ->
-                    val window = presentedWindow(tile)
-                    if (visible(tile, window)) key(tile.id) {
-                        TileHeader(app, tile, presentedSlot(tile, window), window?.z ?: tile.z)
-                    }
-                }
-                retainedTiles.forEach { (tile, window) -> key("retained-header",tile.id) {
-                    RetainedTileHeader(app,tile,window,submitted!!.windows.size,
-                        host?.installedArchiveProgrammeLabel == tile.sourceLabel)
-                } }
-            }
-            // Tile-test diagnostics belong to the whole test surface, not the first feed.
-            // This keeps both selected feed reports readable in side-by-side layouts.
-            if (app.layoutMode == LayoutMode.TILE_TEST) {
-                val context = LocalContext.current
-                val inspectorText = HevcFeedProfileCapture.diagnostic
-                val inspectorScroll=rememberScrollState()
-                Box(
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .zIndex(1.6e9f)
-                        .bakedVisual("inspector:panel",listOf(inspectorText),read={listOf(inspectorScroll.value)})
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Column(Modifier.fillMaxWidth().verticalScroll(inspectorScroll)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            BakedVisualText(
-                                role="inspector:title", text="F1 STREAM INSPECTOR",
-                                style = Type.caption.copy(color = Ink.secondary, fontWeight = FontWeight.Bold)
-                            )
-                            Spacer(Modifier.weight(1f))
-                            BakedVisualText(
-                                role="inspector:copy", text="COPY REPORT",
-                                style = Type.caption.copy(color = Ink.primary, fontWeight = FontWeight.Bold),
-                                modifier = Modifier
-                                    .pressable {
-                                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        clipboard.setPrimaryClip(ClipData.newPlainText("GrandVisor HEVC stream diagnostics", inspectorText))
-                                        android.widget.Toast.makeText(context, "Inspector report copied", android.widget.Toast.LENGTH_SHORT).show()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                        }
-                        BakedVisualText(
-                            role="inspector:report",text=inspectorText,
-                            style = Type.caption.copy(color = Ink.primary, shadow = overlayShadow)
-                        )
-                    }
-                }
-            }
-            if (app.trackLogoAnchored && app.towerOpen) hudTiming?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
-                // Keep the tracker visible and movable over the sidebar as well as over video.
-                Box(ControlCluster.zIndex(5e8f)) {
-                    TowerPanel(app, timing, width, height)
-                }
-            }
-            // Above every tile (their z grows by one per touch), below the controls.
-            hudTiming?.let { timing ->
-                AnimatedVisibility(!laptop && combinedGeometry==null, ControlCluster.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
-                    if(transition.isRunning)BakedUnknownLayer()
-                    if(combinedGeometry==null)when (app.mapMode) {
-                        MapMode.TRACK -> Box(Modifier.fillMaxSize()) { MapPanelView(app, timing) }
-                        MapMode.PIT -> Box(Modifier.fillMaxSize()) { PitCircleView(app, timing) }
-                        MapMode.EDGE -> Box(Modifier.fillMaxSize()) {
-                            EdgeMap(app, timing, width, height, edgeInset, cornerRadius)
-                        }
-                        MapMode.OFF -> Unit
-                    }
-                }
-            }
-            // Keep the broadcast TV composition visible while the timing endpoint is connecting.
-            // A blank reserved sidebar looked like a broken layout and hid the actual failure state.
-            val tvPlan = app.combinedOverlayPlan
-            if (mountHud && !laptop && (app.layoutMode == LayoutMode.TV || app.panelLayout.isF1Style) && tvPlan != null) {
-                val status = app.mapStatus ?: "Waiting for timing data…"
-                if (app.towerOpen && (app.timing == null || app.timing?.laps?.isEmpty() == true)) {
-                    val spot = app.towerSpot
-                    val area = if (spot.w > 0f && spot.h > 0f) Area(spot.x, spot.y, spot.w, spot.h) else tvPlan.tower
-                    TvOverlayPending(null, area, status, app.timingDiagnostics, app.tvDecoderDiagnostic)
-                }
-                if (!app.trackLogoAnchored && app.mapMode == MapMode.TRACK && tvPlan.map.w > 0f && tvPlan.map.h > 0f &&
-                    (app.timing == null || (app.timing?.outline?.size ?: 0) < 8)
-                ) {
-                    TvOverlayPending("TRACK MAP", tvPlan.map, status, app.timingDiagnostics, app.tvDecoderDiagnostic)
-                }
-            }
-        }
-
+        ViewerTileLayer(app, width, height, videoTransform, edgeInset, cornerRadius, screenMotionMs,
+            controllerOnly, captureOverlay, viewerOutput, visibleOnboards, mountHud, hudTiming, combinedGeometry)
         if (app.inPip) return@uiLayer
 
         // Team radio sits between the video and the playback controls.
@@ -1147,15 +945,7 @@ internal fun ViewerLayers(
         // and below the controls when they're up. Laptop mode has it in its lower panel.
         if(combinedGeometry!=null&&profile!=null&&localScene!=null)
             PlanJCombinedHud(app,localScene,profile,activeRoles,combinedGeometry,width,height,Modifier.zIndex(CHROME_Z-1))
-        if (app.countdownOverScreen) app.timing?.let { timing ->
-            val below by animateDpAsState(if (app.chromeVisible) 72.dp else 38.dp, tween(screenMotionMs, easing = EaseOut), label = "countdown")
-            SessionCountdown(
-                app, timing,
-                Type.title2.copy(shadow = overlayShadow),
-                Modifier.zIndex(CHROME_Z - 1).align(Alignment.TopCenter).padding(top = below),
-                bakedRole="session-countdown",
-            )
-        }
+        ViewerCountdown(app, screenMotionMs)
 
         if (mountHud && !app.arranging && !app.externalDisplayActive && (!controllerOnly || captureOverlay != null)) {
             val topClear = cutouts.filter { it.top <= 0 && it.bottom > 0 }.maxOfOrNull { it.bottom } ?: 0
@@ -1188,6 +978,236 @@ internal fun ViewerLayers(
         }
         }
 
+    }
+}
+
+// Keep the animated countdown's frame reads local. Moving the timer as
+// the controls fade should not repeat submitted-window and HUD projection.
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ViewerCountdown(app: AppState, screenMotionMs: Int) {
+    if (app.countdownOverScreen) app.timing?.let { timing ->
+        val below by animateDpAsState(if (app.chromeVisible) 72.dp else 38.dp, tween(screenMotionMs, easing = EaseOut), label = "countdown")
+        SessionCountdown(
+            app, timing,
+            Type.title2.copy(shadow = overlayShadow),
+            Modifier.zIndex(CHROME_Z - 1).align(Alignment.TopCenter).padding(top = below),
+            bakedRole="session-countdown",
+        )
+    }
+}
+
+// Submitted window revisions can change without any change to the toolbar,
+// messages or prompts. Scope those reads to the tile and map composition.
+@Composable
+private fun ViewerTileLayer(
+    app: AppState, width: Float, height: Float, videoTransform: Modifier,
+    edgeInset: Float, cornerRadius: Float, screenMotionMs: Int, controllerOnly: Boolean,
+    captureOverlay: BakedCastOverlay?, viewerOutput: ViewerOutput?, visibleOnboards: Int,
+    mountHud: Boolean, hudTiming: SessionTiming?, combinedGeometry: PlanJCombinedGeometry?,
+) {
+    val density = LocalDensity.current
+    // Video, overlays and touch targets share the same canvas at every control opacity.
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(videoTransform)
+            .mapGestures(app, density)
+    ) {
+        // The pop-out is this same screen with one feed filling it: the feed keeps its video
+        // surface, so its decoder carries on rather than restarting from the next keyframe.
+        val popped = if (app.inPip) app.pipTile() else null
+        val badgeClock = if (shouldShareOnboardBadgeClock(app.inPip, app.timing != null,
+                visibleOnboards)) {
+            rememberMapTimeState(app)
+        } else null
+        val host = app.protectedRollingScenePlayer ?: app.singleDecoderScenePlayer
+        val atlas = host?.let(app::installedAtlasFor)
+        val submitted = viewerOutput?.submitted?.takeIf {
+            atlas != null && it.atlasGeneration == atlas.generation && it.sourceRevision == atlas.sourceRevision
+        }
+        // Baked Capture owns an independent video plane; a local
+        // multi-feed activation state cannot suppress its tile painters.
+        // When that route has a tracked atlas, exact submitted windows
+        // are still the required camera/geometry evidence.
+        val independentCapture = captureOverlay != null || controllerOnly
+        val preview = if(independentCapture) null else app.preparingPreviewTile
+        val avcPresentation = app.avcHandoff.presentation.takeUnless { independentCapture || app.inPip }
+        val displayedWindows = submitted?.windows ?: avcPresentation?.scene?.windows
+        val displayedLabels = atlas?.sourceLabels ?: avcPresentation?.labels
+        val painterProjection = remember(displayedWindows, displayedLabels) {
+            ViewerPainterProjection(displayedWindows, displayedLabels)
+        }
+        fun presentedWindow(tile: Tile) = painterProjection.window(tile.id, tile.feed.sourceStream.profileLabel)
+        fun visible(tile: Tile, window: app.grandvisor.scene.VideoWindow?) =
+            viewerTileControlVisible(hidden=tile.protectedCompositionHidden,
+                pipVisible=popped==null||tile===popped, tracksAtlasOutput=host!=null&&viewerOutput!=null || avcPresentation != null,
+                hasSubmittedWindow=window!=null, independentCapture=independentCapture,
+                awaitingLocalMultiview=app.awaitingLocalMultiview, localPreview=tile===preview)
+        fun presentedSlot(tile: Tile, window: app.grandvisor.scene.VideoWindow?) = when {
+            preview === tile -> app.retainedDirectPreviewSlot(tile, width, height) ?: previewSlot(width, height)
+            window != null && (window.x != tile.x || window.y != tile.y || window.width != tile.w) ->
+                Slot(window.x, window.y, window.width)
+            else -> if(independentCapture)null else tvStartupSlot(app, width, height)
+        }
+        // Match the committed encoded window's painter order. On baked
+        // capture explicitly move keyed children into that order as well:
+        // a retained parent RenderNode must record the exact changed order,
+        // not merely a new root revision with old child stacking.
+        val paintTiles = if (captureOverlay != null || displayedWindows != null)
+            painterProjection.painterOrder(app.tiles, { it.id }, { it.feed.sourceStream.profileLabel }, { it.z })
+        else app.tiles
+        // The requested Tile may already have been replaced or removed,
+        // while the installed atlas still displays its previous picture.
+        // Snapshot chrome comes only from that atlas's verified mapping.
+        val retainedTiles = if (independentCapture || app.inPip || submitted == null || atlas == null)
+            emptyList() else submitted.windows.mapNotNull { window ->
+                val old = app.installedClearTilePresentation(atlas, window) ?: return@mapNotNull null
+                if (app.tiles.any { it.id == old.id && it.feed.sourceStream.profileLabel == old.sourceLabel }) null
+                else old to window
+            }
+        paintTiles.forEach { tile ->
+            val window = presentedWindow(tile)
+            if (visible(tile, window)) {
+                key(tile.id) { TileView(app, tile, controlsOnly = true,
+                    presetSlot = presentedSlot(tile, window), presentedHeight = window?.height,
+                    presentedWindow = window, presentedWindows = displayedWindows, badgeClock = badgeClock) }
+            }
+        }
+        retainedTiles.forEach { (tile, window) -> key("retained-content",tile.id) {
+            RetainedTileContent(app,tile,window,submitted!!.windows,badgeClock)
+        } }
+        if (app.inPip) return@Box
+
+        // Laptop mode: the half below the hinge is the timing tower and the map. It rises in
+        // as the feeds glide into place and sinks away when the phone opens flat, while the
+        // usual map fades the other way; one curve, one duration, as the feeds.
+        val laptop = app.laptopActive && app.hinge != null
+        // The last hinge seen, so the panel still knows its place while it leaves.
+        var lastHinge by remember { mutableStateOf(app.hinge) }
+        app.hinge?.let { lastHinge = it }
+        val swap = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
+        val slide = remember(screenMotionMs) { tween<IntOffset>(screenMotionMs, easing = EaseOut) }
+        val showMap = remember(swap) { fadeIn(swap) }
+        val hideMap = remember(swap) { fadeOut(swap) }
+        val showLaptop = remember(swap) { showMap + slideInVertically(slide) { it / 2 } }
+        val hideLaptop = remember(swap) { hideMap + slideOutVertically(slide) { it / 2 } }
+        AnimatedVisibility(
+            laptop,
+            Modifier.zIndex(1e9f),
+            enter = showLaptop,
+            exit = hideLaptop,
+        ) {
+            if(transition.isRunning)BakedUnknownLayer()
+            val top = lastHinge?.second ?: height
+            Box(Modifier.fillMaxSize().bakedVisual("laptop-panel",listOf(top,width,height))) {
+                LaptopPanel(
+                    app, app.timing,
+                    Modifier
+                        .offset { IntOffset(0, top.roundToInt()) }
+                        .requiredSize(with(density) { width.toDp() }, with(density) { (height - top).coerceAtLeast(0f).toDp() }),
+                )
+                // Laptop mode's own map window: moved, resized and turned like the regular one.
+                app.timing?.takeIf { it.outline.size >= 8 }?.let { MapPanelView(app, it) }
+            }
+        }
+        // The feeds' headers, above the map so its cars never cover a speaker or a menu.
+        val painterProof = if (BuildConfig.DEBUG) LocalHudProofTilePainter.current else null
+        Box(Modifier.fillMaxSize().zIndex(1.5e9f).then(
+            if(painterProof==null)Modifier else Modifier.drawWithContent {
+                painterProof.trace("HEADER_PARENT_DRAW order="+paintTiles.joinToString(",") { tile ->
+                    "${tile.id}:${presentedWindow(tile)?.z ?: tile.z}"
+                }+" size=$size")
+                drawContent()
+            })) {
+            paintTiles.forEach { tile ->
+                val window = presentedWindow(tile)
+                if (visible(tile, window)) key(tile.id) {
+                    TileHeader(app, tile, presentedSlot(tile, window), window?.z ?: tile.z)
+                }
+            }
+            retainedTiles.forEach { (tile, window) -> key("retained-header",tile.id) {
+                RetainedTileHeader(app,tile,window,submitted!!.windows.size,
+                    host?.installedArchiveProgrammeLabel == tile.sourceLabel)
+            } }
+        }
+        // Tile-test diagnostics belong to the whole test surface, not the first feed.
+        // This keeps both selected feed reports readable in side-by-side layouts.
+        if (app.layoutMode == LayoutMode.TILE_TEST) {
+            val context = LocalContext.current
+            val inspectorText = HevcFeedProfileCapture.diagnostic
+            val inspectorScroll=rememberScrollState()
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .zIndex(1.6e9f)
+                    .bakedVisual("inspector:panel",listOf(inspectorText),read={listOf(inspectorScroll.value)})
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().verticalScroll(inspectorScroll)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BakedVisualText(
+                            role="inspector:title", text="F1 STREAM INSPECTOR",
+                            style = Type.caption.copy(color = Ink.secondary, fontWeight = FontWeight.Bold)
+                        )
+                        Spacer(Modifier.weight(1f))
+                        BakedVisualText(
+                            role="inspector:copy", text="COPY REPORT",
+                            style = Type.caption.copy(color = Ink.primary, fontWeight = FontWeight.Bold),
+                            modifier = Modifier
+                                .pressable {
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("GrandVisor HEVC stream diagnostics", inspectorText))
+                                    android.widget.Toast.makeText(context, "Inspector report copied", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                    BakedVisualText(
+                        role="inspector:report",text=inspectorText,
+                        style = Type.caption.copy(color = Ink.primary, shadow = overlayShadow)
+                    )
+                }
+            }
+        }
+        if (app.trackLogoAnchored && app.towerOpen) hudTiming?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
+            // Keep the tracker visible and movable over the sidebar as well as over video.
+            Box(ControlCluster.zIndex(5e8f)) {
+                TowerPanel(app, timing, width, height)
+            }
+        }
+        // Above every tile (their z grows by one per touch), below the controls.
+        hudTiming?.let { timing ->
+            AnimatedVisibility(!laptop && combinedGeometry==null, ControlCluster.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
+                if(transition.isRunning)BakedUnknownLayer()
+                if(combinedGeometry==null)when (app.mapMode) {
+                    MapMode.TRACK -> Box(Modifier.fillMaxSize()) { MapPanelView(app, timing) }
+                    MapMode.PIT -> Box(Modifier.fillMaxSize()) { PitCircleView(app, timing) }
+                    MapMode.EDGE -> Box(Modifier.fillMaxSize()) {
+                        EdgeMap(app, timing, width, height, edgeInset, cornerRadius)
+                    }
+                    MapMode.OFF -> Unit
+                }
+            }
+        }
+        // Keep the broadcast TV composition visible while the timing endpoint is connecting.
+        // A blank reserved sidebar looked like a broken layout and hid the actual failure state.
+        val tvPlan = app.combinedOverlayPlan
+        if (mountHud && !laptop && (app.layoutMode == LayoutMode.TV || app.panelLayout.isF1Style) && tvPlan != null) {
+            val status = app.mapStatus ?: "Waiting for timing data…"
+            if (app.towerOpen && (app.timing == null || app.timing?.laps?.isEmpty() == true)) {
+                val spot = app.towerSpot
+                val area = if (spot.w > 0f && spot.h > 0f) Area(spot.x, spot.y, spot.w, spot.h) else tvPlan.tower
+                TvOverlayPending(null, area, status, app.timingDiagnostics, app.tvDecoderDiagnostic)
+            }
+            if (!app.trackLogoAnchored && app.mapMode == MapMode.TRACK && tvPlan.map.w > 0f && tvPlan.map.h > 0f &&
+                (app.timing == null || (app.timing?.outline?.size ?: 0) < 8)
+            ) {
+                TvOverlayPending("TRACK MAP", tvPlan.map, status, app.timingDiagnostics, app.tvDecoderDiagnostic)
+            }
+        }
     }
 }
 
@@ -2778,7 +2798,8 @@ private fun RetainedTileContent(app:AppState, tile:InstalledClearTilePresentatio
 private fun RetainedTileHeader(app:AppState, tile:InstalledClearTilePresentation,
     window:app.grandvisor.scene.VideoWindow, sourceCount:Int, audible:Boolean) {
     val density=LocalDensity.current
-    val fade=tween<Float>(if(LocalReduceMotion.current)0 else Motion.SCREEN_MS,easing=EaseOut)
+    val motionMs = if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS
+    val fade = remember(motionMs) { tween<Float>(motionMs, easing = EaseOut) }
     Box(Modifier.offset { IntOffset(window.x.roundToInt(),window.y.roundToInt()) }
         .width(with(density){window.width.toDp()}).zIndex(window.z)) {
         AnimatedVisibility(app.chromeVisible && !app.castControllerOnly,Modifier.fillMaxWidth(),
@@ -2807,7 +2828,8 @@ private fun TileHeader(app: AppState, tile: Tile, slot: Slot?, presentedZ: Float
     val proofFocus=if(BuildConfig.DEBUG)LocalHudProofTileFocus.current?.takeIf{it.id==tile.id} else null
     val painterProof=if(BuildConfig.DEBUG) LocalHudProofTilePainter.current else null
     val density = LocalDensity.current
-    val fade = tween<Float>(if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS, easing = EaseOut)
+    val motionMs = if (LocalReduceMotion.current) 0 else Motion.SCREEN_MS
+    val fade = remember(motionMs) { tween<Float>(motionMs, easing = EaseOut) }
     val headerFade = remember { Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.6f), 1f to Color.Transparent) }
     Box(
         Modifier
@@ -3521,9 +3543,15 @@ private fun LayoutSheet(app: AppState) {
                     Text(ShizukuDiagnostics.status,style=UiType.footnote)
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!PlanRProductionBenchmark.running) {
+                        Text("Camera timing", style=UiType.subhead)
+                        Text("Record diagnostics. For A and B, turn Director off and play one clear 50 fps HEVC replay with sound at 1×. Reopen the same point between runs. Each run tries up to eight onboards.",style=UiType.footnote)
+                        PlayerSecondaryButton("A · Prepared video") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.PREPARED) }
+                        PlayerSecondaryButton("B · Fresh video with metadata ready") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.METADATA) }
+                        PlayerSecondaryButton(if (app.observingCameraChanges) "C · Stop and save" else "C · Observe manual and Director adds") { app.observeCameraChanges() }
+                        Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast timing covers the sender only.",style=UiType.footnote)
                         PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck() }
                         PlayerSecondaryButton("Compare ordinary feed additions") { app.runA7PhoneCheck(indexed = false) }
-                        Text("Record diagnostics, turn Smart Director off and play one clear HEVC replay with sound at 1×. Adds up to eight different onboards. Leave the controls alone until the test finishes. Reopen the race between runs. Compare uses normal playback settings. Cast timing covers the sender only.", style=UiType.footnote)
+                        Text("The two comparison runs choose unexpected cameras. Catch-up forces indexed delivery. Compare uses ordinary playback settings.", style=UiType.footnote)
                         Text(app.a7Status,style=UiType.footnote)
                     }
                     if(!PlanRProductionBenchmark.running){

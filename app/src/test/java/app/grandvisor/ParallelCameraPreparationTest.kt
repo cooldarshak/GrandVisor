@@ -33,6 +33,37 @@ class ParallelCameraPreparationTest {
         } finally { pool.clear() }
     }
 
+    @Test fun urgentPressReplacesOnlyGuessesAndCannotResetTheAttemptBudget() = runBlocking<Unit> {
+        val lanes = ParallelCameraPreparation<String>(2)
+        val wait = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val picked = CompletableDeferred<Unit>()
+        fun queue(key:String) = lanes.submit(this,key,100L,2,{ throw it }) {
+            if (key == "guess") started.complete(Unit)
+            if (key == "pressed") picked.complete(Unit)
+            wait.await()
+        }
+        try {
+            assertTrue(queue("selected"))
+            assertTrue(queue("guess"))
+            withTimeout(2000L) { started.await() }
+            lanes.retain { it == "selected" }
+            assertFalse(lanes.active("guess"))
+            assertTrue(lanes.active("selected"))
+            assertTrue(queue("pressed"))
+            withTimeout(2000L) { picked.await() }
+            lanes.retain { it == "selected" }
+            assertFalse(queue("guess"))
+            assertTrue(queue("last"))
+            lanes.retain { it == "selected" }
+            assertFalse(queue("excess"))
+            assertTrue(lanes.active("selected"))
+        } finally {
+            wait.complete(Unit)
+            lanes.clear()
+        }
+    }
+
     @Test fun readyEventsShareSpareSlotsAndColdPairsStayTogether() {
         val shot = DirectorShot(DirectorView.BATTLE_PAIR,listOf("43","77"),100)
         val second = DirectorShot(DirectorView.PIT_EXIT,listOf("10","5"),101)

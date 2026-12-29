@@ -226,6 +226,20 @@ class ReceiverReplayWindowTest {
         """.trimIndent().byteInputStream(),
     )
 
+    @Test fun manualMotionRequiresReceiverAuthorityAndTimeForTheExactProgrammeCut() {
+        val full = 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        fun allowed(same: Boolean = true, grant: Boolean = true, buffer: Long = full,
+                    lead: Long = 180L, frame: Long = 40L) =
+            ReceiverReplayWindow.manualMotionReady(same,grant,buffer,lead,frame)
+        assertTrue(allowed())
+        assertFalse(allowed(same=false))
+        assertFalse(allowed(grant=false))
+        assertFalse(allowed(buffer=full-1))
+        assertFalse(allowed(lead=40L))
+        assertFalse(allowed(frame=0L))
+        assertFalse(allowed(lead=1_921L))
+    }
+
     @Test fun pairedMotionBudgetRequiresHeadroomAndAllowsNoFlushOrRecreation() {
         val mib = 1_048_576L
         val healthy = NativeStitchingDeviceBudget.Headroom(false, false, 256*mib, 32*mib, 72*mib)

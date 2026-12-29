@@ -120,6 +120,32 @@ class ArchiveCameraChangeTest {
         assertNull(retained(parent - 500_000, parent - 100_000, parentQueued = false)) // Unproved internal GOP.
     }
 
+    @Test fun build172RetainedPlanKeepsTheNextVerifiedCutIfTheFirstPasses() {
+        val start = 1_918_080_000L
+        val first = start + 1_920_000L
+        val next = first + 1_920_000L
+        val end = next + 1_920_000L
+        val observed = listOf(next, first, first, first + 10_000, end)
+        fun plan(position: Long, watermark: Long, proof: Set<Long> = setOf(first, next)) =
+            ArchiveCameraChange.retainedPlan(position,1f,watermark,start,end,listOf(start),observed,proof::contains)
+        for ((lead, arm) in listOf(754L to 678L,448L to 407L,499L to 507L)) {
+            val position = first - lead * 1000L
+            val initial = requireNotNull(plan(position,position + 300_000L))
+            assertEquals(first,initial.normal.positionUs)
+            assertEquals(next,initial.following?.positionUs)
+            val actual = position + arm * 1000L
+            val remaining = requireNotNull(plan(actual, actual + 300_000L))
+            assertEquals(next,remaining.normal.positionUs)
+            assertNull(remaining.following)
+            assertNull(plan(actual,actual + 300_000L, setOf(first)))
+        }
+        assertEquals(first,plan(first - 225_001L,first - 60_001L)?.normal?.positionUs)
+        assertEquals(next,plan(first - 225_000L,first - 60_001L)?.normal?.positionUs)
+        assertEquals(next,plan(first - 225_001L,first - 60_000L)?.normal?.positionUs)
+        assertEquals(start,plan(start - 300_000L,start - 100_000L)?.normal?.positionUs)
+        assertEquals(first,plan(start - 300_000L,start - 100_000L)?.following?.positionUs)
+    }
+
     @Test fun mostlyResidentBuild70CutGetsOneIdleLaneProbe() {
         fun probe(reads: Int, reserve: Long, hits: Int) =
             ArchiveCameraChange.canProbePartlyCachedCut(512L, 794L, reserve, 1f, 5, hits, 4, reads)

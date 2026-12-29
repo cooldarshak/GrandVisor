@@ -25,6 +25,18 @@ internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) 
         attempted.clear()
     }
 
+    fun active(key: K): Boolean = jobs[key]?.isActive == true
+
+    /** A press may displace guesses, but never another requested camera or
+     * a playback reader. Keep the request history so scrolling cannot lift
+     * the per-window cap. The semaphore remains held until I/O has exited. */
+    fun retain(keep: (K) -> Boolean) {
+        for ((key,job) in jobs.toMap()) if (!keep(key)) {
+            jobs.remove(key,job)
+            job.cancel()
+        }
+    }
+
     fun hasRoom(limit: Int, now: Long): Boolean {
         if (jobs.size >= minOf(workers, limit)) return false
         attempted.entries.removeAll { now - it.value !in 0 until PickerWarmSelectionPolicy.PICKER_BUDGET_MS }
@@ -55,7 +67,9 @@ internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) 
 
 /** A second internal IDR in the same segment does not need another read. */
 internal data class CameraParent(val epoch: Long, val content: Long, val network: Any,
-                                val stream: PlayInfo, val height: Int, val startUs: Long, val durationUs: Long)
+                                val stream: PlayInfo, val height: Int, val startUs: Long, val durationUs: Long,
+                                val authorization: Long, val output: Long, val media: Long,
+                                val scope: Any, val small: Boolean, val headersOnly: Boolean)
 
 /** Foreground publication always looks up the actual unread parent again. */
 internal fun nextWarmParent(first: PickerMediaWindow, next: PickerMediaWindow?): PickerMediaWindow? =

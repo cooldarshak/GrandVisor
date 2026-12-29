@@ -9,6 +9,7 @@ internal class DiagnosticHistory {
     fun deadCodecMessageCount() = deadCodecMessages.get()
     private val bursts = LinkedHashMap<String, Burst>()
     private val milestones = ArrayDeque<String>()
+    private val latestCameraRuns = linkedMapOf<String,String>()
     private var replayStart: String? = null
     private var repeatedFrameworkRateHints = 0
     private var latestFrameworkRateHint: String? = null
@@ -79,6 +80,13 @@ internal class DiagnosticHistory {
     }
 
     fun retain(line: String) {
+        if (line.startsWith("A7_EXPERIMENT ") && line.length <= 24 * 1024) {
+            // Keep just the latest checkpoint of each comparison. A single
+            // later run must not evict the other arms from a rotated export.
+            val mode = line.substringAfter("\"mode\":\"","").substringBefore('"')
+            if (mode in setOf("PREPARED","METADATA","OBSERVE","INDEXED","PRODUCTION"))
+                latestCameraRuns[mode] = line
+        }
         if ("Starting timing load for content=" in line) replayStart = line.take(1024)
         if (("GrandVisorTiming:" in line && "heapUsedMiB=" !in line) ||
             ("PitwallPlayback:" in line && "event=sample" !in line && "event=scene" !in line) ||
@@ -92,7 +100,7 @@ internal class DiagnosticHistory {
         }
     }
 
-    fun context(): List<String> = (listOfNotNull(replayStart) + milestones).distinct()
+    fun context(): List<String> = (listOfNotNull(replayStart) + latestCameraRuns.values + milestones).distinct()
 
     fun clear() {
         nativeQueues.clear()
@@ -100,6 +108,7 @@ internal class DiagnosticHistory {
         bursts.clear()
         milestones.clear()
         replayStart = null
+        latestCameraRuns.clear()
         repeatedFrameworkRateHints = 0
         latestFrameworkRateHint = null
     }

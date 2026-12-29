@@ -30,7 +30,15 @@ internal class FiniteArchiveMetadataReuse(
     }
     data class InitKey(val uri:String,val offset:Long,val length:Long)
     data class FragmentKey(val uri:String,val offset:Long,val length:Long,
-                           val initDigest:String,val startUs:Long,val durationUs:Long,val discontinuity:Int)
+                           val initDigest:String,val startUs:Long,val durationUs:Long,val discontinuity:Int) {
+        fun body() = CameraBody(uri,offset,length,startUs,durationUs,discontinuity)
+    }
+    // A byte reservation only. Until the selected EXT-X-MAP has been
+    // inspected there is no fragment key, cache entry or joinable flight.
+    data class CameraBody(val uri:String,val offset:Long,val length:Long,
+                          val startUs:Long,val durationUs:Long,val discontinuity:Int) {
+        fun key(initDigest:String) = FragmentKey(uri,offset,length,initDigest,startUs,durationUs,discontinuity)
+    }
     private data class PlaylistEntry(val value:HlsPlaylist,val expires:Long,val weight:Int,
                                      val raw:MetadataPayload? = null, val rawScope:Any? = null, var unusedWarmup:Boolean=false,
                                      val receipt: WarmReceipt? = null, var receiptReported: Boolean = false,
@@ -697,7 +705,7 @@ internal class FiniteArchiveMetadataReuse(
         it.generation == generation && it.media == mediaEpoch && it.positionUs>=0 && now-it.observedAt in 0L..(if (it.advancing) 8_000L else 30_000L)
     }?.positionUs
     // Only estimates are held here. Foreground reads can always take priority.
-    private val pendingCameraBytes = mutableMapOf<FragmentKey, Long>()
+    private val pendingCameraBytes = mutableMapOf<CameraBody, Long>()
 
     // Caller owns the cache monitor. An optional transfer can finish after
     // another lane has claimed the last slot. Check both before opening it
@@ -841,12 +849,47 @@ internal class FiniteArchiveMetadataReuse(
             }
             parent && variant
         }
+        /** Exact advertised rung and all prerequisites for a shared compressed
+         * camera. A later consumer reconstructs the same key under its own
+         * scope. Never retain a URL, signed offer or payload in the result. */
+        internal data class CameraSupply(val height: Int, val state: Supply)
+        internal fun preparedCamera(label: String, url: String, ceiling: Int, small: Boolean,
+                                    network: Any, startUs: Long, durationUs: Long,
+                                    beforeNs: Long, reserveMs: Long = 0L): CameraSupply? = synchronized(owner) {
+            if (ceiling <= 0 || epoch != owner.generation || !snapshotsEnabled() || !owner.mediaAllowed)
+                return null
+            val now = owner.nowMs()
+            val master = (owner.playlists.asSequence() + owner.idleLists.asSequence()).firstOrNull { (key, entry) ->
+                key.master == null && key.verifiedBody == null && key.uri == url &&
+                    entry.rawScope == network && entry.expires > now && entry.storedAtNs <= beforeNs
+            }?.value?.value as? HlsMultivariantPlaylist ?: return null
+            val offered = master.variants.mapNotNull { variant ->
+                variant.format.takeIf { format ->
+                    format.height in 1..ceiling && format.width > 0 &&
+                        format.roleFlags and androidx.media3.common.C.ROLE_FLAG_TRICK_PLAY == 0 &&
+                        androidx.media3.common.MimeTypes.containsCodecsCorrespondingToMimeType(
+                            format.codecs, androidx.media3.common.MimeTypes.VIDEO_H265)
+                }?.height
+            }
+            val height = if (small)
+                app.grandvisor.CameraDemand.smallHeight(offered,0,ceiling) ?: ceiling else ceiling
+            if (height !in offered) return null
+            val state = inspectSupply(mapOf(label to (url to height)),network,beforeNs,startUs,durationUs,
+                null,reserveMs)?.singleOrNull() ?: return null
+            CameraSupply(height,state)
+        }
+
         /** Read-only evidence on Apply. Do not issue a read, move an LRU entry, copy a
          * payload or use the later network outcome to infer a hit. The media lookup
          * uses exactly the URI, range, init digest and programme interval of a lane. */
         internal fun pickerSupply(requests: Map<String, Pair<String, Int>>, network: Any,
                                   beforeNs: Long, startUs: Long, durationUs: Long,
-                                  promoted: WarmReceipt?): List<Supply>? = synchronized(owner) {
+                                  promoted: WarmReceipt?): List<Supply>? =
+            inspectSupply(requests,network,beforeNs,startUs,durationUs,promoted,0L)
+
+        private fun inspectSupply(requests: Map<String, Pair<String, Int>>, network: Any,
+                                  beforeNs: Long, startUs: Long, durationUs: Long,
+                                  promoted: WarmReceipt?, reserveMs: Long): List<Supply>? = synchronized(owner) {
             if (requests.isEmpty() || epoch != owner.generation || !owner.mediaAllowed ||
                 !snapshotsEnabled() || startUs <= 0 || durationUs <= 0) return null
             val now = owner.nowMs()
@@ -885,11 +928,24 @@ internal class FiniteArchiveMetadataReuse(
                 val key = FragmentKey(uri(segment.url), segment.byteRangeOffset, segment.byteRangeLength,
                     digest, segment.relativeStartTimeUs, segment.durationUs,
                     media.discontinuitySequence + segment.relativeDiscontinuitySequence)
-                val hit = owner.fragments.entries.any { (candidate, entry) ->
+                val hit = owner.fragments.entries.firstOrNull { (candidate, entry) ->
                     key == candidate && entry.expires > now && entry.storedAtNs <= beforeNs &&
                         entry.networkScope == network && (entry.warmReceipt == null || entry.warmReceipt === promoted)
+                }?.value ?: return@map Supply.VIDEO
+                // Keep only verified optional inputs for an approaching event.
+                // A pressure trim or demand can still evict them. This changes
+                // eviction preference only, never HTTP freshness or byte caps.
+                if (reserveMs > 0 && hit.optional && hit.usage.early?.timingOnly == false &&
+                    hit.usage.ticket == owner.mediaEpoch && hit.warmReceipt == null && !hit.usage.used) {
+                    val other = owner.fragments.values.filter {
+                        it !== hit && it.optional && it.cameraUntil > now && it.usage.early != null
+                    }
+                    if (other.size < 4 && other.sumOf { it.bytes.size.toLong() } + hit.bytes.size <= 8L*1024*1024) {
+                        val deadline = minOf(hit.expires, now + reserveMs.coerceAtMost(6_000L))
+                        hit.cameraUntil = maxOf(hit.cameraUntil, deadline)
+                    }
                 }
-                if (hit) Supply.RESIDENT else Supply.VIDEO
+                Supply.RESIDENT
             }
         }
 
@@ -1105,12 +1161,18 @@ internal class FiniteArchiveMetadataReuse(
          * concurrent edit cannot count those bytes twice. Never evict on a
          * forecast or hold the cache monitor during a network read. */
         fun reserveEarly(key: FragmentKey, ticket: Long, network: Any, estimate: Long): AutoCloseable? =
+            reserveCameraBody(key.body(), ticket, network, estimate, key)
+
+        fun reserveCameraBody(body: CameraBody, ticket: Long, network: Any, estimate: Long,
+                              exact: FragmentKey? = null): AutoCloseable? =
             synchronized(owner) {
                 with(owner) {
                     if (epoch != generation || ticket != mediaEpoch || !mediaAllowed || estimate <= 0 ||
-                        key in pendingCameraBytes || !replaySnapshots) return null
+                        body in pendingCameraBytes || !replaySnapshots) return null
                     prune()
-                    if (key in fragments) return null
+                    if (exact != null) {
+                        if (exact.body() != body || exact in fragments) return null
+                    } else if (fragments.keys.any { it.body() == body }) return null
                     val cap = lastDemandBudget.coerceIn(0L, MAX_FRAGMENT_BYTES)
                     if (estimate > cap) return null
                     val now = nowMs()
@@ -1119,7 +1181,7 @@ internal class FiniteArchiveMetadataReuse(
                     var slots = entryLimit(cap) - fragments.size - pendingCameraBytes.size
                     for ((old, entry) in fragments) {
                         if (free >= estimate && slots > 0) break
-                        if (!cameraVictim(old, entry, key, network, now, at)) continue
+                        if (!cameraVictim(old, entry, body, network, now, at)) continue
                         free += entry.bytes.size
                         slots++
                     }
@@ -1127,13 +1189,13 @@ internal class FiniteArchiveMetadataReuse(
                         deferredGroups++
                         return null
                     }
-                    claimCamera(key, ticket, estimate)
+                    claimCamera(body, ticket, estimate)
                 }
             }
 
         // Called only under the owner monitor. The UI picker and composition
         // preparation share the same claims even when the UI wins the race.
-        private fun claimCamera(key: FragmentKey, ticket: Long, estimate: Long): AutoCloseable {
+        private fun claimCamera(key: CameraBody, ticket: Long, estimate: Long): AutoCloseable {
             owner.pendingCameraBytes[key] = estimate
             val closed = java.util.concurrent.atomic.AtomicBoolean()
             return AutoCloseable {
@@ -1147,14 +1209,14 @@ internal class FiniteArchiveMetadataReuse(
             synchronized(owner) {
                 if (warmReceipt?.mediaCurrent(ticket) != true ||
                     !canPreparePicker(key, limit, network, estimate)) return null
-                claimCamera(key, ticket, estimate)
+                claimCamera(key.body(), ticket, estimate)
             }
 
         fun canPreparePicker(key: FragmentKey, limit: Long, network: Any? = null,
                              estimate: Long = key.length.takeIf { it > 0 } ?: limit): Boolean = synchronized(owner) {
             with(owner) {
                 if (epoch != generation || !mediaAllowed || warmReceipt == null ||
-                    estimate !in 1L..limit || key.length > limit || key in pendingCameraBytes) return false
+                    estimate !in 1L..limit || key.length > limit || key.body() in pendingCameraBytes) return false
                 prune()
                 val cap = maxOf(lastDemandBudget, limit).coerceAtMost(MAX_FRAGMENT_BYTES)
                 val now = nowMs()
@@ -1167,7 +1229,7 @@ internal class FiniteArchiveMetadataReuse(
                         // receipt, or overwrite a demand or foreign network copy.
                         if (entry.warmReceipt == null || entry.warmReceipt === warmReceipt ||
                             network != null && entry.networkScope != network) return false
-                    } else if (!cameraVictim(old, entry, key, network, now, at)) continue
+                    } else if (!cameraVictim(old, entry, key.body(), network, now, at)) continue
                     free += entry.bytes.size
                     slots++
                 }
@@ -1678,16 +1740,16 @@ internal class FiniteArchiveMetadataReuse(
 
     // Picker data can displace a duplicate of distant buffered media,
     // never a live reservation, another network, or current/rewind inputs.
-    private fun pickerVictim(old:FragmentKey, entry:FragmentEntry, target:FragmentKey, network:Any?, now:Long):Boolean {
+    private fun pickerVictim(old:FragmentKey, entry:FragmentEntry, target:CameraBody, network:Any?, now:Long):Boolean {
         val at=cursor(now) ?: return false
         return network!=null && entry.networkScope==network && old.discontinuity==target.discontinuity &&
             old.durationUs>0 && old.startUs>target.startUs &&
             (old.startUs-at)/old.durationUs>=2L
     }
 
-    private fun cameraVictim(old: FragmentKey, entry: FragmentEntry, target: FragmentKey,
+    private fun cameraVictim(old: FragmentKey, entry: FragmentEntry, target: CameraBody,
                              network: Any?, now: Long, at: Long?) =
-        old != target && !entry.reserved(now) && entry.networkScope == network &&
+        old.body() != target && !entry.reserved(now) && entry.networkScope == network &&
             old.discontinuity == target.discontinuity && !protectedProgramme(old, entry, at) &&
             (entry.optional || pickerVictim(old, entry, target, network, now))
 
@@ -1768,14 +1830,14 @@ internal class FiniteArchiveMetadataReuse(
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
             val earlyReservation = early != null && !early.timingOnly
             if (optional && !earlyReservation && warmReceipt == null && pendingCameraBytes.isNotEmpty() &&
-                (key in pendingCameraBytes || !roomForLookahead(bytes.size.toLong(), cap))) {
+                (key.body() in pendingCameraBytes || !roomForLookahead(bytes.size.toLong(), cap))) {
                 return reject("CAMERA_RESERVED")
             }
             if ((warmReceipt != null || earlyReservation) && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                 val now=nowMs()
                 val at=retentionCursor(now)
                 val victims=fragments.entries.filter { (old,entry) ->
-                    cameraVictim(old,entry,key,networkScope,now,at)
+                    cameraVictim(old,entry,key.body(),networkScope,now,at)
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
                 val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
                 if (victims.sumOf { it.second.toLong() } >= needed &&

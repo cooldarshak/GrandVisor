@@ -7,7 +7,7 @@ import app.grandvisor.tiled.HevcArchiveVodSession
 import app.grandvisor.tiled.HevcCatchUpProof
 import app.grandvisor.tiled.HevcClearCmafGridComposer
 import java.nio.ByteBuffer
-import java.util.concurrent.atomic.AtomicBoolean
+import java.lang.ref.WeakReference
 
 /** Shared qualification for the owned clear video graph. A protected or
  * receiver-owned stream never supplies a clear archive lease to this path. */
@@ -30,8 +30,58 @@ internal fun sameProgrammeAddition(
     previous: Map<String, Pair<Int, Int>>, next: Map<String, Pair<Int, Int>>, programme: String,
     director: Boolean = false,
 ): Boolean = programme in previous &&
-    (next.size == previous.size + 1 || director && next.size <= 8 && next.size == previous.size + 2) &&
+    (next.size == previous.size + 1 || director && next.size <= 10 && next.size == previous.size + 2) &&
     previous.all { (label, dimensions) -> next[label] == dimensions }
+
+/** Large additions need health evidence from the current visible scene. */
+internal fun largePairReady(previous: Int, next: Int, reserveMs: Long, sustained: Boolean): Boolean =
+    next - previous != 2 || next <= 8 || next <= 10 && reserveMs >= 12_000L && sustained
+
+/** The worker and the loader can arrive in either order. A speculative
+ * result never grants the decoder permission to change its input. Neither
+ * identity keeps an evicted fragment alive after its lease is closed. */
+internal class RecoveryParents(val epoch: Long, normal: Any, previous: Any) {
+    private val candidate = WeakReference(normal)
+    private val prefix = WeakReference(previous)
+    fun matches(other: RecoveryParents): Boolean =
+        epoch == other.epoch && candidate.get()?.let { it === other.candidate.get() } == true &&
+            prefix.get()?.let { it === other.prefix.get() } == true
+}
+
+internal class RecoveryProofGate<T : Any> {
+    enum class Action { BUILD, JOIN, STALE }
+    private var owner: RecoveryParents? = null
+    private var opened = false
+    private var retired = false
+    private var result: T? = null
+    val ready: T? get() = if (opened && !retired) result else null
+
+    // All access is serialized by the request, never around the actual proof.
+    fun enter(key: RecoveryParents, loader: Boolean): Action {
+        if (retired) return Action.STALE
+        val running = owner
+        if (running != null && !running.matches(key)) {
+            if (loader) retire()
+            return Action.STALE
+        }
+        if (loader) opened = true
+        if (running != null) return Action.JOIN
+        owner = key
+        return Action.BUILD
+    }
+
+    fun finish(value: T): Boolean {
+        if (retired || owner == null) return false
+        result = value
+        return true
+    }
+
+    fun retire() {
+        retired = true
+        owner = null
+        result = null
+    }
+}
 
 /** A single camera edit. Only clear composed video reaches this loader.
  * Retain the normal read at cutUs. Use only retained bytes here. Never block the Media3 loader on a network read. */
@@ -40,7 +90,7 @@ internal class CatchUpRequest(
     val edit: RecoveryEdit = RecoveryEdit.COMPARISON,
     val commit:(Long)->Boolean,
 ) {
-    private val started = AtomicBoolean()
+    private val proofGate = RecoveryProofGate<RecoveryPictures>()
     @Volatile var plan: RecoveryPictures? = null
         private set
     @Volatile var outcome = "AWAITING_PARENT"
@@ -49,10 +99,16 @@ internal class CatchUpRequest(
     @Volatile var savedUs = 0L
     @Volatile var maskCount = 0
     var burstLogged=false
+    // Playback thread only. One failed cover check can ask for up to three
+    // additional ordinary packets, never count them as decoded pictures.
+    var extraPackets = 0
 
     // The adapter retains its own Run until the next IDR. Do not keep the
     // reconstructed access units alive through the rest of the playback.
-    fun releasePictures() { plan = null }
+    @Synchronized fun releasePictures() {
+        proofGate.retire()
+        plan = null
+    }
 
     fun record(stage:String,details:String="") {
         outcome = stage
@@ -60,12 +116,29 @@ internal class CatchUpRequest(
             "A7_CATCH_UP stage=$stage group=$group cutUs=$cutUs maxDecoded=$maxReady edit=$edit $details")
     }
 
-    fun unavailable() {
-        if (started.compareAndSet(false,true)) record("PREVIOUS_PARENT_UNAVAILABLE")
+    @Synchronized fun unavailable() {
+        releasePictures()
+        if (swapUs < 0 && savedUs == 0L) record("PREVIOUS_PARENT_UNAVAILABLE")
     }
 
-    fun prepare(pieces:List<ArchiveGop>,lease:ArchiveFragmentLease) {
-        if (!started.compareAndSet(false,true)) return
+    fun prepare(pieces:List<ArchiveGop>,lease:ArchiveFragmentLease, key:RecoveryParents, loader:Boolean) {
+        synchronized(this) {
+            if (swapUs >= 0 || savedUs != 0L) return
+            when (proofGate.enter(key, loader)) {
+                RecoveryProofGate.Action.JOIN -> {
+                    plan = proofGate.ready
+                    return
+                }
+                RecoveryProofGate.Action.STALE -> {
+                    if (loader) {
+                        plan = null
+                        record("PARENT_CHANGED")
+                    }
+                    return
+                }
+                RecoveryProofGate.Action.BUILD -> Unit
+            }
+        }
         val previous = pieces.singleOrNull { it.endUs==cutUs }
             ?: return record("NO_RETAINED_PREVIOUS")
         if (previous.size !in 1..(4 shl 20) || source.frameRate != 50.0 ||
@@ -82,8 +155,11 @@ internal class CatchUpRequest(
             val sets=HevcClearCmafGridComposer.extractParameterSets(init,samples.first().nalLengthSize)
             val result=RecoveryPictures.build(previous.startUs,proof.media,samples,sets)
                 ?: return record("INVALID_PRELUDE")
-            record("PREPARED","bytes=${fragment.size} proofUs=${(System.nanoTime()-now)/1000} disposable=${samples.count{!it.keep}} ${proof.reason}")
-            plan=result
+            synchronized(this) {
+                if (!proofGate.finish(result)) return
+                record("PREPARED","bytes=${fragment.size} proofUs=${(System.nanoTime()-now)/1000} precomputed=${!loader} disposable=${samples.count{!it.keep}} ${proof.reason}")
+                plan = proofGate.ready
+            }
         } catch (e:Exception) {
             record("PREPARE_DECLINED","cause=${e.javaClass.simpleName}")
         }
@@ -108,11 +184,26 @@ internal class RecoveryPictures private constructor(
         const val GROUP_US = 96 * STEP
         const val MIN_FRAMES = 8
         const val MIN_GAIN_US = 160_000L
+        const val DEFAULT_READY = 12
+        const val MAX_READY = 15
         // Calendar time remaining before the first replacement picture.
         // The decoder needs the retained chain and headroom for output reordering.
         fun canFinish(leadUs:Long,units:Int,rate:Double):Boolean =
             leadUs in MIN_FRAMES*STEP..1_000_000L && units>0 && rate.isFinite() && rate>0 &&
                 (units+5)*1_000_000.0 <= (leadUs-40_000L)*rate
+
+        /** An unreachable chain cannot grow the queue. The actual available
+         * count and lead are checked again, independently of this estimate. */
+        fun requiredReady(units: Int, rate: Double): Int? {
+            if (!canFinish(MAX_READY * STEP, units, rate)) return null
+            return (MIN_FRAMES..MAX_READY).firstOrNull { canFinish(it * STEP, units, rate) }
+        }
+
+        fun extraPackets(need: Int?, available: Int, gainUs: Long): Int {
+            if (need == null || available < MIN_FRAMES || need - available !in 1..3) return 0
+            val extra = need - available
+            return if (gainUs >= MIN_GAIN_US + extra * STEP) extra else 0
+        }
 
         fun build(startUs:Long,fragment:ByteArray,samples:List<HevcCatchUpProof.Sample>,
                   sets:List<ByteArray>):RecoveryPictures? {
@@ -138,6 +229,40 @@ internal class RecoveryPictures private constructor(
             return RecoveryPictures(startUs,samples,units)
         }
     }
+}
+
+/** Per decoder, in wall time. Two recent matching bursts may lower the
+ * advertised capacity. An optimistic measurement can never raise it.
+ * Timing includes the cost of submitting the hidden frames and polling
+ * the first replacement, so this is a conservative pipeline observation. */
+internal class RecoveryBurstRate {
+    private var width = 0
+    private var height = 0
+    private var lastNs = 0L
+    private var previous = 0.0
+    private var latest = 0.0
+
+    fun clear() { latest = 0.0; previous = 0.0; lastNs = 0L }
+
+    private fun current(w: Int, h: Int, nowNs: Long) =
+        w == width && h == height && latest > 0.0 && nowNs - lastNs in 0L..30_000_000_000L
+
+    fun observe(w: Int, h: Int, units: Int, elapsedNs: Long, nowNs: Long): Double? {
+        if (w <= 0 || h <= 0 || units !in 1..96 || elapsedNs <= 0L) return null
+        val rate = units * 1_000_000_000.0 / elapsedNs
+        // A tiny prefix is dominated by startup/reorder latency.
+        if (units >= 8) {
+            previous = if (current(w, h, nowNs)) latest else 0.0
+            latest = rate
+            width = w
+            height = h
+            lastNs = nowNs
+        }
+        return rate
+    }
+
+    fun bounded(w: Int, h: Int, nowNs: Long, advertised: Double): Double =
+        if (current(w, h, nowNs) && previous > 0) minOf(advertised, previous, latest) else advertised
 }
 
 /** The renderer may retain its last dequeued picture while asking for more

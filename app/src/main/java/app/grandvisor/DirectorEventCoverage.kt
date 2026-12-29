@@ -11,7 +11,7 @@ internal class DirectorEventCoverage {
     data class Key(val view: DirectorView, val utc: Long, val drivers: List<String>)
     data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
                       val togetherMs: Long, val unobservedMs: Long, val reason: String)
-    private class Visit(val detected: Long) {
+    private class Visit(val detected: Long, val receiptNs: Long) {
         var first: Long? = null
         var last = detected
         var complete = false
@@ -21,6 +21,17 @@ internal class DirectorEventCoverage {
     private val active = linkedMapOf<Key, Visit>()
     private var epoch = Long.MIN_VALUE
     private var output: CameraOutput? = null
+
+    // Wall time and replay time have different rates. Use only a matched
+    // active event and include the wait for all requested participants.
+    fun waitMillis(clock: Long, route: CameraOutput, view: String, drivers: Set<String>, nowNs: Long): Double? {
+        if (epoch != clock || route != output || drivers.isEmpty()) return null
+        val first = drivers.minOf { driver ->
+            active.filterKeys { it.view.name == view && driver in it.drivers }
+                .values.singleOrNull()?.receiptNs ?: return null
+        }
+        return (nowNs-first).takeIf { it >= 0L }?.div(1e6)
+    }
 
     fun sample(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>,
                submitted: Set<String>, report: (Result) -> Unit) {
@@ -38,7 +49,7 @@ internal class DirectorEventCoverage {
         }
         for (key in keys) {
             if (key.drivers.isEmpty()) continue
-            val visit = active.getOrPut(key) { Visit(utc) }
+            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime()) }
             val complete = submitted.containsAll(key.drivers)
             val delta = utc-visit.last
             if (complete && visit.first == null) visit.first = utc

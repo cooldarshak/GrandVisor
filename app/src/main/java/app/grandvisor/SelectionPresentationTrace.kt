@@ -21,6 +21,7 @@ internal class SelectionPresentationTrace(
     outgoingTextureSwapNs:Long? = null,
 ) {
     val switchTiming = A4SwitchTiming(startNs)
+    var directorWaitMs: Double? = null
     var controller: String = "OTHER"
     var route: String = "UNKNOWN"
     var preparation: String = "UNKNOWN"

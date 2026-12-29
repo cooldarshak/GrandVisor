@@ -120,8 +120,15 @@ internal class F1DashFeedCapture(
         val absoluteStartUs: Long,
     )
 
+    private data class InitializationKey(
+        val group: String, val manifest: String, val periodIndex: Int, val periodStartMs: Long,
+        val format: Format, val base: String, val range: androidx.media3.exoplayer.dash.manifest.RangedUri,
+    ) {
+        override fun toString() = "InitializationKey(redacted)"
+    }
+
     private data class InitState(
-        val key: String,
+        val key: InitializationKey,
         val report: CmafBoxInspector.Report,
     )
 
@@ -174,62 +181,8 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            val loaded = coroutineScope {
-                feeds.map { feed -> async { loadFeed(feed) } }.awaitAll()
-            }
-            val chosen = chooseRequestedRepresentations(loaded)
-            val chosenSize = chosen.first().format.let { it.width to it.height }
-            val selected = loaded.zip(chosen).map { (item, representation) ->
-                item.copy(representation = representation)
-            }
-            val selectedWithIndexes = selected.map { item ->
-                val index = item.representation.index
-                    ?: throw PermanentCaptureException("${item.feed.label}: DASH representation has no in-manifest segment index")
-                val init = item.representation.initializationUri
-                    ?: throw PermanentCaptureException("${item.feed.label}: DASH representation has no initialization segment")
-                val base = item.representation.baseUrls.firstOrNull()?.url
-                    ?: throw PermanentCaptureException("${item.feed.label}: DASH representation has no BaseURL")
-                item.copy(index = index, initializationUri = init, baseUrl = base)
-            }
-            selectedWithIndexes.forEach { rememberWidevinePssh(it.representation.format) }
-
-            // Install/refresh all source initialization segments before accepting media samples.
-            coroutineScope {
-                selectedWithIndexes.map { item ->
-                    async {
-                        val initKey = initializationKey(item)
-                        if (initializationByLabel[item.feed.label]?.key != initKey) {
-                            val bytes = readBounded(
-                                item,
-                                item.initializationUri,
-                                MAX_INITIALIZATION_BYTES,
-                                "initialization"
-                            )
-                            try {
-                                val report = CmafBoxInspector.inspect(bytes)
-                                if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) {
-                                    throw PermanentCaptureException(
-                                        "${item.feed.label}: invalid F1 CMAF initialization: " +
-                                            report.errors.joinToString("; ").take(180)
-                                    )
-                                }
-                                HevcArchiveTrace.emit("DASH_INIT") {
-                                    val format = item.representation.format
-                                    "feed=${item.feed.label.hashCode()} period=${item.periodIndex} height=${format.height} " +
-                                        "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
-                                }
-                                ProtectedHevcLiveComposition.recordCmafResponse(
-                                    group, item.feed.label, bytes, report
-                                )
-                                initializationByLabel[item.feed.label] = InitState(initKey, report)
-                            } finally {
-                                bytes.fill(0)
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-
+            val selectedWithIndexes = prepareSelected(group, feeds, null)
+            val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
             val candidateWindows = selectedWithIndexes.map { item -> recentSegments(item) }
             val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs)
                 ?: throw IOException("Waiting for a common published F1 HEVC segment across selected feeds")
@@ -297,63 +250,8 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            val loaded = coroutineScope {
-                feeds.map { feed -> async { loadFeed(feed, playbackPositionMs) } }.awaitAll()
-            }
-            val chosen = chooseRequestedRepresentations(loaded)
-            val chosenSize = chosen.first().format.let { it.width to it.height }
-            val selectedWithIndexes = loaded.zip(chosen).map { (item, representation) ->
-                val index = representation.index
-                    ?: throw PermanentCaptureException("${item.feed.label}: archive DASH representation has no in-manifest segment index")
-                val init = representation.initializationUri
-                    ?: throw PermanentCaptureException("${item.feed.label}: archive DASH representation has no initialization segment")
-                val base = representation.baseUrls.firstOrNull()?.url
-                    ?: throw PermanentCaptureException("${item.feed.label}: archive DASH representation has no BaseURL")
-                item.copy(
-                    representation = representation,
-                    index = index,
-                    initializationUri = init,
-                    baseUrl = base
-                )
-            }
-            selectedWithIndexes.forEach { rememberWidevinePssh(it.representation.format) }
-
-            coroutineScope {
-                selectedWithIndexes.map { item ->
-                    async {
-                        val initKey = initializationKey(item)
-                        if (initializationByLabel[item.feed.label]?.key != initKey) {
-                            val bytes = readBounded(
-                                item,
-                                item.initializationUri,
-                                MAX_INITIALIZATION_BYTES,
-                                "archive initialization"
-                            )
-                            try {
-                                val report = CmafBoxInspector.inspect(bytes)
-                                if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) {
-                                    throw PermanentCaptureException(
-                                        "${item.feed.label}: invalid archive CMAF initialization: " +
-                                            report.errors.joinToString("; ").take(180)
-                                    )
-                                }
-                                HevcArchiveTrace.emit("DASH_INIT") {
-                                    val format = item.representation.format
-                                    "feed=${item.feed.label.hashCode()} period=${item.periodIndex} height=${format.height} " +
-                                        "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
-                                }
-                                ProtectedHevcLiveComposition.recordCmafResponse(
-                                    group, item.feed.label, bytes, report
-                                )
-                                initializationByLabel[item.feed.label] = InitState(initKey, report)
-                            } finally {
-                                bytes.fill(0)
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-
+            val selectedWithIndexes = prepareSelected(group, feeds, playbackPositionMs)
+            val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
             val candidateWindows = selectedWithIndexes.map { item ->
                 archiveSegmentsNearPosition(item, playbackPositionMs)
             }
@@ -585,7 +483,7 @@ internal class F1DashFeedCapture(
         compositionDispatcher.close()
     }
 
-    private suspend fun loadFeed(feed: Feed, playbackPositionMs: Long? = null): LoadedFeed = withContext(Dispatchers.IO) {
+    private suspend fun loadFeed(feed: Feed, playbackPositionMs: Long? = null): LoadedFeed = runInterruptible(Dispatchers.IO) {
         val scope=if(app.grandvisor.PlanRProduction.reuse)
             app.grandvisor.PlanRMediaTransport.metadataCacheScope() else null
         val cached=cachedManifest(feed.manifestUrl,scope)
@@ -677,33 +575,85 @@ internal class F1DashFeedCapture(
      * is not permission to stitch ciphertext: the downstream composer independently
      * checks source HEVC tiles, KID, IV and every encrypted subsample range.
      */
-    private fun chooseRequestedRepresentations(feeds: List<LoadedFeed>): List<Representation> {
-        val caps = feeds.map { it.feed.preferredHeight?.takeIf { cap -> cap > 0 } }
+    private fun independentRepresentation(loaded: LoadedFeed): Representation {
+        val cap = loaded.feed.preferredHeight?.takeIf { it > 0 } ?: maximumVideoHeight
+        return loaded.period.adaptationSets
+            .filter { it.type == C.TRACK_TYPE_VIDEO || it.representations.any(::isHevc) }
+            .flatMap { it.representations }
+            .filter(::isHevc)
+            .filter { it.format.width > 0 && it.format.height in maxOf(1, minimumVideoHeight)..cap }
+            .maxWithOrNull(compareBy<Representation> { it.format.height }
+                .thenBy { it.format.width }.thenBy { it.format.bitrate })
+            ?: throw PermanentCaptureException("${loaded.feed.label}: no authorized HEVC rendition at or below ${cap}p")
+    }
+
+    /** Only independent feed choices can overlap initialization with other
+     * MPDs. Collect validated results in source order before updating the
+     * composition group. Never publish or retain partial initialization. */
+    private suspend fun prepareSelected(group: String, feeds: List<Feed>, positionMs: Long?): List<LoadedFeed> {
+        val caps = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
         if (caps.any { it != null && it > maximumVideoHeight })
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
-        if (caps.distinct().size <= 1) {
-            val common = chooseCommonHevcSize(feeds, caps.firstOrNull())
+        val common = if (caps.distinct().size == 1) {
+            val loaded = mapArchiveFeedsBounded(feeds) { loadFeed(it, positionMs) }
+            val size = chooseCommonHevcSize(loaded, caps.first())
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
-            return feeds.map { it.representationFor(common.first, common.second) }
+            loaded.map { item -> item to item.representationFor(size.first, size.second) }
+        } else null
+        val owned = arrayOfNulls<ByteArray>(feeds.size)
+        val ready = arrayOfNulls<InitState>(feeds.size)
+        try {
+            val selected = mapArchiveFeedsBounded(feeds.indices.toList()) { i ->
+                val (loaded, representation) = common?.get(i) ?: loadFeed(feeds[i], positionMs).let {
+                    it to independentRepresentation(it)
+                }
+                val label = loaded.feed.label
+                val item = loaded.copy(
+                    representation = representation,
+                    index = representation.index
+                        ?: throw PermanentCaptureException("$label: DASH representation has no in-manifest segment index"),
+                    initializationUri = representation.initializationUri
+                        ?: throw PermanentCaptureException("$label: DASH representation has no initialization segment"),
+                    baseUrl = representation.baseUrls.firstOrNull()?.url
+                        ?: throw PermanentCaptureException("$label: DASH representation has no BaseURL"),
+                )
+                val key = InitializationKey(group, item.feed.manifestUrl, item.periodIndex,
+                    item.period.startMs, representation.format, item.baseUrl, item.initializationUri)
+                if (initializationByLabel[label]?.key != key) runInterruptible {
+                    val bytes = readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
+                        if (positionMs == null) "initialization" else "archive initialization")
+                    owned[i] = bytes
+                    val report = CmafBoxInspector.inspect(bytes)
+                    if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
+                        throw PermanentCaptureException("$label: invalid CMAF initialization: " +
+                            report.errors.joinToString("; ").take(180))
+                    HevcArchiveTrace.emit("DASH_INIT") {
+                        val format = representation.format
+                        "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
+                            "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
+                    }
+                    ready[i] = InitState(key, report)
+                }
+                item
+            }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (common == null) android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_SOURCE_RENDITIONS " +
+                selected.joinToString(", ") { item ->
+                    val format = item.representation.format
+                    "${item.feed.label}=${format.width}x${format.height}"
+                } + " cbcsGate=REQUIRED decoderCount=ONE")
+            selected.forEachIndexed { i, item ->
+                rememberWidevinePssh(item.representation.format)
+                ready[i]?.let { init ->
+                    ProtectedHevcLiveComposition.recordCmafResponse(group, item.feed.label,
+                        requireNotNull(owned[i]), init.report)
+                    initializationByLabel[item.feed.label] = init
+                }
+            }
+            return selected
+        } finally {
+            owned.forEach { it?.fill(0) }
         }
-        val selected = feeds.map { loaded ->
-            val cap = minOf(maximumVideoHeight,
-                loaded.feed.preferredHeight?.takeIf { it > 0 } ?: maximumVideoHeight)
-            loaded.period.adaptationSets
-                .filter { it.type == C.TRACK_TYPE_VIDEO || it.representations.any(::isHevc) }
-                .flatMap { it.representations }
-                .filter(::isHevc)
-                .filter { it.format.width > 0 &&
-                    it.format.height in maxOf(1, minimumVideoHeight)..cap }
-                .maxWithOrNull(compareBy<Representation> { it.format.height }
-                    .thenBy { it.format.width }.thenBy { it.format.bitrate })
-                ?: throw PermanentCaptureException("${loaded.feed.label}: no authorized HEVC rendition at or below ${cap}p")
-        }
-        android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_SOURCE_RENDITIONS " +
-            selected.mapIndexed { index, rep ->
-                "${feeds[index].feed.label}=${rep.format.width}x${rep.format.height}"
-            }.joinToString(", ") + " cbcsGate=REQUIRED decoderCount=ONE")
-        return selected
     }
 
     private fun chooseCommonHevcSize(feeds: List<LoadedFeed>, manualHeight: Int?): Pair<Int, Int>? {
@@ -755,20 +705,13 @@ internal class F1DashFeedCapture(
             format.codecs?.startsWith("hvc1", ignoreCase = true) == true
     }
 
-    private fun initializationKey(feed: LoadedFeed): String = listOf(
-        feed.feed.manifestUrl.substringBefore('?'),
-        feed.periodIndex.toString(),
-        feed.representation.format.id.orEmpty(),
-        feed.representation.format.width.toString(),
-        feed.representation.format.height.toString(),
-        feed.baseUrl,
-        feed.initializationUri.toString(),
-    ).joinToString("|")
-
     /** Probe only authorized indexes. Never read a sample or create another CDM. */
     internal suspend fun publishedWindow(feed: Feed): PublishedMediaWindow? {
         val loaded = loadFeed(feed)
-        val selected = chooseRequestedRepresentations(listOf(loaded)).singleOrNull() ?: return null
+        val manual = feed.preferredHeight?.takeIf { it > 0 }
+        if (manual != null && manual > maximumVideoHeight) return null
+        val size = chooseCommonHevcSize(listOf(loaded), manual) ?: return null
+        val selected = loaded.representationFor(size.first, size.second)
         return PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
             selected.index ?: return null,System.currentTimeMillis())
     }

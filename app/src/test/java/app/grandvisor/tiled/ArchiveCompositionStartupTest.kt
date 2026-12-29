@@ -23,6 +23,13 @@ class ArchiveCompositionStartupTest {
         assertFalse(full(clock.copy(queuedCutsUs = listOf(parent, parent+5_760_000L))))
         assertFalse(full(clock.copy(programmeBufferMs = 4_000L)))
         assertFalse(full(clock, listOf("main","new","more")))
+        val pair = listOf("main","new","more")
+        val timed = clock.copy(ordinaryRecovery = true, programmeFrameRate = 50.0, positionMs = parent / 1000L - 1850)
+        assertTrue(full(timed, pair))
+        assertFalse(full(timed.copy(positionMs = timed.positionMs + 1), pair))
+        assertFalse(full(timed.copy(ordinaryRecovery = false), pair))
+        assertFalse(full(timed.copy(programmeFrameRate = 30.0), pair))
+        assertFalse(full(timed, listOf("main","new","new")))
     }
 
     @Test fun build167DoesNotLoseBothInnerCutsOfTheAlbonParentBeforeGasly() {
@@ -108,6 +115,13 @@ class ArchiveCompositionStartupTest {
         assertNull(lane(setOf(0, 1)))
         assertNull(lane(setOf(1, 2, 3)))
         assertNull(lane(setOf(0, 2, 3)))
+        val old = (0..7).map { "old$it" }
+        val ten = old + listOf("a", "b")
+        fun full(hits: Set<Int>) = priorCameraLane(clock.copy(incumbentLabels = old.toSet()), cut,
+            ten, List(10) { if (it == 0) 1080 else 270 }, hits, 0, 0)
+        assertEquals(9, full((0..8).toSet()))
+        assertNull(full((0..7).toSet()))
+        assertNull(full((1..9).toSet()))
     }
 
     @Test fun refusalInsideReleaseCallbackStillAllowsUnpublishedCameraRollback() = runBlocking<Unit> {

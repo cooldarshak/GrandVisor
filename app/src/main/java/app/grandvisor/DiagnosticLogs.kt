@@ -382,6 +382,11 @@ object DiagnosticLogs {
 
     /** A completed snapshot has no subsequent writers. Keep serialization
      * off the UI/GL path, with the ordinary bounded queue as a burst fallback. */
+    internal fun appendTrial(snapshot: CameraTrial) {
+        if (!appendQueue.offerFinished { snapshot.checkpoint() })
+            appendQueue.offer(snapshot.checkpoint())
+    }
+
     internal fun appendSelection(snapshot: org.json.JSONObject) {
         if (!appendQueue.offerFinished { "SELECTION_RESULT $snapshot" })
             appendQueue.offer("SELECTION_RESULT $snapshot")

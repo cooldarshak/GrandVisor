@@ -131,7 +131,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 private val prepareProtectedPrefixes: () -> Boolean = { false }) {
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
     private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
-                       val reuseExpiresMs:Long=0L,val reuseNetworkScope:Any?=null){
+                       val reuseExpiresMs:Long=0L,val reuseNetworkScope:Any?=null, val exactResponse:Boolean=true){
         // Local to this exact init object; never persisted across authorization
         // or an EXT-X-MAP replacement. A new media fragment must re-prove it.
         var verifiedInband:CmafBoxInspector.Report?=null
@@ -234,6 +234,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     class WarmProgress {
         @Volatile var previewCandidates: List<Int> = emptyList()
+        @Volatile var sharedHeight: Int? = null
+            internal set
         @Volatile var preflightHeight: Int? = null
         private val edits = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
         fun selectionChanged() { edits.trySend(Unit) }
@@ -278,12 +280,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted &&
             masterRead?.promoted != true && variantRead?.promoted != true
         if (!admitted()) return@withContext false
-        val candidates = PickerReadCancellation.read { authorizedOffers(feed, height..height) }
+        val range = if (sharedCamera && smallOnboard) 0..height else height..height
+        val candidates = PickerReadCancellation.read { authorizedOffers(feed, range) }
         coroutineContext.ensureActive()
         if (!admitted()) return@withContext false
         val small = if (sharedCamera && smallOnboard) initialCameraOffer(candidates, 0, height) else null
         val offer = small ?: candidates.filter { it.format == null || it.format.height == height }
             .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
+        if (sharedCamera) progress?.sharedHeight = offer.format?.height
         if (sharedCamera && !finiteReuse.headersOnly && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
             "A7_COMPRESSED ceiling=$height chosen=${offer.format?.height} preview=${small != null}")
         if (progress != null) progress.previewCandidates = OnboardPreview.candidates(height,
@@ -554,35 +558,50 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val overlapOwner = this
             val unfinished = java.util.concurrent.atomic.AtomicInteger(feeds.size)
             val earlyReads = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
-            val earlyReadSlots = HashSet<Int>()
-            fun overlapIncoming(exact: LoadedVod?, left: Int, workers: Int) {
-                val window = earlyWindow ?: return
-                val init = exact?.sharedInit ?: return
-                if (!editingReplay || exact.offer.feed.label in incumbentLabels) return
-                val now = android.os.SystemClock.elapsedRealtime()
-                val remaining = minOf(programmeReserveMs - (now - prepareStartedMs),
-                    overlapUntil.get() - now + ArchiveCameraChange.METADATA_OVERLAP_MS)
-                val slots = ArchiveCameraChange.overlapSlots(workers, left, incoming.size,
-                    remaining, app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
-                if (slots == 0) return
-                val index = feeds.indexOfFirst { it.label == exact.offer.feed.label }
-                if (index < 0) return
-                synchronized(earlyReads) {
-                    if (earlyReads.size >= slots || !earlyReadSlots.add(index)) return
-                    // The exact selected ladder can still fail geometry. Only
-                    // a matching scoped body key can ever consume this work.
-                    val digest = ClearCompositionCertificates.digest(init.bytes)
-                    earlyReads.add(overlapOwner.launch {
-                        val target = window() ?: return@launch
-                        try {
-                            runInterruptible { readEarlyCamera(exact, target, index, digest) }
-                        } catch (cancel: CancellationException) { throw cancel }
-                        catch (failure: Exception) {
-                            if (app.grandvisor.DiagnosticLogs.recording)
-                                android.util.Log.i("GrandVisorSingleDecoder",
-                                    "CAMERA_EARLY_INPUT result=DECLINED reason=${failure.javaClass.simpleName}")
+            val waiting = LinkedHashMap<Int, Pair<LoadedVod, ArchiveCameraInit<CameraMap>>>()
+            val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
+            fun overlapIncoming(exact: LoadedVod?, active: java.util.concurrent.atomic.AtomicInteger,
+                                workers: Int): ArchiveCameraInit<CameraMap>? {
+                val window = earlyWindow ?: return null
+                if (editNetwork == null || editNetwork != metadataScope()) return null
+                synchronized(waiting) {
+                    // A cold camera can reach its map before an incumbent
+                    // releases a metadata slot. Recheck waiting cameras on
+                    // every completion, counting each ongoing init as busy.
+                    var registered: ArchiveCameraInit<CameraMap>? = null
+                    if (exact != null && exact.offer.feed.label !in incumbentLabels) {
+                        val index = feeds.indexOfFirst { it.label == exact.offer.feed.label }
+                        if (index in incoming) {
+                            registered = ArchiveCameraInit()
+                            waiting[index] = exact to registered
                         }
-                    })
+                    }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val remaining = minOf(programmeReserveMs - (now - prepareStartedMs),
+                        overlapUntil.get() - now + ArchiveCameraChange.METADATA_OVERLAP_MS)
+                    val slots = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
+                        remaining, app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
+                    while (earlyReads.size < slots && waiting.isNotEmpty()) {
+                        val index = waiting.keys.first()
+                        val (lane, pending) = waiting.remove(index)!!
+                        earlyReads.add(overlapOwner.launch {
+                            val target = window() ?: return@launch
+                            try {
+                                val task = coroutineContext[kotlinx.coroutines.Job]
+                                runInterruptible {
+                                    readEarlyCamera(lane, target, index, null, pending = pending) {
+                                        task?.isActive == true && editNetwork == metadataScope()
+                                    }
+                                }
+                            } catch (cancel: CancellationException) { throw cancel }
+                            catch (failure: Exception) {
+                                if (app.grandvisor.DiagnosticLogs.recording)
+                                    android.util.Log.i("GrandVisorSingleDecoder",
+                                        "CAMERA_EARLY_INPUT result=DECLINED reason=${failure.javaClass.simpleName}")
+                            }
+                        })
+                    }
+                    return registered
                 }
             }
             val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = priority,
@@ -603,7 +622,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             initialCameraOffer(ladder,minimumHeight,ceiling)
                         else null
                         val selected = initial ?: chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
-                        loadVodPlaylistAndSharedInit(selected)
+                        loadVodPlaylistAndSharedInit(selected) { overlapIncoming(it, unfinished, startupWorkers) }
                     } else {
                         // A single available rendition cannot change while
                         // waiting for the remaining masters. This also covers
@@ -611,14 +630,15 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         if (ladder.size == 1 && offers[feed.label]?.remainingMaster == null && incumbentLabels.isNotEmpty() &&
                             android.os.SystemClock.elapsedRealtime() < overlapUntil.get() && (requested == null ||
                                 ladder.single().format?.height == requested))
-                            overlapped[feed.label] = loadVodPlaylistAndSharedInit(ladder.single())
+                            overlapped[feed.label] = loadVodPlaylistAndSharedInit(ladder.single()) {
+                                overlapIncoming(it, unfinished, startupWorkers)
+                            }
                         null
                     }
                     ladder to media
                 }
-                val left = unfinished.decrementAndGet()
-                if (independent || result.first.size == 1)
-                    overlapIncoming(result.second ?: overlapped[feed.label], left, startupWorkers)
+                unfinished.decrementAndGet()
+                overlapIncoming(null, unfinished, startupWorkers)
                 result
             }
             var commonLadders = ladders.map { it.first }
@@ -939,54 +959,74 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     private data class LoadedVod(val offer:Offer, val playlist:HlsMediaPlaylist, val sharedInit:Init?)
 
+    private class CameraMap(val network: Any, val digest: String, val report: CmafBoxInspector.Report)
+
+    // Do not retain initialization bytes across a possible geometry retry.
+    private fun cameraMap(init: Init, digest: String): CameraMap? {
+        val network = init.reuseNetworkScope ?: return null
+        if (!init.exactResponse || init.report.tracks.any { it.encrypted } ||
+            init.report.tracks.singleOrNull { it.handler == "vide" }?.hevcConfiguration == null) return null
+        return CameraMap(network, digest, init.report)
+    }
+
     /** One clear, bounded response on the incumbent programme's actual
      * timeline. It may enter the existing flight/cache, never the decoder.
      * The final fitter still reconstructs every key and proves the bytes. */
-    private fun readEarlyCamera(lane: LoadedVod, target: PickerMediaWindow, index: Int, digest: String,
+    private fun readEarlyCamera(lane: LoadedVod, target: PickerMediaWindow, index: Int, digest: String?,
                                 replay: FiniteArchiveMetadataReuse.Scope? = null,
+                                pending: ArchiveCameraInit<CameraMap>? = null,
                                 admitted: () -> Boolean = { true }) {
         val reuse = replay ?: finiteReuse ?: return
-        val init = lane.sharedInit ?: return
         val playlist = lane.playlist
         val network = metadataScope() ?: return
         val ticket = reuse.fragmentTicket() ?: return
         val budget = reuse.pickerBudget()
         val flights = reuse.activeTransfers() ?: return
         val height = lane.offer.format?.height ?: return
-        if (height <= 0 || init.reuseNetworkScope != network || !playlist.hasProgramDateTime || !playlist.hasEndTag ||
-            playlist.protectionSchemes != null || playlist.tags.any { it.startsWith("#EXT-X-SESSION-KEY:") ||
-                it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") } ||
-            init.report.tracks.none { it.handler == "vide" && it.hevcConfiguration != null } ||
-            init.report.tracks.any { it.encrypted }) return
+        val master = lane.offer.master ?: return
+        val known = if (pending == null) cameraMap(lane.sharedInit ?: return, digest ?: return) ?: return else null
+        if (height <= 0 || known != null && known.network != network ||
+            !playlist.hasProgramDateTime || !playlist.hasEndTag || playlist.protectionSchemes != null ||
+            master.sessionKeyDrmInitData.isNotEmpty() ||
+            master.tags.any { it.startsWith("#EXT-X-SESSION-KEY:") } ||
+            playlist.tags.any { it.startsWith("#EXT-X-SESSION-KEY:") ||
+                it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" }) return
         val number = indexedStarts(playlist, playlist.startTimeUs).lastAtOrBefore(target.programmeStartUs)
         val segment = playlist.segments.getOrNull(number) ?: return
+        val map = segment.initializationSegment ?: return
         if (segment.hasGapTag || segment.fullSegmentEncryptionKeyUri != null || segment.drmInitData != null ||
-            segment.initializationSegment?.drmInitData != null ||
+            map.drmInitData != null || map.fullSegmentEncryptionKeyUri != null || segment.durationUs <= 0L ||
             playlist.startTimeUs + segment.relativeStartTimeUs != target.programmeStartUs ||
             segment.durationUs != target.durationUs) return
         val limit = app.grandvisor.PickerWarmSelectionPolicy.videoLimit(height)
         if (segment.byteRangeLength > limit || budget < limit * 2L) return
         val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
-        val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(), segment.byteRangeOffset,
-            segment.byteRangeLength, digest, segment.relativeStartTimeUs,
-            segment.durationUs, playlist.discontinuitySequence + segment.relativeDiscontinuitySequence)
+        val resource = FiniteArchiveMetadataReuse.CameraBody(uri.toString(), segment.byteRangeOffset,
+            segment.byteRangeLength, segment.relativeStartTimeUs, segment.durationUs,
+            playlist.discontinuitySequence + segment.relativeDiscontinuitySequence)
         fun current() = !Thread.currentThread().isInterrupted && admitted() && network == metadataScope() &&
             reuse.activeTransfers() === flights && reuse.fragmentTicket() == ticket
-        if (!current() || reuse.hasFragments(listOf(key), budget, network) ||
-            app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0) return
-        val publisher = flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label,
-            target.programmeStartUs)) ?: return
+        if (!current() || app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0) return
         val estimate = app.grandvisor.PickerWarmSelectionPolicy.earlyBytes(
             segment.byteRangeLength, lane.offer.format.bitrate, segment.durationUs, limit)
-        val reservation = reuse.reserveEarly(key, ticket, network, estimate)
+        val binding = pending ?: ArchiveCameraInit<CameraMap>().apply { resolve(known) }
+        val reservation = reuse.reserveCameraBody(resource, ticket, network, estimate, known?.let { resource.key(it.digest) })
+            ?: return
         try {
-            if (reservation == null || !current()) return
+            if (!current() || !binding.attach { init ->
+                    val key = resource.key(init.digest)
+                    if (init.network != network || !current() || reuse.hasFragments(listOf(key), budget, network)) null
+                    else flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label, target.programmeStartUs))
+                }) return
             val read = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.VIDEO, number, index, 0L)
             val response = reader.read(uri, limit, segment.byteRangeOffset, segment.byteRangeLength,
                 speculative = true, cacheMetadata = true, validateClearFraming = true, trackClearMemory = true,
                 recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION, switchRead = read)
             try {
                 if (!current() || response.uri != uri) return
+                val (init, publisher) = binding.await() ?: return
+                if (!current() || init.network != network) return
+                val key = resource.key(init.digest)
                 val body = response.bytes
                 val proof = HevcClearCmafGridComposer.InspectedMedia.inspect(body, init.report)
                     .reportFor(body, init.report)
@@ -998,24 +1038,27 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     !current()) return
                 val expiry = if (response.metadataTtlMs > 0L) response.metadataExpiresAtMs else response.clearMediaUntilMs
                 val now = android.os.SystemClock.elapsedRealtime()
+                if (pending != null && expiry <= now) return
                 val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, body.size)
                 read?.published(early)
                 val stored = expiry > now && reuse.rememberReplayFragment(key, body, expiry - now, budget, ticket,
                     network, optional = true, expiresAtMs = expiry, early = early)
                 if (current()) publisher.finish(body, response.metadataFreshness, network, early)
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                    "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored")
+                    "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored parallelInit=${pending != null}")
             } finally {
                 response.bytes.fill(0)
                 response.closeCharge()
             }
         } finally {
-            reservation?.close()
-            publisher.close()
+            binding.close()
+            reservation.close()
         }
     }
 
-    private fun loadVodPlaylistAndSharedInit(offer: Offer): LoadedVod {
+    private fun loadVodPlaylistAndSharedInit(
+        offer: Offer, beforeInit: ((LoadedVod) -> ArchiveCameraInit<CameraMap>?)? = null
+    ): LoadedVod {
         val playlist = loadMedia(offer)
         val first = playlist.segments.firstOrNull()
         val map = first?.initializationSegment
@@ -1031,7 +1074,15 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     init.url == map.url && init.byteRangeOffset == map.byteRangeOffset &&
                     init.byteRangeLength == map.byteRangeLength
             }) {
-            val shared=loadInit(offer, playlist, first)
+            val pending = if (editingReplay && beforeInit != null) beforeInit(LoadedVod(offer, playlist, null)) else null
+            val shared = try {
+                loadInit(offer, playlist, first).also { init ->
+                    if (pending != null) pending.resolve(cameraMap(init, ClearCompositionCertificates.digest(init.bytes)))
+                }
+            } catch (failure: Throwable) {
+                pending?.resolve(null)
+                throw failure
+            }
             if (editingReplay) retainEditLane(offer,playlist,shared)
             android.util.Log.i("PitwallArchive", "ARCHIVE_VOD_EXACT_INIT_OVERLAP")
             return LoadedVod(offer,playlist,shared)
@@ -1094,7 +1145,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         incoming: Set<Int>,
         overlapped: Map<String,LoadedVod>,
         dynamic: Boolean,
-        onSelectedLaneReady: (LoadedVod, Int, Int) -> Unit,
+        onSelectedLaneReady: (LoadedVod?, java.util.concurrent.atomic.AtomicInteger, Int) -> ArchiveCameraInit<CameraMap>?,
         wideAutoLabels: Set<String>,
         wideDecoderName: String?,
         quickOnboards: Set<String>,
@@ -1116,12 +1167,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val remaining = java.util.concurrent.atomic.AtomicInteger(selected.size)
                 mapArchiveFeedsBounded(selected, concurrency = workers, priority = incoming, refreshLimit = if (dynamic) mediaWorkers else null) { offer ->
                     val resident = overlapped[offer.feed.label]?.takeIf { it.offer === offer }
-                    val lane = resident ?: runInterruptible { loadVodPlaylistAndSharedInit(offer) }
-                    val left = remaining.decrementAndGet()
-                    // The common fitter has now chosen the exact rendition.
-                    // Overlap only an unspent first-fit lane with remaining
-                    // reads; alternate-rendition retries cannot spend more.
-                    if (firstFit && resident == null) onSelectedLaneReady(lane, left, workers)
+                    val lane = resident ?: runInterruptible {
+                        loadVodPlaylistAndSharedInit(offer) {
+                            if (firstFit) onSelectedLaneReady(it, remaining, workers) else null
+                        }
+                    }
+                    remaining.decrementAndGet()
+                    // Only first-fit lanes can spend the available read slots.
+                    if (firstFit) onSelectedLaneReady(null, remaining, workers)
                     lane
                 }
             }
@@ -1224,6 +1277,50 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         it > 0f && kotlin.math.abs(it - clockRate) > 0.001f
                     } == true
                 }.mapTo(mutableSetOf()) { it.feed.label }
+            // A single advertised camera rendition can have an unmatched future
+            // discontinuity (#172, group 421). Use the existing single bounded
+            // fallback before claiming the decoder. Only incoming automatic
+            // heights can change. The full group and load checks remain mandatory.
+            val clockIndex = selected.indexOfFirst { it.feed.label == clockLabel }
+            val alternate = if (independent && !retriedInitialOffer && clockIndex >= 0 &&
+                quickOnboards.isNotEmpty() && conflicting.isEmpty() && fits && fittedWidth != null && withinLocalCap) {
+                val reference = playlists[clockIndex].segments
+                val first = probes[clockIndex]
+                incoming.mapNotNull { index ->
+                    val offer = selected[index]
+                    if (index == clockIndex || offer.feed.label !in quickOnboards ||
+                        offer.feed.label in exactHeights) return@mapNotNull null
+                    val lane = playlists[index].segments
+                    val start = probes[index]
+                    val count = minOf(lane.size-start,reference.size-first)
+                    if (count < 2) return@mapNotNull null
+                    val base = reference[first].relativeDiscontinuitySequence
+                    val own = lane[start].relativeDiscontinuitySequence
+                    if (base == reference[first+count-1].relativeDiscontinuitySequence &&
+                        own == lane[start+count-1].relativeDiscontinuitySequence) return@mapNotNull null
+                    if ((1 until count).none { offset ->
+                            lane[start+offset].relativeDiscontinuitySequence.toLong()-own !=
+                                reference[first+offset].relativeDiscontinuitySequence.toLong()-base
+                        }) return@mapNotNull null
+                    val ceiling = preferredHeights[offer.feed.label]?.takeIf { it > 0 } ?: preferredHeight
+                    val other = perFeed[index].filter { entry ->
+                        val fps = entry.format?.frameRate ?: -1f
+                        entry.uri != offer.uri && (entry.format?.height ?: -1) in minimumHeight..ceiling &&
+                            (clockRate == null || clockRate <= 0f || fps <= 0f || kotlin.math.abs(fps-clockRate) <= 0.001f)
+                    }.minByOrNull { it.format?.height ?: Int.MAX_VALUE }
+                    other?.let { index to it }
+                }
+            } else emptyList()
+            if (alternate.isNotEmpty()) {
+                retriedInitialOffer = true
+                val replacements = mapArchiveFeedsBounded(alternate, concurrency = mediaWorkers(),
+                    refreshLimit = if (dynamic) mediaWorkers else null) { (index, offer) ->
+                    index to runInterruptible { loadVodPlaylistAndSharedInit(offer) }
+                }.toMap()
+                individual = loaded.mapIndexed { index, existing -> replacements[index] ?: existing }
+                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_PERIOD_ALTERNATE count=${alternate.size}")
+                continue
+            }
             if (fits && withinLocalCap && fittedWidth != null && conflicting.isEmpty())
                 return FittedVod(selected, playlists, inits, probes, fittedWidth)
             if (independent && quickOnboards.isNotEmpty() && !retriedInitialOffer) {
@@ -1359,10 +1456,6 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
         try {
             require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
-            // Keep network lanes bounded and independent of the single GL video thread.
-            val perFeed = mapArchiveFeedsBounded(feeds) { feed ->
-                runInterruptible { authorizedOffers(feed) }
-            }
             stage = "per-feed-hevc-rendition"
             // Protected HLS is not DASH. Its old chooseCommon() discarded the user's
             // independent quality choices before the mixed HEVC composer ever ran.
@@ -1377,10 +1470,22 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumHeight}p")
             val individual = explicit.distinct().size > 1
             val manualHeight = explicit.distinct().singleOrNull()
-            val selected = if (individual) chooseIndividual(perFeed, heights, maximumHeight, minimumCaptureHeight)
-                else chooseCommon(perFeed, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
+            // A mixed-quality live or protected feed can resolve its own video
+            // playlist as soon as its authorized master arrives. Retain the
+            // cross-feed barrier for common quality and for segment alignment.
+            stage = "source-manifests"
+            val independent = if (individual) mapArchiveFeedsBounded(feeds) { feed ->
+                val ladder = runInterruptible { authorizedOffers(feed) }
+                val offer = chooseIndividual(listOf(ladder), heights, maximumHeight, minimumCaptureHeight).single()
+                offer to runInterruptible { loadMedia(offer) }
+            } else null
+            val selected = independent?.map { it.first } ?: run {
+                val ladders = mapArchiveFeedsBounded(feeds) { feed -> runInterruptible { authorizedOffers(feed) } }
+                stage = "per-feed-hevc-rendition"
+                chooseCommon(ladders, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
                     ?: maximumHeight.takeIf { it <= 1080 },
                     minimumHeight = minimumCaptureHeight, manualHeight = manualHeight)
+            }
             format = selected.first().format
             val renditionReport = "REAL_HLS_RENDITIONS policy=${if (individual) "PER_FEED" else "COMMON"} " +
                 selected.joinToString(", ") { offer ->
@@ -1390,7 +1495,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 android.util.Log.i("GrandVisorSingleDecoder", renditionReport)
             }
             stage = "video-playlists"
-            val playlists = mapArchiveFeedsBounded(selected) { offer -> runInterruptible { loadMedia(offer) } }
+            val playlists = independent?.map { it.second }
+                ?: mapArchiveFeedsBounded(selected) { offer -> runInterruptible { loadMedia(offer) } }
             if (!live && allowGrowing) {
                 val evidence = "HLS_ROLLING_CLOCK reference=${growingReference?.label ?: "NONE"} " +
                     "referenceStartUs=${growingReference?.startUs ?: -1L} " +
@@ -2390,7 +2496,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT)
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
             initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
-                expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()}).also { it.cacheHit = hit != null })?.bytes?.fill(0)
+                expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()},hit != null || response?.uri == uri)
+                .also { it.cacheHit = hit != null })?.bytes?.fill(0)
             return initializations.getValue(offer.feed.label)
         } catch (error: Throwable) { bytes.fill(0); throw error }
     }

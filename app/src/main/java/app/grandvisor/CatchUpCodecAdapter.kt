@@ -22,6 +22,7 @@ internal class CatchUpCodecAdapter(
     private val held = RendererHeldPicture()
     private val hidden=HashSet<Long>()
     private val history=PictureHistory()
+    private val bursts=RecoveryBurstRate()
     private var checked:CatchUpRequest?=null
     private var rate=0.0
     private var active:Run?=null
@@ -35,17 +36,19 @@ internal class CatchUpCodecAdapter(
         val revealUs=base+next*RecoveryPictures.STEP
         val endUs=base+RecoveryPictures.GROUP_US
         var first=false
+        var observed=false
+        var watch=true
     }
 
     // Poll immediately available output only. Media3 may still own the last
     // dequeued frame when it asks for more input. Count newly available frames
     // then too, always preserving output order and format/EOS barriers.
-    private fun sampleReserve(request:CatchUpRequest?) {
+    private fun sampleReserve(request:CatchUpRequest?, limit:Int = RecoveryPictures.DEFAULT_READY) {
         if (request?.plan!=null && active==null && request.savedUs==0L && barrier==0 &&
             (ready.peekLast()?.info?.flags ?: 0) and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0 &&
             window.advancing && window.offsetUs>=0 && request.swapUs<0 &&
             window.rendererUs-window.offsetUs < request.cutUs-RecoveryPictures.MIN_GAIN_US) {
-            while (ready.size<12) {
+            while (ready.size<limit) {
                 val info=MediaCodec.BufferInfo()
                 val index=delegate.dequeueOutputBufferIndex(info)
                 if(index<0) {
@@ -60,12 +63,56 @@ internal class CatchUpCodecAdapter(
         }
     }
 
+    /** The renderer may still be consuming the old reserve. Poll the
+     * replacement now, rather than measuring the time to drain that FIFO.
+     * Keep all visible output in order, including any late incumbent.
+     * Never grant a receipt until Media3 actually dequeues that frame. */
+    private fun observeBurst(run: Run, info: MediaCodec.BufferInfo) {
+        if (run.observed || !run.watch || info.presentationTimeUs < run.revealUs) return
+        run.observed = true
+        if (info.presentationTimeUs != run.revealUs || info.size <= 0 ||
+            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() != 0 ||
+            run.sent != run.prefix.size || !window.advancing || window.offsetUs != run.shift) return
+        val now = System.nanoTime()
+        val elapsed = now - run.startNs
+        val source = run.request.source
+        val observed = bursts.observe(source.codedWidth, source.codedHeight, run.sent, elapsed, now)
+        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+            "A7_DECODER_BURST units=${run.sent} elapsedUs=${elapsed/1000L} observedFps=$observed " +
+                "coded=${source.codedWidth}x${source.codedHeight} remaining=${ready.size}")
+    }
+
+    private fun pollDuringReserve(run: Run) {
+        if (run.observed || !run.watch || barrier != 0 || run.sent == 0) return
+        val info = MediaCodec.BufferInfo()
+        // At most one visible buffer replaces the one just removed from ready.
+        repeat(4) {
+            val index = delegate.dequeueOutputBufferIndex(info)
+            if (index < 0) {
+                if (index != MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    barrier = index
+                    run.watch = false
+                    bursts.clear()
+                }
+                return
+            }
+            if (hidden.remove(info.presentationTimeUs)) delegate.releaseOutputBuffer(index,false)
+            else {
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) run.watch = false
+                observeBurst(run, info)
+                ready.addLast(Output(index,info))
+                return
+            }
+        }
+    }
+
     override fun dequeueOutputBufferIndex(bufferInfo:MediaCodec.BufferInfo):Int {
         val bridge=active
         sampleReserve(window.request)
         ready.pollFirst()?.let {
             val o=it.info
             bufferInfo.set(o.offset,o.size,o.presentationTimeUs,o.flags)
+            if (bridge != null) pollDuringReserve(bridge)
             return rendererOutput(it.index, bufferInfo)
         }
         if(barrier!=0) return barrier.also { barrier=0 }
@@ -77,23 +124,27 @@ internal class CatchUpCodecAdapter(
                 delegate.releaseOutputBuffer(index,false)
                 continue
             }
-            if (bridge!=null && time>=bridge.revealUs) {
-                window.visible?.receipts?.decoded(time-bridge.shift)
-                if (!bridge.first) {
-                    bridge.first=true
-                    bridge.request.record("DECODED","decodeUs=${(System.nanoTime()-bridge.startNs)/1000} " +
-                        "firstDeltaUs=${time-bridge.revealUs} leadUs=${time-window.rendererUs}")
-                }
-                if(time>=bridge.endUs) {
-                    active=null
-                    hidden.clear()
-                }
-            }
             return rendererOutput(index, bufferInfo)
         }
     }
 
     private fun rendererOutput(index: Int, info: MediaCodec.BufferInfo): Int {
+        val bridge = active
+        val time = info.presentationTimeUs
+        if (bridge != null && time >= bridge.revealUs && info.size > 0 &&
+            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() == 0) {
+            observeBurst(bridge, info)
+            window.visible?.receipts?.decoded(time-bridge.shift)
+            if (!bridge.first) {
+                bridge.first=true
+                bridge.request.record("DECODED","decodeUs=${(System.nanoTime()-bridge.startNs)/1000} " +
+                    "firstDeltaUs=${time-bridge.revealUs} leadUs=${time-window.rendererUs}")
+            }
+            if(time>=bridge.endUs) {
+                active=null
+                hidden.clear()
+            }
+        }
         if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME.inv() == 0)
             held.acquired(index, info.presentationTimeUs)
         else held.clear()
@@ -112,17 +163,46 @@ internal class CatchUpCodecAdapter(
 
     private fun begin(request:CatchUpRequest,input:Int):Run? {
         val data=request.plan ?: return null
-        if (request.savedUs!=0L || request.swapUs>=0 || !window.advancing || window.offsetUs<0 || barrier!=0) return null
+        if (request.savedUs!=0L || request.swapUs>=0) return null
+        if (!window.advancing || window.offsetUs<0 || barrier!=0) {
+            request.extraPackets = 0
+            request.outcome = if (barrier != 0) "FORMAT_BARRIER" else "RENDERER_INACTIVE"
+            return null
+        }
         val shift=window.offsetUs
         val n=history.prefix(data,shift) ?: run {
             request.outcome="NO_CONTIGUOUS_PREFIX"
             return null
         }
+        // Keep the short expansion through a reordered B-picture pair.
+        // Recalculate it at every complete prefix, never at an open prefix.
+        request.extraPackets = 0
         val base=data.startUs+shift
         val reveal=base+n*RecoveryPictures.STEP
         val lead=reveal-window.rendererUs
-        if(request.cutUs+shift-reveal<RecoveryPictures.MIN_GAIN_US)return null
-        sampleReserve(request)
+        val gain = request.cutUs + shift - reveal
+        if (gain < RecoveryPictures.MIN_GAIN_US) {
+            request.outcome = "NORMAL_CUT_NEAR"
+            return null
+        }
+        val source = request.source
+        if(checked!==request) {
+            checked=request
+            rate=runCatching {
+                val caps=capabilities ?: return@runCatching 0.0
+                val w=source.codedWidth
+                val h=source.codedHeight
+                val declared=caps.getSupportedFrameRatesFor(w,h).upper
+                val achievable=caps.getAchievableFrameRatesFor(w,h)?.lower
+                minOf(declared,achievable ?: minOf(120.0,declared/2.0))
+            }.getOrDefault(0.0)
+        }
+        val boundedRate = bursts.bounded(source.codedWidth, source.codedHeight, System.nanoTime(), rate)
+        val prefix=data.prefix(n)
+        val need = RecoveryPictures.requiredReady(prefix.size, boundedRate)
+        val target = if (need != null && lead >= need * RecoveryPictures.STEP)
+            maxOf(RecoveryPictures.DEFAULT_READY, need) else RecoveryPictures.DEFAULT_READY
+        sampleReserve(request, target)
         if (barrier!=0) {
             request.outcome="FORMAT_BARRIER"
             return null
@@ -143,29 +223,18 @@ internal class CatchUpCodecAdapter(
             }
             pts+=RecoveryPictures.STEP
         }
-        if(checked!==request) {
-            checked=request
-            val source=request.source
-            rate=runCatching {
-                val caps=capabilities ?: return@runCatching 0.0
-                val w=source.codedWidth
-                val h=source.codedHeight
-                val declared=caps.getSupportedFrameRatesFor(w,h).upper
-                val observed=caps.getAchievableFrameRatesFor(w,h)?.lower
-                minOf(declared,observed ?: minOf(120.0,declared/2.0))
-            }.getOrDefault(0.0)
-        }
-        val prefix=data.prefix(n)
         // Never count compressed input as reserve. Only an unbroken dequeued
         // sequence covers the time spent submitting hidden reference pictures.
         val extra = held.extendsQueue(window.rendererUs, ready.first.info.presentationTimeUs)
         val decoded = ready.size + if (extra) 1 else 0
         request.maxReady = maxOf(request.maxReady, decoded)
         val cover=minOf(lead,decoded*RecoveryPictures.STEP)
-        if(!RecoveryPictures.canFinish(cover,prefix.size,rate)){
+        if(!RecoveryPictures.canFinish(cover,prefix.size,boundedRate)){
+            request.extraPackets = RecoveryPictures.extraPackets(need, decoded, gain)
             if (!request.burstLogged) {
                 request.burstLogged=true
-                request.record("BURST_HEADROOM","retained=${prefix.size} coverUs=$cover rate=$rate")
+                request.record("BURST_HEADROOM","retained=${prefix.size} coverUs=$cover rate=$boundedRate " +
+                    "advertisedFps=$rate neededFrames=$need extraPackets=${request.extraPackets}")
             } else request.outcome="BURST_HEADROOM"
             return null
         }
@@ -173,7 +242,7 @@ internal class CatchUpCodecAdapter(
             request.outcome="ACCESS_UNIT_SIZE"
             return null
         }
-        if(!request.commit(reveal-shift)) {
+        if(request.plan !== data || !request.commit(reveal-shift)) {
             request.outcome="FENCE_OR_PRESSURE"
             return null
         }
@@ -182,7 +251,8 @@ internal class CatchUpCodecAdapter(
         request.savedUs=run.endUs-reveal
         request.maskCount=n-prefix.size
         request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${prefix.size} " +
-            "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$rate earlierUs=${request.savedUs}")
+            "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$boundedRate advertisedFps=$rate " +
+            "neededFrames=$need earlierUs=${request.savedUs}")
         return run
     }
 
@@ -252,6 +322,7 @@ internal class CatchUpCodecAdapter(
         active=null
         checked=null
         history.clear()
+        bursts.clear()
         window.reset()
         super.flush()
     }

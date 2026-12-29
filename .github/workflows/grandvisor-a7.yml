@@ -4,6 +4,7 @@ on:
     branches: [rustnativev3]
     paths:
       - 'experiments/a7/**'
+      - 'app/src/main/java/app/grandvisor/CameraTrial.kt'
       - '.github/workflows/grandvisor-a7.yml'
 permissions:
   contents: read

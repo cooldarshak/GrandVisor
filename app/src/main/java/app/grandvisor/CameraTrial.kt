@@ -1,0 +1,81 @@
+package app.grandvisor
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Evidence is scoped to a single output. The requested test never determines
+ * the observed category. A compressed hit must reach the incoming lane. */
+internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val startedNs: Long) {
+    enum class Mode { INDEXED, PRODUCTION, PREPARED, METADATA, OBSERVE }
+    data class Row(val id: Long, val driver: String, val controller: String, val category: String,
+                   val status: String, val elapsed: Double?, val prepMs: Long, val steady: Boolean,
+                   val early: Boolean?, val qualified: Boolean)
+    private val rows = ArrayList<Row>()
+    val count get() = rows.size
+    val full get() = count >= 30
+    fun failed(driver: String, reason: String, prepMs: Long) {
+        if (!full) rows.add(Row(-1,driver,"PICKER","UNVERIFIED",reason,null,prepMs,false,null,false))
+    }
+    fun record(report: JSONObject, driver: String, prepMs: Long, steady: Boolean, early: Boolean?) {
+        if (full) return
+        val timing = report.optJSONObject("switchTiming")
+        val evidence = report.optJSONObject("a7") ?: return
+        val controller = report.optJSONObject("a6")?.optString("controller") ?: "OTHER"
+        val elapsed = evidence.optDouble("confirmedMs").takeIf { it.isFinite() && it >= 0 }?.let { confirmed ->
+            if (controller == "DIRECTOR") ReplayAdditions.elapsedFromChoice(
+                confirmed,report.optJSONObject("a6")?.optDouble("detectionToTraceMs"))
+            else ReplayAdditions.elapsedFromChoice(
+                confirmed, timing?.optJSONObject("pickerActivation")?.optDouble("choiceToApplyMs"))
+        }
+        val category = evidence.optString("category","UNVERIFIED")
+        val verified = when (mode) {
+            Mode.PREPARED -> category == "PREPARED" && exactCacheHit(timing)
+            Mode.METADATA -> category == "FRESH_NETWORK" && evidence.optString("missingAtApply")=="VIDEO"
+            Mode.OBSERVE -> true
+            else -> category == "FRESH_NETWORK"
+        }
+        val pass = verified && elapsed!=null && steady && evidence.optBoolean("continuityObserved") &&
+            !evidence.optBoolean("senderOnly") && !owner.remote && owner.route in setOf(CameraOutput.Route.PHONE, CameraOutput.Route.TV)
+        rows.add(Row(report.optLong("id",-1),driver,controller,category,report.optString("outcome"),
+            elapsed,prepMs,steady,early,pass))
+    }
+
+    private fun exactCacheHit(timing: JSONObject?): Boolean {
+        val lane = timing?.optJSONObject("atIntent")?.optInt("visibleCount",-1) ?: return false
+        val reads = timing.optJSONArray("reads") ?: return false
+        val incoming = (0 until reads.length()).mapNotNull { reads.optJSONObject(it) }
+            .filter { it.optString("role")=="VIDEO" && it.optInt("lane",-1)==lane }
+        return lane>0 && incoming.isNotEmpty() && incoming.all {
+            it.optString("source")=="CACHE" && it.optBoolean("completed") && it.optLong("bytes",0)>0
+        }
+    }
+    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows) }
+
+    fun summary(): String {
+        val times = rows.filter { it.qualified }.mapNotNull { it.elapsed }.sorted()
+        val pct = if (times.isEmpty()) "" else {
+            val p95 = times[(times.size*95+99)/100-1]
+            val median = (times[(times.size-1)/2]+times[times.size/2])/2.0
+            val total = rows.filter { it.qualified }.map { requireNotNull(it.elapsed)+it.prepMs }.sorted()
+            val total95 = total[(total.size*95+99)/100-1]
+            " · median ${kotlin.math.round(median).toLong()} ms · p95 ${kotlin.math.ceil(p95).toLong()} ms" +
+                if (mode == Mode.PREPARED || mode == Mode.METADATA)
+                    " · p95 with prep ${kotlin.math.ceil(total95).toLong()} ms" else ""
+        }
+        val scope = if (owner.remote || owner.route in setOf(CameraOutput.Route.GRANDVISOR,CameraOutput.Route.GOOGLE))
+            "Sender only · receiver timing unavailable" else "${times.size}/$count verified · ${times.count{it<700}} under 700 ms · ${times.count{it<1000}} under 1 s$pct"
+        return "${mode.name} · $scope"
+    }
+
+    /** Every checkpoint is self-contained so a rotated export still has all picks. */
+    fun checkpoint(): String = "A7_EXPERIMENT " + JSONObject()
+        .put("mode",mode.name).put("run",startedNs).put("route",owner.route.name).put("remote",owner.remote)
+        .put("secure",owner.protected).put("live",owner.live).put("summary",summary())
+        .put("picks",JSONArray().apply {
+            for (r in rows) put(JSONObject().put("id",r.id).put("driver",r.driver).put("controller",r.controller)
+                .put("category",r.category).put("outcome",r.status).put("prepMs",r.prepMs)
+                .put("withPreparationMs",r.elapsed?.plus(r.prepMs) ?: JSONObject.NULL)
+                .put("motionMs",r.elapsed ?: JSONObject.NULL).put("steady",r.steady)
+                .put("earlier",r.early ?: JSONObject.NULL).put("verified",r.qualified))
+        })
+}

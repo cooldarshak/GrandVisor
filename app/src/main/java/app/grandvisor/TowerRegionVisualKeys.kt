@@ -109,3 +109,22 @@ internal fun towerRegionVisualKeys(
         tyre?.compound, tyre?.laps, density, fontScale,
     ),
 )
+
+/** One visible driver slot. Draw invalidation reads the latest immutable
+ * text without recomposing focus, gestures or accessibility for telemetry. */
+internal class TowerRowCommands(private val split: Boolean) {
+    private var previousText: TowerRowText? = null
+    private var previous: TowerRegionVisualKeys? = null
+    private lateinit var fields: Array<Any>
+
+    fun keys(driver: DriverInfo?, state: CardState, text: TowerRowText, tyre: Tyre?,
+             highlight: Boolean, density: Float, fontScale: Float): Array<Any> {
+        if (previousText === text && previous?.matchesStyle(driver, state, tyre, highlight, density, fontScale) == true)
+            return fields
+        val next = towerRegionVisualKeys(driver, state, text, tyre, highlight, density, fontScale)
+        fields = if (split) next.commandGroups() else arrayOf(next.base, next.sectors, next.tyre)
+        previousText = text
+        previous = next
+        return fields
+    }
+}

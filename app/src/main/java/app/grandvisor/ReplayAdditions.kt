@@ -30,7 +30,7 @@ internal object ReplayAdditions {
         if (incumbents.isEmpty() || !selected.containsAll(incumbents)) return false
         val incoming = selected - incumbents
         return incoming.all { it in onboards } &&
-            (incoming.size == 1 || director && incoming.size == 2 && selected.size <= 8)
+            (incoming.size == 1 || director && incoming.size == 2 && selected.size <= 10)
     }
 
     // Reserve a small coded slot for every requested onboard. Only shrink

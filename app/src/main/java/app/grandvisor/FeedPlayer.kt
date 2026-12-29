@@ -684,23 +684,37 @@ class FeedPlayer(
         archiveForwardBuffers.endCameraEdit()
         val comparison = previousKeyframeTrial && DiagnosticLogs.recording
         val scene = archiveSceneSession
-        val edit = if ((ordinaryAddition || comparison) && scene != null &&
-            spec.adaptive && spec.progressiveEpoch == null && hiddenTileIds.isEmpty() &&
-            scene.frameRate == 50.0 && spec.source.frameRate == 50.0 &&
-            scene.clockLabel == spec.source.clockLabel && scene.recoveryThermalRoom &&
-            spec.source.recoveryThermalRoom && scene.sourceLabels.size == scene.actualSourceDimensions.size &&
-            spec.source.sourceLabels.size == spec.source.actualSourceDimensions.size &&
-            sameProgrammeAddition(scene.actualSourceDimensions, spec.source.actualSourceDimensions, scene.clockLabel,
-                director = director && !comparison) &&
-            adaptiveDecoderFits(spec.source)) {
+        val previousCount = scene?.sourceLabels?.size ?: 0
+        val nextCount = spec.source.sourceLabels.size
+        val largePair = nextCount > 8 && nextCount == previousCount + 2
+        val blocked = when {
+            !ordinaryAddition && !comparison -> "EDIT_SHAPE"
+            scene == null || !spec.adaptive || !incumbent.adaptiveVideoEligible || remotePlaybackSuspended -> "OWNER"
+            spec.progressiveEpoch != null -> "PROGRESSIVE"
+            hiddenTileIds.isNotEmpty() -> "HIDDEN"
+            scene.frameRate != 50.0 || spec.source.frameRate != 50.0 || scene.clockLabel != spec.source.clockLabel -> "CLOCK"
+            !scene.recoveryThermalRoom || !spec.source.recoveryThermalRoom -> "THERMAL"
+            previousCount != scene.actualSourceDimensions.size || nextCount != spec.source.actualSourceDimensions.size ||
+                !sameProgrammeAddition(scene.actualSourceDimensions, spec.source.actualSourceDimensions, scene.clockLabel,
+                    director = director && !comparison) -> "MEMBERSHIP_OR_SIZE"
+            !adaptiveDecoderFits(spec.source) -> "DECODER_FORMAT"
+            largePair && !largePairReady(previousCount, nextCount, player.totalBufferedDuration,
+                sceneCodecCorrelation.sustained(System.nanoTime(), previousCount)) -> "LARGE_PAIR_LOAD"
+            else -> null
+        }
+        val edit = if (blocked == null) {
             recoveryEdit(comparison, director, incumbent.adaptiveVideoEligible && !remotePlaybackSuspended,
                 player.isPlaying && !buffering, activeVideoDecoderCount, player.totalBufferedDuration,
                 recoveringProgramme || CameraPacing.comparing || sceneCodecCorrelation.underPressure(System.nanoTime()),
                 player.playbackParameters.speed)
         } else null
+        val graphEpoch = incumbent.playbackDemandEpoch()
+        val sourceEpoch = spec.source.playbackDemandEpoch()
         val request = edit?.let { kind ->
             CatchUpRequest(spec.source, spec.group, spec.startUs, kind) { reveal ->
                 archiveVodSession === incumbent && scene != null && archiveSceneSession === scene &&
+                    graphEpoch == incumbent.playbackDemandEpoch() && sourceEpoch == spec.source.playbackDemandEpoch() &&
+                    (!largePair || sceneCodecCorrelation.sustained(System.nanoTime(), previousCount)) &&
                     !remotePlaybackSuspended && scene.recoveryThermalRoom && spec.source.recoveryThermalRoom &&
                     (kind != RecoveryEdit.COMPARISON || previousKeyframeTrial && DiagnosticLogs.recording) &&
                     !recoveringProgramme && !sceneCodecCorrelation.underPressure(System.nanoTime()) &&
@@ -709,8 +723,15 @@ class FeedPlayer(
                     }
             }
         }
-        if (request == null && (ordinaryAddition || comparison) && DiagnosticLogs.recording) {
+        if (request == null && DiagnosticLogs.recording) {
+            val reason = blocked ?: when {
+                activeVideoDecoderCount != 1 -> "DECODER_COUNT"
+                !player.isPlaying || buffering || player.playbackParameters.speed != 1f -> "PLAYBACK"
+                recoveringProgramme || CameraPacing.comparing || sceneCodecCorrelation.underPressure(System.nanoTime()) -> "PRESSURE"
+                else -> "BUFFER"
+            }
             android.util.Log.i("PitwallPlanT", "A7_CATCH_UP stage=INELIGIBLE group=${spec.group} cutUs=${spec.startUs} " +
+                "reason=$reason director=$director " +
                 "adaptive=${spec.adaptive} progressive=${spec.progressiveEpoch != null} hidden=${hiddenTileIds.size} " +
                 "feeds=${scene?.sourceLabels?.size}/${spec.source.sourceLabels.size} rate=${scene?.frameRate}/${spec.source.frameRate} " +
                 "heatRoom=${scene?.recoveryThermalRoom}/${spec.source.recoveryThermalRoom} " +
@@ -719,10 +740,12 @@ class FeedPlayer(
         }
         incumbent.catchUpRequest = request
         if (incumbent.localVideoSplice.arm(spec)) {
+            if (request != null) incumbent.startRecoveryProof(request)
             if (request != null && DiagnosticLogs.recording)
                 android.util.Log.i("PitwallPlanT", "A7_CATCH_UP stage=ARMED group=${spec.group} cutUs=${spec.startUs} edit=$edit")
             return true
         }
+        request?.record("ARM_DECLINED")
         incumbent.catchUpRequest=null
         fence.cancelAdaptive()
         return false

@@ -21,7 +21,9 @@ import kotlin.math.abs
 
 internal open class ArchiveVodBackendRequired(message: String) : IOException(message)
 internal class ProtectedArchiveBackendRequired : ArchiveVodBackendRequired("Protected archive requires the existing Widevine composition backend")
-internal class ArchiveVodMediaException(val reason: String, val retryable: Boolean, cause: Throwable? = null) : IOException(reason, cause)
+internal data class ArchiveTimelineBarrier(val label: String, val positionMs: Long)
+internal class ArchiveVodMediaException(val reason: String, val retryable: Boolean, cause: Throwable? = null,
+                                       val barrier: ArchiveTimelineBarrier? = null) : IOException(reason, cause)
 
 internal class ArchiveVodLoadErrorPolicy : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -299,7 +301,9 @@ internal class HevcArchiveVodSession(
                 "ARCHIVE_TIMELINE_CONFLICT stage=$stage reason=$reason group=$number anchor=$anchor " +
                     "clockLane=$clockLane lane=$i feedHash=${sourceInputs[i].label.hashCode()} " +
                     "laneGroupPeriodDurationUs=$lanes")
-            throw ArchiveVodMediaException("Archive camera timing is incompatible at segment $number ($reason)", false)
+            throw ArchiveVodMediaException("Archive camera timing is incompatible at segment $number ($reason)", false,
+                barrier = if (stage == "PREFLIGHT" && i != clockLane)
+                    ArchiveTimelineBarrier(sourceInputs[i].label, groups[number].startUs / 1000L) else null)
         }
     }
 
@@ -1815,6 +1819,59 @@ internal class HevcArchiveVodSession(
     }
 
     @Volatile internal var catchUpRequest: app.grandvisor.CatchUpRequest? = null
+        set(value) {
+            if (field !== value) field?.releasePictures()
+            field = value
+        }
+
+    /** Race only local proof against Media3's normal claim. Never wait on
+     * the worker or transfer a loader lease to it. The opening reader must
+     * identify both parent bodies again before the plan can become visible. */
+    internal fun startRecoveryProof(request: app.grandvisor.CatchUpRequest) {
+        val candidate = request.source
+        val epoch = candidate.productionEpoch
+        if (request !== catchUpRequest || closed || candidate.closed || !candidate.recoveryThermalRoom) return
+        try {
+            proofWorker.execute {
+                try {
+                    if (request !== catchUpRequest || closed || !candidate.recoveryThermalRoom ||
+                        epoch != candidate.productionEpoch || candidate.committedSeek.get() != null) return@execute
+                    candidate.cachedProbeSegment(request.group)?.use { lease ->
+                        if (request === catchUpRequest && epoch == candidate.productionEpoch)
+                            candidate.inspectRecovery(request, lease, epoch, loader = false)
+                    }
+                } catch (failure: Exception) {
+                    if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.d("PitwallPlanT",
+                        "A7_RECOVERY_PROOF stage=SKIPPED reason=${failure.javaClass.simpleName}")
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // No waiting work or additional owner. The loader retains its usual proof path.
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.d("PitwallPlanT",
+                "A7_RECOVERY_PROOF stage=SKIPPED reason=BUSY")
+        }
+    }
+
+    private fun inspectRecovery(request: app.grandvisor.CatchUpRequest, body: ArchiveFragmentLease,
+                                epoch: Long, loader: Boolean) {
+        val number = request.group
+        fun inspect(index: Int, prior: ArchiveFragmentLease) {
+            val indexed = pieces(index, prior)
+            if (!loader && indexed.isEmpty()) return
+            if (closed || epoch != productionEpoch) {
+                if (loader) request.unavailable()
+                return
+            }
+            request.prepare(indexed, prior, app.grandvisor.RecoveryParents(
+                epoch, body.storageIdentity, prior.storageIdentity), loader)
+        }
+        if (number > 0 && request.cutUs == groups[number].startUs) {
+            val previous = if (samePeriodAsPrevious(number)) cachedProbeSegment(number - 1) else null
+            if (previous != null) previous.use { inspect(number - 1, it) }
+            else if (loader) request.unavailable()
+        } else inspect(number, body)
+    }
+
     @Volatile internal var trialPacingUntilMs = 0L
 
     internal fun nextPickerMediaWindow(positionMs: Long, speed: Float): F1HlsFeedCapture.PickerMediaWindow? {
@@ -1957,18 +2014,30 @@ internal class HevcArchiveVodSession(
         if (next.usesProgressiveParentResource(number)) return progressiveParentCut(next, number,
             ArchiveTimelineSearch.msToUs(positionMs), speed, readUs, queue.parents, retained)
         if (!next.holdsIndexedParent(number, group.startUs, endUs)) return null
-        val cut = ArchiveCameraChange.retainedCut(ArchiveTimelineSearch.msToUs(positionMs), speed,
-            rendererReadUs, group.startUs, endUs, queue.parents, queue.cuts, next.pieces(number)) ?: return null
-        val current = currentQueue()
-        val read = rendererReadUs
-        val queued = if (cut.internal) current.cuts else current.parents
-        if (read < 0 || cut.positionUs !in queued || !ArchiveCameraChange.unread(cut.positionUs, read)) return null
-        val pinned = if (cut.internal) next.holdsIndexedCut(number, cut.positionUs, endUs)
-            else next.holdsIndexedParent(number, group.startUs, endUs)
-        if (!pinned) return null
-        return ArchiveVideoSplice.Spec(next, number, cut.positionUs, endUs, retained,
-            adaptive = true, internalCut = cut.internal, pinnedIdr = cut.internal && cut.shortLead,
-            pinnedParent = !cut.internal && cut.shortLead)
+        val pieces = next.pieces(number)
+        val plan = ArchiveCameraChange.retainedPlan(ArchiveTimelineSearch.msToUs(positionMs), speed,
+            readUs, group.startUs, endUs, queue.parents, queue.cuts) { pts ->
+            pieces.any { it.startUs == pts }
+        } ?: return null
+        for (cut in listOfNotNull(plan.normal, plan.following)) {
+            val current = currentQueue()
+            val read = rendererReadUs
+            val queued = if (cut.internal) current.cuts else current.parents
+            if (read < 0 || cut.positionUs !in queued || !ArchiveCameraChange.unread(cut.positionUs, read)) continue
+            val pinned = if (cut.internal) next.holdsIndexedCut(number, cut.positionUs, endUs)
+                else next.holdsIndexedParent(number, group.startUs, endUs)
+            if (!pinned) continue
+            if (app.grandvisor.DiagnosticLogs.recording) {
+                val prior = pieces.singleOrNull { it.endUs == cut.positionUs }?.startUs
+                android.util.Log.i("GrandVisorSingleDecoder", "A7_CUT_PLAN group=$number readUs=$read " +
+                    "normalUs=${plan.normal.positionUs} followingUs=${plan.following?.positionUs} " +
+                    "selectedUs=${cut.positionUs} previousInParentUs=$prior")
+            }
+            return ArchiveVideoSplice.Spec(next, number, cut.positionUs, endUs, retained,
+                adaptive = true, internalCut = cut.internal, pinnedIdr = cut.internal && cut.shortLead,
+                pinnedParent = !cut.internal && cut.shortLead)
+        }
+        return null
     }
 
     // Forecasts only control preparation. The retained splice independently
@@ -3971,6 +4040,7 @@ $segments
 
     private fun closeBase(publishedVideo: Boolean) {
         if (baseReleased.compareAndSet(false, true)) {
+            catchUpRequest = null
             val retirement=ArchiveRetirementSteps()
             localVideoSplice.closeExcept(null).forEach { source -> retirement.run { source.close() } }
             retirement.run { synchronized(cacheLock) { preparedHandoff.clear() } }
@@ -4158,13 +4228,7 @@ $segments
                 // The loader owns this exact retained lease. A stale parent, a progressive
                 // partial load or a different candidate cannot authorize a prefix.
                 owner.catchUpRequest?.takeIf { it.source === source && it.group == number }?.let { trial ->
-                    val indexed=source.pieces(number,body)
-                    if (trial.cutUs==source.groups[number].startUs && number>0) {
-                        if (!source.samePeriodAsPrevious(number)) trial.unavailable()
-                        else source.cachedProbeSegment(number-1)?.use { previous ->
-                            trial.prepare(source.pieces(number-1,previous),previous)
-                        } ?: trial.unavailable()
-                    } else trial.prepare(indexed,body)
+                    source.inspectRecovery(trial, body, deliveryProduction, loader = true)
                 }
             }
             return (end - cursor).toLong()
@@ -4238,6 +4302,12 @@ $segments
     }
 
     companion object {
+        private val proofWorker by lazy {
+            ThreadPoolExecutor(0, 1, 5L, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
+                java.util.concurrent.ThreadFactory { work ->
+                    Thread(work, "GrandVisorHevcProof").apply { isDaemon = true }
+                })
+        }
         // Cross-session pressure on the same network, including the
         // incumbent, prefetch workers and the incoming camera graph.
         private val activeSourceReads = java.util.concurrent.atomic.AtomicInteger()

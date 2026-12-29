@@ -183,7 +183,36 @@ class DirectorCoverage:
         }
 
 
+def camera_runs(snapshots):
+    # Only emit bounded numeric observations and known labels. No raw fields.
+    results = []
+    for (mode, route, secure, live, sender, _), rows in sorted(snapshots.items()):
+        clocks = defaultdict(list)
+        totals = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            operation = row.get("controller")
+            source = row.get("category")
+            if operation not in ("PICKER", "DIRECTOR"):
+                operation = "OTHER"
+            if source not in ("PREPARED", "FRESH_NETWORK", "INSTALLED", "MOVING", "MULTIPLE_OR_REMOVAL"):
+                source = "UNVERIFIED"
+            ok = (not sender and row.get("verified") is True and row.get("steady") is True and
+                  (mode != "PREPARED" or source == "PREPARED") and
+                  (mode != "METADATA" or source == "FRESH_NETWORK"))
+            duration = row.get("motionMs") if ok else None
+            total = row.get("withPreparationMs") if ms(duration) else None
+            clocks[operation + "/" + source].append((duration, ok, None))
+            totals.append((total if ms(total) and total >= duration else None, ok, None))
+        results.append(dict(mode=mode, route=route, secure=secure, live=live, senderOnly=sender,
+                            attempts=len(rows), qualifiedWithPreparation=cohort(totals),
+                            qualifiedBySource={k: cohort(v) for k, v in sorted(clocks.items())}))
+    return results
+
+
 def report(source):
+    snapshots = {}
     director = DirectorCoverage()
     groups = defaultdict(list)
     counts = Counter()
@@ -207,6 +236,23 @@ def report(source):
             context = False
         elif line.startswith("=== CONTEXT FROM PRIOR SEGMENTS"):
             context = True
+        if line.startswith("A7_EXPERIMENT "):
+            try:
+                run = json.loads(line.split(" ", 1)[1])
+                picks = run["picks"]
+                mode, route = run["mode"], run["route"]
+                if (mode not in ("PREPARED","METADATA","OBSERVE","INDEXED","PRODUCTION") or
+                        route not in ("PHONE","TV","GRANDVISOR","GOOGLE") or type(run["run"]) is not int or
+                        any(type(run[k]) is not bool for k in ("live","secure","remote")) or
+                        not isinstance(picks,list) or len(picks)>30):
+                    raise ValueError
+                sender = run["remote"] or route in ("GRANDVISOR","GOOGLE")
+                key = (mode, route, run["secure"], run["live"], sender, run["run"])
+                if len(picks) >= len(snapshots.get(key,())):
+                    snapshots[key] = picks
+            except (KeyError, ValueError, TypeError):
+                counts["malformedExperiment"] += 1
+            continue
         if context:
             continue
         if "GrandVisorDirector:" in line or line.startswith("DIRECTOR_") or (
@@ -265,7 +311,7 @@ def report(source):
                 verified_choices[mode + "/" + output].append((duration, steady, None))
         if "A7_CATCH_SUMMARY attempts=" in line:
             fields = dict(re.findall(r"(\w+)=(\d+)", line))
-            mode = re.search(r"\bmode=(INDEXED|PRODUCTION)\b", line)
+            mode = re.search(r"\bmode=(INDEXED|PRODUCTION|PREPARED|METADATA)\b", line)
             for key in ("attempts", "committed", "earlier", "fresh", "under700",
                         "under1000", "recoveredUnder1000"):
                 if key in fields:
@@ -290,6 +336,9 @@ def report(source):
             intent = timing.get("atIntent") or {}
             n = intent.get("incomingCount")
             a7 = result.get("a7") or {}
+            if a7.get("senderOnly") is True or (result.get("a6") or {}).get("route") == "SENDER_ONLY":
+                counts["senderOnlySelections"] += 1
+                continue
             elapsed = a7.get("confirmedMs") if result.get("outcome") == "MOVING_REQUESTED_ATLAS" else None
             continuity = a7.get("continuityObserved") is True
             boundary = next((b for b in timing.get("boundaries",[]) if b.get("stage") == "INTENT"), {})
@@ -344,6 +393,7 @@ def report(source):
         together[route][view] = dict(ended=len(samples), shownTogether=len(shown),
                                      firstTogetherMedianMs=median(shown) if shown else None)
     return {"groups": {k: cohort(v) for k, v in sorted(groups.items())},
+            "experiments": camera_runs(snapshots) or None,
             "directorEndedEvents": dict(together) or None,
             "directorInterruptedEvents": dict(interrupted) or None,
             "previousKeyframe": dict(catch_up) or None, "priorStages": dict(prior) or None,

@@ -10,12 +10,15 @@ internal object A7PhoneEvidence {
     fun category(report: JSONObject): String {
         val timing = report.optJSONObject("switchTiming") ?: return "UNVERIFIED"
         val intent = timing.optJSONObject("atIntent") ?: return "UNVERIFIED"
-        val picker = timing.optJSONObject("pickerActivation") ?: return "UNVERIFIED"
+        val director = report.optJSONObject("input")?.optString("source")?.startsWith("DIRECTOR_") == true
+        val picker = timing.optJSONObject("pickerActivation")
+        if (!director && picker == null) return "UNVERIFIED"
         if (intent.optInt("incomingCount",-1) != 1) return "MULTIPLE_OR_REMOVAL"
         if (intent.optInt("incomingAlreadyInstalled",-1) == 1)
-            return if (picker.optString("predecodeAtApply") == "ADVANCING") "MOVING" else "INSTALLED"
+            return if (picker?.optString("predecodeAtApply") == "ADVANCING") "MOVING" else "INSTALLED"
         if (intent.optInt("incomingAlreadyInstalled",-1) != 0 ||
-            !picker.optBoolean("freshOnboardAtChoice") || picker.optString("predecodeAtApply") != "NONE" ||
+            !director && (picker?.optBoolean("freshOnboardAtChoice") != true ||
+                picker.optString("predecodeAtApply") != "NONE") ||
             intent.optInt("pendingPreviouslySelected",-1) != 0) return "UNVERIFIED"
         val readiness = timing.optJSONObject("verifiedReadinessAtActivation") ?: return "UNVERIFIED"
         val supply = readiness.optJSONArray("incomingSupply")?.optString(0)
@@ -111,7 +114,9 @@ internal object A7PhoneEvidence {
                     .put("freshMetadataAtApply", if (freshNetwork) state else "UNQUALIFIED")
                 val continuous = steadyProgramme(report,result) &&
                     report.optDouble("longestObservedEglGapWithinInteractionMs") in 0.0..100.0
-                val fresh = continuous && result.optString("category") == "FRESH_NETWORK"
+                val local = report.optJSONObject("a6")?.optString("route") != "SENDER_ONLY"
+                result.put("senderOnly",!local)
+                val fresh = local && continuous && result.optString("category") == "FRESH_NETWORK"
                 result.put("continuityObserved",continuous)
                     .put("freshUnder700WithContinuity", fresh && elapsed != null && elapsed < 700.0)
                     .put("freshUnder1000WithContinuity", fresh && elapsed != null && elapsed < 1_000.0)

@@ -38,7 +38,9 @@ class ReplayAdditionsTest {
         assertFalse(ReplayAdditions.canReconstruct(programme,programme+"TV",pair,true))
         assertFalse(ReplayAdditions.canReconstruct(programme,programme,pair,true))
         val eight = (60..67).map(Int::toString).toSet()
-        assertFalse(ReplayAdditions.canReconstruct(eight,eight+pair,pair,true))
+        assertTrue(ReplayAdditions.canReconstruct(eight,eight+pair,pair,true))
+        assertFalse(ReplayAdditions.canReconstruct(eight,eight+pair,pair,false))
+        assertFalse(ReplayAdditions.canReconstruct(eight+"22",eight+"22"+pair,pair,true))
         assertTrue(ReplayAdditions.canReconstruct(eight,eight+"51",pair,false))
     }
     @Test fun replay171KeepsProgrammeAndPinnedSizesAndMakesRoomForEight() {

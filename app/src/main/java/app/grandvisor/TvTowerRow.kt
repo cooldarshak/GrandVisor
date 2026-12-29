@@ -3,19 +3,16 @@ package app.grandvisor
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Trace
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.LocalIndication
 import app.grandvisor.scene.rememberBakedInteractionSource
 import app.grandvisor.scene.bakedFeedback
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
@@ -73,14 +70,15 @@ internal class TowerRowDrawClock(initial:Long?){
 internal fun towerStripeColor(slot: Int): Color =
     if (slot % 2 == 0) Color(0xFF202020) else Color.Black
 
+// The worker publishes immutable text. Keep the row's focus target, click
+// action and accessibility node mounted during speed and gear updates.
 @Composable
-internal fun TvTowerRow(
-    driver: DriverInfo?, number: String, state: CardState, tyre: Tyre?, kmh: Int?, gear: Int?,
-    speedUnit: String, highlight: Boolean, rowHeight: Dp,
-    drawProbe: OverlayPerformanceProbe? = null, normalizedSectors: List<SectorCell?>? = null,
-    renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null,
-    widthCache: TowerTextWidthCache, television: Boolean, bakedOwned: Boolean,
-    onClick: () -> Unit,
+private fun TowerRowSurface(
+    driver: DriverInfo?, number: String, state: CardState, tyre: Tyre?, highlight: Boolean, rowHeight: Dp,
+    drawProbe: OverlayPerformanceProbe?, rowOffscreen: Boolean, onVisualInteraction: (() -> Unit)?,
+    sampleMediaTimeMs: Long?, drawClock: TowerRowDrawClock?, stripeSlot: Int?, widthCache: TowerTextWidthCache,
+    television: Boolean, bakedOwned: Boolean, onClick: () -> Unit,
+    text: androidx.compose.runtime.State<TowerRowText>?,
 ) {
     val visualInteraction=rememberUpdatedState(onVisualInteraction)
     val latestClick=rememberUpdatedState(onClick)
@@ -130,8 +128,54 @@ internal fun TvTowerRow(
     val focusControls = Modifier.fillMaxWidth().height(rowHeight).then(watch).then(remoteKeys).tvFocusRing().then(click)
     val feedback = if (role != null) focusControls.bakedFeedback(remember(role) { "$role:feedback" }, interaction)
         else focusControls
-    Box(feedback.then(accessibility).clipToBounds()) {
-        if(renderContent) {
+    // Use the existing clipped focus target as the drawing surface. Keeping
+    // the draw modifier after the feedback preserves its painter order.
+    val drawing = if (text == null) Modifier else towerRowDrawing(driver, number, state, tyre,
+        highlight, drawProbe, rowOffscreen, sampleMediaTimeMs, drawClock, stripeSlot, widthCache,
+        television, bakedOwned, text)
+    Box(feedback.then(accessibility).clipToBounds().then(drawing))
+}
+
+@Composable
+internal fun TvTowerRow(
+    driver: DriverInfo?, number: String, state: CardState, tyre: Tyre?, kmh: Int?, gear: Int?,
+    speedUnit: String, highlight: Boolean, rowHeight: Dp,
+    drawProbe: OverlayPerformanceProbe? = null, normalizedSectors: List<SectorCell?>? = null,
+    renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null,
+    widthCache: TowerTextWidthCache, television: Boolean, bakedOwned: Boolean,
+    onClick: () -> Unit,
+) {
+    val text = if(renderContent) {
+        // A tower sample can be republished while this driver's fields stay identical. Keep the
+        // formatted text, synthesized strip cells and accessibility description across those draws.
+        // The worker normally provided the complete row. Bypass the fallback's
+        // list synthesis, vararg keys and trace section on every speed update.
+        val content = preparedText ?: run {
+            val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
+                List(3, state::towerSector)
+            }
+            remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
+                state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
+                kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
+                Trace.beginSection("PitwallTowerTextPrepare")
+                try { TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
+                finally { Trace.endSection() }
+            }
+        }
+        rememberUpdatedState(content)
+    } else null
+    TowerRowSurface(driver, number, state, tyre, highlight, rowHeight, drawProbe, rowOffscreen,
+        onVisualInteraction, sampleMediaTimeMs, drawClock, stripeSlot, widthCache, television, bakedOwned,
+        onClick, text)
+}
+
+@Composable
+private fun towerRowDrawing(
+    driver: DriverInfo?, number: String, state: CardState, tyre: Tyre?, highlight: Boolean,
+    drawProbe: OverlayPerformanceProbe?, rowOffscreen: Boolean, sampleMediaTimeMs: Long?,
+    drawClock: TowerRowDrawClock?, stripeSlot: Int?, widthCache: TowerTextWidthCache,
+    television: Boolean, bakedOwned: Boolean, text: androidx.compose.runtime.State<TowerRowText>,
+): Modifier {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     // Speed/gear changes invalidate only two labels on the retained row,
     // including when the row is hosted by the embedded HWUI tower.
@@ -143,38 +187,7 @@ internal fun TvTowerRow(
     val recordProbe = panel.recordProbe
     val replayProbe = panel.replayProbe
     DisposableEffect(retained) { onDispose { retained.discard() } }
-    val currentDensity = LocalDensity.current
-    // A tower sample can be republished while this driver's fields stay identical. Keep the
-    // formatted text, synthesized strip cells and accessibility description across those draws.
-    // The worker normally provided the complete row. Bypass the fallback's
-    // list synthesis, vararg keys and trace section on every speed update.
-    val content = preparedText ?: run {
-        val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
-            List(3, state::towerSector)
-        }
-        remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
-            state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
-            kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
-            Trace.beginSection("PitwallTowerTextPrepare")
-            try { TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
-            finally { Trace.endSection() }
-        }
-    }
-    // Keep dirty-field keys in a testable pure contract: sector-only changes
-    // cannot invalidate the speed/position display list, and vice versa.
-    val visualKeys = remember(driver?.color, state.positionChange, state.retired, state.inPit,
-        state.lastLap?.pace, state.bestLap?.pace, content, tyre?.compound, tyre?.laps,
-        highlight, currentDensity.density, currentDensity.fontScale) {
-        towerRegionVisualKeys(driver, state, content, tyre, highlight,
-            currentDensity.density, currentDensity.fontScale)
-    }
-    // RetainedTowerRenderNode now compares immutable visual keys structurally.
-    // Passing the actual field data eliminates three remembered identity tokens
-    // per row, and preserves existing display lists across equal snapshots.
-    val fieldKeys = remember(visualKeys, split) {
-        if (split) visualKeys.commandGroups()
-        else arrayOf<Any>(visualKeys.base, visualKeys.sectors, visualKeys.tyre)
-    }
+    val commands = remember(split) { TowerRowCommands(split) }
     // The decoder TextureView refreshes around 50 fps, but the tower state changes only
     // a few times per second. Rasterize each visible row to its own bounded hardware
     // layer so an unchanged row is composited instead of replaying dozens of drawing ops.
@@ -184,8 +197,10 @@ internal fun TvTowerRow(
     // Retain the independent snapshot-deduplication fix from Build 583.
     val planJ=LocalPlanJScene.current
     val hostedProof=LocalPlanJHostedDrawProof.current
-    Canvas(Modifier.fillMaxSize()
-        .then(if (rowOffscreen) Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen) else Modifier)) {
+    val layer = if (rowOffscreen) Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen) else Modifier
+    return layer.drawBehind {
+        val content = text.value
+        val fieldKeys = commands.keys(driver, state, content, tyre, highlight, density, fontScale)
         val traceActive = PlanIHudTrace.enabled()
         val drawSample = drawProbe?.wantsSample() == true
         val recordSample = recordProbe.wantsSample()
@@ -196,7 +211,7 @@ internal fun TvTowerRow(
         val pixelWidth = size.width.toInt().coerceAtLeast(1)
         val pixelHeight = size.height.toInt().coerceAtLeast(1)
         val unit = minOf(density, size.width / 361f)
-        if (unit <= 0f || size.height <= 0f) return@Canvas
+        if (unit <= 0f || size.height <= 0f) return@drawBehind
         val hardware = destination.isHardwareAccelerated && !fullRedraw
         val tracing = Trace.isEnabled()
         var changedRegions = 0
@@ -256,8 +271,6 @@ internal fun TvTowerRow(
             PlanIHudTrace.quality("tower-row-dirty-regions",changedRegions.toDouble())
             PlanIHudTrace.quality("tower-row-idle-replay",if(changedRegions==0)1.0 else 0.0)
             if(changedRegions>0)PlanIHudTrace.record("tower-dirty-row",elapsed,fieldKeys.size,changedRegions,mediaStamp)
-        }
-    }
         }
     }
 }

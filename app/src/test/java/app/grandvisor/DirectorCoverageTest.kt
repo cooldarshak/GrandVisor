@@ -173,6 +173,44 @@ class DirectorCoverageTest {
         assertEquals(emptyList<Pair<DirectorShot, List<String>>>(), directorCameraBatch(ranked, 0, true) { true })
     }
 
+    @Test fun lateBattleQualificationKeepsTheOriginalEventButTargetsTheLaterSegment() {
+        val source = timing(mapOf("4" to laps(1_000L to row(1)), "16" to laps(1_000L to row(2))))
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.BATTLE_PAIR)
+        fun observe(at: Long, gap: Int) = director.sample(source,at,OvertakeFrame(at,listOf(
+            OvertakeCar("4",1,5.020,null,at,true),
+            OvertakeCar("16",2,5.015,gap,at,true)),OvertakeCondition.CLEAR),emptyList(),enabled)
+        for (at in 1_000L..13_000L step 1_000L) assertTrue(observe(at,920).isEmpty())
+        val shot = observe(14_000L,800).single()
+        assertEquals(1_000L,shot.utc)
+        assertEquals(14_000L,shot.preparationUtc)
+        assertTrue(shot.sameEvent(DirectorShot(DirectorView.BATTLE_PAIR,listOf("16","4"),1_000L)))
+        assertEquals(shot,observe(15_000L,750).single())
+    }
+
+    @Test fun replayScansThroughFirstWindowAndRetainsConfirmedPassAcrossLeadContraction() {
+        val times = LongArray(17) { 1_000L + 250L*it }
+        fun position(before: Float, after: Float) = DriverTrack(times,
+            FloatArray(times.size) { if (times[it] <= 2_000L) before else after },FloatArray(times.size),times.size)
+        fun order(rank:Int, gap:String? = null) =
+            DriverLaps.Snapshot(rank,emptyList(),emptyList(),null,null,false,null,gap)
+        val source = SessionTiming("Race",racers,mapOf("4" to position(60f,60f),"16" to position(56f,64f)),
+            emptyMap(),outline,true,emptyList(),1_000L,startedUtc=1_000L,laps=mapOf(
+                "4" to laps(1_000L to order(1),2_200L to order(2)),
+                "16" to laps(1_000L to order(2,"+0.720"),1_600L to order(2,"+0.150"),2_200L to order(1))))
+        val forecast = CameraPrediction(OvertakeOptions())
+        val views = setOf(DirectorView.CLOSE_BATTLES,DirectorView.OVERTAKES)
+        val prediction = forecast.sample(source,1_000L,5_000L,1L,views,false)
+        assertEquals(DirectorView.CLOSE_BATTLES,prediction?.view)
+        assertEquals(listOf("16","4"),prediction?.drivers)
+        val pass = forecast.others.single { it.view == DirectorView.OVERTAKES }
+        assertEquals(listOf("16","4"),pass.drivers)
+        assertTrue(pass.utc in 2_200L..2_400L)
+        assertNull(forecast.sample(source,1_100L,1_400L,1L,views,false))
+        assertEquals(pass,forecast.sample(source,1_800L,3_200L,1L,views,false))
+        assertNull(forecast.sample(source,2_600L,5_000L,2L,views,false))
+    }
+
     @Test fun battlePairWaitsForSustainedClosingAndDropsLappingOrSeparatedCars() {
         val source = timing(mapOf("4" to laps(1_000L to row(1)), "16" to laps(1_000L to row(2))))
         val director = DirectorCoverage()

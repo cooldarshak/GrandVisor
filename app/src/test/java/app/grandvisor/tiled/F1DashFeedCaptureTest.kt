@@ -46,6 +46,53 @@ class F1DashFeedCaptureTest {
         assertTrue(snapshot.detail.orEmpty(), snapshot.detail.orEmpty().contains("no supported HEVC"))
     }
 
+    @Test fun independentDashInitializationOverlapsOtherManifestsAndRejectsInvalidInit() = runBlocking {
+        val body = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S" minBufferTime="PT1S">
+            <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+            <Representation id="hevc" width="960" height="540" bandwidth="1000000">
+            <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s" duration="2"/>
+            </Representation></AdaptationSet></Period></MPD>""".toByteArray()
+        for (live in listOf(false,true)) {
+            val incomingInit = java.util.concurrent.CountDownLatch(1)
+            val overlap = java.util.concurrent.CountDownLatch(1)
+            val incomingManifest = java.util.concurrent.atomic.AtomicInteger()
+            val media = java.util.concurrent.atomic.AtomicInteger()
+            val factory = DataSource.Factory {
+                val delegate = ByteArrayDataSource(body)
+                object : DataSource by delegate {
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        when (spec.uri.lastPathSegment) {
+                            "channel-1033.mpd" -> incomingManifest.incrementAndGet()
+                            "channel-1004.mpd" -> {
+                                check(incomingInit.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                                overlap.countDown()
+                            }
+                            "init.mp4" -> {
+                                incomingInit.countDown()
+                                check(overlap.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                            }
+                            else -> media.incrementAndGet()
+                        }
+                        return delegate.open(spec)
+                    }
+                }
+            }
+            val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            val selected = feeds(".mpd").mapIndexed { i, feed ->
+                if (i == 1) feed.copy(preferredHeight = 540) else feed
+            }
+            try {
+                val snapshot = if (live) capture.captureNext("independent", selected)
+                    else capture.captureAtPosition("independent", selected, 0)
+                assertEquals(1, incomingManifest.get())
+                assertEquals(0L, overlap.count)
+                assertNotNull(snapshot.failure)
+                assertEquals(0, snapshot.capturedFeeds)
+                assertEquals(0, media.get())
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun htmlResponseIsAnActionablePermanentFailure() = runBlocking {
         val snapshot = capture("<html>Access denied</html>").captureAtPosition("test-html", feeds(), 0)
         assertEquals(false, snapshot.failure?.retryable)

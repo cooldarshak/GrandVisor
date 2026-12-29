@@ -90,19 +90,24 @@ internal data class ArchiveStartupClock(
 )
 
 /** A complete resource preserves the next edit's inner cuts. For regular
- * edits choose it only if the single new lane and programme have a measured
+ * edits choose it only if the incoming lanes and programme have a measured
  * transfer window, with separate margins for transfer variance and arming.
  * The actual proof and renderer fence stay authoritative. */
 internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long, endUs: Long,
                                       labels: List<String>): Boolean {
+    val additions = labels.size - clock.incumbentLabels.size
+    val pair = additions == 2 && clock.ordinaryRecovery && clock.programmeFrameRate == 50.0 &&
+        labels.size <= HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS
     if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
         clock.positionMs < 0 || clock.recentReadMs !in 1..4_000 ||
         (clock.programmeBufferMs ?: 0L) < 12_000L || startUs !in clock.queuedParentsUs ||
-        clock.incumbentLabels.isEmpty() || labels.size != clock.incumbentLabels.size + 1 ||
+        clock.incumbentLabels.isEmpty() || (additions != 1 && !pair) ||
+        labels.distinct().size != labels.size ||
         !labels.containsAll(clock.incumbentLabels) ||
         clock.queuedCutsUs.none { it > startUs && it < endUs }) return false
     val runwayMs = startUs / 1000L - clock.positionMs
-    val transferMs = maxOf(700L, (clock.recentReadMs * 5L + 3) / 4)
+    // Count both transfers even if the worker budget permits overlap.
+    val transferMs = maxOf(700L, (clock.recentReadMs * 5L + 3) / 4) * additions
     return runwayMs >= transferMs + 100L + ArchiveCameraChange.QUEUE_LEAD_MS
 }
 
@@ -120,7 +125,8 @@ internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: Li
     val deadline = cutUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
     if (deadline !in 600_000L..2_520_000L || cutUs - clock.rendererReadUs < 300_000L) return null
     val incoming = labels.indices.filter { labels[it] !in clock.incumbentLabels }
-    if (incoming.size != 1 && !(clock.ordinaryRecovery && labels.size <= 8 && incoming.size == 2)) return null
+    if (incoming.size != 1 && !(clock.ordinaryRecovery && labels.size <= HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS &&
+            incoming.size == 2)) return null
     return incoming.firstOrNull { lane ->
         heights[lane] == 270 && labels.indices.all { it == lane || it in resident }
     }
