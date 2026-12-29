@@ -370,8 +370,16 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if r.retirement.retiring(){return usize::MAX;}",native)
         self.assertIn("if r.retirement.retiring(){return std::ptr::null_mut();}",native)
         archive=contents("app/src/main/java/app/grandvisor/tiled/HevcArchiveVodSession.kt")
-        self.assertIn("retirement.run { synchronized(cacheLock) { preparedHandoff.clear() } }",archive)
-        self.assertIn("retirement.run { releaseOwner(publishedVideo) }",archive)
+        close_base = archive.split("private fun closeBase(publishedVideo: Boolean)", 1)[1].split(
+            "private fun ", 1
+        )[0]
+        retirement = re.search(
+            r"retirement\.run\s*\{\s*synchronized\(cacheLock\)\s*\{([^{}]+)\}\s*\}", close_base
+        )
+        self.assertIsNotNone(retirement)
+        self.assertIn("preparedHandoff.clear()", retirement[1])
+        self.assertIn("recoveryPredecessor.clear()", retirement[1])
+        self.assertLess(retirement.end(), close_base.index("retirement.run { releaseOwner(publishedVideo) }"))
         self.assertIn("if (!publishedVideo) return shutdown()",archive)
         self.assertLess(archive.index("if (remaining == 0) { closed = true"),archive.index("ArchiveSpliceCleanup.process.retire"))
 
@@ -627,8 +635,14 @@ class ProductionWiringTests(unittest.TestCase):
         rolling = contents(base + "tiled/ClearCmafArchiveComposition.kt")
         player = contents(base + "FeedPlayer.kt")
         state = contents(base + "AppState.kt")
-        self.assertIn("if(cachedSource!=null)progressiveFeed?.cached(bytes)", archive)
-        self.assertNotIn("if(cachedSource!=null)progressiveFeed?.decline()", archive)
+        cached = re.search(
+            r"if\s*\(cachedSource\s*!=\s*null\)\s*progressiveFeed\?\.cached\(bytes,\s*hit\?\.usage\)",
+            archive,
+        )
+        self.assertIsNotNone(cached)
+        inspection = archive.rindex("HevcClearCmafGridComposer.InspectedMedia.inspect(bytes,", 0, cached.start())
+        self.assertIn("require(report.errors.isEmpty()&&report.fragments.size==1)", archive[inspection:cached.start()])
+        self.assertNotRegex(archive, r"if\s*\(cachedSource\s*!=\s*null\)\s*progressiveFeed\?\.decline\(")
         self.assertIn("arrived.set(index,bytes.size)", capture)
         self.assertIn("retainNativeArchiveMedia = windowCount == 1", rolling)
         self.assertIn("nativeMedia = nativeFragment", rolling)
@@ -719,7 +733,14 @@ class ProductionWiringTests(unittest.TestCase):
         relay = contents("app/src/main/java/app/grandvisor/cast/RelayResourceStore.kt")
         diagnostic = contents("app/src/main/java/app/grandvisor/ProcessMemoryDiagnostic.kt")
         fixture = contents("native/architecture-g/src/bin/gb_clear_grid.rs")
-        self.assertEqual(archive.count("SpeculativeMemoryAdmission.process.tryReserve("), 3)
+        before, prebuild = archive.split("internal fun prebuildUpcomingCut(", 1)
+        prebuild, after = prebuild.split("private fun prebuiltWindow(", 1)
+        self.assertEqual((before + after).count("SpeculativeMemoryAdmission.process.tryReserve("), 3)
+        self.assertEqual(prebuild.count("SpeculativeMemoryAdmission.process.tryReserve("), 1)
+        self.assertLess(prebuild.index("SpeculativeMemoryAdmission.limit(memory)"),
+                        prebuild.index("NativeProgressiveDownload.openStaged("))
+        self.assertIn("Triple(handle,inputs,reservation)", prebuild)
+        self.assertIn("reservation.close()", prebuild)
         self.assertIn("SpeculativeMemoryAdmission.limit(fresh)", archive)
         self.assertIn("SpeculativeMemoryAdmission.limit(currentMemory)", archive)
         self.assertIn("reservation?.close()", archive)
