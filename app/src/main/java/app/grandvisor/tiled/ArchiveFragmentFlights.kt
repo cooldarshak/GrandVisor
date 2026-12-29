@@ -1,6 +1,7 @@
 package app.grandvisor.tiled
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -59,6 +60,15 @@ internal class ArchiveFragmentFlights {
             return extensionMs(expected, maxOf(end, received), (System.nanoTime() - advancedNs) / 1_000_000L)
         }
 
+        // The optional previous GOP may finish on the preparation worker
+        // only when the body (not just its headers) has actually advanced.
+        // Do not copy, join, or lend the unvalidated response to this probe.
+        internal fun advancingBody(limit: Long, nowNs: Long): Boolean =
+            active[key] === this && expected > 0 && expected <= limit &&
+                (key.media.length < 0 || key.media.length == expected.toLong()) &&
+                maxOf(received, end).toLong() * 2 >= expected &&
+                nowNs - advancedNs in 0L..50_000_000L
+
         internal fun prefix(bytes: ByteArray, committed: Int, arrivedAt: Long) {
             synchronized(this@ArchiveFragmentFlights) {
                 if (active[key] !== this || committed <= end || committed > bytes.size ||
@@ -77,6 +87,7 @@ internal class ArchiveFragmentFlights {
                 body = bytes
                 end = committed
                 at = arrivedAt
+                receiver?.signalPrefix()
             }
         }
         internal fun withdraw() {
@@ -107,6 +118,13 @@ internal class ArchiveFragmentFlights {
 
     inner class Receiver internal constructor(private val source: Publisher, private val limit: Long) {
         private val ready = CountDownLatch(1)
+        // #178 had indexed overlaps as short as 3 ms. Wake the private
+        // indexer on its first new extent instead of polling every 6 ms.
+        // Writes coalesce under the registry lock and never await a reader.
+        private val advanced = Semaphore(0)
+        internal fun signalPrefix() {
+            if (advanced.availablePermits() == 0) advanced.release()
+        }
         private var pending: ByteArray? = null
 
         private var earlyInput: FiniteArchiveMetadataReuse.EarlyInput? = null
@@ -120,7 +138,7 @@ internal class ArchiveFragmentFlights {
                     lastReadNs = arrivedAt
                     earlyInput = early?.takeIf { it.size == bytes.size }
                 }
-            } finally { ready.countDown() }
+            } finally { ready.countDown(); signalPrefix() }
         }
 
         internal fun retire() {
@@ -128,6 +146,7 @@ internal class ArchiveFragmentFlights {
             pending = null
             earlyInput = null
             ready.countDown()
+            signalPrefix()
         }
 
         fun take(timeoutMs: Long, onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? =
@@ -168,6 +187,8 @@ internal class ArchiveFragmentFlights {
                         }
                         if (observer != null) {
                             val prefix = synchronized(this@ArchiveFragmentFlights) {
+                                // Reset and inspect atomically with respect to new bytes.
+                                advanced.drainPermits()
                                 source.copyPrefix(limit, committed, scratch)
                             }
                             if (prefix != null) {
@@ -179,8 +200,12 @@ internal class ArchiveFragmentFlights {
                                 continue
                             }
                         }
-                        val tick = if (observer == null) RECHECK_MS else PREFIX_RECHECK_MS
-                        if (ready.await(minOf(budget, tick), TimeUnit.MILLISECONDS)) {
+                        val tick = minOf(budget, RECHECK_MS)
+                        val complete = if (observer == null) ready.await(tick, TimeUnit.MILLISECONDS) else {
+                            if (ready.count != 0L) advanced.tryAcquire(tick, TimeUnit.MILLISECONDS)
+                            ready.count == 0L
+                        }
+                        if (complete) {
                             if ((runwayMs?.invoke() ?: timeoutMs) <= 0L && (completionMs?.invoke() ?: 0L) <= 0L)
                                 return null
                             break
@@ -220,6 +245,9 @@ internal class ArchiveFragmentFlights {
         return Publisher(key).also { active[key] = it }
     }
 
+    @Synchronized fun advancingPrior(key: Key, limit: Long, nowNs: Long): Boolean =
+        !retired && active[key]?.advancingBody(limit, nowNs) == true
+
     @Synchronized fun join(key: Key, limit: Long): Receiver? {
         val source = active[key] ?: return null
         if (source.receiver != null || receivers.size >= MAX_FLIGHTS || limit <= 0L) return null
@@ -250,6 +278,5 @@ internal class ArchiveFragmentFlights {
 
         private const val MAX_FLIGHTS = 16
         private const val RECHECK_MS = 25L
-        private const val PREFIX_RECHECK_MS = 6L
     }
 }

@@ -104,3 +104,16 @@ internal fun forecastCutParent(current: PickerMediaWindow, event: PickerMediaWin
     return if (next.programmeStartUs > containing.programmeStartUs &&
         next.queueBoundaryMs >= containing.queueBoundaryMs) next else containing
 }
+
+/** A forecast has no authority to move the visible clock. Prefer the parent
+ * containing the event when the entry history can still be used at display
+ * time. With insufficient runway, prepare the continuation instead. */
+internal fun forecastVideoParent(current: PickerMediaWindow, event: PickerMediaWindow?,
+                                 cut: PickerMediaWindow?, atMs: Long): PickerMediaWindow? {
+    val containing = forecastParent(current,event) ?: return null
+    val elapsed = atMs - containing.positionMs
+    val remaining = containing.durationUs / 1_000L - elapsed
+    return if (elapsed >= 0 && remaining > app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS &&
+        (cut == null || cut.queueBoundaryMs >= atMs)) containing
+    else forecastCutParent(current,event,cut)
+}

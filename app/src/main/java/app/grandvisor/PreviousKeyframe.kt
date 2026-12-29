@@ -121,6 +121,14 @@ internal class CatchUpRequest(
     @Volatile var swapUs = -1L
     @Volatile var savedUs = 0L
     @Volatile var maskCount = 0
+    // An outstanding proof authorizes only a short head start on ordinary
+    // incumbent output. It cannot insert or replace a picture. The worker
+    // and loader share one expiry even if their order is reversed.
+    private val armedNs = System.nanoTime()
+    @Volatile private var retired = false
+    fun stagingReserve() = !retired && plan == null && swapUs < 0L && savedUs == 0L &&
+        System.nanoTime() - armedNs in 0L..85_000_000L
+    var stagedPackets = 0
     var burstLogged=false
     // Playback thread only. One failed cover check can ask for up to three
     // additional ordinary packets, never count them as decoded pictures.
@@ -129,6 +137,7 @@ internal class CatchUpRequest(
     // The adapter retains its own Run until the next IDR. Do not keep the
     // reconstructed access units alive through the rest of the playback.
     @Synchronized fun releasePictures() {
+        retired = true
         proofGate.retire()
         plan = null
     }
@@ -263,6 +272,15 @@ internal class RecoveryPictures private constructor(
         const val MIN_GAIN_US = 160_000L
         const val DEFAULT_READY = 12
         const val MAX_READY = 15
+
+        // #178 pivots 64–82 retained 22–28 references. The normal 300 ms
+        // input watermark only produced 10 decoded pictures at the first
+        // admission check. Permit one reorder window while the proof runs.
+        // Keep at least the existing minimum gain and a guard to the IDR.
+        fun prefillPackets(toCutUs: Long, queuedLeadUs: Long): Int {
+            if (toCutUs !in 240_001L..700_000L || queuedLeadUs !in 300_000L until 360_000L) return 0
+            return ((360_000L - queuedLeadUs) / STEP).toInt().coerceIn(0, 3)
+        }
         // Calendar time remaining before the first replacement picture.
         // The decoder needs the retained chain and headroom for output reordering.
         fun canFinish(leadUs:Long,units:Int,rate:Double):Boolean =

@@ -16,6 +16,51 @@ class ArchiveFragmentFlightsTest {
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
 
+    @Test fun priorGraceRequiresTheSameLiveBodyWithRecentRealProgress() {
+        val owner = checkNotNull(flights.publish(key()))
+        val tick = 500_000_000L
+        owner.declared(4, tick)
+        assertFalse(flights.advancingPrior(key(), 4L, tick))
+        owner.prefix(bytes, 1, tick)
+        assertFalse(flights.advancingPrior(key(), 4L, tick))
+        owner.prefix(bytes, 3, tick)
+        assertTrue(flights.advancingPrior(key(), 4L, tick + 50_000_000L))
+        assertFalse(flights.advancingPrior(key(), 4L, tick + 50_000_001L))
+        assertFalse(flights.advancingPrior(key(), 4L, tick - 1L))
+        assertFalse(flights.advancingPrior(key(), 3L, tick))
+        assertFalse(flights.advancingPrior(key(network = "cell"), 4L, tick))
+        assertFalse(flights.advancingPrior(key(start = 1_001L), 4L, tick))
+        assertFalse(flights.advancingPrior(key(fragment = media.copy(initDigest = "next")), 4L, tick))
+        owner.withdraw()
+        assertFalse(flights.advancingPrior(key(), 4L, tick))
+        owner.close()
+        val new = checkNotNull(flights.publish(key()))
+        new.declared(4, tick)
+        new.progress(2, tick)
+        assertTrue(flights.advancingPrior(key(), 4L, tick))
+        flights.clear()
+        assertFalse(flights.advancingPrior(key(), 4L, tick))
+    }
+
+    @Test fun subscriberIsSignalledForProgressButNeverReceivesAnUnvalidatedTail() {
+        val source = checkNotNull(flights.publish(key()))
+        val receiver = checkNotNull(flights.join(key(), 4))
+        val observer = Prefix()
+        val waiting = CountDownLatch(1)
+        val take = FutureTask { receiver.takeIndexed(2_000, { waiting.countDown(); 2_000L }, observer) }
+        Thread(take).start()
+        assertTrue(waiting.await(1, TimeUnit.SECONDS))
+        source.prefix(bytes, 3, 100L)
+        assertTrue(observer.first.await(1, TimeUnit.SECONDS))
+        assertArrayEquals(byteArrayOf(1, 2, 3, 0), observer.target)
+        source.prefix(bytes, 4, 110L)
+        assertFalse(take.isDone)
+        source.close()
+        assertNull(take.get(1, TimeUnit.SECONDS))
+        assertArrayEquals(ByteArray(4), observer.target)
+        assertEquals(1, observer.declines)
+    }
+
     private class Prefix : ProgressiveReadObserver {
         val first = CountDownLatch(1)
         val reads = mutableListOf<Triple<Int, Int, Long>>()

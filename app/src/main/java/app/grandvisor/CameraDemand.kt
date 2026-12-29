@@ -69,8 +69,12 @@ internal object CameraDemand {
     fun cutReserveMs(readMs: Long, live: Boolean): Long =
         PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS + if (live) 0L else readMs.coerceIn(500L, 2_000L)
 
+    // A warmed body and its foreground consumer must choose the same
+    // representation. These three F1 rungs can use the same coded cell.
+    fun smallCameraRung(height: Int?): Boolean = height == 270 || height == 360 || height == 540
+
     fun smallHeight(advertised: List<Int>, minimum: Int, ceiling: Int): Int? =
-        advertised.filter { (it == 270 || it == 360) && it in minimum..ceiling }.minOrNull()
+        advertised.filter { smallCameraRung(it) && it in minimum..ceiling }.maxOrNull()
 
     // The auto baseline may itself be 270p for a wide atlas. Select an
     // actual higher HEVC rung before opening a candidate. A second attempt
@@ -78,7 +82,7 @@ internal object CameraDemand {
     fun upgradeHeight(current: Int, offers: List<Pair<Int, Int>>, ceiling: Int,
                       feeds: Int, attempt: Int): Int? {
         if (current !in setOf(270,360) || feeds < 2 || attempt !in 0..1) return null
-        val cap = minOf(ceiling, if (feeds > 4) 540 else 1080)
+        val cap = minOf(ceiling, 540)
         val higher = offers.filter { it.first > 0 && it.second > current && it.second <= cap }
             .map { it.second }.distinct().sortedDescending()
         return higher.getOrNull(attempt) ?: higher.firstOrNull()
@@ -112,7 +116,7 @@ internal object CameraDemand {
     fun visiblePreviews(previous: Map<String,Int>, incoming: Set<String>, actual: Map<String,Int>,
                         pinned: Set<String>, ceiling: (String) -> Int) = actual.filter { (label, height) ->
         height > 0 && label !in pinned && height < ceiling(label) &&
-            (previous[label] == height || label in incoming && height in setOf(270,360))
+            (previous[label] == height || label in incoming && height in setOf(270,360,540))
     }
 
     // These heights belong to a particular installed atlas. Director-owned

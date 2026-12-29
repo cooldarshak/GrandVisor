@@ -1348,6 +1348,7 @@ internal class HevcArchiveVodSession(
         var progressiveProbe = -1
         var lookbackGroup = -1
         var priorRead: kotlinx.coroutines.Job? = null
+        var priorProgress: (() -> Boolean)? = null
         var deferredByProgramme = false
         // Propagate a brief programme read deferral to the existing probe
         // watcher. It already receives a fresh owner clock every 50 ms, and
@@ -1356,6 +1357,23 @@ internal class HevcArchiveVodSession(
         val deferredPrior = java.util.concurrent.atomic.AtomicReference<DeferredPrior?>()
         fun launchPrior(group: Int, choice: Pair<Int, F1HlsFeedCapture.PickerMediaWindow>, reason: String) {
             lookbackGroup = group - 1
+            val scope = finiteReuse
+            val network = fragmentNetworkScope()
+            val ticket = scope?.fragmentTicket()
+            val transfer = scope?.activeTransfers()
+            val epoch = productionEpoch
+            val media = cameraKeys(group - 1)?.getOrNull(choice.first)
+            priorProgress = if (scope == null || network == null || ticket == null ||
+                transfer == null || media == null) null else {
+                val key = ArchiveFragmentFlights.Key(media, network, sourceLabels[choice.first],
+                    choice.second.programmeStartUs)
+                val limit = app.grandvisor.PickerWarmSelectionPolicy.videoLimit(
+                    sourceInputs[choice.first].format?.height ?: 0).toLong()
+                fun advancing(): Boolean = !closed && committedSeek.get() == null && epoch == productionEpoch &&
+                    network == fragmentNetworkScope() && scope.fragmentTicket() == ticket &&
+                    scope.activeTransfers() === transfer && transfer.advancingPrior(key, limit, System.nanoTime())
+                ::advancing
+            }
             priorRead = overlapPrior(choice.first, choice.second)
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "A7_PRIOR group=$lookbackGroup stage=REQUESTED reason=$reason")
@@ -1419,11 +1437,12 @@ internal class HevcArchiveVodSession(
                     lookbackGroup < 0 && spec.startUs == group.startUs
                 val programmeBusy = considerPrior && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0
                 val prior = if (considerPrior) priorWindow(sample, spec.group) else null
+                val parentBlock = progressiveMovingParentBlock(sample, group.startUs, group.startUs + group.durationUs)
                 val progressiveBlock = when {
                     sample.previousKeyframeTrial -> "INDEXED_TRIAL"
                     !progressiveAdaptiveDelivery || !localProgressiveEnabled -> "ROUTE"
                     fragmentNetworkScope() == null -> "NETWORK_SCOPE"
-                    !progressiveMovingParentEligible(sample, group.startUs, group.startUs + group.durationUs) -> "PARENT_OR_RENDERER_FENCE"
+                    parentBlock != null -> parentBlock
                     localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
                     protectInnerCameraCuts(sample, group.startUs, group.startUs + group.durationUs) ->
                         "PRESERVE_UNREAD_IDRS"
@@ -1596,8 +1615,20 @@ internal class HevcArchiveVodSession(
                 kotlinx.coroutines.withTimeoutOrNull(waitMs) { pending?.join() }
                 currentClock = observeClock()
             }
+            // Build 178: the exact prior had delivered 243,988 bytes at the
+            // soft timeout. Allow that body to finish once. Never issue a
+            // second request or extend a stalled, retired or header-only read.
+            val grace = if (waited && pending?.isActive == true &&
+                hasRetainedHandoffAt((prepared.startUs + 999L) / 1000L))
+                priorBodyGraceMs(budget, (System.nanoTime() - started) / 1_000_000L,
+                    remaining(currentClock, false), priorProgress?.invoke() == true)
+            else 0L
+            if (grace > 0L) {
+                kotlinx.coroutines.withTimeoutOrNull(grace) { pending?.join() }
+                currentClock = observeClock()
+            }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            val proofMs = minOf(85L, budget - elapsedMs, remaining(currentClock, local = true))
+            val proofMs = minOf(85L, budget + grace - elapsedMs, remaining(currentClock, local = true))
             val result = when {
                 proofMs <= 0L || committedSeek.get() != null ||
                     !hasRetainedHandoffAt((prepared.startUs + 999L) / 1_000L) -> "DEADLINE"
@@ -1614,7 +1645,7 @@ internal class HevcArchiveVodSession(
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs waited=$waited " +
-                    "budgetMs=$budget beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000}")
+                    "budgetMs=$budget graceMs=$grace beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000}")
         }
     }
 
@@ -3032,6 +3063,18 @@ internal class HevcArchiveVodSession(
                 }
                 val capture=networkCapture
                 if (indexedRecovery && earlyReader == null) capture?.prepareIndexed()
+                if (indexedRecovery && app.grandvisor.DiagnosticLogs.recording) {
+                    val mode = when {
+                        capture?.indexed == true -> "INDEXED"
+                        capture != null && earlyReader != null -> "STREAM"
+                        cacheOnly -> "CACHE_ONLY"
+                        reservedAtlasSlots != null -> "RESERVED_SLOTS"
+                        localCameraInputs(number) -> "RESIDENT"
+                        else -> "COMPLETE"
+                    }
+                    android.util.Log.i("GrandVisorSingleDecoder",
+                        "A7_RECONSTRUCTION group=$number mode=$mode feeds=${sourceInputs.size}")
+                }
                 if(earlyReader!=null && capture!=null){
                     val proof=frameProof(number,epoch)
                     val scale=validatedInitializations.first().tracks.single().timescale?:0L

@@ -1,8 +1,8 @@
 # A7 · Can a fresh onboard move in under 100 ms?
 
 **Current playback on rustnativev3** · The app no longer runs a background
-270p camera pool or offers a full-grid capacity test. The generated-media
-experiments below describe the original lab. See [current camera preparation
+270p camera pool or offers a full-grid capacity test. A separate [shared grid check](#e--shared-grid-check) tests for one authorized source.
+The generated-media experiments below describe the original lab. See [current camera preparation
 and checks](#camera-preparation-and-checks-on-rustnativev3) for production playback.
 
 **Original decision window** · 27 December 2026 11:33:23 UTC through **29 December 2026 11:33:23 UTC**. Two calendar days including setup, failed runs and waiting for devices. No extensions or resets.
@@ -113,10 +113,10 @@ credentials and media URLs out of exported evidence.
 
 1. On clear HEVC replay, the app can read authorized camera headers while
    idle. A picker viewport, focus change, favourite or forecast can prepare
-   compressed media without installing a hidden camera. A press or selection
-   in the open picker may use the current decoder for a short, bounded
-   preview when the programme has enough reserve. An explicit quality
-   override stays pinned. A visible onboard may still start at 270p.
+   compressed media. In Moving cameras mode a settled open picker can
+   reserve two masked camera regions on a healthy adaptive phone owner.
+   A TV requires proven space. Only a successful moving submission on
+   the current output permits growth. A per-feed quality override stays pinned.
 2. Reveal only selected, authorized cameras on advancing frames of the current
    masked picture. A stale grant, seek, changed output or unready picture loses
    the instant path. Count the regular switch in its own readiness class.
@@ -148,8 +148,9 @@ session for manual additions and Smart Director.
 First allow playback to settle without an edit. Inspect the installed
 source labels and decoder count. Camera headers may appear as
 `A7_HEADERS` with `video=false`. The current picture must keep its original
-source set. Opening the picker and scrolling without pressing a driver
-must leave that set unchanged. Repeat with a cancelled press and confirm
+visible selection. While scrolling, verify the old preview strip clears.
+After settling, the decoder may contain masked cameras. Verify that no
+camera enters the visible selection until Apply. Repeat with a cancelled press and confirm
 that any already armed picker cut retires without revealing the camera.
 A recent removal can keep a source temporarily available for undo.
 
@@ -190,13 +191,14 @@ clock and output. A prediction alone cannot install a source. A picker
 splice that the loader has already claimed must finish behind its mask.
 
 On an eligible add keep the current renditions of visible cameras. Use the
-lowest advertised 270p or 360p clear variant within the quality limit on
-new unpinned onboards. Prefer an already prepared source. Raise temporary
+advertised 540p rendition for new driver onboards unless the user has
+selected a lower global setting or pinned a per-feed preference. Use the
+same effective request for private preparation, selection and diagnostics. Prefer an already prepared source. Raise temporary
 quality independently after the current selection and sibling holds settle.
 The running picture stays visible. An upgrade gets at most two attempts per
 camera and installed projection. Verify actual dimensions with A7_INITIAL,
 A7_COMPRESSED and A7_UPGRADE. If the new feed has an incompatible frame
-rate, decoder size or tile layout, retry that feed at the normal rendition
+rate, decoder size or tile layout, retry that feed at a compatible equal or smaller rendition
 and keep the programme at its installed quality. A7_PICKER_FRAME records a submitted strip.
 Only the synthetic emulator test reads back Android test pixels. The signed
 workflow independently decodes the capture fixture using FFmpeg and checks
@@ -387,3 +389,57 @@ from Apply. Report moving promotions, compressed hits, fresh network additions
 and unverified requests separately. Log failed and expired attempts too.
 Confirm a single video decoder through edits, no programme rebuffer, no audio
 restart or underrun, and no unexplained presentation gaps above 100 ms.
+
+
+### Changes following the build 178 phone recording
+
+The two-day experiment ended without qualifying a cold latency guarantee.
+In the 16 measured cold trials the fastest confirmed motion took 1,181 ms
+and the median was 1,774 ms. The new target is strictly below 1,000 ms.
+Keep the 700 ms result as a separate count. No fixture closes either target.
+
+| Priority | Implementation and evidence to inspect |
+| --- | --- |
+| 1 | Remove transport type, pricing and Data Saver decisions from playback. Check the current authorization and connection epoch before reuse. A cancelled or rejected launch cannot count as coverage. |
+| 2 | Verify the exact master, media playlist and initialization together before reporting ready in A7_HEADERS. Reuse requires the same session, URL, scope and freshness. This pass reads no camera video. |
+| 3 | Begin compressed media work on settled interest, a press or a timed forecast. Recheck the actual parent before opening video. Use request receipts to distinguish early transfer and genuinely cold I/O. |
+| 4 | For a previous group with recent body progress recheck the owned cut and allow at most one additional 80 ms completion interval within the remaining proof window. Inspect A7_PRIOR and graceMs. |
+| 5 | Allow up to three early ordinary packets toward a longer decode reserve. Inspect actual output depth, not merely input submissions. Keep the original cut on a short or uncertain reserve. |
+| 6 | Fit the actual mixed camera sizes against the coded cell budget before requesting alternatives. Protect the programme, user pins and audio. Never retry a capacity failure with a larger camera. |
+| 7 | Check independent indexed entry data and partial transfer eligibility separately. Inspect A7_RECONSTRUCTION, the actual proof, queue replacement and EGL motion for the same edit. A mode label alone proves no gain. |
+| 8 | A settled picker may use the existing decoder for a masked pair. Reveal just the requested cameras on matching advancing output. Test selecting either member, both, scrolling away and cancelling. |
+| 9 | Rank both members of predicted events together. Prepare headers for a distant event before it reaches the video window. Re-evaluate on the displayed clock. A different opponent or event survives an earlier dismissal. Alert preferences no longer reset Director tracking. |
+| 10 | Reduce marker and tower updates and optional preparation under heat. Keep media timing and input independent. Measure frame deadlines with the map and tower enabled. |
+
+### E · Shared grid check
+
+Enable diagnostic logs and start a real race with an audible programme.
+Open **Layout → Diagnostics → Show advanced diagnostics → Camera timing → E · Check shared preview grid**.
+This inspects the shared PLAY response that belongs to the current session.
+It records bounded field counts and signal categories without disclosing
+media links. A still image, thumbnail list, separate drivers or ordinary
+tile boundaries do not establish the proposed 5 × 5 moving grid. A missing
+signal is evidence about this response only.
+
+Only a single unambiguous, explicitly synchronized mapping with valid,
+non-overlapping display-pixel rectangles can be sampled. The parser's
+supported schema is a hypothesis covered by fixtures. It is not a documented
+provider contract. If available, choose **Test mapped grid with main feed**
+on a steady, single-decoder clear replay at 1× with Smart Director off.
+Inspect the first four sampled regions, the ordinary programme and audio.
+The check observes advancing submitted frames. It cannot attest that each
+crop shows the right driver or that its pixels moved. Remove the grid feed
+after the test. No standalone transcoder, independent preview player,
+invented endpoint or guessed assignment of drivers to cells is used.
+
+| Playback owner | Scope of this check and next evidence |
+| --- | --- |
+| Phone or TV, clear finite HEVC | Validate the grant, current roster and actual geometry. An eligible adaptive owner can test a mapped source in its existing decoder. Run C and D separately. |
+| Clear live, phone or TV | Inspect the offer and use only published camera windows. Check C on the live clock. No historical replay samples are injected. |
+| Protected live or replay, phone or TV | Inspect authorized response metadata only. The secure output retains ownership. Verify ordinary additions, per-feed quality and audible playback with C. |
+| GrandVisor Cast | Check the sender grant and the paired receiver's grant separately. Verify the paired receiver's clock and decoder receipts. No sender crop proves receiver motion. |
+| Google Cast | Inspect the sender grant. Check delivered layout and playback on the receiver. No standalone protected receiver path or receiver grid rendering is asserted. |
+
+Optional camera work can use mobile data. The same preparation preference
+applies on every connection. Use Programme only to turn off speculative
+camera reads. Android may enforce its own network policies.

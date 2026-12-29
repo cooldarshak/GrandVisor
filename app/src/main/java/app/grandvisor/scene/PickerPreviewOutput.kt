@@ -15,8 +15,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class PickerPreviewTarget(
     val atlas: InstalledAtlasDescriptor, sources: List<Int>, texture: SurfaceTexture,
     val width: Int, val height: Int,
+    val grid: PreviewGridStrip? = null,
 ) {
-    val scene = atlas.scene(width.toFloat(), height.toFloat(), previewWindows(sources, width, height))
+    val scene = grid?.scene(width, height) ?: atlas.scene(width.toFloat(), height.toFloat(), previewWindows(sources, width, height))
     val surface = Surface(texture)
     val outstanding = AtomicBoolean()
     @Volatile var retired = false
@@ -36,7 +37,8 @@ internal fun previewWindows(sources: List<Int>, width: Int, height: Int): List<V
 internal class PickerPreviewView(context: android.content.Context,
                                  private val owner: SceneCodecTimestampCorrelation,
                                  private val atlas: InstalledAtlasDescriptor,
-                                 private val sources: List<Int>) :
+                                 private val sources: List<Int>,
+                                 private val grid: PreviewGridStrip? = null) :
     TextureView(context), TextureView.SurfaceTextureListener {
     private var target: PickerPreviewTarget? = null
     init {
@@ -57,7 +59,9 @@ internal class PickerPreviewView(context: android.content.Context,
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         detachOutput()
         if (width <= 0 || height <= 0 || owner.atlasFence.installedDescriptor() !== atlas) return
-        target = PickerPreviewTarget(atlas, sources, texture, width, height).also { owner.pickerPreview = it }
+        if (grid != null && (!grid.active || grid.owner !== owner || grid.atlas !== atlas ||
+                owner.pickerPreview != null)) return
+        target = PickerPreviewTarget(atlas, sources, texture, width, height, grid).also { owner.pickerPreview = it }
     }
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) =
         onSurfaceTextureAvailable(texture, width, height)
@@ -96,7 +100,7 @@ internal class PickerPreviewOutput {
                   invalidate: () -> Unit) {
         val next = owner?.pickerPreview
         if (bound !== next && bound != null) close(display)
-        if (next == null || config == null || next.retired || nowNs < nextNs ||
+        if (next == null || config == null || next.retired || next.grid?.active == false || nowNs < nextNs ||
             next.atlas.sourceRevision != model.sourceRevision || next.atlas.generation != model.atlasGeneration ||
             owner.atlasFence.installedDescriptor() !== next.atlas || !next.surface.isValid ||
             !next.outstanding.compareAndSet(false, true)) return
@@ -127,9 +131,10 @@ internal class PickerPreviewOutput {
                 val sample = independent.trySample(transform, { _, ns -> ns == latchNs }) { render() }
                 if (sample == null || sample <= 0L) return
             } else render()
-            if (next.retired || owner.pickerPreview !== next || owner.atlasFence.installedDescriptor() !== next.atlas) return
+            if (next.retired || next.grid?.active == false || owner.pickerPreview !== next || owner.atlasFence.installedDescriptor() !== next.atlas) return
             sent = EGL14.eglSwapBuffers(display, surface)
-            if (sent && first && app.grandvisor.DiagnosticLogs.recording)
+            if (sent) next.grid?.submitted(latchNs)
+            if (sent && first && next.grid == null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("PitwallPlanT", "A7_PICKER_FRAME revision=${model.sourceRevision} count=${next.scene.windows.size}")
             first = false
         } catch (_: IllegalArgumentException) {

@@ -582,12 +582,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // lane. A later camera probe joins this job instead of racing it.
             data class Prior(val lane: LoadedVod, val target: PickerMediaWindow, val task: kotlinx.coroutines.Job)
             val priorFlight = java.util.concurrent.atomic.AtomicReference<Prior?>()
+            // One single-camera candidate. The last map completion can
+            // recheck a denied slot, never retry an actual network request.
+            class PendingPrior(val phase: java.util.concurrent.atomic.AtomicInteger, val schedule: () -> Unit)
+            val retryPrior = java.util.concurrent.atomic.AtomicReference<PendingPrior?>()
             val waiting = LinkedHashMap<Int, Pair<LoadedVod, ArchiveCameraInit<CameraMap>>>()
             val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
             fun overlapIncoming(exact: LoadedVod?, active: java.util.concurrent.atomic.AtomicInteger,
                                 workers: Int): ArchiveCameraInit<CameraMap>? {
                 val window = earlyWindow ?: return null
                 if (editNetwork == null || editNetwork != metadataScope()) return null
+                if (exact == null && active.get() <= workers - 2) retryPrior.get()?.let {
+                    if (it.phase === active && retryPrior.compareAndSet(it, null)) it.schedule()
+                }
                 synchronized(waiting) {
                     // A cold camera can reach its map before an incumbent
                     // releases a metadata slot. Recheck waiting cameras on
@@ -621,31 +628,48 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         earlyReads.add(overlapOwner.launch {
                             val target = window() ?: return@launch
                             if (earlyPrior != null && incoming.size == 1 && target.queueBoundaryMs == target.positionMs &&
-                                runningFrameRate == 50.0 && lane.offer.format?.height == 270 &&
-                                idle > 0 && workers - active.get() >= 2 && initialThermalStatus in 0..2 &&
-                                app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) {
-                                val optional = overlapOwner.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) priorTask@{
-                                    val owner = coroutineContext[kotlinx.coroutines.Job] ?: return@priorTask
-                                    val prior = try { earlyPrior(target) }
-                                        catch (cancel: CancellationException) { throw cancel }
-                                        catch (_: Exception) { null } ?: return@priorTask
-                                    val binding = pending.priorBinding() ?: return@priorTask
-                                    try {
-                                        if (!priorFlight.compareAndSet(null, Prior(lane, prior, owner))) return@priorTask
-                                        runInterruptible {
-                                            readEarlyCamera(lane, prior, index, null, pending = binding) {
-                                                owner.isActive && editNetwork == metadataScope() &&
-                                                    app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
-                                            }
-                                        }
-                                    } catch (cancel: CancellationException) { throw cancel }
-                                    catch (failure: Exception) {
-                                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                                            "A7_PRIOR stage=EARLY_DECLINED cause=${failure.javaClass.simpleName}")
-                                    } finally { binding.close() }
+                                runningFrameRate == 50.0 && app.grandvisor.CameraDemand.smallCameraRung(lane.offer.format?.height)) {
+                                fun decline(reason: String) {
+                                    if (app.grandvisor.DiagnosticLogs.recording)
+                                        android.util.Log.i("GrandVisorSingleDecoder",
+                                            "A7_PRIOR stage=EARLY_GATE lane=$index reason=$reason")
                                 }
-                                earlyReads.add(optional)
-                                optional.start()
+                                fun blocker() = ArchiveCameraInit.priorBlock(workers, active.get(), remaining(),
+                                    app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
+                                fun schedule() {
+                                    val blocked = blocker()
+                                    if (blocked != null) return decline(blocked)
+                                    val optional = overlapOwner.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) priorTask@{
+                                        val owner = coroutineContext[kotlinx.coroutines.Job] ?: return@priorTask
+                                        if (editNetwork != metadataScope()) return@priorTask decline("NETWORK")
+                                        blocker()?.let { return@priorTask decline(it) }
+                                        val prior = try { earlyPrior(target) }
+                                            catch (cancel: CancellationException) { throw cancel }
+                                            catch (_: Exception) { null } ?: return@priorTask decline("WINDOW")
+                                        val binding = pending.priorBinding() ?: return@priorTask decline("BINDING")
+                                        try {
+                                            if (!priorFlight.compareAndSet(null, Prior(lane, prior, owner))) return@priorTask
+                                            runInterruptible {
+                                                readEarlyCamera(lane, prior, index, null, pending = binding) {
+                                                    owner.isActive && editNetwork == metadataScope() &&
+                                                        app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
+                                                }
+                                            }
+                                        } catch (cancel: CancellationException) { throw cancel }
+                                        catch (failure: Exception) {
+                                            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                                "A7_PRIOR stage=EARLY_DECLINED cause=${failure.javaClass.simpleName}")
+                                        } finally { binding.close() }
+                                    }
+                                    earlyReads.add(optional)
+                                    optional.start()
+                                }
+                                if (blocker() == "MAP_BUSY" && active.get() > 0) {
+                                    val retry = PendingPrior(active, ::schedule)
+                                    retryPrior.set(retry)
+                                    // Close the race with the last metadata completion.
+                                    if (blocker() == null && retryPrior.compareAndSet(retry, null)) schedule()
+                                } else schedule()
                             }
                             try {
                                 val task = coroutineContext[kotlinx.coroutines.Job]
@@ -1301,7 +1325,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // While choosing a temporary low rendition, reject a shape that the current
                 // decoder cannot run at the observed programme rate. This must happen
                 // before fetching the probe group. Keep final measured checks unchanged.
-                val previewRate = if (quickOnboards.isNotEmpty() && !retriedInitialOffer)
+                // A retry must satisfy the same running decoder. In particular
+                // it cannot escape a rejected size/rate by changing variants.
+                val previewRate = if (quickOnboards.isNotEmpty())
                     runningFrameRate ?: declaredRate?.toDouble() else null
                 HevcMixedArchiveAtlasPlan.choose(tracks.map { track ->
                     val hvc = requireNotNull(track.hevcConfiguration)
@@ -1337,9 +1363,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     ok
                 }
             } else maximumOutputWidth
-            // The smallest advertisement is a preference. If its coded
-            // geometry or declared cadence is incompatible, retry only those
-            // new onboards at the ordinary quality, never the programme.
+            // A low-resolution crop may use as much coded space as 540p.
+            // Never retry a rejected shape at a larger advertised size.
             val clockRate = runningFrameRate?.toFloat()
                 ?: selected.firstOrNull { it.feed.label == clockLabel }?.format?.frameRate
             val conflicting = if (clockRate == null || clockRate <= 0f) emptySet() else
@@ -1373,12 +1398,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             lane[start+offset].relativeDiscontinuitySequence.toLong()-own !=
                                 reference[first+offset].relativeDiscontinuitySequence.toLong()-base
                         }) return@mapNotNull null
-                    val ceiling = preferredHeights[offer.feed.label]?.takeIf { it > 0 } ?: preferredHeight
+                    val ceiling = minOf(540, preferredHeights[offer.feed.label]?.takeIf { it > 0 } ?: preferredHeight)
                     val other = perFeed[index].filter { entry ->
                         val fps = entry.format?.frameRate ?: -1f
                         entry.uri != offer.uri && (entry.format?.height ?: -1) in minimumHeight..ceiling &&
                             (clockRate == null || clockRate <= 0f || fps <= 0f || kotlin.math.abs(fps-clockRate) <= 0.001f)
-                    }.minByOrNull { it.format?.height ?: Int.MAX_VALUE }
+                    }.maxByOrNull { it.format?.height ?: 0 }
                     other?.let { index to it }
                 }
             } else emptyList()
@@ -1397,15 +1422,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (independent && quickOnboards.isNotEmpty() && !retriedInitialOffer) {
                 retriedInitialOffer = true
                 val retry = selected.mapIndexedNotNull { index, offer ->
-                    if (offer.feed.label !in quickOnboards ||
+                    if (offer.feed.label !in quickOnboards || offer.feed.label in exactHeights || index == clockIndex ||
                         conflicting.isNotEmpty() && offer.feed.label !in conflicting) return@mapIndexedNotNull null
-                    val alternatives = perFeed[index].filter { entry ->
-                        val fps = entry.format?.frameRate ?: -1f
-                        clockRate == null || clockRate <= 0f || fps <= 0f || kotlin.math.abs(fps-clockRate) <= 0.001f
-                    }
-                    if (alternatives.isEmpty()) return@mapIndexedNotNull null
-                    val normal = chooseIndividual(listOf(alternatives),preferredHeights,preferredHeight,minimumHeight).single()
-                    if (normal === offer) null else index to normal
+                    val height = sizes[index].displayHeight
+                    val ceiling = minOf(540, preferredHeights[offer.feed.label]?.takeIf { it > 0 } ?: preferredHeight,
+                        if (fits) height else height - 1)
+                    val alternative = perFeed[index].filter { entry ->
+                        val format = entry.format ?: return@filter false
+                        val fps = format.frameRate
+                        entry.uri != offer.uri && format.width in 1..sizes[index].displayWidth &&
+                            format.height in maxOf(minimumHeight,1)..ceiling &&
+                            (clockRate == null || clockRate <= 0f || fps <= 0f || kotlin.math.abs(fps-clockRate) <= 0.001f)
+                    }.maxWithOrNull(compareBy<Offer> { it.format!!.height }.thenBy { it.format!!.bitrate })
+                    alternative?.let { index to it }
                 }
                 if (retry.isNotEmpty()) {
                     val replacements = mapArchiveFeedsBounded(retry, concurrency = mediaWorkers(),

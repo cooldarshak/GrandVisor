@@ -40,6 +40,30 @@ internal data class DirectorShot(val view: DirectorView, val drivers: List<Strin
     fun sameEvent(other: DirectorShot) = view == other.view && utc == other.utc && drivers == other.drivers
 }
 
+/** A dismissed camera belongs to one race event. Its driver can be in a
+ * different fight immediately, including with the very same opponent. */
+internal class DirectorEventCooldown {
+    private data class Release(val shot: DirectorShot, val driver: String, val releasedUtc: Long)
+    private val releases = mutableListOf<Release>()
+    private var epoch = Long.MIN_VALUE
+
+    fun advance(clockEpoch: Long, utc: Long) {
+        if (epoch != clockEpoch) clear()
+        epoch = clockEpoch
+        releases.removeAll { utc - it.releasedUtc !in 0L until SmartDirector.COOLDOWN_MS }
+    }
+
+    fun release(shot: DirectorShot, driver: String, utc: Long) {
+        releases.removeAll { it.driver == driver && it.shot.sameEvent(shot) }
+        releases.add(Release(shot, driver, utc))
+    }
+
+    fun blocks(shot: DirectorShot, driver: String): Boolean =
+        releases.any { it.driver == driver && it.shot.sameEvent(shot) }
+
+    fun clear() = releases.clear()
+}
+
 /** An exact race instant must be available in the onboard's own live window. */
 internal fun directorLiveJoinPosition(programmeUtcMs: Long?, windowStartUtcMs: Long?, durationMs: Long): Long? {
     if (programmeUtcMs == null || windowStartUtcMs == null || windowStartUtcMs <= 0L ||

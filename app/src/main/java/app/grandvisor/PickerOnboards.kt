@@ -37,7 +37,12 @@ internal fun PickerOnboards(app: AppState, sheet: FeedPicker, list: LazyListStat
                     emptyList() else rows.getOrNull(i).orEmpty()
             }.filter { it.racingNumber != null }
         }.collectLatest {
-            if (it.isEmpty()) return@collectLatest
+            if (it.isEmpty()) {
+                visible = emptyList()
+                ready = null
+                app.pickerViewport(sheet, emptyList())
+                return@collectLatest
+            }
             delay(if (app.isTv) 300L else 140L)
             visible = it
             app.pickerViewport(sheet, it)

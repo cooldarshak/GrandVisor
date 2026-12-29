@@ -282,9 +282,16 @@ internal fun isOverlaySampleDue(frameMs: Long, lastFrameMs: Long): Boolean =
 internal const val TV_MAP_FRAME_INTERVAL_NS = MAP_RENDER_INTERVAL_MS * 1_000_000L
 
 internal fun localMapMotionIntervalNs(app: AppState): Long =
-    if (app.isTv && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
-        app.tvHudPacing.localMarkerNs(OVERLAY_DRAW_INTERVAL_NS, app.constrainedTv, app.towerOpen || app.tiles.size > 1)
-    else OVERLAY_DRAW_INTERVAL_NS
+    thermalMarkerInterval(app.thermal,
+        if (app.isTv && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
+            app.tvHudPacing.localMarkerNs(OVERLAY_DRAW_INTERVAL_NS, app.constrainedTv, app.towerOpen || app.tiles.size > 1)
+        else OVERLAY_DRAW_INTERVAL_NS)
+
+internal fun thermalMarkerInterval(thermal: Int, baseNs: Long): Long = when {
+    thermal >= 4 -> maxOf(baseNs,64_000_000L)
+    thermal == 3 -> maxOf(baseNs,32_000_000L)
+    else -> baseNs
+}
 
 /** Legacy maps can mount outside the viewer's shared clock. For paused local
  * replays let one Media3 listener wake both marker and hit-target sampling on

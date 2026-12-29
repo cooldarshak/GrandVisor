@@ -607,7 +607,7 @@ private fun PlanVTransportControls(app: AppState) {
     }
     SettingRow("Retry five historic transport cells",onClick={PlanRProductionBenchmark.startAllTransports(app)})
     SettingsHint("The historic retry repeats five previously unsuccessful cells across both pipelines; it is not a production comparison or confirmation.")
-    SettingsHint("Uses the selected 1, 4 or 8 local replay feeds. Screening covers eight balanced blocks. Confirmation covers ten paired blocks. Each attempt restarts twice at the same replay position and plays for 60 seconds. Each run pauses after 20 minutes or approximately 512 MiB (96 MiB on a metered network). Select Compare again with the same setup to continue.")
+    SettingsHint("Uses the selected 1, 4 or 8 local replay feeds. Screening covers eight balanced blocks. Confirmation covers ten paired blocks. Each attempt restarts twice at the same replay position and plays for 60 seconds. Each run pauses after 20 minutes or approximately 512 MiB. Select Compare again with the same setup to continue.")
 }
 
 @Composable
@@ -896,11 +896,6 @@ fun SettingsScreen(app: AppState) {
                         SwitchRow("Developer rendering experiments",s.mobileRendererExperiments){enabled->
                             if(!PlanJBenchmarkRequest.running&&!PlanRBenchmarkRequest.running){
                                 s.updateMobileRendererExperiments(enabled)
-                                if (!enabled && !s.diagnosticLogging) {
-                                    app.updateRustSelectionCandidate(false)
-                                    app.updateRustArchiveCacheCandidate(false)
-                                    app.updateRustArchiveLaneCandidate(false)
-                                }
                             }
                         }
                         SettingsHint("Temporary renderer comparison controls for this phone only. Off on app restart. Turning off restores GLES + HWUI; TV settings are independent.")
@@ -916,18 +911,14 @@ fun SettingsScreen(app: AppState) {
                     SwitchRow("Enable diagnostic logs", s.diagnosticLogging) { enabled ->
                         if(!enabled){
                             if (app.rustSelectionShadowEnabled) app.updateRustSelectionShadow(false)
-                            if (!app.isTv && !s.mobileRendererExperiments) {
-                                app.updateRustSelectionCandidate(false)
-                                app.updateRustArchiveCacheCandidate(false)
-                                app.updateRustArchiveLaneCandidate(false)
-                            }
                             app.updateRustMapPose(false)
                             app.updateRustArchiveSchedulerShadow(false)
                         }
                         s.updateDiagnosticLogging(enabled)
                     }
                     SettingsHint("Records app and playback diagnostics locally in Download/Pitwall. Files rotate at 5 MB. When off, technical details are hidden from the Layout sheet. Full system traces require Android system tracing or ADB.")
-                    if (app.isTv || s.mobileRendererExperiments || s.diagnosticLogging) {
+                    if (app.isTv || s.mobileRendererExperiments || s.diagnosticLogging ||
+                        app.manualSelectionCandidate || app.rustArchiveCacheCandidateEnabled || app.rustArchiveLaneCandidateEnabled) {
                         SwitchRow("Rust replay session authority (experimental)",app.rustSelectionCandidateEnabled) { enabled ->
                             if (!PlanRBenchmarkRequest.running) app.updateRustSelectionCandidate(enabled)
                         }

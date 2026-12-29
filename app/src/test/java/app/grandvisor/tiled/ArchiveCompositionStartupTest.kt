@@ -8,6 +8,19 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun edit32OnlyExtendsTheAdvancingTransferInsideARevalidatedTimeBudget() {
+        assertEquals(71L, priorBodyGraceMs(205, 129, 205, true))
+        assertEquals(80L, priorBodyGraceMs(205, 120, 205, true))
+        assertEquals(15L, priorBodyGraceMs(205, 129, 100, true))
+        assertEquals(0L, priorBodyGraceMs(205, 129, 85, true))
+        assertEquals(0L, priorBodyGraceMs(205, 129, 205, false))
+        assertEquals(0L, priorBodyGraceMs(205, 129, 0, true))
+        assertEquals(0L, priorBodyGraceMs(205, 205, 205, true))
+        assertEquals(0L, priorBodyGraceMs(205, 209, 205, true))
+        assertEquals(0L, priorBodyGraceMs(0, 0, 205, true))
+        assertEquals(0L, priorBodyGraceMs(205, -1, 205, true))
+    }
+
     @Test fun group260CanBeIndexedOnlyInTheEmptyCandidateBefore261Opens() {
         // #175 trace 31. Five cache hits and three aligned GOPs, but
         // the old guard demanded that the next group already be pinned.
@@ -183,7 +196,14 @@ class ArchiveCompositionStartupTest {
         assertNull(lane(clock.copy(positionMs = cut / 1000 - 5271)))
         assertNull(lane(hits = setOf(0)))
         assertNull(lane(hits = setOf(2)))
-        assertNull(lane(height = 540))
+        for (height in listOf(270, 360, 540)) {
+            assertEquals(1, lane(height = height))
+            assertEquals(1, lane(clock.copy(previousKeyframeTrial = false, ordinaryRecovery = true), height = height))
+            assertNull(lane(height = height, reads = 1))
+            assertNull(lane(height = height, heat = 3))
+            assertNull(lane(height = height, hits = setOf(2)))
+        }
+        for (height in listOf(-1, 0, 269, 480, 541, 720, 1080)) assertNull(lane(height = height))
         assertNull(lane(heat = 3))
         assertNull(lane(reads = 1))
     }
@@ -218,7 +238,7 @@ class ArchiveCompositionStartupTest {
             programmeFrameRate = 50.0, programmeBufferMs = 22_359L, ordinaryRecovery = true,
             incumbentLabels = setOf("main", "incumbent"))
         fun lane(hits: Set<Int>) = priorCameraLane(clock, cut, listOf("main", "incumbent", "a", "b"),
-            listOf(1080, 540, 270, 270), hits, 0, 0)
+            listOf(1080, 540, 540, 270), hits, 0, 0)
         assertEquals(2, lane(setOf(0, 1, 3)))
         assertEquals(3, lane(setOf(0, 1, 2)))
         assertNull(lane(setOf(0, 1)))
@@ -280,6 +300,13 @@ class ArchiveCompositionStartupTest {
             programmeBufferMs = 18_000L, rendererReadUs = 5_700_000L,
             queuedParentsUs = listOf(6_000_000L), queuedCutsUs = listOf(7_000_000L))
         assertTrue(progressiveMovingParentEligible(clock, 6_000_000L, 12_000_000L))
+        fun reason(sample: ArchiveStartupClock) = progressiveMovingParentBlock(sample, 6_000_000L, 12_000_000L)
+        assertNull(reason(clock))
+        assertEquals("RENDERER_READ", reason(clock.copy(rendererReadUs = 6_000_000L)))
+        assertEquals("CLOCK", reason(clock.copy(advancing = false)))
+        assertEquals("PARENT_NOT_QUEUED", reason(clock.copy(queuedParentsUs = emptyList())))
+        assertEquals("PARENT_TOO_CLOSE", reason(clock.copy(positionMs = 5_900L)))
+        assertEquals("PROGRAMME_RESERVE", reason(clock.copy(programmeBufferMs = 5_999L)))
         assertFalse(progressiveMovingParentEligible(clock, 7_000_000L, 12_000_000L))
         assertFalse(progressiveMovingParentEligible(clock.copy(rendererReadUs = 6_000_000L), 6_000_000L, 12_000_000L))
         assertFalse(progressiveMovingParentEligible(clock.copy(programmeBufferMs = 5_999L), 6_000_000L, 12_000_000L))

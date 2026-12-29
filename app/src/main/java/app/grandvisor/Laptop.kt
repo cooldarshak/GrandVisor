@@ -320,6 +320,8 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
     val currentTiming by rememberUpdatedState(timing)
     val sharedHudClock=LocalHudMediaClock.current
     val sampleInterval = when {
+        app.thermal >= 4 -> 1_000L
+        app.thermal == 3 -> 650L
         app.constrainedTv && bakedTree == null -> 500L
         app.isTv -> 250L
         else -> 500L

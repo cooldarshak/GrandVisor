@@ -31,6 +31,7 @@ internal class ArchiveCameraReadAhead {
     private var protectedThroughUs = -1L
     private var late = false
     private var preparingRecovery = false
+    private var prefillOwner: CatchUpRequest? = null
     private var heldCut = -1L
     private var releaseAt = -1L
     @Volatile var lateRenders = 0L
@@ -46,6 +47,7 @@ internal class ArchiveCameraReadAhead {
         advancing=false
         late=false
         preparingRecovery=false
+        prefillOwner=null
         heldCut=-1L
         releaseAt=-1L
         lastOutputUs = -1L
@@ -83,9 +85,15 @@ internal class ArchiveCameraReadAhead {
         if (!late && heldCut >= 0) releaseAt=-1L
     }
 
-    fun queued(timeUs: Long) { if (timeUs > queuedUs) queuedUs = timeUs }
+    fun queued(timeUs: Long) {
+        val owner = prefillOwner
+        prefillOwner = null
+        if (owner != null && request === owner) owner.stagedPackets++
+        if (timeUs > queuedUs) queuedUs = timeUs
+    }
 
     fun deferInput(): Boolean {
+        prefillOwner = null
         if (!enabled) return false
         // Keep the one still-replaceable entry unread, never the whole GOP.
         // The real chunk loader needs 225 ms to arm. Its watermark must stay
@@ -123,11 +131,18 @@ internal class ArchiveCameraReadAhead {
             else -> 0L
         }
         val reserve = queuedUs - positionUs
-        // After a confirmed open, a short decoded FIFO can benefit from
-        // a few ordinary inputs. Never consume across a protected entry
-        // or relax a renderer, deadline or delivery guard for this request.
+        // While an armed request is proving a long prefix, allow up to
+        // one extra reorder window of ordinary input before the first
+        // cover check. After proof the measured FIFO owns this hint.
+        // Neither path can consume across a protected entry.
         if (preparingRecovery && !atCut && guardedCutUs - queuedUs > 240_000L) {
             val pending = request
+            if (pending != null && advancing && offsetUs >= 0L && queuedUs >= offsetUs &&
+                pending.stagedPackets < 3 && pending.stagingReserve() &&
+                RecoveryPictures.prefillPackets(pending.cutUs - (queuedUs - offsetUs), reserve) > 0) {
+                prefillOwner = pending
+                return false
+            }
             if (pending?.plan != null && pending.savedUs == 0L && pending.swapUs < 0L &&
                 offsetUs >= 0 && pending.cutUs - (queuedUs - offsetUs) > RecoveryPictures.MIN_GAIN_US + 60_000L &&
                 pending.extraPackets in 1..3 && reserve < RESERVE_US + 20_000L * pending.extraPackets)

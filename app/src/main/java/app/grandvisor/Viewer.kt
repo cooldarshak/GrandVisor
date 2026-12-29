@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import app.grandvisor.scene.PickerPreviewView
 import app.grandvisor.scene.BakedViewerRevisions
 import app.grandvisor.scene.LocalBakedViewerRevisions
 import app.grandvisor.scene.BakedUnknownLayer
@@ -3186,7 +3187,7 @@ private fun VideoQualitySheet(app: AppState) {
                 .padding(bottom = 24.dp)
         ) {
             Text("Video quality", style = UiType.title2)
-            Text("Default for all feeds", style = UiType.subhead, modifier = Modifier.padding(top = 14.dp))
+            Text("Default quality", style = UiType.subhead, modifier = Modifier.padding(top = 14.dp))
             Segments(
                 options = app.commonSourceQualityOptions(),
                 chosen = app.settings.videoQuality,
@@ -3198,7 +3199,7 @@ private fun VideoQualitySheet(app: AppState) {
             Text(
                 when (app.settings.videoQuality) {
                     VideoQuality.AUTO -> "Auto selects a rendition using the feed size and available bandwidth."
-                    else -> "Feeds without an override request ${app.settings.videoQuality.label}. Only resolutions advertised by every selected feed are listed above."
+                    else -> "The main feed requests ${app.settings.videoQuality.label}. These options are available on all selected feeds."
                 },
                 style = UiType.footnote,
                 modifier = Modifier.padding(top = 12.dp),
@@ -3215,7 +3216,7 @@ private fun VideoQualitySheet(app: AppState) {
                 .distinctBy { it.feed.sourceStream.profileLabel }
             if (active.isNotEmpty()) {
                 Text("Each feed", style = UiType.title2, modifier = Modifier.padding(top = 24.dp))
-                Text("Choose a quality for each feed, independent of its screen position. Default inherits the selection above.",
+                Text("Driver onboards default to 540p or your lower setting. Choose a higher quality for an individual onboard below.",
                     style = UiType.footnote, modifier = Modifier.padding(top = 8.dp))
                 active.forEach { tile ->
                     val label = tile.feed.sourceStream.profileLabel
@@ -3237,9 +3238,9 @@ private fun VideoQualitySheet(app: AppState) {
                         }
                         val actual = app.actualSourceRendition(label)
                         Text(if (actual == null) {
-                            "Requested: ${app.settings.videoQualityForFeed(label).label} · Actual rendition not yet observed"
+                            "Requested: ${app.qualityFor(tile).label} · Actual rendition not yet observed"
                         } else {
-                            "Requested: ${app.settings.videoQualityForFeed(label).label} · Observed source: " +
+                            "Requested: ${app.qualityFor(tile).label} · Observed source: " +
                                 "${actual.first} × ${actual.second}px"
                         },
                             style = UiType.footnote, modifier = Modifier.padding(top = 6.dp))
@@ -3262,7 +3263,7 @@ private fun VideoQualitySheet(app: AppState) {
                                 modifier = Modifier.padding(top = 4.dp))
                         }
                         actual?.let { played ->
-                            QualityDisclosurePolicy.notice(app.settings.videoQualityForFeed(label),
+                            QualityDisclosurePolicy.notice(app.qualityFor(tile),
                                 played.second)?.let { notice ->
                                 Text(notice, style = UiType.footnote.copy(color = UiInk.live),
                                     modifier = Modifier.padding(top = 4.dp))
@@ -3276,7 +3277,7 @@ private fun VideoQualitySheet(app: AppState) {
                         style = UiType.footnote, modifier = Modifier.padding(top = 16.dp))
                 }
                 if (app.playbackDecoderPreference == DecoderMode.SINGLE && active.size > 1 &&
-                    PerFeedQualityPolicy.commonDecoderQuality(active.map { app.settings.videoQualityForFeed(it.feed.sourceStream.profileLabel) }) == null) {
+                    PerFeedQualityPolicy.commonDecoderQuality(active.map { app.qualityFor(it) }) == null) {
                     Text("Mixed quality uses the one-decoder HEVC atlas when source tiles are compatible. " +
                         "An incompatible stream will show its exact composition failure rather than opening extra decoders.",
                         style = UiType.footnote, modifier = Modifier.padding(top = 16.dp))
@@ -3551,6 +3552,21 @@ private fun LayoutSheet(app: AppState) {
                         Text("C follows ordinary playback for up to 30 additions. Use the picker or enable Smart Director. Cast timing covers the sender only.",style=UiType.footnote)
                         PlayerSecondaryButton("D · Cold camera") { app.runA7PhoneCheck(experiment=CameraTrial.Mode.COLD) }
                         Text("Use the same setup as A and B. D picks cameras without a cached master. It counts only verified new manifest, playlist, initialization and video requests.", style=UiType.footnote)
+                        PlayerSecondaryButton("E · Check shared preview grid") { app.inspectPreviewGrid() }
+                        Text("Checks the current F1 offer without opening another session. A mapped grid can be sampled on a compatible clear replay.", style=UiType.footnote)
+                        if (app.previewGridStatus.isNotBlank()) Text(app.previewGridStatus, style=UiType.footnote)
+                        if (app.canTestPreviewGrid) PlayerSecondaryButton("Test mapped grid with main feed") {
+                            app.inspectPreviewGrid(activate = true)
+                        }
+                        app.previewGridStrip?.let { strip ->
+                            androidx.compose.runtime.key(strip) {
+                                androidx.compose.ui.viewinterop.AndroidView(
+                                    factory = { context -> PickerPreviewView(context, strip.owner,
+                                        strip.atlas, strip.regions.indices.toList(), strip) },
+                                    onRelease = { it.detachOutput() },
+                                    modifier = Modifier.fillMaxWidth().height(64.dp))
+                            }
+                        }
                         PlayerSecondaryButton("Test previous keyframe catch-up") { app.runA7PhoneCheck() }
                         PlayerSecondaryButton("Compare ordinary feed additions") { app.runA7PhoneCheck(indexed = false) }
                         Text("The two comparison runs choose unexpected cameras. Catch-up forces indexed delivery. Compare uses ordinary playback settings.", style=UiType.footnote)

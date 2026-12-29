@@ -48,10 +48,12 @@ class A7PhoneTest {
     }
 
     @Test fun useOnlyAdvertisedPreviewHeightsWithinThePermittedRange() {
-        assertNull(CameraDemand.smallHeight(listOf(540,720),0,1080))
+        assertEquals(540,CameraDemand.smallHeight(listOf(540,720),0,1080))
+        assertNull(CameraDemand.smallHeight(listOf(720,1080),0,540))
         assertNull(CameraDemand.smallHeight(listOf(270,360),540,1080))
-        assertEquals(360,CameraDemand.smallHeight(listOf(360,540),0,540))
-        assertEquals(270,CameraDemand.smallHeight(listOf(540,270,360),0,540))
+        assertEquals(360,CameraDemand.smallHeight(listOf(360,540),0,360))
+        assertEquals(540,CameraDemand.smallHeight(listOf(540,270,360),0,540))
+        assertEquals(270,CameraDemand.smallHeight(listOf(540,270,360),0,270))
     }
 
     @Test fun keepPlayingRungsAndUpgradeOneCameraOnceItsSiblingsAreSafe() {

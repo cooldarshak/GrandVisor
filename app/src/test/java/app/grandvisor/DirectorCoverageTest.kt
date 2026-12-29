@@ -8,6 +8,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectorCoverageTest {
+    @Test fun dismissedPairNeverBlocksTheNextPassOrAnotherViewOfTheSameDriver() {
+        val cooldown = DirectorEventCooldown()
+        val first = DirectorShot(DirectorView.OVERTAKES, listOf("4", "16"), 1_000L)
+        cooldown.advance(10L, 3_000L)
+        cooldown.release(first, "4", 3_000L)
+        cooldown.advance(10L, 5_000L)
+        fun cameras(shot: DirectorShot, slots: Int = 2, offered: Set<String> = shot.drivers.toSet()) =
+            directorCameraCandidates(listOf(shot), emptySet(), slots) { driver ->
+                driver.takeIf { it in offered && !cooldown.blocks(shot, it) }
+            }.singleOrNull()?.second
+
+        assertNull(cameras(first.copy(detail = "Same pass", preparationUtc = 2_500L)))
+        assertFalse(cooldown.blocks(first, "16"))
+        val next = first.copy(drivers = listOf("4", "81"), utc = 5_000L)
+        assertEquals(next.drivers, cameras(next))
+        assertEquals(next.drivers, cameras(next.copy(utc = first.utc)))
+        assertEquals(first.drivers, cameras(first.copy(utc = 5_000L)))
+        assertEquals(first.drivers, cameras(first.copy(view = DirectorView.RESTART)))
+        assertEquals(first.drivers, cameras(first.copy(view = DirectorView.INCIDENT)))
+        assertNull(cameras(next, slots = 1))
+        assertNull(cameras(next, offered = setOf("4")))
+    }
+
+    @Test fun dismissedEventsExpireIndependentlyOnTheRaceClockAndNeverCarryAcrossSeeks() {
+        val cooldown = DirectorEventCooldown()
+        val shot = DirectorShot(DirectorView.BATTLE_PAIR, listOf("4", "16"), 1_000L)
+        val incident = shot.copy(view = DirectorView.INCIDENT, drivers = listOf("4"), utc = 3_000L)
+        cooldown.advance(1L, 2_000L)
+        cooldown.release(shot, "4", 2_000L)
+        cooldown.advance(1L, 3_000L)
+        cooldown.release(incident, "4", 3_000L)
+        cooldown.advance(1L, 2_000L + SmartDirector.COOLDOWN_MS - 1L)
+        assertTrue(cooldown.blocks(shot, "4"))
+        cooldown.advance(1L, 2_000L + SmartDirector.COOLDOWN_MS)
+        assertFalse(cooldown.blocks(shot, "4"))
+        assertTrue(cooldown.blocks(incident, "4"))
+        assertFalse(cooldown.blocks(incident.copy(utc = 3_100L), "4"))
+        cooldown.advance(2L, 2_000L + SmartDirector.COOLDOWN_MS)
+        assertFalse(cooldown.blocks(incident, "4"))
+        cooldown.release(shot, "4", 20_000L)
+        cooldown.advance(2L, 19_999L)
+        assertFalse(cooldown.blocks(shot, "4"))
+    }
+
     private val outline = floatArrayOf(0f, 0f, 100f, 0f, 100f, 100f, 0f, 100f)
     private val racers = mapOf("4" to DriverInfo("4", "NOR", 0), "16" to DriverInfo("16", "LEC", 0))
     private fun row(rank: Int, inPit: Boolean = false, stopped: Boolean = false, retired: Boolean = false) =

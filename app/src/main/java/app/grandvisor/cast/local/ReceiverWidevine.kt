@@ -87,6 +87,9 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
             val offered = if (request.channels.size == 1) mapOf(request.audioChannel to api.contentPlay(request.contentId, request.audioChannel)) else {
                 val play = api.multiPlay(request.contentId, request.audioChannel)
                 require(request.channels.all { it in play.feeds }) { "The TV subscription did not authorize every selected channel" }
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                    "A7_GRID_OFFER route=GRANDVISOR scopeOwner=RECEIVER verdict=${play.previewGrid.verdict} " +
+                        "${play.previewGrid.details} motion=UNVERIFIED")
                 play.streamsByChannel
             }
             val streams = request.channels.map { offered.getValue(it) }

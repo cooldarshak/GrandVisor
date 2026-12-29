@@ -119,7 +119,12 @@ internal object HevcArchiveTrace {
 
     fun master(value: HlsMultivariantPlaylist): String {
         val offered = value.variants.map { it.format }
+        // Count only known parsed tags. Never include the payload, URI or arbitrary names.
+        val tags = value.tags.take(256)
+        val images = tags.count { it.startsWith("#EXT-X-IMAGE-STREAM-INF:") }
+        val trick = offered.count { it.roleFlags and androidx.media3.common.C.ROLE_FLAG_TRICK_PLAY != 0 }
         return "variants=${offered.size} audio=${value.audios.size} captions=${value.subtitles.size} " +
+            "trickVariants=$trick imageStreamTags=$images masterTagsLimited=${value.tags.size > 256} " +
             "videoRenditions=${value.videos.size} closedCaptions=${value.closedCaptions.size} " +
             "sessionProtection=${value.sessionKeyDrmInitData.isNotEmpty()} independent=${value.hasIndependentSegments} " +
             "formats=${offered.take(128).joinToString("|", transform = ::format)}"
@@ -145,7 +150,12 @@ internal object HevcArchiveTrace {
         val periodCount = value.getPeriodCount()
         val periods = (0 until minOf(periodCount, 8)).map(value::getPeriod)
         val adaptations = periods.flatMap { it.adaptationSets }
+        val descriptors = adaptations.asSequence().take(128).flatMap {
+            (it.essentialProperties.asSequence() + it.supplementalProperties.asSequence()).take(32)
+        }.map { it.schemeIdUri }.take(512).toList()
         return "dynamic=${value.dynamic} durationMs=${value.durationMs} minBufferMs=${value.minBufferTimeMs} " +
+            "spatialDescriptors=${descriptors.count { it == "urn:mpeg:dash:srd:2014" }} " +
+            "imageSets=${adaptations.count { it.type == androidx.media3.common.C.TRACK_TYPE_IMAGE }} " +
             "periods=$periodCount inspectedPeriods=${periods.size} startsMs=${periods.joinToString(",") { it.startMs.toString() }} " +
             "formats=${adaptations.asSequence().flatMap { it.representations.asSequence() }.take(128).joinToString("|") { format(it.format) }}"
     }

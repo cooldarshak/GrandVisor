@@ -184,25 +184,25 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         val capacity=fit.capacity
         val clock=rememberMapTimeState(app)
         val owner=app.timing?.let{timingOverlayKey(app.timingOverlayOwner,it,it.radioBase,it.live,it.startUtcMs)}
-        var visible by remember(owner,o.copy(durationMs=OvertakeDuration.DEFAULT),capacity){mutableStateOf(emptyList<OvertakeQueue.Visible>())}
+        var visible by remember(owner){mutableStateOf(emptyList<OvertakeQueue.Visible>())}
         var observedShot by remember(owner, observeOnly) { mutableStateOf<DirectorShot?>(null) }
         var observedYellow by remember(owner, observeOnly) { mutableStateOf(false) }
         val directorPredictor = director && (DirectorView.CLOSE_BATTLES in views || DirectorView.BATTLE_PAIR in views)
         val directorConfirmed = director && DirectorView.OVERTAKES in views
         val alertOptions = o.detectionOptions()
         val directorOptions = OvertakeOptions(predictor = directorPredictor, confirmed = directorConfirmed)
-        val signalOptions = alertOptions to directorOptions
-        val currentOptions by rememberUpdatedState(signalOptions)
+        val currentAlerts by rememberUpdatedState(alertOptions)
+        val currentCapacity by rememberUpdatedState(capacity)
         val currentSound by rememberUpdatedState(o.sound)
         val currentDuration by rememberUpdatedState(o.durationMs)
-        LaunchedEffect(owner, alertOptions, directorOptions, capacity, baked, director, pitDirector, views, observeOnly){
-            val engine = OvertakeEngine(alertOptions)
-            // The two features share race position samples. Alert-only
-            // preferences must never filter the Director's camera decisions.
-            val directorEngine = directorOptions.takeIf { it.enabled }?.let {
-                if (it == alertOptions) engine else OvertakeEngine(it)
-            }
-            val queue = OvertakeQueue(capacity, o.thresholdMs)
+        LaunchedEffect(owner, directorOptions, baked, director, pitDirector, views, observeOnly){
+            // Keep the Director's evidence and anticipated cuts through popup
+            // preferences, screen resizes and changes to favourite drivers.
+            val directorEngine = directorOptions.takeIf { it.enabled }?.let { OvertakeEngine(it) }
+            var alerts = currentAlerts
+            var slots = currentCapacity
+            var engine = if (directorEngine != null && directorOptions == alerts) directorEngine else OvertakeEngine(alerts)
+            var queue = OvertakeQueue(slots,alerts.thresholdMs)
             val sampler = OvertakeFrameSampler()
             val coverage = DirectorCoverage()
             val signals = DirectorSignalLog()
@@ -228,13 +228,23 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         if(director && !observeOnly)app.clearDirectorSuggestion()
                         if(!tick.ready||tick.timing==null||tick.utc<=0)return@collect
                     }
+                    if (alerts != currentAlerts || slots != currentCapacity) {
+                        if (alerts != currentAlerts) {
+                            alerts = currentAlerts
+                            engine = if (directorEngine != null && directorOptions == alerts) directorEngine else OvertakeEngine(alerts)
+                        }
+                        slots = currentCapacity
+                        queue = OvertakeQueue(slots,alerts.thresholdMs)
+                        visible = emptyList()
+                        last = emptyList()
+                    }
                     val t=tick.timing?:return@collect
                     val native=app.settings.nativeRustStitching
                     val sampleDue=lastTiming!==t||lastProcessedUtc==Long.MIN_VALUE||tick.utc<lastProcessedUtc||tick.utc/100L!=lastProcessedUtc/100L
                     if(!sampleDue)return@collect
                     lastProcessedUtc=tick.utc;lastTiming=t
                     val forDirector = director
-                    if (!o.enabled && !forDirector && !pitDirector) {
+                    if (!alerts.enabled && !forDirector && !pitDirector) {
                         directorUtc = null
                         if (!observeOnly) app.clearDirectorSuggestion()
                         return@collect
@@ -242,7 +252,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     val priorDirectorUtc = directorUtc
                     val ahead = if (pitDirector && director) app.predictionLeadMs(tick.utc) else 0L
                     val (batch, moments, shots, pits, yellow, preparation) = withContext(Dispatchers.Default) {
-                        val result = if (alertOptions.enabled || directorEngine != null)
+                        val result = if (alerts.enabled || directorEngine != null)
                             sampler.through(t, tick.utc, native, engine, directorEngine) else null
                         val events = if (!director) emptyList() else buildList {
                             result?.let { addAll(directorOvertakeMoments(it.directorEvents)) }
@@ -263,7 +273,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         DirectorOvertakeSample(result, events, shots, pits, yellow, privateShot)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
-                        currentOptions != signalOptions || currentViews!=views)return@collect
+                        currentViews!=views)return@collect
                     if (!baked && DiagnosticLogs.recording) app.recordDirectorSignals(tick.epoch,
                         batch?.events?.size ?: 0, moments.size, shots, pits, observeOnly, signals)
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow, pits)
@@ -288,7 +298,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)
                             app.directorTick(tick.epoch,tick.utc,moments.filter { DirectorView.from(it.reason) in views })
                     }
-                    if(!alertOptions.enabled)return@collect
+                    if(!alerts.enabled || alerts != currentAlerts || slots != currentCapacity)return@collect
                     if(batch==null||!engine.allowed(batch.frame.condition)){
                         engine.reset();queue.reset();visible=emptyList();last=emptyList();return@collect
                     }
@@ -298,7 +308,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     val next=queue.advance(tick.utc,now,frame,currentDuration)
                     if(DiagnosticLogs.recording&&now-lastDiagnostic>=5000L){
                         lastDiagnostic=now
-                        android.util.Log.i("PitwallOvertake","PLAN_O_PROOF predictor=${o.predictor} confirmedEnabled=${o.confirmed} hints=${t.overtakeHints.size} cars=${frame.cars.size} physical=${engine.physicalReversals} ranks=${engine.rankReversals} expiredEvidence=${engine.evidenceExpired} blockedEvidence=${engine.evidenceBlocked} pairChecks=${engine.pairChecks} confirmed=${engine.confirmations}")
+                        android.util.Log.i("PitwallOvertake","PLAN_O_PROOF predictor=${alerts.predictor} confirmedEnabled=${alerts.confirmed} hints=${t.overtakeHints.size} cars=${frame.cars.size} physical=${engine.physicalReversals} ranks=${engine.rankReversals} expiredEvidence=${engine.evidenceExpired} blockedEvidence=${engine.evidenceBlocked} pairChecks=${engine.pairChecks} confirmed=${engine.confirmations}")
                     }
                     val newly=next.filter{v->last.none{it.id==v.id}}
                     if(next!=last){visible=next;last=next}

@@ -20,17 +20,25 @@ internal fun archiveStartupCanRestoreCameras(outputReady: Boolean, programmeRead
 /** A progressive reader can replace a whole parent. Internal IDRs require
  * the complete parent's independently indexed byte ranges. */
 internal fun progressiveMovingParentEligible(clock: ArchiveStartupClock, startUs: Long, endUs: Long,
-                                             preparedLate: Boolean = false): Boolean {
+                                             preparedLate: Boolean = false): Boolean =
+    progressiveMovingParentBlock(clock, startUs, endUs, preparedLate) == null
+
+internal fun progressiveMovingParentBlock(clock: ArchiveStartupClock, startUs: Long, endUs: Long,
+                                          preparedLate: Boolean = false): String? {
     // A whole progressive resource hides its inner entry points from the
     // next edit and has no inspectable previous GOP for the current edit.
-    if (clock.previousKeyframeTrial || !clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
-        clock.positionMs < 0L || clock.rendererReadUs < 0L || endUs <= startUs ||
-        startUs !in clock.queuedParentsUs) return false
+    if (clock.previousKeyframeTrial) return "INDEXED_TRIAL"
+    if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
+        clock.positionMs < 0L || clock.rendererReadUs < 0L || endUs <= startUs) return "CLOCK"
     val remainingUs = startUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
     val floor = app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
-    return remainingUs > ArchiveCameraChange.indexedLeadUs(clock.speed, preparedLate) &&
-        ArchiveCameraChange.unread(startUs, clock.rendererReadUs) &&
-        (clock.programmeBufferMs ?: 0L) >= (endUs - startUs) / 1_000L + 2 * floor
+    return when {
+        !ArchiveCameraChange.unread(startUs, clock.rendererReadUs) -> "RENDERER_READ"
+        startUs !in clock.queuedParentsUs -> "PARENT_NOT_QUEUED"
+        remainingUs <= ArchiveCameraChange.indexedLeadUs(clock.speed, preparedLate) -> "PARENT_TOO_CLOSE"
+        (clock.programmeBufferMs ?: 0L) < (endUs - startUs) / 1_000L + 2 * floor -> "PROGRAMME_RESERVE"
+        else -> null
+    }
 }
 
 /** Superseding network/preflight is safe while the exact old video
@@ -145,7 +153,8 @@ internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long
 private fun previousParentRunwayUs(cutUs: Long, reservedThroughUs: Long): Long =
     if (reservedThroughUs >= 0L && cutUs - reservedThroughUs == 1_920_000L) 3_840_000L else 2_520_000L
 
-/** One optional 270p read may overlap the already chosen successor. Every
+/** One optional read at the selected onboard rung may overlap the successor.
+ * The prior uses the identical rendition, byte cap and body reservation. Every
  * incumbent and any second new onboard must be resident. No programme
  * re-fetch. This is permission to prepare, never to render. */
 internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: List<String>,
@@ -163,7 +172,8 @@ internal fun priorCameraLane(clock: ArchiveStartupClock, cutUs: Long, labels: Li
     if (incoming.size != 1 && !(clock.ordinaryRecovery && labels.size <= HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS &&
             incoming.size == 2)) return null
     return incoming.firstOrNull { lane ->
-        heights[lane] == 270 && labels.indices.all { it == lane || it in resident }
+        app.grandvisor.CameraDemand.smallCameraRung(heights[lane]) &&
+            labels.indices.all { it == lane || it in resident }
     }
 }
 
@@ -220,6 +230,16 @@ internal fun priorCompletionBudgetMs(clock: ArchiveStartupClock, cutUs: Long, he
         cutUs - clock.reservedThroughUs == 1_920_000L && runway >= 1_700L &&
         cutUs - clock.rendererReadUs >= 1_300_000L && reserve >= 18_000L
     return 85L + slack.coerceIn(0L, if (deferred) 240L else 120L)
+}
+
+/** One non-renewable completion grace for the exact previous-group transfer.
+ * The caller has sampled a new owner clock and observed recent body bytes.
+ * Retain the ordinary renderer, reserve and proof margins independently. */
+internal fun priorBodyGraceMs(originalBudgetMs: Long, elapsedMs: Long, freshBudgetMs: Long,
+                              advancingBody: Boolean): Long {
+    if (!advancingBody || originalBudgetMs !in 86L..325L || freshBudgetMs !in 86L..325L ||
+        elapsedMs !in (originalBudgetMs - 85L)..originalBudgetMs) return 0L
+    return minOf(80L, originalBudgetMs + 80L - elapsedMs - 85L, freshBudgetMs - 85L).coerceAtLeast(0L)
 }
 
 /** The starting fragment's tail may not cover Media3's buffer floor. */

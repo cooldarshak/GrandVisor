@@ -6,6 +6,7 @@ internal class CameraPreparationBudget {
     private var owner: Any? = null
     private var output: Long? = null
     private var proven = 0
+    private var authorizedTrial = 0
     private var lastProof = Long.MIN_VALUE
 
     fun limit(host: Any, epoch: Long, now: Long, tv: Boolean, constrained: Boolean, sustained: Boolean,
@@ -22,12 +23,27 @@ internal class CameraPreparationBudget {
             app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS - visible).coerceAtLeast(0)
     }
 
+    /** Only a settled picker with healthy presentation can request a first
+     * pair. Slots are regions of the existing decoder. Growing an atlas from
+     * one programme is provisional until the actual decoder envelope check. */
+    fun viewport(host: Any, epoch: Long, now: Long, tv: Boolean, constrained: Boolean,
+                 sustained: Boolean, pressure: Boolean, visible: Int, spare: Int, room: Int,
+                 allowGrowth: Boolean): Int {
+        val regular = limit(host,epoch,now,tv,constrained,sustained,pressure,visible,spare,room)
+        if (regular == 0 || !sustained) return 0
+        val cells = if (allowGrowth && visible == 1 && !tv) maxOf(2,spare) else spare
+        authorizedTrial = minOf(room, cells, if (tv) 1 else maxOf(2,regular),
+            app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS - visible).coerceAtLeast(0)
+        return authorizedTrial
+    }
+
     fun observed(host: Any, epoch: Long?, count: Int, now: Long) {
-        if (owner === host && output == epoch && count in 1..proven+1) {
+        if (owner === host && output == epoch && count in 1..maxOf(proven+1,authorizedTrial)) {
+            authorizedTrial = 0
             lastProof = now
             proven = maxOf(proven,count)
         }
     }
 
-    fun clear() { owner = null; output = null; proven = 0; lastProof = Long.MIN_VALUE }
+    fun clear() { owner = null; output = null; proven = 0; authorizedTrial = 0; lastProof = Long.MIN_VALUE }
 }

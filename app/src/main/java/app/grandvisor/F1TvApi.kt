@@ -186,6 +186,15 @@ data class MultiPlay(
     val feeds: Map<Int, String>, val licenseUrl: String?, val streamType: String,
     val streamsByChannel: Map<Int, PlayInfo> = emptyMap(),
 ) {
+    internal var previewGrid: PreviewGridOffer = PreviewGridOffer.UNKNOWN
+        private set
+
+    internal fun inspectPreviewGrid(response: JSONObject): MultiPlay {
+        previewGrid = try { PreviewGridOffer.inspect(response, streamsByChannel) }
+            catch (_: Exception) { PreviewGridOffer.UNKNOWN }
+        return this
+    }
+
     /** The observer reads only Media3's parsed Format/DRM callbacks, never URLs or protected samples. */
     fun stream(url: String, channelId: Int?, contentId: Long): PlayInfo =
         streamsByChannel.values.firstOrNull { it.url == url &&
@@ -681,7 +690,7 @@ class F1TvApi internal constructor(
             licenseUrl = text(result, "laURL").ifEmpty { text(result, "laUrl") }.ifEmpty { null },
             streamType = text(result, "streamType"),
             streamsByChannel = streams,
-        )
+        ).inspectPreviewGrid(result)
     }
 
     private fun resolvePlayOffer(

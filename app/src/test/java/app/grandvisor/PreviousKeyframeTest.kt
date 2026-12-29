@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PreviousKeyframeTest {
+    @Test fun pendingLongPrefixGetsAtMostOneReorderWindowBeforeTheFirstCoverCheck() {
+        for (remaining in listOf(280_000L, 520_000L, 640_000L)) {
+            assertEquals(3, RecoveryPictures.prefillPackets(remaining, 300_000L))
+            assertEquals(2, RecoveryPictures.prefillPackets(remaining, 320_000L))
+            assertEquals(1, RecoveryPictures.prefillPackets(remaining, 340_000L))
+            assertEquals(0, RecoveryPictures.prefillPackets(remaining, 360_000L))
+        }
+        assertEquals(0, RecoveryPictures.prefillPackets(240_000L, 300_000L))
+        assertEquals(0, RecoveryPictures.prefillPackets(700_001L, 300_000L))
+        assertEquals(0, RecoveryPictures.prefillPackets(280_000L, 299_999L))
+        // #178 edit 8. Three extra inputs cannot waive the real output test.
+        assertFalse(RecoveryPictures.canFinish(200_000L, 24, 154.85294))
+        assertTrue(RecoveryPictures.canFinish(240_000L, 24, 154.85294))
+    }
     private val base=5_760_000L
     private val offset=1_000_000_000_000L
     private val samples=buildList {

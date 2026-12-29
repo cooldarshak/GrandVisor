@@ -2507,16 +2507,17 @@ class ProductionWiringTests(unittest.TestCase):
         diagnostic = screen.split('item(key = "diagnostics")', 1)[1].split('item(key = "updates")', 1)[0]
         self.assertEqual(diagnostic.count("SwitchRow("), 10)
         self.assertIn('SwitchRow("Rust selection shadow (A2)"',diagnostic)
-        lean_section = diagnostic.split("if (app.isTv || s.mobileRendererExperiments || s.diagnosticLogging)",1)[1].split("if (s.diagnosticLogging)",1)[0]
+        lean_section = diagnostic.split("if (app.isTv || s.mobileRendererExperiments || s.diagnosticLogging ||",1)[1].split("if (s.diagnosticLogging)",1)[0]
         self.assertIn('SwitchRow("Rust replay session authority (experimental)"',lean_section)
         self.assertIn("For an installed clear multifeed replay",lean_section)
         self.assertIn('SwitchRow("Rust validated metadata lookup (A2 experimental)"',diagnostic)
         self.assertIn('SwitchRow("Rust archive group lanes (A2 experimental)"',diagnostic)
         stop_logging = diagnostic.split('SwitchRow("Enable diagnostic logs"',1)[1].split("s.updateDiagnosticLogging(enabled)",1)[0]
         self.assertIn("if (app.rustSelectionShadowEnabled) app.updateRustSelectionShadow(false)",stop_logging)
-        retired_candidates = stop_logging.split("if (!app.isTv && !s.mobileRendererExperiments)",1)[1].split("}",1)[0]
+        self.assertIn("app.manualSelectionCandidate", lean_section)
         for name in ("Selection", "ArchiveCache", "ArchiveLane"):
-            self.assertIn(f"app.updateRust{name}Candidate(false)",retired_candidates)
+            self.assertNotIn(f"app.updateRust{name}Candidate(false)",diagnostic)
+        self.assertIn("app.updateRustArchiveSchedulerShadow(false)", stop_logging)
         self.assertIn('SwitchRow("Rust Track map pose (A2 experimental)"',diagnostic)
         self.assertIn('SwitchRow("Descriptor-only clear sources (experimental)"',diagnostic)
         self.assertIn('SettingsDropdown("Original overlay renderer (comparison)"', diagnostic)
@@ -3643,7 +3644,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('body.optJSONObject("programmeSample")', sender)
         self.assertIn("if (nativeDirectorScene === pending.directorScene) nativeDirectorScene = null", publisher)
 
-    def test_optional_camera_reads_never_install_or_publish_video(self):
+    def test_camera_delivery_is_independent_of_transport_and_metering(self):
+        base = "app/src/main/java/app/grandvisor/"
+        state = contents(base + "AppState.kt")
+        for gate in ("isActiveNetworkMetered", "restrictBackgroundStatus", "hasTransport(",
+                     "PlanSProgressiveNetwork.observe("):
+            self.assertNotIn(gate, state)
+        self.assertNotIn("isActiveNetworkMetered", contents(base + "PlanVTransportComparison.kt"))
+        self.assertIn("DefaultNetworkEpoch.snapshot() != network",state)
+        self.assertIn("networkEpoch.known",state)
+
+    def test_optional_camera_reads_never_publish_video(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
         for start, end in [
             ("private fun maintainCameraHeaders(", "internal fun pickerOnboards("),
@@ -3653,7 +3664,21 @@ class ProductionWiringTests(unittest.TestCase):
         ]:
             with self.subTest(start=start):
                 work = state.split(start, 1)[1].split(end, 1)[0]
-                for publisher in ["prepareSelectedOnboard(", "startArchiveSingleDecoderComposition(",
+                if "refreshPickerViewport" in start:
+                    # Only an opted-in, settled picker may *prepare* a masked
+                    # composition. It still has no authority to reveal a feed.
+                    self.assertEqual(work.count("prepareSelectedOnboard("), 1)
+                    self.assertIn("cameraRecovery.level == CameraLevel.MOVING", work)
+                    self.assertIn("installed.isEmpty()", work)
+                    self.assertIn("!settings.previewCameras", work)
+                    self.assertIn("sheet.selected.isNotEmpty()", work)
+                    self.assertIn("hiddenTileIds = standby?.drafts", state)
+                    self.assertIn("!host.feed.adaptiveDecoderFits(session)", state)
+                    self.assertIn("standby.clock.installed(checkNotNull(firstPts)", state)
+                    self.assertNotIn("projectFiniteArchiveSelection(", work)
+                else:
+                    self.assertNotIn("prepareSelectedOnboard(", work)
+                for publisher in ["startArchiveSingleDecoderComposition(",
                                   "prepareNativeComposedCast(", "prepareColdNativeDirector(", "addFeeds("]:
                     self.assertNotIn(publisher, work)
         press = state.split("internal fun pickerPressIntent(", 1)[1].split("private fun pickerMetadataHeight(", 1)[0]

@@ -10,6 +10,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraInitTest {
+    @Test fun onePriorCanStartAfterTheMapReleasesItsWorker() {
+        fun gate(remaining: Int, workers: Int = 3, reserve: Long = 12_000L, busy: Int = 0, heat: Int = 0) =
+            ArchiveCameraInit.priorBlock(workers, remaining, reserve, busy, heat)
+        assertEquals("MAP_BUSY", gate(2))
+        assertNull(gate(1))
+        assertNull(gate(0, workers = 2))
+        assertEquals("MAP_BUSY", gate(0, workers = 1))
+        assertEquals("MAP_BUSY", gate(-1))
+        assertEquals("RESERVE", gate(0, reserve = 11_999L))
+        assertEquals("PROGRAMME_READ", gate(0, busy = 1))
+        assertEquals("THERMAL", gate(0, heat = 3))
+    }
     private val body = FiniteArchiveMetadataReuse.CameraBody("segment", 13, 4, 0, 1000, 0)
     private val exact = body.key("selected-init")
     private val flight = ArchiveFragmentFlights.Key(exact, "wifi", "new", 1_000_000)

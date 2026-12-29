@@ -176,7 +176,7 @@ class F1HlsFeedCaptureTest {
         val decoder = installFixtureHevcDecoder()
         try {
             assertTrue("fixture capacity",HevcArchiveDecoderCapability.supportsClearAtlas(1024,960,25.0,decoder))
-            for (scenario in listOf("preview","pin","rate","geometry","decoder","period")) {
+            for (scenario in listOf("default","preview","pin","rate","geometry","decoder","period")) {
                 val aligned = scenario != "geometry"
                 val anchor = if (aligned) File(dir!!,"feed_aligned_programme.hevc") else null
                 val files = network(2,annexBFile=anchor).files.toMutableMap()
@@ -187,17 +187,18 @@ class F1HlsFeedCaptureTest {
                 files[master] = (files.getValue(master).decodeToString() + low.getValue(master).decodeToString()
                     .substringAfter("#EXTM3U\n").replace("video.m3u8","small/video.m3u8")).toByteArray()
                 if (scenario == "period") {
-                    val key = root + "small/video.m3u8"
+                    val key = root + "video.m3u8"
                     files[key] = files.getValue(key).decodeToString().replace(
                         "#EXTINF:1.0,\ns1.m4s", "#EXT-X-DISCONTINUITY\n#EXTINF:1.0,\ns1.m4s").toByteArray()
                 }
                 val pin = scenario == "pin"
                 val mismatch = scenario == "rate"
                 val input = if (!mismatch) files else files.mapValues { (url, data) ->
-                    if (!url.endsWith("master.m3u8")) data else data.decodeToString()
-                        .replace("RESOLUTION=960x540","RESOLUTION=960x540,FRAME-RATE=25.0")
-                        .replace("RESOLUTION=480x270","RESOLUTION=480x270,FRAME-RATE=50.0").toByteArray()
+                    if (url != master) data else data.decodeToString()
+                        .replace("RESOLUTION=960x540","RESOLUTION=960x540,FRAME-RATE=50.0")
+                        .replace("RESOLUTION=480x270","RESOLUTION=480x270,FRAME-RATE=25.0").toByteArray()
                 }
+                val ceiling = if (scenario == "preview" || scenario == "geometry") 270 else 540
                 val net = Network(input,mapOf("Cache-Control" to listOf("max-age=30")))
                 val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
                 val scope = cache.scope("ua","auth","entitlement")
@@ -205,21 +206,29 @@ class F1HlsFeedCaptureTest {
                 val warm = F1HlsFeedCapture(net.factory,finiteReuse=mirror,speculativeMetadata=true,metadataScope={"wifi"})
                 try {
                     val progress = F1HlsFeedCapture.WarmProgress()
-                    assertTrue(warm.warmMetadata(feeds(2).last(),100,540,progress=progress,
+                    assertTrue(warm.warmMetadata(feeds(2).last(),100,ceiling,progress=progress,
                         sharedCamera=true,smallOnboard=!pin){true})
-                    assertEquals(if (pin) 540 else 270, progress.sharedHeight)
+                    assertEquals(ceiling, progress.sharedHeight)
                 } finally { warm.reset(); receipt.retireReads() }
                 val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
                 try {
-                    val targets = mapOf("channel-0" to 540,"channel-1" to 540)
-                    val session = capture.prepareVod(feeds(2),100,"channel-0",preferredHeight=540,
+                    val targets = mapOf("channel-0" to 540,"channel-1" to ceiling)
+                    val prepared = runCatching { capture.prepareVod(feeds(2),100,"channel-0",preferredHeight=540,
                         preferredHeights=targets, incumbentLabels=setOf("channel-0"),
                         exactHeights=if (pin) targets else mapOf("channel-0" to 540),
                         quickOnboards=setOf("channel-1"),runningFrameRate=25.0,
-                        wideDecoderName=if (scenario == "decoder") "other.decoder" else decoder)
+                        wideDecoderName=if (scenario == "decoder") "other.decoder" else decoder) }
+                    if (scenario == "decoder" || scenario == "geometry") {
+                        prepared.getOrNull()?.close()
+                        assertTrue(scenario, prepared.exceptionOrNull() is PermanentCaptureException)
+                        if (scenario == "geometry") assertFalse(root + "video.m3u8" in net.requested)
+                        continue
+                    }
+                    val session = prepared.getOrThrow()
+                    val expected = if (scenario == "default" || pin) 540 else 270
                     try {
                         assertEquals(540,session.actualSourceDimensions["channel-0"]?.second)
-                        assertEquals(scenario,if (scenario == "preview") 270 else 540,session.actualSourceDimensions["channel-1"]?.second)
+                        assertEquals(scenario,expected,session.actualSourceDimensions["channel-1"]?.second)
                         assertTrue(session.segment(0).isNotEmpty())
                         if (scenario == "preview") System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let { out ->
                             File(out).mkdirs()
@@ -230,7 +239,7 @@ class F1HlsFeedCaptureTest {
                         }
                     } finally { session.close() }
                     assertEquals(1,net.requested.count { it == master })
-                    assertEquals(if (pin) 0 else 1,net.requested.count { it == root+"small/video.m3u8" })
+                    assertEquals(if (expected == 540) 0 else 1,net.requested.count { it == root+"small/video.m3u8" })
                     assertEquals(scenario,if (scenario == "preview") 0 else 1,net.requested.count { it == root+"video.m3u8" })
                     assertEquals(1,net.requested.count { it == "https://media.test/f0/video.m3u8" })
                 } finally { capture.reset(); cache.clear() }

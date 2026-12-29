@@ -5,6 +5,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplayAdditionsTest {
+    @Test fun build178BudgetsTimingAndTrackerAsWellAsDriversBeforeFetchingSixSevenAndEight() {
+        // IDs are from the replay. Neither 1003 nor 1004 has a driver number.
+        val five = linkedMapOf("1033" to 1080, "1006" to 540, "1040" to 540, "1024" to 540, "1003" to 1080)
+        val six = five + ("1004" to 1080)
+        val seven = six + ("1014" to 540)
+        val eight = seven + ("1021" to 540)
+        fun plan(installed: Map<String,Int>, requested: Map<String,Int>, pins: Set<String> = emptySet()) =
+            ReplayAdditions.compactCeilings(installed,requested,1080,"1033",requested.keys - "1033",pins)
+        val first = plan(five,six)
+        assertEquals(mapOf("1004" to 540),first)
+        val activeSix = six + first
+        assertTrue(plan(activeSix,seven).isEmpty())
+        val activeSeven = seven + activeSix
+        assertTrue(plan(activeSeven,eight).isEmpty())
+        assertEquals(14L,ReplayAdditions.estimatedUnits(eight + activeSeven))
+
+        // A superseded 7th choice leaves the original six installed. Both
+        // incoming drivers and one inherited high source must now fit.
+        assertEquals(17L,ReplayAdditions.estimatedUnits(eight))
+        assertEquals(first,plan(six,eight))
+        assertEquals(mapOf("1003" to 540),plan(six,eight,setOf("1004")))
+        assertTrue(plan(six,eight,setOf("1003","1004")).isEmpty())
+        assertEquals(first,plan(six,eight.mapValues { if (it.key in six) 0 else it.value }))
+        assertEquals(1080,(eight + plan(six,eight)).getValue("1033"))
+        assertTrue(plan(six,eight - "1033").isEmpty())
+    }
+
+    @Test fun build178CloseAfter540UpgradeKeepsInstalledGeometryWithoutBypassingAPin() {
+        val old = mapOf("driver" to 270)
+        val actual = mapOf("main" to 1080, "driver" to 540, "tracker" to 540, "other" to 540)
+        val current = CameraDemand.visiblePreviews(old,setOf("driver","tracker"),actual,emptySet()) { 1080 }
+        assertEquals(mapOf("driver" to 540, "tracker" to 540), current)
+        assertNull(CameraDemand.upgradeHeight(540,listOf(1920 to 1080),1080,2,0))
+        assertEquals(540,CameraDemand.upgradeHeight(270,listOf(1920 to 1080,960 to 540),1080,2,0))
+        val retained = CameraDemand.visiblePreviews(current,emptySet(),actual - "other",emptySet()) { 1080 }
+        assertEquals(current,retained)
+        val binding = InstalledClearTileBinding(actual.keys.toList(),actual.keys.mapIndexed { i,key -> i to key })
+        fun accepts(heights: Map<String,Int>): Boolean {
+            val visible = (actual - "other").entries.mapIndexed { i,(key,h) ->
+                RetainedArchiveProjection.Feed(i,key,
+                    RetainedArchiveProjection.projectedHeight(1080,h,null,heights[key]),h)
+            }
+            return RetainedArchiveProjection.admitted(binding,4,visible,540,540)
+        }
+        assertTrue(accepts(retained))
+        assertFalse(accepts(CameraDemand.visiblePreviews(current,emptySet(),actual,setOf("driver")) { 1080 }))
+    }
+
     @Test fun choiceIntervalAndUnchangedDeclinesKeepAllEightAttemptsHonest() {
         assertEquals(1000.0, ReplayAdditions.elapsedFromChoice(996.0,4.0))
         assertEquals(700.0, ReplayAdditions.elapsedFromChoice(696.75,3.25))

@@ -117,7 +117,6 @@ internal object PlanVTransportRunPolicy {
 }
 internal object PlanVTransportComparison {
     private const val BUDGET = 512L * 1024L * 1024L
-    private const val METERED_BUDGET = 96L * 1024L * 1024L
     private data class Issue(val reason:String,val stop:Boolean=false)
     private data class Stage(val value:JSONObject?=null,val issue:Issue?=null)
     private fun failed(reason:String)=Stage(issue=Issue(reason))
@@ -161,8 +160,7 @@ internal object PlanVTransportComparison {
         val networkEpoch=DefaultNetworkEpoch.snapshot().generation
         val proxy=TransportProxyScope.observe(cm)
         val power=context.getSystemService(PowerManager::class.java)
-        val metered=cm?.isActiveNetworkMetered ?: true
-        val byteLimit=if(config.quick)Long.MAX_VALUE else if(metered)METERED_BUDGET else BUDGET
+        val byteLimit=if(config.quick)Long.MAX_VALUE else BUDGET
         val bytes=AtomicLong()
         val singleFeed=app.tiles.size==1
         val started=time()

@@ -21,6 +21,18 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var sibling: ArchiveCameraInit<T>? = null
 
     companion object {
+        // Metadata may finish while Main is sampling the producer clock.
+        // Recompute the two independent video lanes at dispatch, charging
+        // unfinished maps and actual programme traffic at that instant.
+        fun priorBlock(workers: Int, unfinished: Int, reserveMs: Long,
+                       programme: Int, heat: Int): String? = when {
+            programme != 0 -> "PROGRAMME_READ"
+            heat !in 0..2 -> "THERMAL"
+            reserveMs < 12_000L -> "RESERVE"
+            workers !in 2..8 || unfinished !in 0..workers - 2 -> "MAP_BUSY"
+            else -> null
+        }
+
         /** One selected camera may use a spare transport while its own map loads.
          * Count outstanding metadata, competing batches and actual programme
          * transfers. Keep a lane for audio/refill even with healthy reserve. */

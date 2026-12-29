@@ -105,7 +105,8 @@ internal class CatchUpCodecAdapter(
     // dequeued frame when it asks for more input. Count newly available frames
     // then too, always preserving output order and format/EOS barriers.
     private fun sampleReserve(request:CatchUpRequest?, limit:Int = RecoveryPictures.DEFAULT_READY) {
-        if (request?.plan!=null && active==null && request.savedUs==0L && barrier==0 &&
+        if (request!=null && (request.plan!=null || request.stagingReserve()) &&
+            active==null && request.savedUs==0L && barrier==0 &&
             (ready.peekLast()?.info?.flags ?: 0) and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0 &&
             window.advancing && window.offsetUs>=0 && request.swapUs<0 &&
             window.rendererUs-window.offsetUs < request.cutUs-RecoveryPictures.MIN_GAIN_US) {
@@ -424,7 +425,7 @@ internal class CatchUpCodecAdapter(
         request.maskCount=n-run.prefix.size
         request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${run.prefix.size} queued=${n-schedule.first} " +
             "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$boundedRate advertisedFps=$rate " +
-            "neededFrames=$need earlierUs=${request.savedUs}")
+            "neededFrames=$need earlierUs=${request.savedUs} stagedPackets=${request.stagedPackets}")
         return run
     }
 
