@@ -69,7 +69,9 @@ class DirectorLatencyTest {
         assertEquals(pair, choose(11_500))
         assertEquals(incident, choose(11_500, urgent = true))
         assertEquals(other, choose(11_500, installed = other.drivers.toSet()))
-        assertEquals(pair, choose(11_500, installed = setOf("30")))
+        // The already-moving member can be revealed without taking a
+        // media cut. The waiting pair remains first when none is moving.
+        assertEquals(other, choose(11_500, installed = setOf("30")))
         assertNull(choose(11_500, room = 1))
     }
 
