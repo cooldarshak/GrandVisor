@@ -373,13 +373,18 @@ class ProductionWiringTests(unittest.TestCase):
         close_base = archive.split("private fun closeBase(publishedVideo: Boolean)", 1)[1].split(
             "private fun ", 1
         )[0]
-        retirement = re.search(
-            r"retirement\.run\s*\{\s*synchronized\(cacheLock\)\s*\{([^{}]+)\}\s*\}", close_base
-        )
-        self.assertIsNotNone(retirement)
-        self.assertIn("preparedHandoff.clear()", retirement[1])
-        self.assertIn("recoveryPredecessor.clear()", retirement[1])
-        self.assertLess(retirement.end(), close_base.index("retirement.run { releaseOwner(publishedVideo) }"))
+        retire_graph = archive.split("internal fun retireAfterPlayerRelease(", 1)[1].split(
+            "private fun closeBase(", 1
+        )[0]
+        for body, owner in ((close_base, "retirement"), (retire_graph, "steps")):
+            retirement = re.search(
+                r"synchronized\(cacheLock\)\s*\{\s*"
+                rf"{owner}\.run\s*\{{\s*preparedHandoff\.clear\(\)\s*\}}\s*"
+                rf"{owner}\.run\s*\{{\s*recoveryPredecessor\.clear\(\)\s*\}}\s*\}}", body,
+            )
+            self.assertIsNotNone(retirement)
+            later = "retirement.run { releaseOwner(publishedVideo) }" if owner == "retirement" else "steps.finish()"
+            self.assertLess(retirement.end(), body.index(later))
         self.assertIn("if (!publishedVideo) return shutdown()",archive)
         self.assertLess(archive.index("if (remaining == 0) { closed = true"),archive.index("ArchiveSpliceCleanup.process.retire"))
 

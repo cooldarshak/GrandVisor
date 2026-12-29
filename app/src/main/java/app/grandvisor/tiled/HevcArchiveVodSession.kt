@@ -4576,11 +4576,11 @@ $segments
             val started = System.nanoTime()
             val steps = ArchiveRetirementSteps()
             children.forEach { source -> steps.run { source.close() } }
-            steps.run {
-                if (last) shutdown() else synchronized(cacheLock) {
-                    preparedHandoff.clear()
-                    recoveryPredecessor.clear()
-                }
+            if (last) {
+                steps.run { shutdown() }
+            } else synchronized(cacheLock) {
+                steps.run { preparedHandoff.clear() }
+                steps.run { recoveryPredecessor.clear() }
             }
             val result = try {
                 steps.finish()
@@ -4602,10 +4602,10 @@ $segments
             catchUpRequest = null
             val retirement=ArchiveRetirementSteps()
             localVideoSplice.closeExcept(null).forEach { source -> retirement.run { source.close() } }
-            retirement.run { synchronized(cacheLock) {
-                preparedHandoff.clear()
-                recoveryPredecessor.clear()
-            } }
+            synchronized(cacheLock) {
+                retirement.run { preparedHandoff.clear() }
+                retirement.run { recoveryPredecessor.clear() }
+            }
             retirement.run { releaseOwner(publishedVideo) }
             retirement.finish()
         }
