@@ -8,7 +8,7 @@ import java.nio.ByteOrder
  * Protection boxes and all non-video metadata are retained byte-for-byte.
  */
 internal object ProtectedHevcCmafInitSegmentWriter {
-    private data class Box(val type: String, val start: Int, val size: Long, val header: Int) {
+    internal data class Box(val type: String, val start: Int, val size: Long, val header: Int) {
         val payloadStart get() = start + header
         val end get() = Math.addExact(start.toLong(), size).toInt()
     }
@@ -98,6 +98,13 @@ internal object ProtectedHevcCmafInitSegmentWriter {
         val hvcC = entryChildren.singleOrNull { it.type == "hvcC" }
             ?: throw IllegalArgumentException("$context: protected sample entry must have one hvcC")
         val tkhd = children(source, trak).single { it.type == "tkhd" }
+        require(tkhd.payloadStart < tkhd.end)
+        val payloadLength = when (source[tkhd.payloadStart].toInt()) {
+            0 -> 84
+            1 -> 96
+            else -> throw IllegalArgumentException("$context: unsupported tkhd version")
+        }
+        require(tkhd.end - tkhd.payloadStart == payloadLength) { "$context: invalid tkhd extent" }
 
         val delta = replacement.size.toLong() - hvcC.size
         val ancestors = listOf(entry, stsd, stbl, minf, mdia, trak, moov)
@@ -162,17 +169,20 @@ internal object ProtectedHevcCmafInitSegmentWriter {
     internal fun requireProtectedSignallingPreserved(
         source: ByteArray, rewritten: ByteArray, context: String
     ) {
+        val original = signallingBoxes(source).groupBy { it.type }
+        val output = signallingBoxes(rewritten).groupBy { it.type }
         for (type in listOf("sinf", "tenc", "pssh")) {
-            val before = rawBoxes(source, type)
-            val after = rawBoxes(rewritten, type)
+            val before = original[type].orEmpty()
+            val after = output[type].orEmpty()
             require(before.size == after.size) {
                 "$context: $type box count changed during protected init rewrite " +
                     "(before=${before.size}, after=${after.size})"
             }
-            before.indices.forEach { index ->
-                require(before[index].contentEquals(after[index])) {
-                    "$context: $type box $index contents changed during protected init rewrite"
-                }
+            before.forEachIndexed { index, left ->
+                val right = after[index]
+                require(left.size == right.size && (0 until left.size.toInt()).all {
+                    source[left.start + it] == rewritten[right.start + it]
+                }) { "$context: $type box $index contents changed during protected init rewrite" }
             }
         }
     }
@@ -185,34 +195,47 @@ internal object ProtectedHevcCmafInitSegmentWriter {
         return String(bytes, Charsets.ISO_8859_1)
     }
 
-    private fun rawBoxes(data: ByteArray, sought: String): List<ByteArray> {
-        val result = mutableListOf<ByteArray>()
-        fun walk(parent: Box?) {
-            val siblings = if (parent == null) parseBoxes(data, 0, data.size) else {
-                val childStart = when (parent.type) {
-                    "stsd" -> parent.payloadStart + 8
-                    "meta" -> parent.payloadStart + 4
-                    "encv", "avc1", "hvc1", "hev1" -> parent.payloadStart + 78
-                    else -> parent.payloadStart
+    /** Walk actual child extents once. Unknown payloads are opaque, including
+     * arbitrary encrypted data that happens to contain a box name. */
+    internal fun signallingBoxes(data: ByteArray): List<Box> {
+        require(data.size in 8..MAX_INIT_BYTES)
+        val result = mutableListOf<Box>()
+        var remaining = MAX_BOX_COUNT
+        fun walk(start: Int, end: Int, depth: Int, parent: String?) {
+            require(depth <= 16) { "Excessive initialization nesting" }
+            val siblings = parseBoxes(data, start, end, remaining)
+            remaining -= siblings.size
+            for (child in siblings) {
+                when (child.type) {
+                    "sinf" -> result += child
+                    "tenc" -> if (parent == "schi") result += child
+                    "pssh" -> if (parent == null || parent == "moov") result += child
                 }
-                if (childStart > parent.end) return
-                parseBoxes(data, childStart, parent.end)
-            }
-            siblings.forEach { child ->
-                if (child.type == sought) result += data.copyOfRange(child.start, child.end)
-                if (child.type in CONTAINERS) walk(child)
+                if (child.type !in CONTAINERS) continue
+                val skip = when (child.type) {
+                    "stsd" -> 8
+                    "meta" -> 4
+                    "encv", "avc1", "hvc1", "hev1" -> 78
+                    "enca" -> 28
+                    else -> 0
+                }
+                require(child.end - child.payloadStart >= skip) { "Truncated container fields" }
+                if (child.type == "stsd") {
+                    require(readU32(data, child.payloadStart) == 0L) { "Unsupported stsd version or flags" }
+                }
+                walk(child.payloadStart + skip, child.end, depth + 1, child.type)
             }
         }
-        walk(null)
+        walk(0, data.size, 0, null)
         return result
     }
 
-    private fun parseBoxes(data: ByteArray, start: Int, end: Int): List<Box> {
+    private fun parseBoxes(data: ByteArray, start: Int, end: Int, limit: Int = MAX_BOX_COUNT): List<Box> {
         require(start >= 0 && end >= start && end <= data.size) { "Invalid ISO-BMFF parent bounds" }
         val result = mutableListOf<Box>()
         var offset = start
         while (offset < end) {
-            require(end - offset >= 8 && result.size < MAX_BOX_COUNT) {
+            require(end - offset >= 8 && result.size < limit) {
                 "Truncated or excessive ISO-BMFF box sequence"
             }
             val size32 = readU32(data, offset)
@@ -275,7 +298,7 @@ internal object ProtectedHevcCmafInitSegmentWriter {
             require(value <= UINT32_MAX) { "Updated box requires an extended size" }
             writeU32(data, offset, value)
         } else {
-            require(header == 16 && value > UINT32_MAX) {
+            require(header == 16 && value in 16L..MAX_BOX_SIZE && readU32(data, offset) == 1L) {
                 "Extended box size cannot be represented after the patch"
             }
             ByteBuffer.wrap(data, offset + 8, 8).order(ByteOrder.BIG_ENDIAN).putLong(value)
@@ -284,7 +307,7 @@ internal object ProtectedHevcCmafInitSegmentWriter {
 
     private val CONTAINERS = setOf(
         "moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "mvex",
-        "moof", "traf", "sinf", "schi", "udta", "meta", "stsd", "encv",
+        "moof", "traf", "sinf", "schi", "udta", "meta", "stsd", "encv", "enca",
         "avc1", "hvc1", "hev1"
     )
     private const val UINT32_MAX = 0xffff_ffffL

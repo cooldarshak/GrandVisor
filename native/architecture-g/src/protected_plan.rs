@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub const MAX_PACKET: usize = 2 * 1024 * 1024;
 const MAX_PREFIX: usize = 16 * 1024;
-const MAX_RANGES: usize = 4096;
 
 fn read_nal<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], Error> {
     let n = r.u32()? as usize;
@@ -243,7 +242,7 @@ pub fn slice_batch(packet: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// GBM1, output NAL prefix width and NAL count, then per NAL its size,
+/// GBM2 and IV width (or legacy GBM1), output NAL prefix width and NAL count, then per NAL its size,
 /// contiguous clear/opaque range count, and (length, clear flag) descriptors.
 /// Independently plan exact subsample boundaries from metadata only.
 pub fn sample_map(packet: &[u8]) -> Result<Vec<u8>, Error> {
@@ -251,9 +250,14 @@ pub fn sample_map(packet: &[u8]) -> Result<Vec<u8>, Error> {
         return Err(Error::Limit);
     }
     let mut r = Reader::new(packet);
-    if r.take(4)? != b"GBM1" {
-        return Err(Error::Unsupported);
-    }
+    // GBM2 includes only the public IV field size. The legacy packet has
+    // no such proof, so reserve for the largest allowed per-sample IV.
+    let iv=match r.take(4)? {
+        b"GBM1"=>16,
+        b"GBM2"=>match r.u32()? {n @ (0|8|16)=>n as usize,_=>return Err(Error::Metadata)},
+        _=>return Err(Error::Unsupported),
+    };
+    let limit=(255-iv-2)/6;
     let width = r.u32()?;
     let nals = r.u32()?;
     if !(1..=4).contains(&width) || !(1..=4096).contains(&nals) {
@@ -263,17 +267,17 @@ pub fn sample_map(packet: &[u8]) -> Result<Vec<u8>, Error> {
     let mut clear = 0u64;
     let mut total = 0u64;
     let mut encrypted = 0u64;
-    fn emit(entries: &mut Vec<(u16, u32)>, clear: &mut u64, encrypted: u32) -> Result<(), Error> {
+    fn emit(limit:usize, entries: &mut Vec<(u16, u32)>, clear: &mut u64, encrypted: u32) -> Result<(), Error> {
         while *clear > u64::from(u16::MAX) {
-            push(entries, (u16::MAX, 0))?;
+            push(limit,entries, (u16::MAX, 0))?;
             *clear -= u64::from(u16::MAX);
         }
-        push(entries, (*clear as u16, encrypted))?;
+        push(limit,entries, (*clear as u16, encrypted))?;
         *clear = 0;
         Ok(())
     }
-    fn push(entries: &mut Vec<(u16, u32)>, entry: (u16, u32)) -> Result<(), Error> {
-        if entries.len() >= MAX_RANGES {
+    fn push(limit:usize, entries: &mut Vec<(u16, u32)>, entry: (u16, u32)) -> Result<(), Error> {
+        if entries.len() >= limit {
             return Err(Error::Limit);
         }
         entries.try_reserve(1).map_err(|_| Error::Limit)?;
@@ -306,7 +310,7 @@ pub fn sample_map(packet: &[u8]) -> Result<Vec<u8>, Error> {
             if is_clear == 1 {
                 clear += u64::from(length);
             } else {
-                emit(&mut entries, &mut clear, length)?;
+                emit(limit,&mut entries, &mut clear, length)?;
                 encrypted += u64::from(length);
             }
         }
@@ -316,7 +320,7 @@ pub fn sample_map(packet: &[u8]) -> Result<Vec<u8>, Error> {
     }
     r.finish()?;
     if clear > 0 {
-        emit(&mut entries, &mut clear, 0)?;
+        emit(limit,&mut entries, &mut clear, 0)?;
     }
     if entries.is_empty() || entries.iter().map(|&(a,b)| u64::from(a)+u64::from(b)).sum::<u64>() != total ||
         entries.iter().map(|&(_,b)| u64::from(b)).sum::<u64>() != encrypted {
@@ -376,6 +380,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saiz_record_must_fit_before_returning_the_map(){
+        for (iv,maximum) in [(16u32,39usize),(8,40),(0,42)] {
+            for count in [maximum,maximum+1] {
+                let mut ranges=vec![(2,1)];
+                ranges.extend(vec![(16,0);count]);
+                let legacy=packet(4,&ranges);
+                let mut packet=b"GBM2".to_vec();
+                packet.extend_from_slice(&iv.to_be_bytes());
+                packet.extend_from_slice(&legacy[4..]);
+                assert_eq!(sample_map(&packet).is_ok(),count==maximum);
+                assert_eq!(sample_map(&legacy).is_ok(),count<=39);
+            }
+        }
+    }
     #[test]
     fn metadata_map_preserves_boundaries_and_long_clear_ranges() {
         for width in 3..=4 {

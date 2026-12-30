@@ -9,6 +9,22 @@ package app.grandvisor.tiled
  * or license data is retained here, only the output version and its validated clock interval.
  */
 internal class RollingPublicationVersion {
+    // Confined to this capture's update coroutine. A stale preparation
+    // cannot be claimed again by a later refresh or extend its lifetime.
+    private var firstLookup=true
+    private var startupRetry=true
+    fun claimFirstLookup():Boolean = firstLookup.also { firstLookup=false }
+
+    // One bounded follow-up when a new aligned segment was consumed
+    // without producing the first window. Keep the normal live cadence
+    // for unchanged playlists, failures, low reserve and subsequent reads.
+    fun nextRefreshMs(started:Boolean,failed:Boolean,captured:Int,lowReserve:Boolean):Long {
+        if (started || lastPublishedVersion!=null || failed || captured<=0 || lowReserve || !startupRetry)
+            return 1000L
+        startupRetry=false
+        return 150L
+    }
+
     private var lastPublishedVersion: Long? = null
 
     private var installedTiming: CmafWindowTiming? = null

@@ -14,6 +14,32 @@ class ProtectedDashResourceStoreTest {
             presentationTimeOffsetTicks = 0, availabilityStartTimeMs = 1
         )
 
+    @Test fun overlappingBackingsAreChargedOnceAndSlowReadersCannotOverrunTheBudget(){
+        val store=ProtectedDashResourceStore(maxBytes=12)
+        val old=ByteArray(4){1}
+        val active=ByteArray(4){2}
+        store.replace(pkg("old" to old))
+        val lease=requireNotNull(store.acquire("old"))
+        store.replace(pkg("active" to active))
+        val candidate=ByteArray(5){3}
+        assertThrows(IllegalArgumentException::class.java){store.replace(pkg("next" to candidate))}
+        assertArrayEquals(ByteArray(4){1},lease.bytes)
+        store.acquire("active")!!.use { assertSame(active,it.bytes) }
+        assertEquals(4L,store.snapshot().retiredReadBytes)
+        lease.close()
+        store.replace(pkg("next" to candidate))
+        assertArrayEquals(ByteArray(4),active)
+        store.close()
+        assertArrayEquals(ByteArray(5),candidate)
+        val shared=HeapFragmentLease.take(ByteArray(10){9})
+        try {
+            val same=ProtectedDashResourceStore(maxBytes=10)
+            repeat(2){same.replace(pkg().copy(sharedHeapResources=mapOf("same" to shared.retain())))}
+            assertEquals(10L,same.snapshot().uniqueHeapBytes)
+            same.close()
+        } finally { shared.close() }
+    }
+
     @Test fun borrowedCmafIsNotCopiedAndIsRetainedUntilLastReaderCloses() {
         val bytes = byteArrayOf(17, 29, 41, 53)
         val store = ProtectedDashResourceStore()

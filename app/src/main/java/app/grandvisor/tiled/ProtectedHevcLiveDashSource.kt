@@ -122,6 +122,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val pendingNative = linkedMapOf<String, NativeFragmentLease>()
         val pendingHeap = linkedMapOf<String, HeapFragmentLease>()
         var uniformSampleDuration: Long? = null
+        var startsWithSap = true
         var rateKnown = describeConstantFrameRate && timescale <= Int.MAX_VALUE
         if (!validationOnly) resources["init.mp4"] = if (takeOwnership) init else init.copyOf()
 
@@ -153,6 +154,26 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             require(parsed.trackId == trackId && parsed.sampleCount == fragment.sampleCount) {
                 "Composed fragment differs from its initialized track"
             }
+            require(parsed.timingComplete && parsed.timescale == timescale &&
+                parsed.baseDecodeTimeTicks == fragment.baseDecodeTimeTicks &&
+                parsed.totalDurationTicks == fragment.durationTicks &&
+                parsed.sampleTimings.size == fragment.sampleCount) { "Composed fragment timeline mismatch" }
+            var nextDecode = fragment.baseDecodeTimeTicks
+            val firstSample = parsed.sampleTimings.first()
+            val firstPresentation = requireNotNull(firstSample.presentationTimeTicks)
+            // A dependent first sample or leading pictures cannot be advertised as SAP type 1.
+            val flags = firstSample.sampleFlags
+            startsWithSap = startsWithSap && flags != null &&
+                (flags and 0x03010000L) == 0x02000000L
+            for (sample in parsed.sampleTimings) {
+                val duration = requireNotNull(sample.durationTicks)
+                require(sample.decodeTimeTicks == nextDecode && duration > 0L) {
+                    "Composed sample decode sequence is discontinuous"
+                }
+                nextDecode = Math.addExact(nextDecode, duration)
+                if (requireNotNull(sample.presentationTimeTicks) < firstPresentation) startsWithSap = false
+            }
+            require(nextDecode == Math.addExact(fragment.baseDecodeTimeTicks, fragment.durationTicks))
             if (rateKnown) {
                 val duration = uniformSampleDuration ?: parsed.sampleTimings.firstOrNull()?.durationTicks
                 rateKnown = duration != null && duration in 1L..Int.MAX_VALUE.toLong() && parsed.timingComplete &&
@@ -224,7 +245,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
      suggestedPresentationDelay="PT${delaySeconds}S">
   <Period id="protected-hevc-grid" start="PT0S">
     <AdaptationSet id="1" contentType="video" mimeType="video/mp4"
-                   segmentAlignment="true" startWithSAP="1">
+                   segmentAlignment="true" startWithSAP="${if (startsWithSap) 1 else 0}">
       $protectionXml
       <Representation id="$representationId"
                       bandwidth="$bandwidth"
@@ -274,8 +295,9 @@ internal object ProtectedHevcComposedDashPackageBuilder {
     /** Shared by the untouched CMAF audio representation in the local receiver manifest. */
     internal fun protectionXml(init: ByteArray, widevinePssh: ByteArray?, scheme: String = "cbcs"): String {
         require(scheme in setOf("cenc", "cbcs"))
-        val defaultKid = readDefaultKid(init, scheme)
-        val pssh = findWidevinePssh(init) ?: normalizeWidevinePssh(widevinePssh)
+        val boxes = ProtectedHevcCmafInitSegmentWriter.signallingBoxes(init)
+        val defaultKid = readDefaultKid(init, scheme, boxes)
+        val pssh = findWidevinePssh(init, boxes) ?: normalizeWidevinePssh(widevinePssh)
         requireNotNull(pssh) { "Widevine PSSH is missing from the source initialization" }
         val encoded = Base64.getEncoder().encodeToString(pssh)
         pssh.fill(0)
@@ -288,7 +310,11 @@ internal object ProtectedHevcComposedDashPackageBuilder {
      * track. In both tenc versions a reserved byte precedes isProtected; version 1
      * also contains a CBCS crypt/skip pattern. Never read the pattern as isProtected.
      */
-    internal fun readDefaultKid(init: ByteArray, scheme: String = "cbcs"): String {
+    internal fun readDefaultKid(init: ByteArray, scheme: String = "cbcs"): String =
+        readDefaultKid(init, scheme, ProtectedHevcCmafInitSegmentWriter.signallingBoxes(init))
+
+    private fun readDefaultKid(init: ByteArray, scheme: String,
+        boxes: List<ProtectedHevcCmafInitSegmentWriter.Box>): String {
         val report = CmafBoxInspector.inspect(init)
         require(report.errors.isEmpty() && report.initializationSegmentPresent) {
             "Protected DASH initialization is not a validated CMAF init"
@@ -305,7 +331,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             verified.defaultKidIdentity != null) {
             "Protected DASH init does not contain one verified CBCS key identity"
         }
-        val box = findBoxes(init, "tenc").singleOrNull()
+        val box = boxes.singleOrNull { it.type == "tenc" }
             ?: throw IllegalArgumentException("Protected DASH init has no unambiguous tenc box")
         val payload = box.start + box.header
         require(box.size >= box.header + 23) { "Protected DASH init tenc is truncated" }
@@ -345,24 +371,41 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         }
     }
 
-    private fun findWidevinePssh(bytes: ByteArray): ByteArray? {
+    private fun findWidevinePssh(bytes: ByteArray,
+        boxes: List<ProtectedHevcCmafInitSegmentWriter.Box>): ByteArray? {
         val systemId = uuidBytes(WIDEVINE_UUID)
-        try {
-            val box = findBoxes(bytes, "pssh").firstOrNull { candidate ->
-                val start = candidate.start + candidate.header
-                candidate.size >= candidate.header + 20 &&
-                    bytes.copyOfRange(start + 4, start + 20).contentEquals(systemId)
-            } ?: return null
-            return bytes.copyOfRange(box.start, box.start + box.size)
-        } finally {
-            systemId.fill(0)
+        for (box in boxes) {
+            if (box.type != "pssh") continue
+            val start = box.payloadStart
+            require(box.end - start >= 24) { "Truncated PSSH" }
+            val version = u8(bytes,start)
+            require(version in 0..1 && (1..3).all { u8(bytes,start+it)==0 }) { "Unsupported PSSH header" }
+            var cursor = start + 20
+            if (version == 1) {
+                val count = u32(bytes,cursor)
+                cursor += 4
+                require(count <= (box.end - cursor) / 16L) { "Invalid PSSH identity count" }
+                cursor += count.toInt() * 16
+            }
+            require(box.end - cursor >= 4 && u32(bytes,cursor) == (box.end - cursor - 4).toLong()) {
+                "Invalid PSSH payload length"
+            }
+            if (systemId.indices.all { bytes[start+4+it] == systemId[it] }) {
+                require(box.size <= MAX_PSSH_PAYLOAD)
+                return bytes.copyOfRange(box.start,box.end)
+            }
         }
+        return null
     }
 
     private fun normalizeWidevinePssh(source: ByteArray?): ByteArray? {
         if (source == null || source.isEmpty()) return null
-        findWidevinePssh(source)?.let { return it }
         require(source.size <= MAX_PSSH_PAYLOAD) { "Source Widevine initialization data is too large" }
+        // The caller may supply either a full PSSH sequence or the opaque
+        // Widevine payload. Never scan the payload for nested box names.
+        if (source.size >= 8 && u32(source,4) == 0x70737368L) {
+            return findWidevinePssh(source, ProtectedHevcCmafInitSegmentWriter.signallingBoxes(source))
+        }
         val uuid = uuidBytes(WIDEVINE_UUID)
         val body = byteArrayOf(0, 0, 0, 0) + uuid + uint32(source.size.toLong()) + source
         return try {
@@ -372,34 +415,6 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             uuid.fill(0)
             body.fill(0)
         }
-    }
-
-    private data class Box(val start: Int, val size: Int, val header: Int)
-
-    private fun findBox(bytes: ByteArray, type: String): Box? =
-        findBoxes(bytes, type).firstOrNull()
-
-    private fun findBoxes(bytes: ByteArray, type: String): List<Box> {
-        val typeBytes = type.toByteArray(Charsets.US_ASCII)
-        val found = mutableListOf<Box>()
-        for (typeAt in 4 until bytes.size - 3) {
-            if (bytes[typeAt] != typeBytes[0] || bytes[typeAt + 1] != typeBytes[1] ||
-                bytes[typeAt + 2] != typeBytes[2] || bytes[typeAt + 3] != typeBytes[3]) continue
-            val start = typeAt - 4
-            val size32 = u32(bytes, start)
-            if (size32 == 1L) {
-                if (start > bytes.size - 16) continue
-                val size64 = u64(bytes, start + 8)
-                if (size64 < 16L || size64 > Int.MAX_VALUE.toLong() ||
-                    size64 > bytes.size - start.toLong()) continue
-                found += Box(start, size64.toInt(), 16)
-            } else {
-                if (size32 < 8L || size32 > Int.MAX_VALUE.toLong() ||
-                    size32 > bytes.size - start.toLong()) continue
-                found += Box(start, size32.toInt(), 8)
-            }
-        }
-        return found
     }
 
     private fun isoDuration(ticks: Long, timescale: Long): String =
@@ -431,13 +446,6 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             ((u8(bytes, offset + 1).toLong()) shl 16) or
             ((u8(bytes, offset + 2).toLong()) shl 8) or
             u8(bytes, offset + 3).toLong()
-
-    private fun u64(bytes: ByteArray, offset: Int): Long {
-        val high = u32(bytes, offset)
-        val low = u32(bytes, offset + 4)
-        require(high <= Int.MAX_VALUE.toLong()) { "ISO-BMFF box length exceeds signed range" }
-        return (high shl 32) or low
-    }
 
     private fun uint32(value: Long): ByteArray {
         require(value in 0..UINT32_MAX)
@@ -563,6 +571,15 @@ internal class ProtectedDashResourceStore(
                 redundant += native
             } else nextResources[name] = Resource(null, native)
         }
+        // The old window and any retired readers coexist with the candidate
+        // until commit. Charge each backing once, even across distinct leases.
+        val resident = java.util.IdentityHashMap<Any, Boolean>()
+        var total = 0L
+        for (resource in current.values + retired + nextResources.values) {
+            if (resident.put(resource.backing, true) == null)
+                total = Math.addExact(total, resource.size.toLong())
+        }
+        require(total <= maxBytes) { "DASH publication exceeds the resident memory budget" }
         val previous = current
         val nextSet = nextResources.values.toSet()
         nextSet.forEach { if (it.retired) { retired.remove(it); it.retired = false } }
@@ -665,27 +682,21 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                 "Protected output window changes media timescale"
             }
             require(clockTimescale == null || clockTimescale == timescale) { "Rolling atlas clock timescale changed" }
-            if (presentationTimeOffsetTicks == null) {
-                clockTimescale = timescale
-                presentationTimeOffsetTicks = first.baseDecodeTimeTicks
-                val relativeEnd = Math.addExact(
-                    Math.subtractExact(
-                        Math.addExact(last.baseDecodeTimeTicks, last.durationTicks),
-                        first.baseDecodeTimeTicks
-                    ),
-                    0L
-                )
+            val offset = presentationTimeOffsetTicks ?: first.baseDecodeTimeTicks
+            val availability = availabilityStartTimeMs ?: run {
+                val relativeEnd = Math.subtractExact(
+                    Math.addExact(last.baseDecodeTimeTicks, last.durationTicks), offset)
                 val elapsedMs = BigDecimal.valueOf(relativeEnd)
                     .multiply(BigDecimal.valueOf(1_000L))
                     .divide(BigDecimal.valueOf(timescale), 0, RoundingMode.HALF_UP)
                     .longValueExactCompat()
-                availabilityStartTimeMs = System.currentTimeMillis() - elapsedMs
+                Math.subtractExact(System.currentTimeMillis(), elapsedMs)
             }
             val next = ProtectedHevcComposedDashPackageBuilder.build(
                 window = window,
                 widevinePssh = widevinePssh,
-                presentationTimeOffsetTicks = requireNotNull(presentationTimeOffsetTicks),
-                availabilityStartTimeMs = requireNotNull(availabilityStartTimeMs),
+                presentationTimeOffsetTicks = offset,
+                availabilityStartTimeMs = availability,
                 clearOutput = clearOutput,
                 takeOwnership = true,
                 representationId = codecFormatId,
@@ -696,6 +707,9 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             // zeroes the buffers only when the last reader releases a lease.
             resources.replace(next)
             transferred = true
+            presentationTimeOffsetTicks = offset
+            availabilityStartTimeMs = availability
+            clockTimescale = timescale
             pending = null
             val retained = resources.snapshot()
             android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_DASH_RESOURCE_BYTES " +

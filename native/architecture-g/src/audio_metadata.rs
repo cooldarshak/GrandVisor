@@ -28,8 +28,8 @@ pub fn header(bytes: &[u8], mut defaults: Defaults) -> Result<Header, Error> {
     if track==0{return Err(Error::Metadata);}
     if flags&1!=0{r.u64()?;}
     let description=if flags&2!=0{let v=r.u32()?;if v==0{return Err(Error::Metadata);}Some(v)}else{None};
-    if flags&8!=0 {defaults.duration=Some(r.u32()?).filter(|v|*v>0).or(defaults.duration);}
-    if flags&16!=0 {defaults.size=Some(r.u32()?).filter(|v|*v>0).or(defaults.size);}
+    if flags&8!=0 {defaults.duration=Some(r.u32()?).filter(|v|*v>0);}
+    if flags&16!=0 {defaults.size=Some(r.u32()?).filter(|v|*v>0);}
     if flags&32!=0 {defaults.flags=Some(r.u32()?);}
     r.finish()?;
     Ok(Header{track,defaults,description,empty:flags&0x010000!=0})
@@ -73,6 +73,16 @@ pub fn run(bytes:&[u8],defaults:Defaults,start:i64)->Result<(u32,i64),Error>{
 mod tests {
     use super::*;
     fn words(values:&[u32])->Vec<u8>{values.iter().flat_map(|v|v.to_be_bytes()).collect()}
+    #[test]
+    fn explicit_zero_replaces_inherited_track_defaults() {
+        let inherited = Defaults { duration:Some(3000), size:Some(100), flags:None };
+        assert_eq!(header(&words(&[0, 7]), inherited).unwrap().defaults, inherited);
+        let h = header(&words(&[0x18, 7, 0, 0]), inherited).unwrap();
+        assert_eq!(h.defaults, Defaults::default());
+        assert!(run(&words(&[0, 1]), h.defaults, 0).is_err());
+        assert_eq!(run(&words(&[0x300, 1, 500, 20]), h.defaults, 0), Ok((1, 500)));
+        assert!(header(&words(&[0x18, 7, 0]), inherited).is_err());
+    }
     #[test]
     fn metadata_only_defaults_and_signed_offsets(){
         let h=header(&words(&[0x020008,7,1024]),Defaults::default()).unwrap();

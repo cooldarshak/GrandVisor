@@ -28,7 +28,8 @@ internal object ProtectedHevcPictureComposer {
         /** Monotonic ordinal across the feed's complete CMAF sequence. Required with alignment proof. */
         val sequenceSampleOrdinal: Long? = null,
         /** tfdt of the exact source fragment; binds fragment-local sampleIndex to its container. */
-        val fragmentBaseDecodeTimeTicks: Long? = null
+        val fragmentBaseDecodeTimeTicks: Long? = null,
+        internal val inspection:ProtectedHevcLiveComposition.Inspection? = null
     )
 
     data class Contribution(
@@ -307,7 +308,8 @@ internal object ProtectedHevcPictureComposer {
             slices = rewritten,
             nalLengthSize = outputNalLengthSize,
             context = context,
-            nativePlan = nativePlan
+            nativePlan = nativePlan,
+            ivSize = first.sampleEncryption.ivSize
         )
         composed = payload
         // Only commit POC state after every validation, rewrite and sample-map build succeeded.
@@ -463,13 +465,14 @@ internal object ProtectedHevcPictureComposer {
         require(configuration.nalLengthSize in 1..4) {
             "$context: $label HEVC NAL length size is unsupported"
         }
-        val layout = ProtectedHevcSampleLayout.inspect(
+        val inspected=ProtectedHevcLiveComposition.verifiedInspection(input)
+        val layout = inspected?.layout ?: ProtectedHevcSampleLayout.inspect(
             sample = input.sampleBytes,
             nalLengthSize = configuration.nalLengthSize,
             subsampleRanges = ranges,
             context = "$context $label"
         )
-        val accessUnit = ProtectedHevcAccessUnitInspector.inspectLengthPrefixedSample(
+        val accessUnit = inspected?.access ?: ProtectedHevcAccessUnitInspector.inspectLengthPrefixedSample(
             sample = input.sampleBytes,
             layout = layout,
             sps = sps,

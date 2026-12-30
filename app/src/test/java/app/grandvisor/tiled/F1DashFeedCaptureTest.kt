@@ -46,6 +46,40 @@ class F1DashFeedCaptureTest {
         assertTrue(snapshot.detail.orEmpty(), snapshot.detail.orEmpty().contains("no supported HEVC"))
     }
 
+    @Test fun preparedDashIgnoresHigherUnusableRepresentationsBeforeCommonAndIndependentSelection() = runBlocking {
+        val body = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S" minBufferTime="PT1S">
+            <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+            <Representation id="noInit" width="1280" height="720" bandwidth="3000000"/>
+            <Representation id="noInitDuplicate" width="960" height="540" bandwidth="2000000"/>
+            <Representation id="usable" width="960" height="540" bandwidth="1000000">
+            <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s" duration="2"/>
+            </Representation></AdaptationSet></Period></MPD>""".toByteArray()
+        for (mixed in listOf(false, true)) {
+            val requested = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val factory = DataSource.Factory {
+                val delegate = ByteArrayDataSource(body)
+                object : DataSource by delegate {
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        requested.add(requireNotNull(spec.uri.lastPathSegment))
+                        return delegate.open(spec)
+                    }
+                }
+            }
+            val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            val selected = feeds(".mpd").mapIndexed { i, feed ->
+                feed.copy(preferredHeight = if (mixed && i == 1) 540 else 720)
+            }
+            try {
+                capture.preparePublishedFeed(selected[1], replay = true)?.close()
+                val snapshot = capture.captureAtPosition("fallback", selected, 0)
+                assertTrue("usable init was never reached: $requested", "init.mp4" in requested)
+                // This deliberately invalid init must still fail the protection gate.
+                assertEquals(0, snapshot.capturedFeeds)
+                assertNotNull(snapshot.failure)
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun independentDashInitializationOverlapsOtherManifestsAndRejectsInvalidInit() = runBlocking {
         val body = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S" minBufferTime="PT1S">
             <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">

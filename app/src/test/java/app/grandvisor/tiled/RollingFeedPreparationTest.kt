@@ -3,6 +3,7 @@ package app.grandvisor.tiled
 import app.grandvisor.DefaultNetworkEpochReducer
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.*
 
 class RollingFeedPreparationTest {
     private val programme = F1DashFeedCapture.Feed("profile", "https://example.test/offer.mpd", 540,
@@ -15,6 +16,135 @@ class RollingFeedPreparationTest {
 
     private fun staged(responseExpiry: Long = 2_500, snapshot: DefaultNetworkEpochReducer.Snapshot = network) =
         RollingFeedHandoff(programme, authority, snapshot, 1_000, responseExpiry, window, body)
+
+    @Test fun successorJoinsOnePendingReadWithoutInheritingOldPresentation() = runBlocking<Unit> {
+        val pool=PublishedReadPool(1)
+        var opened=0
+        var closed=0
+        val start=CompletableDeferred<Unit>()
+        val resume=CompletableDeferred<Unit>()
+        val owner=this
+        val offer=object:RollingFeedPreparation {
+            override val window=PublishedMediaWindow(7_000,10_000)
+            override fun reusable(nowMs:Long)=true
+            override fun close() { closed++ }
+        }
+        val first=launch {
+            pool.acquire(owner,programme,2500) {
+                opened++
+                start.complete(Unit)
+                resume.await()
+                offer
+            }
+        }
+        withTimeout(1000) { start.await() }
+        first.cancelAndJoin()
+        pool.retain(listOf(programme),1000)
+        val second=async(start=CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,2500) { error("duplicate request") }
+        }
+        resume.complete(Unit)
+        assertSame(offer.window,second.await())
+        assertEquals(1,opened)
+        pool.retain(listOf(programme.copy(preferredHeight=720)),1100)
+        assertEquals(1,closed)
+        pool.close()
+        assertEquals(1,closed)
+    }
+
+    @Test fun reducedCapacityRetainsRenamedReadAndHonoursTheShorterSubscriberDeadline() = runBlocking<Unit> {
+        val pool = PublishedReadPool(3) { 1_010L }
+        val owner = this
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val renamed = programme.copy(label = "slot-2")
+        val offer = object : RollingFeedPreparation {
+            override val window = PublishedMediaWindow(7_000,10_000)
+            override fun reusable(nowMs: Long) = nowMs < 1_200L
+            override fun close() = Unit
+        }
+        val first = async {
+            pool.acquire(owner,programme,2_500) {
+                started.complete(Unit)
+                release.await()
+                offer
+            }
+        }
+        withTimeout(1_000) { started.await() }
+        pool.resize(1)
+        pool.retain(listOf(renamed),1_000)
+        assertEquals(0,pool.permits.availablePermits)
+        assertNull(withTimeout(1_000) {
+            pool.acquire(owner,renamed,25) { error("duplicate request") }
+        })
+        assertTrue(first.isActive)
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,renamed,1_000) { error("duplicate request") }
+        }
+        release.complete(Unit)
+        assertSame(offer.window,second.await())
+        assertSame(offer.window,first.await())
+        assertSame(offer,pool.ready[renamed])
+        assertNull(pool.ready[programme])
+        pool.retain(listOf(programme),1_010)
+        assertSame(offer.window,pool.acquire(owner,programme,1_000) { error("reopened fresh offer") })
+        pool.retain(listOf(programme),1_200)
+        assertTrue(pool.ready.isEmpty())
+        pool.close()
+    }
+
+    @Test fun capacityChangesDrainOwnersAndCancellationReturnsOnlyGrantedSlots() = runBlocking<Unit> {
+        val slots = PublishedReadPermits(2)
+        slots.acquire()
+        slots.acquire()
+        slots.resize(1)
+        val cancelled = launch(start = CoroutineStart.UNDISPATCHED) { slots.acquire() }
+        cancelled.cancelAndJoin()
+        slots.release()
+        assertEquals(0,slots.availablePermits)
+        val granted = launch(start = CoroutineStart.UNDISPATCHED) {
+            slots.acquire()
+            try { awaitCancellation() } finally { slots.release() }
+        }
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+            slots.acquire()
+            slots.release()
+        }
+        slots.resize(2)
+        granted.cancelAndJoin()
+        withTimeout(1_000) { waiting.await() }
+        assertEquals(1,slots.availablePermits)
+        slots.release()
+        assertEquals(2,slots.availablePermits)
+    }
+
+    @Test fun retirementDuringManifestLoadReleasesPermitAndClosesResult() = runBlocking<Unit> {
+        val pool=PublishedReadPool(1)
+        val start=CompletableDeferred<Unit>()
+        val resume=CompletableDeferred<Unit>()
+        var closed=false
+        val owner=this
+        val first=async {
+            pool.acquire(owner,programme,2500) {
+                withContext(NonCancellable) {
+                    start.complete(Unit)
+                    resume.await()
+                }
+                object:RollingFeedPreparation {
+                    override val window=PublishedMediaWindow(7_000,10_000)
+                    override fun reusable(nowMs:Long)=true
+                    override fun close() { closed=true }
+                }
+            }
+        }
+        withTimeout(1000) { start.await() }
+        pool.close()
+        resume.complete(Unit)
+        assertNull(first.await())
+        assertTrue(closed)
+        assertEquals(1,pool.permits.availablePermits)
+        assertTrue(pool.ready.isEmpty())
+    }
 
     @Test fun oneFreshMatchingSelectionCanCarryTheExactPublishedWindow() {
         val handoff = staged()

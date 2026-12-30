@@ -277,6 +277,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     class WarmProgress {
         var averageBitrate:Int?=null
         var demandLane:Int?=null
+        internal var spareVideoRead: () -> Boolean = { false }
         var rangeCheck=false
         internal var spareCut: ((ByteArray, CmafBoxInspector.Report, Float) -> Unit)? = null
         var ordinaryControl=false
@@ -331,7 +332,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         if (!admitted()) return@withContext false
         progress?.demandLane?.let { traceLanes=mapOf(feed.label to it) }
         val range = if (sharedCamera && smallOnboard) 0..height else height..height
-        val candidates = PickerReadCancellation.read { authorizedOffers(feed, range) }
+        val candidates = PickerReadCancellation.read {
+            authorizedOffers(feed, range, preferredTarget = minOf(540, height).takeIf { sharedCamera && smallOnboard })
+        }
         coroutineContext.ensureActive()
         if (!admitted()) return@withContext false
         val small = if (sharedCamera && smallOnboard) initialCameraOffer(candidates, 0, height) else null
@@ -374,7 +377,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 launch {
                     try {
                         PickerReadCancellation.read {
-                            readEarlyCamera(LoadedVod(offer,playlist,null),upcoming,requestedLane,null,replay,pending) {
+                            readEarlyCamera(LoadedVod(offer,playlist,null),upcoming,requestedLane,null,replay,pending,
+                                spareRead=progress?.spareVideoRead ?: { false }) {
                                 admitted()
                             }
                         }
@@ -463,7 +467,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val replay = finiteReuse.replayForCamera() ?: return@withContext stored
             PickerReadCancellation.read {
                 readEarlyCamera(LoadedVod(offer, playlist, init), target, progress?.demandLane ?: -1,
-                    ClearCompositionCertificates.digest(init.bytes), replay) {
+                    ClearCompositionCertificates.digest(init.bytes), replay,
+                    spareRead=progress?.spareVideoRead ?: { false }) {
                     admitted() && network == metadataScope()
                 }
             }
@@ -595,7 +600,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         coldFitOnboards: Set<String> = emptySet(),
         earlyPrior: ((PickerMediaWindow) -> PickerMediaWindow?)? = null,
     ): HevcArchiveVodSession {
-        if (actionTrace != null) traceLanes = feeds.withIndex().associate { it.value.label to it.index }
+        if (actionTrace != null) {
+            actionTrace.switchTiming.verifyLaneOrder(feeds.map { it.label })
+            traceLanes = feeds.withIndex().associate { it.value.label to it.index }
+        }
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
         // global and never shared with a later account/session.
@@ -923,7 +931,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val requested = exactHeights[feed.label]
                     val ceiling = preferredHeights[feed.label]?.takeIf { it > 0 } ?: preferredHeight
                     val range = requested?.let { it..it } ?: if (independent) minimumHeight..ceiling else null
-                    val ladder = authorizedOffers(feed, range).let { offers ->
+                    val cameraTarget = if (requested == null && feed.label in quickOnboards &&
+                        !isPrimary(feed.label)) minOf(540, ceiling) else null
+                    val ladder = authorizedOffers(feed, range, preferredTarget = cameraTarget).let { offers ->
                         if (requested == null) offers
                         else offers.filter { it.format == null || it.format.height == requested }.ifEmpty {
                             throw PermanentCaptureException("Selected ${requested}p is not offered for ${feed.label}")
@@ -1556,8 +1566,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             require(sizes.all { it.displayHeight >= minimumHeight }) {
                 "Requested at least ${minimumHeight}p per feed; the actual HEVC pictures are smaller."
             }
-            val fits = if (independent) {
-                val selectionContext = coroutineContext
+            val selectionContext = coroutineContext
+            fun fitsMixed(selected: List<Offer>, tracks: List<CmafBoxInspector.TrackMetadata>): Boolean {
                 val rates = selected.map { it.format?.frameRate?.takeIf { rate -> rate.isFinite() && rate > 0f } }
                 val declaredRate = rates.filterNotNull().maxOrNull()?.takeIf { rates.none { it == null } }
                 // While choosing a temporary low rendition, reject a shape that the current
@@ -1567,7 +1577,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // it cannot escape a rejected size/rate by changing variants.
                 val previewRate = if (quickOnboards.isNotEmpty())
                     runningFrameRate ?: declaredRate?.toDouble() else null
-                HevcMixedArchiveAtlasPlan.choose(tracks.map { track ->
+                return HevcMixedArchiveAtlasPlan.choose(tracks.map { track ->
                     val hvc = requireNotNull(track.hevcConfiguration)
                     HevcMixedArchiveAtlasPlan.Source(hvc.vps.single(), hvc.sps.single(), hvc.pps.single())
                 }, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
@@ -1577,9 +1587,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             w, h, previewRate, wideDecoderName)) &&
                             (perFeed.size <= 8 || wideDecoderName == null || declaredRate == null ||
                                 HevcArchiveDecoderCapability.supportsExactClearAtlas(wideDecoderName, w, h,
-                                    declaredRate.toDouble(), sizes.first()))
+                                    declaredRate.toDouble(), requireNotNull(tracks.first().hevcConfiguration).sps.single()))
                     }) != null
-            } else sizes.all { shape ->
+            }
+            val fits = if (independent) fitsMixed(selected, tracks) else sizes.all { shape ->
                 HevcArchiveAtlasPlan.chooseUniform(perFeed.size, shape.width, shape.height, shape.ctbSize, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) != null
             }
             val withinLocalCap=!allowLocalCompatibleRung||manualHeight==null||sizes.all{it.displayHeight<=manualHeight}
@@ -1645,27 +1656,108 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             } else emptyList()
             if (alternate.isNotEmpty()) {
-                retriedInitialOffer = true
-                val replacements = mapArchiveFeedsBounded(alternate, concurrency = mediaWorkers(),
-                    refreshLimit = if (dynamic) mediaWorkers else null) { (index, offer) ->
-                    index to runInterruptible { loadVodPlaylistAndSharedInit(offer) }
-                }.toMap()
-                // Some ladders carry the very same discontinuity on every
-                // rendition. A lower resolution is useful only if it fixes it.
-                val comparable = replacements.filter { (index, replacement) ->
-                    replacement.playlist.hasEndTag && replacement.playlist.segments.isNotEmpty() &&
-                        replacement.playlist.hasProgramDateTime == playlists[index].hasProgramDateTime
+                // A discontinuity probe is optional. It must never replace the
+                // incumbent map (or wipe the LoadedVod bytes) while evaluating
+                // an unrelated rendition of the same driver.
+                val original = FittedVod(selected, playlists, inits, probes, requireNotNull(fittedWidth))
+                val scope = metadataScope()
+                val ticket = finiteReuse?.fragmentTicket()
+                fun requireCurrentProbe() {
+                    selectionContext.ensureActive()
+                    if (scope != metadataScope() || ticket != finiteReuse?.fragmentTicket())
+                        throw CancellationException("Alternate rendition owner changed")
                 }
-                val candidates = playlists.mapIndexed { index, existing -> comparable[index]?.playlist ?: existing }
-                val candidateProbes = probeSegmentIndexes(selected,candidates,positionMs,clockLabel)
-                val aligned = comparable.filter { (index, replacement) ->
-                    val start = candidateProbes[index]
-                    replacement.playlist.segments.size-start >= playlists[index].segments.size-probes[index] &&
-                        !needsAlternate(replacement.playlist,start)
+                val limit = if (nativeContext == null) 8L * 1024 * 1024 else
+                    NativeStitchingDeviceBudget.sample(nativeContext)?.let { SpeculativeMemoryAdmission.limit(it) } ?: 0L
+                val held = arrayOfNulls<AutoCloseable>(selected.size)
+                val candidates = arrayOfNulls<Init>(selected.size)
+                try {
+                    val replacements = mapArchiveFeedsBounded(alternate, concurrency = mediaWorkers(),
+                        refreshLimit = if (dynamic) mediaWorkers else null) { (index, offer) ->
+                        runInterruptible {
+                            try {
+                                val playlist = loadMedia(offer)
+                                if (!playlist.hasEndTag || playlist.segments.isEmpty() ||
+                                    playlist.hasProgramDateTime != playlists[index].hasProgramDateTime ||
+                                    playlist.protectionSchemes != null || playlist.tags.any {
+                                        it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE")
+                                    }) return@runInterruptible null
+                                val start = probeSegmentIndexes(selected, playlists.mapIndexed { i, existing ->
+                                    if (i == index) playlist else existing
+                                },positionMs,clockLabel)[index]
+                                val count = playlist.segments.size-start
+                                if (count < playlists[index].segments.size-probes[index] || needsAlternate(playlist,start))
+                                    return@runInterruptible null
+                                val reference = playlists[clockIndex].segments
+                                val first = probes[clockIndex]
+                                val span = minOf(count,reference.size-first)
+                                val last = if (runningFrameRate != null && runningFrameRate > 0)
+                                    FiniteCameraTimeline.guardLast(0,span) { reference[first+it].relativeStartTimeUs }
+                                    else span-1
+                                for (offset in 0..last) {
+                                    val segment = playlist.segments[start+offset]
+                                    val clock = reference[first+offset]
+                                    if (segment.fullSegmentEncryptionKeyUri != null || segment.drmInitData != null ||
+                                        segment.initializationSegment?.fullSegmentEncryptionKeyUri != null ||
+                                        segment.initializationSegment?.drmInitData != null ||
+                                        FiniteCameraTimeline.conflict(clock.relativeDiscontinuitySequence,
+                                            reference[first].relativeDiscontinuitySequence,segment.relativeDiscontinuitySequence,
+                                            playlist.segments[start].relativeDiscontinuitySequence,clock.durationUs,
+                                            segment.durationUs,segment.hasGapTag,segment.initializationSegment!=null)!=null)
+                                        return@runInterruptible null
+                                }
+                                requireCurrentProbe()
+                                held[index] = SpeculativeMemoryAdmission.process.tryReserve(MAX_INIT_BYTES.toLong(),limit)
+                                    ?: return@runInterruptible null
+                                val init = try {
+                                    loadInit(offer,playlist,playlist.segments[start],stageOnly=true)
+                                } catch (_: IllegalArgumentException) {
+                                    // A truncated ISO-BMFF box is an invalid optional candidate.
+                                    return@runInterruptible null
+                                }
+                                candidates[index] = init
+                                val track = init.report.tracks.singleOrNull { it.handler=="vide" }
+                                val config = track?.hevcConfiguration
+                                val size = config?.sps?.singleOrNull()
+                                if (track == null || track.encrypted || config == null || config.vps.size != 1 ||
+                                    config.pps.size != 1 || config.parameterSetErrors.isNotEmpty() || size == null ||
+                                    size.displayHeight != offer.format?.height || size.displayWidth != offer.format?.width ||
+                                    size.displayHeight < minimumHeight || scope != metadataScope()) return@runInterruptible null
+                                index to LoadedVod(offer,playlist,init)
+                            } catch (e: java.io.IOException) {
+                                if (Thread.currentThread().isInterrupted || e is java.io.InterruptedIOException &&
+                                    e !is java.net.SocketTimeoutException) throw e
+                                null
+                            }
+                        }
+                    }.filterNotNull().toMap()
+                    requireCurrentProbe()
+                    if (replacements.isEmpty()) return original
+                    val offersNext = selected.mapIndexed { i, old -> replacements[i]?.offer ?: old }
+                    val listsNext = playlists.mapIndexed { i, old -> replacements[i]?.playlist ?: old }
+                    val initsNext = inits.mapIndexed { i, old -> replacements[i]?.sharedInit ?: old }
+                    val tracksNext = initsNext.map { it.report.tracks.single { track -> track.handler=="vide" } }
+                    if (!fitsMixed(offersNext,tracksNext)) return original
+                    val probesNext = probeSegmentIndexes(offersNext,listsNext,positionMs,clockLabel)
+                    requireCurrentProbe()
+                    // No partial adoption if a concurrent reset or another
+                    // capture replaced even one incumbent during the reads.
+                    synchronized(initializations) {
+                        if (selected.indices.any { initializations[selected[it].feed.label] !== inits[it] })
+                            throw CancellationException("Alternate initialization owner changed")
+                        for ((index, replacement) in replacements) {
+                            initializations[replacement.offer.feed.label] = initsNext[index]
+                            candidates[index] = null
+                        }
+                    }
+                    replacements.keys.forEach { inits[it].bytes.fill(0) }
+                    android.util.Log.i("GrandVisorSingleDecoder",
+                        "CAMERA_PERIOD_ALTERNATE count=${replacements.size} inspected=${alternate.size}")
+                    return FittedVod(offersNext,listsNext,initsNext,probesNext,fittedWidth)
+                } finally {
+                    candidates.forEach { it?.bytes?.fill(0) }
+                    held.forEach { it?.close() }
                 }
-                individual = loaded.mapIndexed { index, existing -> aligned[index] ?: existing }
-                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_PERIOD_ALTERNATE count=${aligned.size} inspected=${alternate.size}")
-                continue
             }
             if (fits && withinLocalCap && fittedWidth != null && conflicting.isEmpty())
                 return FittedVod(selected, playlists, inits, probes, fittedWidth)
@@ -1832,7 +1924,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 feeds.map { feed -> takePublished(feed, utc, published)?.takeIf { prepared ->
                     if (live) !prepared.playlist.hasEndTag else prepared.playlist.hasEndTag || allowGrowing && utc != null
                 } } else emptyList()
-            fun ladder(index: Int) = adopted.getOrNull(index)?.offers ?: authorizedOffers(feeds[index])
+            fun ladder(index: Int) = adopted.getOrNull(index)?.offers ?: authorizedOffers(feeds[index],
+                preferredTarget = feeds[index].preferredHeight)
             fun playlist(index: Int, offer: Offer): HlsMediaPlaylist {
                 val prepared = adopted.getOrNull(index)
                 if (prepared != null && prepared.selected === offer &&
@@ -2202,14 +2295,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 tracks.forEachIndexed { index, track ->
                     val config = track.hevcConfiguration
+                    val source = config?.sps?.singleOrNull()
                     android.util.Log.i("GrandVisorSingleDecoder",
                         "REAL_CMAF_HEVC_INIT feed=${selected[index].feed.label} " +
+                            "requested=${feeds[index].preferredHeight ?: 0} height=${selected[index].format?.height ?: 0} " +
+                            "actual=${source?.displayWidth ?: 0}x${source?.displayHeight ?: 0} " +
                             "entry=${track.sampleEntry ?: "none"} original=${track.originalFormat ?: "none"} " +
                             "encrypted=${track.encrypted} configuration=${config != null} " +
                             "parsed=${config?.vps?.size ?: 0}/${config?.sps?.size ?: 0}/${config?.pps?.size ?: 0} " +
                             "raw=${config?.vpsCount ?: 0}/${config?.spsCount ?: 0}/${config?.ppsCount ?: 0} " +
                             "errors=${config?.parameterSetErrors?.size ?: 0}")
-                    val sps = config?.sps?.singleOrNull()
+                    val sps = source
                         ?: throw PermanentCaptureException(
                             "${selected[index].feed.label}: HEVC parameter sets are incomplete " +
                                 "(hvcC=${config != null}, parsed VPS/SPS/PPS=" +
@@ -2421,7 +2517,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     fun reset() {
         metadataSchedulerShadow?.close()
         programmes = emptyMap()
-        initializations.values.forEach { it.bytes.fill(0) }; initializations.clear()
+        synchronized(initializations) {
+            initializations.values.forEach { it.bytes.fill(0) }
+            initializations.clear()
+        }
         synchronized(pendingFiniteMetadata){pendingFiniteMetadata.values.forEach { it.raw.fill(0) }; pendingFiniteMetadata.clear()}
         offers.clear(); advertised.clear(); vodPlaylists.clear(); actual.clear(); previousStartUs = null; discontinuityGate.reset(); growingClock.reset(); mediaToArchiveOffsetUs = null
         synchronized(capabilityLogAt) { capabilityLogAt.clear() }
@@ -2516,13 +2615,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     // foreground edits, programme tracks and unrelated picker receipts.
     private fun readPrerequisite(uri: Uri, network: Any?, role: A4SwitchTiming.Role,
                                  range: Pair<Long, Long>? = null,
+                                 pickerStart:Long? = null,
                                  load: () -> CmafHttpReader.Response): CmafHttpReader.Response {
         fun open() = app.grandvisor.MediaRequestRole.withPrerequisite(load)
         if (network == null || finiteReuse == null || metadataScope() != network) return open()
         val flights = finiteReuse.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
         val cap = if (role != A4SwitchTiming.Role.INIT) MAX_MANIFEST_BYTES
             else if (speculativeMetadata) 64 * 1024 else MAX_INIT_BYTES
-        return flights.read(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,load = ::open)
+        return flights.readWithin(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,false,pickerStart,::open)
     }
 
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,
@@ -2587,7 +2687,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 joined?.bytes?.fill(0)
                 var result: CmafHttpReader.Response? = null
                 try {
-                    readPrerequisite(uri, acquisitionScope, role) {
+                    readPrerequisite(uri, acquisitionScope, role, pickerStart=joinStart.takeIf { selected!=null }) {
                         reader.read(uri, MAX_MANIFEST_BYTES,
                             speculative = speculativeMetadata,
                             cacheMetadata = finiteReuse!=null || acquisitionScope!=null || preparedResponse!=null,
@@ -2659,11 +2759,20 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     /** A channel label is a UI identity, not an authorized manifest identity.
      * Reuse a parsed ladder only for the exact still-selected offer URL. */
     private fun authorizedOffers(feed: F1DashFeedCapture.Feed, heights: IntRange? = null,
+                                 preferredTarget: Int? = null,
                                  preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): List<Offer> {
-        fun fitting(ladder: Ladder): List<Offer> =
-            if (heights != null && ladder.remainingMaster != null &&
-                ladder.variants.none { it.format == null || it.format.height in heights })
-                expandAlternative(ladder) else ladder.variants
+        fun fitting(ladder: Ladder): List<Offer> {
+            if (ladder.remainingMaster == null) return ladder.variants
+            if (heights != null && ladder.variants.none { it.format == null || it.format.height in heights })
+                return expandAlternative(ladder)
+            // An AVC primary may authorize a low-only sibling first. Probe the
+            // remaining sibling once for a requested camera rung. Keep the
+            // viable first ladder on optional I/O failure, never on cancellation.
+            if (preferredTarget != null && preferredTarget > 0 &&
+                ladder.variants.none { it.format == null || it.format.height == preferredTarget })
+                return expandAlternative(ladder, preparedResponse, optional = true)
+            return ladder.variants
+        }
         val cached = offers[feed.label]
         if (preparedResponse == null && cached != null && cached.request.manifestUrl == feed.manifestUrl &&
             cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) {
@@ -2704,18 +2813,26 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     /** Only a proven AVC primary can reach this path. Each rendition carries
      * its own master for relative URIs, audio, captions and metadata reuse. */
-    private fun expandAlternative(ladder: Ladder): List<Offer> {
+    private fun expandAlternative(ladder: Ladder,
+                                  preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null,
+                                  optional: Boolean = false): List<Offer> {
         val url = ladder.remainingMaster ?: return ladder.variants
         val feed = ladder.request
         val prior = advertised[feed.label].orEmpty()
         val extra = try {
-            loadOffers(feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList()), requireMaster = true)
+            loadOffers(feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList()), requireMaster = true,
+                preparedResponse = preparedResponse)
         } catch (_: PermanentCaptureException) {
+            emptyList()
+        } catch (e: java.net.SocketTimeoutException) {
+            if (!optional || Thread.currentThread().isInterrupted) throw e
             emptyList()
         } catch (e: java.io.InterruptedIOException) {
             throw e
-        } catch (_: java.io.IOException) {
-            throw AvcOnlyHlsOffer(feed)
+        } catch (e: java.io.IOException) {
+            if (Thread.currentThread().isInterrupted) throw e
+            if (!optional) throw AvcOnlyHlsOffer(feed)
+            emptyList()
         }
         advertised[feed.label] = (prior + advertised[feed.label].orEmpty()).distinct()
         val combined = ladder.variants + extra
@@ -2821,12 +2938,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val network = authority?.network()
             var expiry: Long? = null
             var direct: HlsMediaPlaylist? = null
-            val offers = authorizedOffers(feed, preparedResponse = { playlist, expires ->
+            val manual = feed.preferredHeight?.takeIf { it > 0 }
+            if (manual != null && manual > maximumHeight) return@runInterruptible null
+            val offers = authorizedOffers(feed, preferredTarget = manual, preparedResponse = { playlist, expires ->
                 expiry = minOf(expiry ?: expires, expires)
                 direct = playlist as? HlsMediaPlaylist
             })
-            val manual = feed.preferredHeight?.takeIf { it > 0 }
-            if (manual != null && manual > maximumHeight) return@runInterruptible null
             val selected = chooseCommon(listOf(offers), preferredHeight = autoPreferredHeight,
                 minimumHeight = minimumCaptureHeight, manualHeight = manual).singleOrNull() ?: return@runInterruptible null
             val masterExpiry = expiry ?: 0L
@@ -2937,16 +3054,33 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             sample.diagnosticFields() + " rapCompatibility=UNVERIFIED physicalPublication=NOT_TESTED")
     }
 
-    private fun loadInit(offer: Offer, playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment): Init {
+    private fun loadInit(offer: Offer, playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment,
+                         stageOnly: Boolean = false): Init {
         val map = segment.initializationSegment ?: throw PermanentCaptureException("${offer.feed.label}: HLS has no EXT-X-MAP; MPEG-TS is not HEVC CMAF")
         val uri = UriUtil.resolveToUri(playlist.baseUri, map.url)
-        initializations[offer.feed.label]?.let { if (it.uri == uri && it.offset == map.byteRangeOffset && it.length == map.byteRangeLength) {
-            metadataSchedulerShadow?.cacheHit(2,true)
-            return it
-        } }
-        val key=FiniteArchiveMetadataReuse.InitKey(uri.toString(),map.byteRangeOffset,map.byteRangeLength)
         val acquisitionScope=metadataScope()
-        val hit=if(playlist.hasEndTag)finiteReuse?.initializationHit(key,speculativeMetadata,acquisitionScope)else null
+        synchronized(initializations) {
+            val active = initializations[offer.feed.label]
+            if (active != null && active.uri == uri && active.offset == map.byteRangeOffset &&
+                active.length == map.byteRangeLength) {
+                if (!stageOnly) {
+                    metadataSchedulerShadow?.cacheHit(2,true)
+                    return active
+                }
+                // Hold the map against reset only while copying. A staged
+                // rejection must be able to clear its own private storage.
+                if (active.exactResponse && active.reuseNetworkScope != null &&
+                    active.reuseNetworkScope == acquisitionScope &&
+                    active.reuseExpiresMs > android.os.SystemClock.elapsedRealtime()) {
+                    return Init(uri,active.offset,active.length,active.bytes.copyOf(),active.report,
+                        active.reuseExpiresMs,active.reuseNetworkScope).also { it.cacheHit = true }
+                }
+            }
+        }
+        val key=FiniteArchiveMetadataReuse.InitKey(uri.toString(),map.byteRangeOffset,map.byteRangeLength)
+        val hit=if(playlist.hasEndTag && (!stageOnly || acquisitionScope != null))
+            finiteReuse?.initializationHit(key,speculativeMetadata,acquisitionScope,requireNetworkScope=stageOnly)
+            else null
         val reused=hit?.bytes
         val initCap=if(speculativeMetadata)64*1024 else MAX_INIT_BYTES
         val response=if(reused==null)observeMetadataRead(2,key,acquisitionScope,initCap) {
@@ -2967,7 +3101,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 var result:CmafHttpReader.Response? = null
                 try {
                     readPrerequisite(uri, acquisitionScope.takeIf { playlist.hasEndTag },
-                        A4SwitchTiming.Role.INIT, range) {
+                        A4SwitchTiming.Role.INIT, range, joinStart.takeIf { selected!=null }) {
                         reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
                             speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
                             switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT, lane=traceLanes[offer.feed.label]))
@@ -2991,16 +3125,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     "height=${offer.format?.height} fps=${offer.format?.frameRate} cached=${hit != null} bytes=${bytes.size} ${HevcArchiveTrace.initialization(report)}"
             }
             if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
-            hit?.confirmValidated(metadataScope())
-            if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT,
+            if (!stageOnly) hit?.confirmValidated(metadataScope())
+            if (!stageOnly && hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT,
                 traceLanes[offer.feed.label], hit.storedAtNs.takeIf {
                     acquisitionScope != null && acquisitionScope == metadataScope()
                 })
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
-            initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
+            val init = Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
                 expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()},hit != null || response?.uri == uri)
-                .also { it.cacheHit = hit != null })?.bytes?.fill(0)
-            return initializations.getValue(offer.feed.label)
+                .also { it.cacheHit = hit != null }
+            if (!stageOnly) synchronized(initializations) {
+                initializations.put(offer.feed.label,init)
+            }?.bytes?.fill(0)
+            return init
         } catch (error: Throwable) { bytes.fill(0); throw error }
     }
 

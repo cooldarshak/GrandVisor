@@ -379,6 +379,28 @@ mod group_tests {
     }
 
     #[test]
+    fn track_encryption_accepts_only_complete_supported_default_records() {
+        for version in [0, 1] {
+            let mut payload = vec![version, 0, 0, 0, 0];
+            if version == 1 {
+                payload.push(0x19);
+            }
+            payload.extend([1, 8]);
+            payload.extend([0x31; 16]);
+            let protection = Protection::tenc(&payload).unwrap();
+            assert_eq!(protection.pattern, if version == 1 { 0x19 } else { 0 });
+            for end in 0..payload.len() {
+                assert!(Protection::tenc(&payload[..end]).is_err());
+            }
+            for (offset, invalid) in [(0, 2), (3, 1), (4, 1)] {
+                let mut bad = payload.clone();
+                bad[offset] = invalid;
+                assert!(Protection::tenc(&bad).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn equivalent_groups_preserve_track_identity_and_rotation_is_rejected() {
         let mut tenc = vec![1, 0, 0, 0];
         tenc.extend(protection_entry(0x31));

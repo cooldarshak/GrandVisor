@@ -498,8 +498,10 @@ internal object CmafBoxInspector {
         val baseDecodeTime = traf.children.firstOrNull { it.type == "tfdt" }
             ?.let { parseTfdt(payload(data, it)) }
         val trex = trexDefaults[tfhd.trackId]
-        val defaultDuration = tfhd.defaultSampleDuration ?: trex?.defaultSampleDuration
-        val defaultSampleSize = tfhd.defaultSampleSize ?: trex?.defaultSampleSize
+        // Only an absent tfhd field inherits trex. Explicit zero means no
+        // usable default, but per-sample trun fields may still supply values.
+        val defaultDuration = (tfhd.defaultSampleDuration ?: trex?.defaultSampleDuration)?.takeIf { it > 0 }
+        val defaultSampleSize = (tfhd.defaultSampleSize ?: trex?.defaultSampleSize)?.takeIf { it > 0 }
         val defaultSampleFlags = tfhd.defaultSampleFlags ?: trex?.defaultSampleFlags
         val sampleDescriptionIndex = tfhd.sampleDescriptionIndex ?: trex?.defaultSampleDescriptionIndex
         val selectedDescriptionCount = trackMetadataById[tfhd.trackId]?.sampleDescriptionCount ?: 0
@@ -834,8 +836,8 @@ internal object CmafBoxInspector {
         val sampleDescriptionIndex = if ((flags and 0x000002) != 0) {
             u32(p).also { require(it > 0) { "Invalid tfhd sample-description index" } }
         } else null
-        val defaultDuration = if ((flags and 0x000008) != 0) u32(p).takeIf { it > 0 } else null
-        val defaultSampleSize = if ((flags and 0x000010) != 0) u32(p).takeIf { it > 0 } else null
+        val defaultDuration = if ((flags and 0x000008) != 0) u32(p) else null
+        val defaultSampleSize = if ((flags and 0x000010) != 0) u32(p) else null
         val defaultSampleFlags = if ((flags and 0x000020) != 0) u32(p) else null
         require(!p.hasRemaining()) { "Unexpected trailing bytes in tfhd box" }
         return TfhdDefaults(

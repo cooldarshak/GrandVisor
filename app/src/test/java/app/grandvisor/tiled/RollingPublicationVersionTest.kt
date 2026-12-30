@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RollingPublicationVersionTest {
+    @Test fun liveProbeIsSingleUseAndOnlyNewUnpublishedMediaCanAccelerateOnce() {
+        val gate=RollingPublicationVersion()
+        assertTrue(gate.claimFirstLookup())
+        assertFalse(gate.claimFirstLookup())
+        assertEquals(1000L,gate.nextRefreshMs(false,true,2,false))
+        assertEquals(1000L,gate.nextRefreshMs(false,false,0,false))
+        assertEquals(1000L,gate.nextRefreshMs(false,false,2,true))
+        assertEquals(150L,gate.nextRefreshMs(false,false,2,false))
+        assertEquals(1000L,gate.nextRefreshMs(false,false,2,false))
+        val installed=RollingPublicationVersion()
+        installed.published(1)
+        assertEquals(1000L,installed.nextRefreshMs(false,false,2,false))
+        assertEquals(1000L,RollingPublicationVersion().nextRefreshMs(true,false,2,false))
+    }
+
     @Test fun duplicatesAndMissingOutputNeverRebuildProtectedDashPackage() {
         val gate = RollingPublicationVersion()
         assertFalse(gate.shouldPublish(null))

@@ -319,14 +319,14 @@ internal class NativeProtectedPlan(
 
     /** Verify native metadata against every original range in one pass.
      * No duplicate JVM range list is created in direct mode. */
-    fun directMap(slices: List<ProtectedHevcSampleComposer.Slice>, width: Int, size: Int):
+    fun directMap(slices: List<ProtectedHevcSampleComposer.Slice>, width: Int, size: Int, ivSize:Int=16):
         List<CmafBoxInspector.SubsampleEncryptionRange>? {
         if (!direct) return null
-        val result = candidate(2, { encodeMap(slices, width) }, { output ->
+        val result = candidate(2, { encodeMap(slices, width, ivSize) }, { output ->
             val b = ByteBuffer.wrap(output).order(ByteOrder.BIG_ENDIAN)
             require(b.remaining() >= 8 && b.int == size)
             val count = b.int
-            require(count in 1..4096 && b.remaining() == 6*count)
+            require(count in 1..((255-ivSize-2)/6) && b.remaining() == 6*count)
             val entries = List(count) {
                 CmafBoxInspector.SubsampleEncryptionRange(
                     b.short.toInt() and 0xffff, b.int.toLong() and 0xffffffffL)
@@ -360,13 +360,13 @@ internal class NativeProtectedPlan(
 
     fun matchingMap(
         slices: List<ProtectedHevcSampleComposer.Slice>, width: Int, size: Int,
-        reference: List<CmafBoxInspector.SubsampleEncryptionRange>
+        reference: List<CmafBoxInspector.SubsampleEncryptionRange>, ivSize:Int=16
     ): List<CmafBoxInspector.SubsampleEncryptionRange>? {
-        val result = candidate(2, { encodeMap(slices, width) }, { output ->
+        val result = candidate(2, { encodeMap(slices, width, ivSize) }, { output ->
             val b = ByteBuffer.wrap(output).order(ByteOrder.BIG_ENDIAN)
             require(b.remaining() >= 8 && b.int == size)
             val count = b.int
-            require(count in 1..4096 && b.remaining() == 6*count)
+            require(count in 1..((255-ivSize-2)/6) && b.remaining() == 6*count)
             val entries = List(count) {
                 CmafBoxInspector.SubsampleEncryptionRange(
                     b.short.toInt() and 0xffff, b.int.toLong() and 0xffffffffL)
@@ -533,12 +533,15 @@ internal class NativeProtectedPlan(
             return b.array()
         }
 
-        fun encodeMap(slices: List<ProtectedHevcSampleComposer.Slice>, width: Int): ByteArray {
+        fun encodeMap(slices: List<ProtectedHevcSampleComposer.Slice>, width: Int, ivSize:Int?=null): ByteArray {
             require(width in 1..4 && slices.size in 1..4096)
-            val size = 12L + slices.sumOf { 8L + 8L*it.protectionRanges.size }
+            require(ivSize==null || ivSize==0 || ivSize==8 || ivSize==16)
+            val size = (if(ivSize==null) 12L else 16L) + slices.sumOf { 8L + 8L*it.protectionRanges.size }
             require(size in 1..2*1024*1024L)
             val b = ByteBuffer.allocate(size.toInt()).order(ByteOrder.BIG_ENDIAN)
-            b.put(byteArrayOf(0x47, 0x42, 0x4d, 0x31)).putInt(width).putInt(slices.size)
+            if (ivSize==null) b.putInt(0x47424d31)
+            else b.putInt(0x47424d32).putInt(ivSize)
+            b.putInt(width).putInt(slices.size)
             slices.forEach { slice ->
                 require(slice.size > 0 && slice.protectionRanges.size in 1..4096)
                 b.putInt(slice.size).putInt(slice.protectionRanges.size)

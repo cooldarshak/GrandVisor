@@ -52,6 +52,8 @@ internal object ProtectedHevcLiveComposition {
         // cast callers request a heap-detached window instead.
         internal val nativeMedia: NativeFragmentLease? = null,
         internal val sharedHeapMedia: HeapFragmentLease? = null,
+        // Bound to the fragment that passed admission, never the next draft.
+        val sourceSizes: Map<String,Pair<Int,Int>> = emptyMap(),
     ) {
         init {
             require(nativeMedia == null || sharedHeapMedia == null)
@@ -107,6 +109,25 @@ internal object ProtectedHevcLiveComposition {
                               val displayHeight: Int, val atlasColumns: Int, val atlasRows: Int,
                               val mixedSourceRects: List<HevcMixedArchiveAtlasPlan.SourceRect> = emptyList())
 
+    /** Only the extractor's private immutable sample ownership can supply
+     * reusable parsing evidence. Metadata and payload must all be the same
+     * objects at final composition. External or copied inputs use full parsing. */
+    internal sealed interface Inspection {
+        val layout:ProtectedHevcSampleLayout.Report
+        val access:ProtectedHevcAccessUnitInspector.Report
+    }
+    private class VerifiedSample(
+        val bytes:ByteArray,val track:CmafBoxInspector.TrackMetadata,
+        val fragment:CmafBoxInspector.FragmentMetadata,val index:Int,
+        override val layout:ProtectedHevcSampleLayout.Report,
+        override val access:ProtectedHevcAccessUnitInspector.Report
+    ):Inspection
+    internal fun verifiedInspection(input:ProtectedHevcPictureComposer.FeedSample):Inspection? {
+        val proof=input.inspection as? VerifiedSample ?: return null
+        return proof.takeIf { it.bytes===input.sampleBytes && it.track===input.track &&
+            it.fragment===input.fragment && it.index==input.sampleIndex }
+    }
+
     private data class BufferedPicture(
         val picture: HevcPictureSequenceAligner.PictureSample,
         val sampleBytes: ByteArray,
@@ -115,7 +136,8 @@ internal object ProtectedHevcLiveComposition {
         val track: CmafBoxInspector.TrackMetadata,
         val fragment: CmafBoxInspector.FragmentMetadata,
         val noRaslOutputFlag: Boolean,
-        val pocTrackerBefore: HevcPocTracker
+        val pocTrackerBefore: HevcPocTracker,
+        val inspection:Inspection?
     ) {
         fun zero() {
             sampleBytes.fill(0)
@@ -138,13 +160,26 @@ internal object ProtectedHevcLiveComposition {
         var representationSignature: RepresentationSignature? = null
         // A prepared source window belongs to this exact init and POC cursor.
         // A response observer, reset or competing transaction invalidates it.
-        var sourceRevision = 0L
+        @Volatile var sourceRevision = 0L
+        var formatRevision = 0L
+        fun inputSnapshot() = FeedState(label).also { snapshot ->
+            snapshot.track = track
+            snapshot.initializationReport = initializationReport
+            snapshot.pocTracker.commitFrom(pocTracker)
+            snapshot.nextSequenceOrdinal = nextSequenceOrdinal
+            snapshot.sawCodedPicture = sawCodedPicture
+            snapshot.afterEndOfSequence = afterEndOfSequence
+            snapshot.sourceRevision = sourceRevision
+            snapshot.initializationSegment = requireNotNull(initializationSegment).copyOf()
+            snapshot.recordMemory()
+        }
         val pocTracker = HevcPocTracker()
         var nextSequenceOrdinal: Long = 0L
         var sawCodedPicture: Boolean = false
         var afterEndOfSequence: Boolean = false
         var window: List<HevcPictureSequenceAligner.PictureSample> = emptyList()
         val picturesByOrdinal = linkedMapOf<Long, BufferedPicture>()
+        var pendingResponse:PreparedWindow?=null
 
         fun recordMemory() = app.grandvisor.MediaMemoryAccounting.process.record(this,
             app.grandvisor.MediaMemoryAccounting.Kind.PROTECTED_SOURCE,
@@ -153,6 +188,8 @@ internal object ProtectedHevcLiveComposition {
             })
         fun clearWindow() {
             sourceRevision++
+            pendingResponse?.close()
+            pendingResponse=null
             picturesByOrdinal.values.forEach(BufferedPicture::zero)
             picturesByOrdinal.clear()
             window = emptyList()
@@ -518,7 +555,6 @@ internal object ProtectedHevcLiveComposition {
                     return
                 }
                 captureMediaFragment(session, state, bytes, report)
-                tryCompose(session)
             }
         } catch (error: Exception) {
             if (session != null) {
@@ -543,48 +579,60 @@ internal object ProtectedHevcLiveComposition {
         if(!isCurrent()) throw kotlinx.coroutines.CancellationException("Protected capture cancelled")
     }
 
-    @Synchronized
     fun recordAlignedMediaGroup(group:String,media:List<AlignedMedia>,isCurrent:()->Boolean={true}) {
-        val session=sessions[group]?.takeUnless{it.retired} ?: throw java.io.IOException("Protected composition selection retired")
-        check(session.coldOwner==null){"Cold protected preparation still owns this selection"}
+        val byLabel=media.associateBy{it.label}
         val prepared=ArrayList<PreparedWindow>(media.size)
+        val snapshots=ArrayList<FeedState>(media.size)
+        val session=synchronized(this) {
+            sessions[group]?.takeUnless{it.retired} ?: throw java.io.IOException("Protected composition selection retired")
+        }
+        fun current()= !session.retired && isCurrent() && snapshots.all {
+            session.feeds.getValue(it.label).sourceRevision == it.sourceRevision
+        }
         try {
-            requireCaptureCurrent(isCurrent)
-            require(media.size==session.labels.size&&media.map{it.label}.toSet()==session.labels.toSet()) {
-                "Aligned capture must contain exactly the selected video feeds"
-            }
-            val byLabel=media.associateBy{it.label}
-            // Check every report before retiring a single source window.
-            for(label in session.labels){
-                val item=byLabel.getValue(label)
-                val state=session.feeds.getValue(label)
-                require(state.track!=null&&!item.report.initializationSegmentPresent&&item.report.errors.isEmpty()&&
-                    item.report.fragments.singleOrNull()?.trackId==state.track?.trackId){
-                    "Aligned media does not match its selected protected track"
+            synchronized(this) {
+                requireCaptureCurrent { current() && sessions[group]===session && session.coldOwner==null }
+                require(media.size==session.labels.size && byLabel.keys==session.labels.toSet()) {
+                    "Aligned capture must contain exactly the selected video feeds"
+                }
+                for(label in session.labels){
+                    val item=byLabel.getValue(label)
+                    val state=session.feeds.getValue(label)
+                    require(state.track!=null && !item.report.initializationSegmentPresent && item.report.errors.isEmpty() &&
+                        item.report.fragments.singleOrNull()?.trackId==state.track?.trackId){
+                        "Aligned media does not match its selected protected track"
+                    }
+                }
+                for (state in session.feeds.values) {
+                    state.clearWindow()
+                    snapshots+=state.inputSnapshot()
                 }
             }
-            session.feeds.values.forEach(FeedState::clearWindow)
-            for(label in session.labels){
-                requireCaptureCurrent(isCurrent)
-                val item=byLabel.getValue(label)
-                prepared+=prepareMediaFragment(session.feeds.getValue(label),item.bytes,item.report){
-                    !session.retired&&isCurrent()
-                }
+            // The DASH/HLS caller retains its media arrays through this call.
+            // Inspect on its existing bounded composition worker. No global
+            // monitor is held during sample extraction, prefix or POC checks.
+            for(snapshot in snapshots){
+                requireCaptureCurrent(::current)
+                val item=byLabel.getValue(snapshot.label)
+                prepared+=prepareMediaFragment(snapshot,item.bytes,item.report,::current)
             }
-            requireCaptureCurrent(isCurrent)
-            check(!session.retired){"Protected composition selection retired"}
-            prepared.forEach{it.commit(session)}
-            tryCompose(session,isCurrent=isCurrent)
-            session.lastFailure?.let{throw PermanentCaptureException("Protected composition rejected: $it")}
+            synchronized(this) {
+                requireCaptureCurrent { current() && sessions[group]===session && session.coldOwner==null }
+                publishPrepared(session,prepared) { tryCompose(session,isCurrent=isCurrent) }
+            }
         } catch(cancelled:kotlinx.coroutines.CancellationException) {
-            // A superseded capture is not a media/crypto rejection.
             throw cancelled
         } catch(error:Exception) {
-            stateFailure(session,(error.message?:error.javaClass.simpleName)
-                .filter{it.isLetterOrDigit()||it in " .,:;_-/()"}.take(450))
+            synchronized(this) {
+                if (!session.retired && sessions[group]===session && isCurrent() &&
+                    (snapshots.isEmpty() || current()))
+                    stateFailure(session,(error.message?:error.javaClass.simpleName)
+                        .filter{it.isLetterOrDigit()||it in " .,:;_-/()"}.take(450))
+            }
             throw error
         } finally {
             prepared.forEach(PreparedWindow::close)
+            snapshots.forEach(FeedState::clearAll)
         }
     }
 
@@ -948,6 +996,8 @@ internal object ProtectedHevcLiveComposition {
         private val earlyNative=if(reservation!=null&&geometry!=null)
             NativeProtectedPlan.EarlySlices(geometry.sourceSets,geometry.outputSets) else null
         private val earlyPictures=ProtectedProgressivePictureCache<BufferedPicture,ProtectedHevcPictureComposer.PlannedPicture>()
+        private var pictureAttempts=0
+        private var publishedPictures=0
         private var lastAlignedCount=0
         override val acceptsPrefixes get()=earlyNative!=null&&app.grandvisor.PlanRProduction.current===trial
         private var closed = false
@@ -1067,6 +1117,7 @@ internal object ProtectedHevcLiveComposition {
                         asFeedSample(session,label,index,buffers[index],g.outputTileStarts)
                     }
                     attempted++
+                    pictureAttempts++
                     var rejected=false
                     val native=NativeProtectedPlan(g.outputSets,::active,{rejected=true},direct=direct,
                         earlySlices=earlyNative,requireNativeOutput=session.requireNativeOutput)
@@ -1092,35 +1143,49 @@ internal object ProtectedHevcLiveComposition {
             }
         }
 
-        override fun prepare(item: AlignedMedia): Unit = synchronized(ProtectedHevcLiveComposition) {
-            requireCaptureCurrent(::current)
+        override fun prepare(item: AlignedMedia) {
+            var snapshot:FeedState?=null
+            var pending:PreparedWindow?=null
             try {
-                val state = session.feeds.getValue(item.label)
-                require(item.label !in prepared &&
-                    !item.report.initializationSegmentPresent && item.report.errors.isEmpty() &&
-                    item.report.fragments.singleOrNull()?.trackId == state.track?.trackId) {
-                    "Early aligned media does not match its selected protected track"
-                }
-                val staged=prefixes.remove(item.label)
-                val stagedWindow=staged?.use{
-                    if(it.cursor.matchesComplete(item.bytes,item.report))it.builder.finish(it.cursor.info)
-                    else {earlyNative?.clear();earlyPictures.close();null}
-                }
-                val window=stagedWindow?:prepareMediaFragment(state, item.bytes, item.report, ::current)
-                try {
+                val stagedWindow=synchronized(ProtectedHevcLiveComposition) {
                     requireCaptureCurrent(::current)
+                    val state = session.feeds.getValue(item.label)
+                    require(item.label !in prepared &&
+                        !item.report.initializationSegmentPresent && item.report.errors.isEmpty() &&
+                        item.report.fragments.singleOrNull()?.trackId == state.track?.trackId) {
+                        "Early aligned media does not match its selected protected track"
+                    }
+                    val staged=prefixes.remove(item.label)?.use{
+                        if(it.cursor.matchesComplete(item.bytes,item.report))it.builder.finish(it.cursor.info)
+                        else {earlyNative?.clear();earlyPictures.close();null}
+                    }
+                    if(staged==null) snapshot=state.inputSnapshot()
+                    staged
+                }
+                // The complete extraction can overlap other camera workers.
+                // Never read live session maps off-lock or free borrowed bytes.
+                val window=stagedWindow ?: prepareMediaFragment(requireNotNull(snapshot), item.bytes, item.report) {
+                    !session.retired && isCurrent()
+                }
+                pending=window
+                synchronized(ProtectedHevcLiveComposition) {
+                    requireCaptureCurrent(::current)
+                    require(item.label !in prepared) { "Duplicate protected camera completion" }
                     prepared[item.label] = Candidate(item, window)
+                    pending=null
                     stageAlignedPictures()
-                } catch (error: Throwable) {
-                    window.close()
-                    throw error
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (current()) stateFailure(session, (error.message ?: error.javaClass.simpleName)
-                    .filter { it.isLetterOrDigit() || it in " .,:;_-/()" }.take(450))
+                synchronized(ProtectedHevcLiveComposition){
+                    if (current()) stateFailure(session, (error.message ?: error.javaClass.simpleName)
+                        .filter { it.isLetterOrDigit() || it in " .,:;_-/()" }.take(450))
+                }
                 throw error
+            } finally {
+                pending?.close()
+                snapshot?.clearAll()
             }
         }
 
@@ -1149,15 +1214,17 @@ internal object ProtectedHevcLiveComposition {
                 requireCaptureCurrent(::current)
                 // No POC cursor advances until every selected source has
                 // passed the strict extractor and the final identity check.
-                session.labels.forEach { prepared.getValue(it).window.commit(session) }
-                tryCompose(session, earlyNative=earlyNative.takeIf{acceptsPrefixes&&
-                    geometry?.epoch==session.nativeEpoch.get()}, earlyTrial=trial,
-                    earlyPictures=earlyPictures.takeIf{acceptsPrefixes&&geometry?.epoch==session.nativeEpoch.get()},
-                    earlyGeometry=geometry) {
-                    !session.retired && isCurrent()
+                val version=session.composedFragments
+                publishPrepared(session,session.labels.map { prepared.getValue(it).window }) {
+                    tryCompose(session, earlyNative=earlyNative.takeIf{acceptsPrefixes&&
+                        geometry?.epoch==session.nativeEpoch.get()}, earlyTrial=trial,
+                        earlyPictures=earlyPictures.takeIf{acceptsPrefixes&&geometry?.epoch==session.nativeEpoch.get()},
+                        earlyGeometry=geometry) {
+                        !session.retired && isCurrent()
+                    }
                 }
-                session.lastFailure?.let { throw PermanentCaptureException("Protected composition rejected: $it") }
-                coldCommitted=true
+                coldCommitted=session.composedFragments!=version
+                if(coldCommitted) publishedPictures=earlyPictures.matched
                 Unit
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -1173,6 +1240,11 @@ internal object ProtectedHevcLiveComposition {
             if (!closed) {
                 closed = true
                 try{
+                    if(pictureAttempts>0 && app.grandvisor.DiagnosticLogs.recording) {
+                        android.util.Log.i("GrandVisorSingleDecoder",
+                            "PROTECTED_STAGED_PICTURES attempted=$pictureAttempts matched=${earlyPictures.matched} " +
+                                "consumed=$publishedPictures rejected=${pictureAttempts-publishedPictures}")
+                    }
                     prefixes.values.forEach { it.close() }
                     prefixes.clear()
                     prepared.values.forEach { it.window.close() }
@@ -1345,23 +1417,42 @@ internal object ProtectedHevcLiveComposition {
             track.trackId, track.width, track.height, track.timescale, track.originalFormat,
             configuration.nalLengthSize, configuration.parameterSetFingerprints.toList(), encryption
         )
-        if (state.representationSignature != signature) {
+        // The source byte identity includes signalling that is absent from
+        // codec fingerprints (e.g. a changed PSSH with an unchanged KID).
+        val changed=state.representationSignature != signature ||
+            state.initializationSegment?.contentEquals(bytes)!=true
+        if (changed) {
+            val replacement=bytes.copyOf()
             session.invalidateNativeProof()
-            state.clearWindow()
-            state.pocTracker.reset()
-            state.nextSequenceOrdinal = 0L
-            state.sawCodedPicture = false
-            state.afterEndOfSequence = false
-            session.outputInitializationSegment?.fill(0)
-            session.outputInitializationSegment = null
-            session.outputRepresentationSignature = null
-            session.lastComposedMasterSequenceOrdinal = -1L
-            session.outputHistory.forEach(OutputFragment::zero)
-            session.outputHistory.clear()
-            session.hasPublishedOutput = false
+            session.progressiveGeometry=null
+            session.successorParameters=null
+            // An offered empty slot is intentionally set up before initial
+            // capture. Keep it until the first exact layout comparison, but
+            // discard all stale parameter evidence on a source replacement.
+            if(state.initializationSegment!=null){
+                session.stagedParameterKey=null
+                session.outputParametersKey=null
+                session.outputParameters=null
+                session.nativeOutputParameters=null
+                session.nativeParameterEpoch=-1L
+            }
+            // The aligner compares epochs across every source. Resetting just
+            // the rotated label would leave it permanently one epoch behind.
+            val reset=if(state.initializationSegment!=null)session.feeds.values else listOf(state)
+            for (input in reset) {
+                input.clearWindow()
+                input.pocTracker.reset()
+                input.nextSequenceOrdinal=0L
+                input.sawCodedPicture=false
+                input.afterEndOfSequence=false
+            }
+            session.lastComposedMasterSequenceOrdinal=-1L
+            state.formatRevision++
+            state.initializationSegment?.fill(0)
+            state.initializationSegment=replacement
+            // The installed output remains intact until a complete replacement
+            // passes all checks. Readers continue to use its own init/history.
         }
-        state.initializationSegment?.fill(0)
-        state.initializationSegment = bytes.copyOf()
         state.recordMemory()
         state.initializationReport = report
         state.track = track
@@ -1388,24 +1479,42 @@ internal object ProtectedHevcLiveComposition {
         }
         private fun uncharge() = app.grandvisor.MediaMemoryAccounting.process.record(this,
             app.grandvisor.MediaMemoryAccounting.Kind.PROTECTED_SOURCE, 0L)
-        fun commit(session:Session){
+        fun stage(session:Session){
             check(!transferred)
-            state.clearWindow()
-            state.picturesByOrdinal.putAll(buffers)
-            state.window=pictures
-            state.pocTracker.commitFrom(tracker)
-            state.nextSequenceOrdinal=nextOrdinal
-            state.sawCodedPicture=sawCodedPicture
-            state.afterEndOfSequence=afterEndOfSequence
+            val target=session.feeds.getValue(state.label)
+            target.clearWindow()
+            target.picturesByOrdinal.putAll(buffers)
+            target.window=pictures
             transferred=true
             uncharge()
-            state.recordMemory()
+            target.recordMemory()
             session.status="PROTECTED_F1_SAMPLE_WINDOW_CAPTURED"
             session.lastFailure=null
+        }
+        fun advance(session:Session){
+            val target=session.feeds.getValue(state.label)
+            target.pocTracker.commitFrom(tracker)
+            target.nextSequenceOrdinal=nextOrdinal
+            target.sawCodedPicture=sawCodedPicture
+            target.afterEndOfSequence=afterEndOfSequence
         }
         override fun close(){
             if(!transferred)buffers.values.forEach(BufferedPicture::zero)
             uncharge()
+        }
+    }
+
+    /** Caller owns the composition monitor. Never advance a replay cursor
+     * for a rejected or superseded group, even if every source parsed. */
+    private inline fun publishPrepared(session:Session,windows:List<PreparedWindow>,compose:()->Unit) {
+        val before=session.composedFragments
+        try {
+            windows.forEach { it.stage(session) }
+            compose()
+            session.lastFailure?.let { throw PermanentCaptureException("Protected composition rejected: $it") }
+        } finally {
+            if(session.composedFragments!=before) windows.forEach { it.advance(session) }
+            else session.feeds.values.forEach(FeedState::clearWindow)
         }
     }
 
@@ -1415,7 +1524,18 @@ internal object ProtectedHevcLiveComposition {
         bytes: ByteArray,
         report: CmafBoxInspector.Report
     ) {
-        prepareMediaFragment(state,bytes,report).use{it.commit(session)}
+        // Media3 observers deliver sources independently. Queue at most one
+        // candidate per label. No source may advance POC on its own or reuse
+        // the previous committed group as evidence for a fresh publication.
+        state.clearWindow()
+        state.pendingResponse=prepareMediaFragment(state,bytes,report)
+        val ready=session.feeds.values.map { it.pendingResponse ?: return }
+        session.feeds.values.forEach { it.pendingResponse=null }
+        try {
+            publishPrepared(session,ready) { tryCompose(session) }
+        } finally {
+            ready.forEach(PreparedWindow::close)
+        }
     }
 
     private fun prepareMediaFragment(
@@ -1458,6 +1578,7 @@ internal object ProtectedHevcLiveComposition {
         private var afterEndOfSequence = state.afterEndOfSequence
         private val currentPictures = mutableListOf<HevcPictureSequenceAligner.PictureSample>()
         private val currentBuffers = linkedMapOf<Long, BufferedPicture>()
+        private var expectedDts:Long?=null
         private var visited = 0
         private var transferred = false
         private var ownedBytes=0L
@@ -1485,6 +1606,12 @@ internal object ProtectedHevcLiveComposition {
             val index = sample.sampleIndex
             val timing = fragmentInfo.fragment.sampleTimings.getOrNull(index)
                 ?: throw IllegalArgumentException("sample timing row is missing")
+            val dts = requireNotNull(timing.decodeTimeTicks)
+            val duration = requireNotNull(timing.durationTicks)
+            require(index==visited-1 && dts==(expectedDts ?: fragmentInfo.baseDecodeTimeTicks) && duration>0L) {
+                "discontinuous protected decode sequence"
+            }
+            expectedDts=Math.addExact(dts,duration)
             val encryption = fragmentInfo.fragment.sampleEncryptionMetadata.getOrNull(index)
                 ?: throw IllegalArgumentException("sample encryption row is missing")
             val ranges = requireNotNull(encryption.subsampleRanges) {
@@ -1506,6 +1633,10 @@ internal object ProtectedHevcLiveComposition {
             )
             require(accessUnit.slices.isNotEmpty()) {
                 "sample contains no parsed independent HEVC slice"
+            }
+            timing.sampleFlags?.let { flags ->
+                if ((flags and 0x03010000L)==0x02000000L)
+                    require(accessUnit.isRandomAccessPicture) { "Independent sample flag on a dependent picture" }
             }
             val header = accessUnit.slices.first().header
             val pocLsb = header.picOrderCntLsb
@@ -1564,7 +1695,11 @@ internal object ProtectedHevcLiveComposition {
                     track = fragmentInfo.track,
                     fragment = fragmentInfo.fragment,
                     noRaslOutputFlag = noRaslOutputFlag,
-                    pocTrackerBefore = trackerBefore
+                    pocTrackerBefore = trackerBefore,
+                    inspection = if (currentBuffers.size<32 && sampleLayout.nals.size<=16 &&
+                        sampleLayout.protectionRanges.size<=84) VerifiedSample(
+                            sample.sampleBytes,fragmentInfo.track,fragmentInfo.fragment,index,sampleLayout,accessUnit)
+                        else null
                 )
                 currentPictures += picture
                 currentBuffers[currentOrdinal] = buffered
@@ -1573,11 +1708,10 @@ internal object ProtectedHevcLiveComposition {
             val staged=currentBuffers[currentOrdinal]
             if(staged!=null){
                 ownedBytes+=staged.sampleBytes.size.toLong()+(staged.perSampleIvBytes?.size?:0)
-                if(stageNative!=null){
+                if (stageNative!=null || visited==1 || visited%16==0)
                     app.grandvisor.MediaMemoryAccounting.process.record(this,
                         app.grandvisor.MediaMemoryAccounting.Kind.PROTECTED_SOURCE,ownedBytes)
-                    stageNative.invoke(staged.sampleBytes,sampleLayout,accessUnit)
-                }
+                stageNative?.invoke(staged.sampleBytes,sampleLayout,accessUnit)
             }
         }
 
@@ -1599,24 +1733,26 @@ internal object ProtectedHevcLiveComposition {
     
             // A real 96-sample F1 window may cross multiple IDRs; duplicate
             // numeric POCs in distinct epochs must not be called ambiguous.
-            val epochCounts = linkedMapOf<Long, Int>()
-            val uniqueEpochPocs = HashSet<Pair<Long, Long>>(currentPictures.size)
-            val uniquePocs = HashSet<Long>(currentPictures.size)
-            var duplicateEpochKeys = 0
-            for (picture in currentPictures) {
-                val epoch = picture.irapEpochOrdinal
-                epochCounts[epoch] = (epochCounts[epoch] ?: 0) + 1
-                if (!uniqueEpochPocs.add(epoch to picture.picture.pictureOrderCount)) duplicateEpochKeys++
-                uniquePocs.add(picture.picture.pictureOrderCount)
+            if (app.grandvisor.DiagnosticLogs.recording) {
+                val epochCounts = linkedMapOf<Long, Int>()
+                val uniqueEpochPocs = HashSet<Pair<Long, Long>>(currentPictures.size)
+                val uniquePocs = HashSet<Long>(currentPictures.size)
+                var duplicateEpochKeys = 0
+                for (picture in currentPictures) {
+                    val epoch = picture.irapEpochOrdinal
+                    epochCounts[epoch] = (epochCounts[epoch] ?: 0) + 1
+                    if (!uniqueEpochPocs.add(epoch to picture.picture.pictureOrderCount)) duplicateEpochKeys++
+                    uniquePocs.add(picture.picture.pictureOrderCount)
+                }
+                val rawDuplicatePocs = currentPictures.size - uniquePocs.size
+                android.util.Log.i("GrandVisorSingleDecoder",
+                    "REAL_PROTECTED_POC_EPOCHS feed=${state.label} samples=${currentPictures.size} " +
+                        "epochs=${epochCounts.size} perEpoch=${epochCounts.values.joinToString(",")} " +
+                        "rawDuplicatePocs=${rawDuplicatePocs} " +
+                        "sameEpochDuplicates=${duplicateEpochKeys} " +
+                        "firstEpoch=${currentPictures.firstOrNull()?.irapEpochOrdinal} " +
+                        "lastEpoch=${currentPictures.lastOrNull()?.irapEpochOrdinal}")
             }
-            val rawDuplicatePocs = currentPictures.size - uniquePocs.size
-            android.util.Log.i("GrandVisorSingleDecoder",
-                "REAL_PROTECTED_POC_EPOCHS feed=${state.label} samples=${currentPictures.size} " +
-                    "epochs=${epochCounts.size} perEpoch=${epochCounts.values.joinToString(",")} " +
-                    "rawDuplicatePocs=${rawDuplicatePocs} " +
-                    "sameEpochDuplicates=${duplicateEpochKeys} " +
-                    "firstEpoch=${currentPictures.firstOrNull()?.irapEpochOrdinal} " +
-                    "lastEpoch=${currentPictures.lastOrNull()?.irapEpochOrdinal}")
             val prepared=PreparedWindow(state,workingTracker,nextOrdinal,sawCodedPicture,
                 afterEndOfSequence,currentPictures.toList(),currentBuffers)
 
@@ -1639,7 +1775,8 @@ internal object ProtectedHevcLiveComposition {
         destinationAddress=outputTileStarts[index],pocTracker=buffered.pocTrackerBefore.fork(),
         noRaslOutputFlag=buffered.noRaslOutputFlag,
         sequenceSampleOrdinal=buffered.picture.sequenceSampleOrdinal,
-        fragmentBaseDecodeTimeTicks=buffered.picture.fragmentBaseDecodeTimeTicks)
+        fragmentBaseDecodeTimeTicks=buffered.picture.fragmentBaseDecodeTimeTicks,
+        inspection=buffered.inspection)
 
     private fun tryCompose(session: Session, earlyNative:NativeProtectedPlan.EarlySlices?=null,
                            earlyTrial:app.grandvisor.PlanRProduction.Trial?=null,
@@ -1652,8 +1789,9 @@ internal object ProtectedHevcLiveComposition {
         try {
         val composeStartedNs = System.nanoTime()
         val composeStartedCpuNs = android.os.Debug.threadCpuTimeNanos()
-        val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
-        val gcAtStart = android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+        val measure=app.grandvisor.DiagnosticLogs.recording
+        val allocatedAtStart = if(measure) android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull() else null
+        val gcAtStart = if(measure) android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() else null
         if (session.feeds.values.any { it.window.size < MIN_ALIGN_PICTURES }) {
             session.status = "WAITING_FOR_FIVE_ALIGNED_PROTECTED_F1_PICTURES"
             return
@@ -1723,21 +1861,23 @@ internal object ProtectedHevcLiveComposition {
         if (mixedSizes && session.fullPictures) android.util.Log.i(
             "GrandVisorSingleDecoder", "PROTECTED_ATLAS_PLAN cacheHit=$atlasCacheHit " +
                 "feeds=${session.labels.size} codedSizes=${configs.map { it.sps.single().width to it.sps.single().height }}")
-        val sourceCoded = configs.joinToString(",") {
-            "${it.sps.single().width}x${it.sps.single().height}"
+        if (app.grandvisor.DiagnosticLogs.recording) {
+            val sourceCoded = configs.joinToString(",") {
+                "${it.sps.single().width}x${it.sps.single().height}"
+            }
+            android.util.Log.i("GrandVisorSingleDecoder",
+                "REAL_PROTECTED_PIPELINE_AUDIT feeds=${session.labels.size} " +
+                    "samples=${windows.joinToString(",") { it.samples.size.toString() }} " +
+                    "epochs=${windows.joinToString(",") {
+                        it.samples.map { sample -> sample.irapEpochOrdinal }.distinct().size.toString()
+                    }} coded=$sourceCoded " +
+                    "tencShapeMatch=$protectionShapeMatches kidMatch=$keyIdentitiesMatch " +
+                    "codingToolsMatch=$codingParametersCompatible mixedSizes=$mixedSizes " +
+                    "fullPictures=${session.fullPictures} " +
+                    "mixedAtlasFit=${if (mixedSizes) mixedPlan != null else "NOT_NEEDED"} " +
+                    "ivMatch=AWAITING_PICTURE_ALIGNMENT " +
+                    "drmKeysOrIvsLogged=false")
         }
-        android.util.Log.i("GrandVisorSingleDecoder",
-            "REAL_PROTECTED_PIPELINE_AUDIT feeds=${session.labels.size} " +
-                "samples=${windows.joinToString(",") { it.samples.size.toString() }} " +
-                "epochs=${windows.joinToString(",") {
-                    it.samples.map { sample -> sample.irapEpochOrdinal }.distinct().size.toString()
-                }} coded=$sourceCoded " +
-                "tencShapeMatch=$protectionShapeMatches kidMatch=$keyIdentitiesMatch " +
-                "codingToolsMatch=$codingParametersCompatible mixedSizes=$mixedSizes " +
-                "fullPictures=${session.fullPictures} " +
-                "mixedAtlasFit=${if (mixedSizes) mixedPlan != null else "NOT_NEEDED"} " +
-                "ivMatch=AWAITING_PICTURE_ALIGNMENT " +
-                "drmKeysOrIvsLogged=false")
         val alignmentStartedNs = System.nanoTime()
         val proof = HevcPictureSequenceAligner.align(
             feeds = windows,
@@ -1817,9 +1957,9 @@ internal object ProtectedHevcLiveComposition {
         val outputWidth=layout.width
         val outputHeight=layout.height
         val gridColumns=layout.columns
-        session.sourceGeometry=layout.sourceGeometry
         val outputSignature = listOf(
-            session.labels.map { session.feeds.getValue(it).representationSignature },
+            session.labels.map { session.feeds.getValue(it).formatRevision },
+            outputRequest,
             session.labels.size,
             session.sourceTileIndices,
             session.fullPictures,
@@ -1830,26 +1970,17 @@ internal object ProtectedHevcLiveComposition {
             outputParameters.sps.contentHashCode(),
             outputParameters.pps.contentHashCode()
         )
-        if (session.outputRepresentationSignature != outputSignature ||
-            session.outputInitializationSegment == null) {
-            // A first init belongs to the epoch already established by the input
-            // tracks. Advancing it here discarded all early pictures for that cut.
-            // Only replace an existing init after the new rewrite succeeds.
-            val replacement = ProtectedHevcCmafInitSegmentWriter.rewrite(
-                    source = requireNotNull(firstState.initializationSegment),
-                    output = outputParameters,
-                    context = "Live protected F1 composed initialization",
-                    requireNativeOutput = session.requireNativeOutput
-                )
-            session.outputInitializationSegment?.let {
-                session.invalidateNativeProof()
-                it.fill(0)
-            }
-            session.outputInitializationSegment = replacement
-            session.outputRepresentationSignature = outputSignature
-            session.lastComposedMasterSequenceOrdinal = -1L
+        val replacing=session.outputRepresentationSignature!=outputSignature ||
+            session.outputInitializationSegment==null
+        var candidateInit:ByteArray?=null
+        try {
+        if (replacing) {
+            candidateInit = ProtectedHevcCmafInitSegmentWriter.rewrite(
+                source = requireNotNull(firstState.initializationSegment),
+                output = outputParameters,
+                context = "Live protected F1 composed initialization",
+                requireNativeOutput = session.requireNativeOutput)
         }
-
         val outputTileStarts=layout.geometry.outputTileStarts
 
         val composedSamples = mutableListOf<ProtectedHevcCmafFragmentWriter.Sample>()
@@ -1995,7 +2126,7 @@ internal object ProtectedHevcLiveComposition {
                 firstMasterEvidence.sequenceSampleOrdinal
             ] ?: throw IllegalArgumentException("first main-feed sample is not retained")
             val sourceEncryption = requireNotNull(firstTrack.trackEncryption)
-            val outputInit = requireNotNull(session.outputInitializationSegment)
+            val outputInit = requireNotNull(candidateInit ?: session.outputInitializationSegment)
             val firstComposedDts = requireNotNull(composedSamples.firstOrNull()).let {
                 requireNotNull(firstMasterBuffer.picture.timing.decodeTimeTicks)
             }
@@ -2034,7 +2165,7 @@ internal object ProtectedHevcLiveComposition {
                 nativePlan.matchedSlices+earlyPictureSlices > 0 &&
                 nativePlan.matchedMaps+earlyPictureCount == composedSamples.size &&
                 (!directNative || nativePlan.matchedBatches+earlyPictureCount == composedSamples.size)
-            if (nativePlan != null) android.util.Log.i("GrandVisorSingleDecoder",
+            if (nativePlan != null && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "GB_PROTECTED_PLANNING matchedSlices=${nativePlan.matchedSlices} " +
                     "matchedMaps=${nativePlan.matchedMaps} batches=${nativePlan.matchedBatches} " +
                     "fallback=${session.nativeHeaderRejected} direct=$directNative " +
@@ -2057,34 +2188,50 @@ internal object ProtectedHevcLiveComposition {
                 height = outputSps.displayHeight,
                 alignmentOffsetsMillis = proof.offsetsByFeed.mapValues { it.value.offsetMillis },
                 nativeMedia = ownedFragment.native,
+                sourceSizes = session.labels.indices.associate { i ->
+                    val source = configs[i].sps.single()
+                    session.labels[i] to (source.displayWidth to source.displayHeight)
+                },
                 sharedHeapMedia = ownedFragment.heap?.let(HeapFragmentLease::take)
             )
             // Validate the new **unpublished** protected fragment together with the
             // previously retained outputs. If an 8-feed bitrate cannot hold the
             // minimum 1.5x startup lead inside our hard byte budget, reject without
             // mutating the committed history or retaining another ciphertext array.
+            val nextSequence=Math.addExact(session.outputSequenceNumber,1L)
+            val nextVersion=Math.addExact(session.composedFragments,1L)
+            val nextOrdinal=newMatches.last().sampleEvidenceByFeed.getValue(masterFeedId).sequenceSampleOrdinal
             val evictions = try {
                 ProtectedOutputHistoryPolicy.evictions(
-                    session.outputHistory.map { it.size } + newOutput.size
+                    if(replacing) listOf(newOutput.size) else session.outputHistory.map { it.size } + newOutput.size
                 )
                 .also {
                     requireCaptureCurrent(isCurrent)
-                    check(!session.retired){"Protected composition selection retired"}
+                    requireCaptureCurrent { !session.retired && sessions[session.group]===session &&
+                        session.nativeEpoch.get()==nativeEpoch }
                 }
             } catch (failure: Throwable) {
                 newOutput.zero()
                 unpublished = null // The new output released the owned storage.
                 throw failure
             }
+            val oldInit=if(replacing)session.outputInitializationSegment else null
+            val oldHistory=if(replacing)session.outputHistory.toList() else session.outputHistory.take(evictions)
+            if(replacing) {
+                session.outputHistory.clear()
+                session.outputInitializationSegment=outputInit
+                session.outputRepresentationSignature=outputSignature
+                candidateInit=null
+            } else repeat(evictions){session.outputHistory.removeAt(0)}
             session.outputHistory += newOutput
-            unpublished = null // History now owns the heap buffer or native lease.
-            repeat(evictions) { session.outputHistory.removeAt(0).zero() }
-            session.outputSequenceNumber = Math.addExact(session.outputSequenceNumber, 1L)
-            session.lastComposedMasterSequenceOrdinal =
-                newMatches.last().sampleEvidenceByFeed.getValue(masterFeedId).sequenceSampleOrdinal
-            session.composedFragments = Math.addExact(session.composedFragments, 1L)
-            // Publish this scalar only after the bounded history and valid init are complete.
-            session.hasPublishedOutput = true
+            unpublished=null
+            session.sourceGeometry=layout.sourceGeometry
+            session.outputSequenceNumber=nextSequence
+            session.lastComposedMasterSequenceOrdinal=nextOrdinal
+            session.composedFragments=nextVersion
+            session.hasPublishedOutput=true
+            oldInit?.fill(0)
+            oldHistory.forEach(OutputFragment::zero)
             // Exact first-fragment differential or independent direct checks
             // are only certified once the bounded history actually owns output.
             if (nativeComplete && nativeEnabled()) {
@@ -2111,6 +2258,7 @@ internal object ProtectedHevcLiveComposition {
                     "payloadCopy=AUTHORIZED_BORROWED generation=$nativeEpoch")
             session.status = "REAL_PROTECTED_F1_CMAF_COMPOSED_NOT_YET_PLAYED"
             session.lastFailure = null
+            if(!measure) return
             val allocated = allocatedAtStart?.let { before ->
                 android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
                     ?.let { (it - before).coerceAtLeast(0L) }
@@ -2139,6 +2287,7 @@ internal object ProtectedHevcLiveComposition {
             plannedPictures.forEach { it.close() }
             outputBytesToClear.forEach { it.fill(0) }
         }
+        } finally { candidateInit?.fill(0) }
         } finally {
             android.os.Trace.endSection()
         }
@@ -2150,19 +2299,24 @@ internal object ProtectedHevcLiveComposition {
     ): Pair<Int, Int> {
         val vps = configuration.vps.single()
         val vui = sps.vuiMetadata
-        val numerator = vps.timeScale?.takeIf { it > 0L }
-            ?: vui?.timeScale?.takeIf { it > 0L }
-            ?: configuration.averageFrameRate.takeIf { it > 0 }?.toLong()
-            ?: throw IllegalArgumentException("active HEVC configuration has no usable frame-rate timing")
-        val denominator = vps.numUnitsInTick?.takeIf { it > 0L }
-            ?: vui?.numUnitsInTick?.takeIf { it > 0L }
-            ?: configuration.averageFrameRate.takeIf { it > 0 }?.let { 256L }
-            ?: throw IllegalArgumentException("active HEVC configuration has no usable frame-rate denominator")
-        val (reducedNumerator, reducedDenominator) = reducePositiveHevcFrameRate(numerator, denominator)
-        require(reducedNumerator in 1..240 && reducedDenominator in 1..1000) {
-            "derived HEVC frame rate is outside supported bounds"
+        return protectedFrameRate(vps.timeScale,vps.numUnitsInTick,
+            vui?.timeScale,vui?.numUnitsInTick,configuration.averageFrameRate)
+    }
+
+    internal fun protectedFrameRate(vpsN:Long?,vpsD:Long?,vuiN:Long?,vuiD:Long?,average:Int):Pair<Int,Int>{
+        fun valid(n:Long?,d:Long?):Pair<Int,Int>? {
+            if(n==null || d==null || n<=0L || d<=0L)return null
+            val rate=reducePositiveHevcFrameRate(n,d)
+            require(rate.second<=1_000_000 && rate.first.toLong() in rate.second.toLong()..240L*rate.second) {
+                "derived HEVC frame rate is outside supported bounds"
+            }
+            return rate
         }
-        return reducedNumerator to reducedDenominator
+        val vps=valid(vpsN,vpsD)
+        val vui=valid(vuiN,vuiD)
+        require(vps==null || vui==null || vps==vui) { "Conflicting protected HEVC frame rates" }
+        return vps ?: vui ?: valid(average.toLong(),256L)
+            ?: throw IllegalArgumentException("active HEVC configuration has no complete frame-rate timing")
     }
 
     private fun stateFailure(session: Session, reason: String) {

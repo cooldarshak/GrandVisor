@@ -3,6 +3,14 @@ package app.grandvisor.tiled
 import app.grandvisor.DefaultNetworkEpoch
 import app.grandvisor.DefaultNetworkEpochReducer
 import app.grandvisor.PickerWarmSelectionPolicy
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Transient continuation of one authorized live offer. The ordinary network
  * path remains authoritative when timing, request identity or freshness changes. */
@@ -93,4 +101,148 @@ internal object PublishedProbeReuse {
     fun skipLookup(active:Boolean,ageMs:Long,complete:Boolean):Boolean =
         ageMs in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS &&
             (active || complete || ageMs<200L)
+}
+
+/**
+ * Confined to the same main looper as the pool. Decreasing the limit lets
+ * existing owners drain and stops further admissions until they fit. Raising
+ * it admits queued calls in order without restarting their deadlines.
+ */
+internal class PublishedReadPermits(limit: Int) {
+    private val waiting = ArrayDeque<CompletableDeferred<Unit>>()
+    private var held = 0
+    var limit = limit.also { require(it in 1..3) }
+        private set
+    val availablePermits: Int get() = (limit - held).coerceAtLeast(0)
+
+    fun resize(value: Int) {
+        require(value in 1..3)
+        limit = value
+        admit()
+    }
+
+    private fun admit() {
+        while (held < limit && waiting.isNotEmpty()) {
+            val next = waiting.removeFirst()
+            held++
+            next.complete(Unit)
+        }
+    }
+
+    suspend fun acquire() {
+        currentCoroutineContext().ensureActive()
+        if (held < limit) {
+            held++
+            return
+        }
+        val turn = CompletableDeferred<Unit>()
+        waiting.addLast(turn)
+        try {
+            turn.await()
+        } catch (failure: Throwable) {
+            // Cancellation can win after the slot is granted but before
+            // await resumes. Return only a slot we actually received.
+            if (!waiting.remove(turn)) release()
+            throw failure
+        }
+    }
+
+    fun release() {
+        check(held > 0)
+        held--
+        admit()
+    }
+}
+
+/** One main-looper owner per authorized transport. A successor may assume a
+ * pending read, but never the previous selection's presentation authority.
+ * Completed offers remain single-use and retain their original expiry. */
+internal class PublishedReadPool(limit: Int,
+    private val nowMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+) : AutoCloseable {
+    val permits = PublishedReadPermits(limit)
+    val limit get() = permits.limit
+    fun resize(value: Int) = permits.resize(value)
+
+    private class Flight(var target: F1DashFeedCapture.Feed) {
+        lateinit var job: Job
+        var completed: RollingFeedPreparation? = null
+    }
+    // Labels can change across edits. Keep the same identity contract as
+    // RollingFeedHandoff.take, within this authorized transport and epoch.
+    private fun identity(feed: F1DashFeedCapture.Feed) =
+        feed.copy(label = "", alternativeManifestUrls = feed.alternativeManifestUrls.toList())
+
+    private val pending = mutableMapOf<F1DashFeedCapture.Feed, Flight>()
+    val ready = mutableMapOf<F1DashFeedCapture.Feed,RollingFeedPreparation>()
+    private var closed = false
+
+    fun retain(feeds: List<F1DashFeedCapture.Feed>, now: Long) {
+        val wanted = feeds.associateBy(::identity)
+        for ((key,flight) in pending.toMap()) {
+            val target = wanted[key]
+            if (target == null) {
+                pending.remove(key)
+                flight.job.cancel()
+            } else flight.target = target
+        }
+        for ((key,probe) in ready.toMap()) {
+            val target = wanted[identity(key)]
+            if (target == null || !probe.reusable(now)) {
+                ready.remove(key)
+                probe.close()
+            } else if (target != key) {
+                ready.remove(key)
+                if (target in ready) probe.close() else ready[target] = probe
+            }
+        }
+    }
+
+    suspend fun acquire(owner: CoroutineScope, feed: F1DashFeedCapture.Feed,
+                        budgetMs: Long, load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
+        if (closed || budgetMs <= 0) return null
+        currentCoroutineContext().ensureActive()
+        ready[feed]?.let { if (it.reusable(nowMs())) return it.window }
+        val key = identity(feed)
+        val flight = pending[key]?.takeUnless { it.job.isCompleted } ?: Flight(feed).also { fresh ->
+            fresh.job = owner.launch(start = CoroutineStart.LAZY) {
+                var result: RollingFeedPreparation? = null
+                try {
+                    val completed = withTimeoutOrNull(budgetMs) {
+                        permits.acquire()
+                        try {
+                            if (!closed && pending[key] === fresh) result = load()
+                        } finally { permits.release() }
+                        true
+                    }
+                    if (completed == true && !closed && pending[key] === fresh) result?.let {
+                        val replaced = ready.put(fresh.target, it)
+                        result = null
+                        fresh.completed = it
+                        replaced?.close()
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // Optional manifest failure leaves ordinary acquisition intact.
+                } finally {
+                    if (pending[key] === fresh) pending.remove(key)
+                    result?.close()
+                }
+            }
+            pending[key] = fresh
+        }
+        // A short subscriber deadline cannot cancel another owner's longer
+        // read. A late subscriber cannot extend the producer's original TTL.
+        return withTimeoutOrNull(budgetMs) {
+            flight.job.join()
+            if (pending[key] === flight) pending.remove(key)
+            flight.completed?.takeIf { !closed && ready[flight.target] === it }?.window
+        }
+    }
+
+    override fun close() {
+        closed = true
+        retain(emptyList(),0L)
+    }
 }

@@ -176,7 +176,8 @@ class F1HlsFeedCaptureTest {
         val decoder = installFixtureHevcDecoder()
         try {
             assertTrue("fixture capacity",HevcArchiveDecoderCapability.supportsClearAtlas(1024,960,25.0,decoder))
-            for (scenario in listOf("default","preview","pin","rate","geometry","decoder","period")) {
+            for (scenario in listOf("default","preview","pin","rate","geometry","decoder","period",
+                "samePeriod","mismatchedInit","badInit","missingPlaylist","timeout","cancel","pressure","sameMap","revoked","shorter")) {
                 val aligned = scenario != "geometry"
                 val anchor = if (aligned) File(dir!!,"feed_aligned_programme.hevc") else null
                 val files = network(2,annexBFile=anchor).files.toMutableMap()
@@ -186,11 +187,29 @@ class F1HlsFeedCaptureTest {
                     files[root + "small/" + url.removePrefix(root)] = data
                 files[master] = (files.getValue(master).decodeToString() + low.getValue(master).decodeToString()
                     .substringAfter("#EXTM3U\n").replace("video.m3u8","small/video.m3u8")).toByteArray()
-                if (scenario == "period") {
+                val periodProbe = scenario in setOf("period","samePeriod","mismatchedInit","badInit",
+                    "missingPlaylist","timeout","cancel","pressure","sameMap","revoked","shorter")
+                if (periodProbe) {
                     val key = root + "video.m3u8"
                     files[key] = files.getValue(key).decodeToString().replace(
                         "#EXTINF:1.0,\ns1.m4s", "#EXT-X-DISCONTINUITY\n#EXTINF:1.0,\ns1.m4s").toByteArray()
                 }
+                if (scenario == "samePeriod") {
+                    val key = root + "small/video.m3u8"
+                    files[key] = files.getValue(key).decodeToString().replace(
+                        "#EXTINF:1.0,\ns1.m4s", "#EXT-X-DISCONTINUITY\n#EXTINF:1.0,\ns1.m4s").toByteArray()
+                }
+                if (scenario == "shorter") {
+                    val key = root + "small/video.m3u8"
+                    files[key] = (files.getValue(key).decodeToString().substringBefore("s0.m4s") +
+                        "s0.m4s\n#EXT-X-ENDLIST\n").toByteArray()
+                }
+                if (scenario == "sameMap") {
+                    val key = root + "small/video.m3u8"
+                    files[key] = files.getValue(key).decodeToString().replace("init.mp4","../init.mp4").toByteArray()
+                }
+                if (scenario == "badInit") files[root + "small/init.mp4"] = byteArrayOf(1,2,3)
+                if (scenario == "mismatchedInit") files[root + "small/init.mp4"] = files.getValue(root + "init.mp4").copyOf()
                 val pin = scenario == "pin"
                 val mismatch = scenario == "rate"
                 val input = if (!mismatch) files else files.mapValues { (url, data) ->
@@ -200,7 +219,18 @@ class F1HlsFeedCaptureTest {
                 }
                 val ceiling = if (scenario == "preview" || scenario == "geometry") 270 else 540
                 val net = Network(input,mapOf("Cache-Control" to listOf("max-age=30")))
+                net.beforeOpen = { spec ->
+                    val url = spec.uri.toString()
+                    if (url == root+"small/video.m3u8" && scenario=="missingPlaylist") throw java.io.IOException("offline")
+                    if (url == root+"small/init.mp4") when (scenario) {
+                        "timeout" -> throw java.net.SocketTimeoutException("alternate")
+                        "cancel" -> throw java.io.InterruptedIOException("alternate")
+                    }
+                }
                 val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
+                if (scenario=="revoked") net.afterClose = { uri ->
+                    if (uri.toString()==root+"small/init.mp4") cache.clear()
+                }
                 val scope = cache.scope("ua","auth","entitlement")
                 val (mirror, receipt) = scope.withWarmReceipt()
                 val warm = F1HlsFeedCapture(net.factory,finiteReuse=mirror,speculativeMetadata=true,metadataScope={"wifi"})
@@ -213,11 +243,21 @@ class F1HlsFeedCaptureTest {
                 val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
                 try {
                     val targets = mapOf("channel-0" to 540,"channel-1" to ceiling)
-                    val prepared = runCatching { capture.prepareVod(feeds(2),100,"channel-0",preferredHeight=540,
+                    val before = SpeculativeMemoryAdmission.process.snapshot().first
+                    val pressure = if (scenario=="pressure") requireNotNull(
+                        SpeculativeMemoryAdmission.process.tryReserve(8L*1024*1024,64L*1024*1024)) else null
+                    val prepared = try { runCatching { capture.prepareVod(feeds(2),100,"channel-0",preferredHeight=540,
                         preferredHeights=targets, incumbentLabels=setOf("channel-0"),
                         exactHeights=if (pin) targets else mapOf("channel-0" to 540),
                         quickOnboards=setOf("channel-1"),runningFrameRate=25.0,
-                        wideDecoderName=if (scenario == "decoder") "other.decoder" else decoder) }
+                        wideDecoderName=if (scenario == "decoder") "other.decoder" else decoder) } } finally { pressure?.close() }
+                    assertEquals(scenario, before, SpeculativeMemoryAdmission.process.snapshot().first)
+                    if (scenario=="cancel" || scenario=="revoked") {
+                        val error = prepared.exceptionOrNull()
+                        assertTrue("$scenario: $error", if (scenario=="cancel") error is java.io.InterruptedIOException
+                            else error is kotlinx.coroutines.CancellationException)
+                        continue
+                    }
                     if (scenario == "decoder" || scenario == "geometry") {
                         prepared.getOrNull()?.close()
                         assertTrue(scenario, prepared.exceptionOrNull() is PermanentCaptureException)
@@ -225,11 +265,29 @@ class F1HlsFeedCaptureTest {
                         continue
                     }
                     val session = prepared.getOrThrow()
-                    val expected = if (scenario == "default" || pin) 540 else 270
+                    val expected = if (scenario == "default" || pin || (periodProbe && scenario!="period")) 540 else 270
                     try {
                         assertEquals(540,session.actualSourceDimensions["channel-0"]?.second)
                         assertEquals(scenario,expected,session.actualSourceDimensions["channel-1"]?.second)
                         assertTrue(session.segment(0).isNotEmpty())
+                        if (periodProbe) {
+                            val uri = root + if (expected == 540) "init.mp4" else "small/init.mp4"
+                            val expectedBytes = files.getValue(uri).copyOf()
+                            val source = HevcArchiveVodSession::class.java.getDeclaredField("sourceInitialization")
+                                .apply { isAccessible=true }.get(session) as ArchiveInitializationBacking
+                            source.read { bytes ->
+                                assertArrayEquals(scenario,expectedBytes,bytes[1])
+                                assertTrue(CmafBoxInspector.inspect(bytes[1]).initializationSegmentPresent)
+                            }
+                            if (expected == 540) {
+                                val key = FiniteArchiveMetadataReuse.InitKey(uri,0L,-1L)
+                                val cached = requireNotNull(scope.initializationHit(key,networkScope="wifi"))
+                                try { assertArrayEquals(scenario,expectedBytes,cached.bytes) }
+                                finally { cached.bytes.fill(0) }
+                            }
+                            if (scenario in setOf("pressure","samePeriod","shorter"))
+                                assertFalse(net.requested.contains(root+"small/init.mp4"))
+                        }
                         if (scenario == "preview") System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let { out ->
                             File(out).mkdirs()
                             File(out, "a7-mixed-preview.mp4").outputStream().use { output ->
@@ -239,9 +297,25 @@ class F1HlsFeedCaptureTest {
                         }
                     } finally { session.close() }
                     assertEquals(1,net.requested.count { it == master })
-                    assertEquals(if (expected == 540) 0 else 1,net.requested.count { it == root+"small/video.m3u8" })
+                    assertEquals(if (expected == 540 && !periodProbe) 0 else 1,net.requested.count { it == root+"small/video.m3u8" })
                     assertEquals(scenario,if (scenario == "preview") 0 else 1,net.requested.count { it == root+"video.m3u8" })
                     assertEquals(1,net.requested.count { it == "https://media.test/f0/video.m3u8" })
+                    if (scenario == "sameMap") {
+                        capture.reset()
+                        val initReads=net.requested.count { it == root+"init.mp4" }
+                        val retry=F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
+                        try {
+                            val again=retry.prepareVod(feeds(2),100,"channel-0",preferredHeight=540,
+                                preferredHeights=targets, incumbentLabels=setOf("channel-0"),
+                                exactHeights=mapOf("channel-0" to 540),quickOnboards=setOf("channel-1"),
+                                runningFrameRate=25.0,wideDecoderName=decoder)
+                            try {
+                                assertEquals(540,again.actualSourceDimensions["channel-1"]?.second)
+                                assertTrue(again.segment(0).isNotEmpty())
+                                assertEquals(initReads,net.requested.count { it == root+"init.mp4" })
+                            } finally { again.close() }
+                        } finally { retry.reset() }
+                    }
                 } finally { capture.reset(); cache.clear() }
             }
         } finally {
@@ -2312,6 +2386,63 @@ seg.m4s
         }
     }
 
+    @Test fun rollingHlsChecksRemainingAuthorizedMasterForRequestedHeightAndPreservesLowerFallback() = runBlocking {
+        val camera = feeds(2)[1]
+        val first = camera.manifestUrl.replace("master", "first")
+        val second = camera.manifestUrl.replace("master", "second")
+        fun master(size:String, rendition:String) = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"hvc1.1.6.L93.B0\",RESOLUTION=$size\n$rendition.m3u8\n"
+        val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n" +
+            "#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nv.m4s\n"
+        val files = mapOf(
+            camera.manifestUrl to master("960x540","avc").replace("hvc1.1.6.L93.B0","avc1.640028"),
+            first to master("480x270","low"), second to master("960x540","target"),
+            camera.manifestUrl.replace("master","low") to video,
+            camera.manifestUrl.replace("master","target") to video
+        ).mapValues { it.value.toByteArray() }
+        for (mode in listOf("recover","explicitLow","offline","timeout","interrupted","quickVod")) {
+            val net = Network(files + mapOf(
+                "https://media.test/f0/master.m3u8" to master("960x540","programme").toByteArray(),
+                "https://media.test/f0/programme.m3u8" to video.toByteArray()
+            ))
+            net.beforeOpen = { spec ->
+                if (spec.uri.toString() == second) when (mode) {
+                    "offline" -> throw java.io.IOException("offline")
+                    "timeout" -> throw java.net.SocketTimeoutException("optional sibling")
+                    "interrupted" -> throw java.io.InterruptedIOException("cancelled")
+                }
+            }
+            val capture = F1HlsFeedCapture(net.factory)
+            val request = camera.copy(alternativeManifestUrls = listOf(first,second),
+                preferredHeight = if (mode == "explicitLow") 270 else 540)
+            try {
+                if (mode == "quickVod") {
+                    val programme = feeds(2).first()
+                    // The intentionally growing playlists cannot become a finite
+                    // session. Verify which camera was opened before that gate.
+                    val result = runCatching {
+                        capture.prepareVod(listOf(programme, request), 0, programme.label,
+                            preferredHeight = 540, quickOnboards = setOf(camera.label),
+                            exactHeights = mapOf(programme.label to 540)).close()
+                    }
+                    assertTrue(result.isFailure)
+                    assertTrue(net.requested.any { it.endsWith("/target.m3u8") })
+                    assertFalse(net.requested.any { it.endsWith("/low.m3u8") })
+                    continue
+                }
+                if (mode == "interrupted") {
+                    val failure = runCatching { capture.preparePublishedFeed(request)?.close() }.exceptionOrNull()
+                    assertTrue(failure is java.io.InterruptedIOException)
+                    assertFalse(net.requested.any { it.endsWith("/low.m3u8") })
+                    continue
+                }
+                requireNotNull(capture.preparePublishedFeed(request)).close()
+                assertEquals(if (mode == "explicitLow") 0 else 1,net.requested.count { it == second })
+                assertEquals(if (mode == "recover") 1 else 0,net.requested.count { it.endsWith("/target.m3u8") })
+                assertEquals(if (mode == "recover") 0 else 1,net.requested.count { it.endsWith("/low.m3u8") })
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun legacyAvcUsesSecondMasterOnlyForIncompatibleFirstLadder() = runBlocking<Unit> {
         val main = feeds(2).first()
         val first = main.manifestUrl.replace("master", "first")
@@ -3119,7 +3250,16 @@ unsupported-video.m3u8
                 val cap = 16L*1024*1024
                 assertNull(scope.fragment(key,cap,network))
                 val camera = feeds(1).first()
-                assertTrue(capture.warmMetadata(camera,100,128,upcoming,sharedCamera=true) { true })
+                val reads=app.grandvisor.MediaOriginRecovery.programmeReads
+                val checked=java.util.concurrent.atomic.AtomicBoolean()
+                val progress=F1HlsFeedCapture.WarmProgress().apply {
+                    spareVideoRead={ checked.set(true); reads.get()==1 }
+                }
+                reads.incrementAndGet()
+                try {
+                    assertTrue(capture.warmMetadata(camera,100,128,upcoming,progress,sharedCamera=true) { true })
+                    assertTrue(checked.get())
+                } finally { app.grandvisor.MediaOriginRecovery.releaseRead(reads) }
                 assertEquals(listOf(root+"s1.m4s"),net.requested.filter { it.endsWith(".m4s") })
                 receipt.retireReads()
                 val next = scope.expectingReceipt(scope.withWarmReceipt().second)

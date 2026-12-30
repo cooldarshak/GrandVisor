@@ -346,6 +346,23 @@ class CmafBoxInspectorTest {
         assertFalse(timing.durationIsEmpty)
     }
 
+    @Test fun zeroTfhdDefaultsBlockTrexInheritanceButAllowExplicitTrunValues() {
+        val prior = CmafBoxInspector.inspect(fragmentedInitSegment(51,90000))
+        val init = prior.copy(fragmentDefaults=listOf(prior.fragmentDefaults.single().copy(
+            defaultSampleDuration=3000L,defaultSampleSize=100L)))
+        fun timing(zero:Boolean,overrideValues:Boolean):CmafBoxInspector.SampleTiming {
+            val fields=if(zero)int(0)+int(0) else byteArrayOf()
+            val tfhd=box("tfhd",int(if(zero)0x18 else 0)+int(51)+fields)
+            val tfdt=box("tfdt",int(0)+int(0))
+            val trun=box("trun",if(overrideValues)int(0x300)+int(1)+int(500)+int(20) else int(0)+int(1))
+            val moof=box("moof",box("mfhd",ByteArray(8))+box("traf",tfhd+tfdt+trun))
+            return CmafBoxInspector.inspect(moof,init).fragments.single().sampleTimings.single()
+        }
+        timing(false,false).let{ assertEquals(3000L,it.durationTicks); assertEquals(100L,it.sampleSizeBytes) }
+        timing(true,false).let{ assertNull(it.durationTicks); assertNull(it.sampleSizeBytes) }
+        timing(true,true).let{ assertEquals(500L,it.durationTicks); assertEquals(20L,it.sampleSizeBytes) }
+    }
+
     @Test fun doesNotTreatZeroTrexDefaultsAsRealSampleDurationsOrSizes() {
         val init = fragmentedInitSegment(trackId = 51, timescale = 90000)
         val tfhd = box("tfhd", byteArrayOf(0,0,0,0) + int(51))

@@ -89,6 +89,9 @@ internal class F1DashFeedCapture(
         val manifest: DashManifest,
         val period: Period,
         val periodIndex: Int,
+        // Reuse exactly the validated index/init/base URL set across selection,
+        // warm handoff and refresh. A higher unindexed offer cannot win again.
+        val usable: List<Representation>,
         val representation: Representation,
         val index: DashSegmentIndex,
         val baseUrl: String,
@@ -677,6 +680,7 @@ internal class F1DashFeedCapture(
             manifest = manifest,
             period = period,
             periodIndex = periodIndex,
+            usable = declared,
             representation = preferred,
             index = index,
             baseUrl = base,
@@ -692,10 +696,7 @@ internal class F1DashFeedCapture(
      */
     private fun independentRepresentation(loaded: LoadedFeed): Representation {
         val cap = loaded.feed.preferredHeight?.takeIf { it > 0 } ?: maximumVideoHeight
-        return loaded.period.adaptationSets
-            .filter { it.type == C.TRACK_TYPE_VIDEO || it.representations.any(::isHevc) }
-            .flatMap { it.representations }
-            .filter(::isHevc)
+        return loaded.usable
             .filter { it.format.width > 0 && it.format.height in maxOf(1, minimumVideoHeight)..cap }
             .maxWithOrNull(compareBy<Representation> { it.format.height }
                 .thenBy { it.format.width }.thenBy { it.format.bitrate })
@@ -778,8 +779,14 @@ internal class F1DashFeedCapture(
                             }
                             ready[i] = InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
                         } }
-                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                            "A11_DASH lane=$i feeds=${feeds.size} height=${item.representation.format.height} initReused=${ready[i]==null}")
+                        if (app.grandvisor.DiagnosticLogs.recording) {
+                            val init = ready[i] ?: initializationByLabel[label]
+                            val source = init?.report?.tracks?.singleOrNull { it.hevcConfiguration != null }
+                                ?.hevcConfiguration?.sps?.singleOrNull()
+                            android.util.Log.i("PitwallPlanT",
+                                "A11_DASH lane=$i feeds=${feeds.size} height=${item.representation.format.height} initReused=${ready[i]==null} " +
+                                    "requested=${item.feed.preferredHeight ?: 0} actual=${source?.displayWidth ?: 0}x${source?.displayHeight ?: 0}")
+                        }
                         item
                     } }
                     feeds.indices.map { tasks.getValue(it) }.awaitAll()
@@ -807,17 +814,13 @@ internal class F1DashFeedCapture(
 
     private fun chooseCommonHevcSize(feeds: List<LoadedFeed>, manualHeight: Int?): Pair<Int, Int>? {
         val common = feeds.map { loaded ->
-            loaded.period.adaptationSets
-                .filter { it.type == C.TRACK_TYPE_VIDEO || it.representations.any(::isHevc) }
-                .flatMap { it.representations }
-                .filter(::isHevc)
+            loaded.usable
                 .map { it.format.width to it.format.height }
                 .filter { (width, height) -> width > 0 && height in maxOf(1, minimumVideoHeight)..maximumVideoHeight }
                 .toSet()
         }.reduce { left, right -> left intersect right }
         if (manualHeight != null) {
-            if (feeds.all { loaded -> loaded.period.adaptationSets
-                    .flatMap { it.representations }.any { isHevc(it) && it.format.height == manualHeight } } &&
+            if (feeds.all { loaded -> loaded.usable.any { it.format.height == manualHeight } } &&
                 common.none { it.second == manualHeight })
                 throw PermanentCaptureException("Requested ${manualHeight}p feeds have incompatible advertised geometries or capture bounds")
             return HevcArchiveRenditionPlan.chooseManual(common, manualHeight, minimumVideoHeight, feeds.size, 4096)
@@ -826,9 +829,7 @@ internal class F1DashFeedCapture(
         // A soft Auto preference only applies to the common route.
         val preferred = autoPreferredHeight?.coerceIn(1, maximumVideoHeight)
         val costs = if (autoBandwidthBps != null) HevcArchiveRenditionPlan.aggregateBitrates(feeds.map { loaded ->
-            loaded.period.adaptationSets
-                .filter { it.type == C.TRACK_TYPE_VIDEO || it.representations.any(::isHevc) }
-                .flatMap { it.representations }.filter(::isHevc)
+            loaded.usable
                 .map { Triple(it.format.width, it.format.height, it.format.bitrate) }
         }) else emptyMap()
         return if (maximumVideoHeight <= 1080 || minimumVideoHeight > 0 || preferred != null || autoBandwidthBps != null)
@@ -838,10 +839,7 @@ internal class F1DashFeedCapture(
     }
 
     private fun LoadedFeed.representationFor(width: Int, height: Int): Representation {
-        return period.adaptationSets
-            .filter { it.type == C.TRACK_TYPE_VIDEO || it.representations.any(::isHevc) }
-            .flatMap { it.representations }
-            .filter(::isHevc)
+        return usable
             .filter { it.format.width == width && it.format.height == height }
             .maxByOrNull { it.format.bitrate }
             ?: throw PermanentCaptureException("${feed.label}: common HEVC rendition disappeared during selection")
@@ -885,10 +883,7 @@ internal class F1DashFeedCapture(
             val loaded = candidate.handoff.take(feed, rollingAuthority, network, now, utc) ?: continue
             if (positionMs != null && positionMs < loaded.period.startMs) continue
             actualProtocols[feed.label] = ManifestProtocol.DASH
-            advertised[feed.label] = loaded.period.adaptationSets.asSequence()
-                .flatMap { it.representations.asSequence() }.filter(::isHevc)
-                .map { it.format.width to it.format.height }.filter { it.first > 0 && it.second > 0 }
-                .distinct().toList()
+            advertised[feed.label] = loaded.usable.map { it.format.width to it.format.height }.distinct()
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                 "A6_LIVE_PREPARATION protocol=DASH result=ADOPTED")
             return loaded.copy(feed = feed, prepared = true)

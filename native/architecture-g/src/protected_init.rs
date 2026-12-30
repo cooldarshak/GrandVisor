@@ -47,9 +47,30 @@ pub(crate) fn pack(source: &[u8], hvcc: &[u8], layout: &[i32]) -> Option<Vec<u8>
         let at = n(triple[0])?; let header = n(triple[1])?; let proposed = n(triple[2])?;
         let size = box_size(source,at,header)?;
         let bound = at.checked_add(size)?;
-        if at >= last || bound < last_end || bound > source.len()
+        if at.checked_add(header)? > last || bound < last_end || bound > source.len()
             || source.get(at.checked_add(4)?..at.checked_add(8)?)? != expected[i]
             || proposed != size.checked_sub(old)?.checked_add(hvcc.len())? || proposed < header { return None; }
+        if i == 5 {
+            // The dimensions must be the final two fixed-point fields of
+            // the unique direct tkhd child belonging to this video's trak.
+            let mut cursor=at.checked_add(header)?;
+            let mut found=false;
+            let mut children=0;
+            while cursor < bound {
+                children+=1;
+                if children>20_000 || bound-cursor<8 { return None; }
+                let h=if read32(source,cursor)?==1 {16} else {8};
+                let extent=box_size(source,cursor,h)?;
+                if extent<h || extent>bound-cursor {return None;}
+                if source.get(cursor+4..cursor+8)?==b"tkhd" {
+                    let payload=match source.get(cursor+h)? {0=>84,1=>96,_=>return None};
+                    if found || extent!=h+payload || cursor+extent-8!=tkhd_dims{return None;}
+                    found=true;
+                }
+                cursor+=extent;
+            }
+            if !found {return None;}
+        }
         last = at; last_end = bound;
     }
     let entry = n(layout[6])?;
@@ -86,7 +107,7 @@ mod tests {
         let mut sp=vec![0;8];sp.extend_from_slice(&encv);
         let stsd=bx(b"stsd",&sp);
         let stbl=bx(b"stbl",&stsd); let minf=bx(b"minf",&stbl); let mdia=bx(b"mdia",&minf);
-        let tkhd=bx(b"tkhd",&[0;16]);
+        let tkhd=bx(b"tkhd",&[0;84]);
         let mut tp=mdia.clone();tp.extend_from_slice(&tkhd);
         let trak=bx(b"trak",&tp); let source=bx(b"moov",&trak);
         let entry=56;
@@ -102,6 +123,13 @@ mod tests {
         assert_eq!(&out[start..start+replacement.len()],replacement.as_slice());
         assert_eq!(&out[start+replacement.len()..start+replacement.len()+sinf.len()],sinf.as_slice());
         assert_eq!(read32(&out,tkhd_dims+delta),Some(1280<<16));
+        for wrong in [tkhd_dims-4,0,entry+8] {
+            let mut bad=layout.clone(); bad[3]=wrong as i32;
+            assert!(pack(&source,&replacement,&bad).is_none());
+        }
+        let mut bad=source.clone();
+        bad[tkhd_dims+8-84]=1;
+        assert!(pack(&bad,&replacement,&layout).is_none());
         layout[6]+=1; assert!(pack(&source,&replacement,&layout).is_none());
     }
 }

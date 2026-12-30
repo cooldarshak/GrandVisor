@@ -198,6 +198,25 @@ mod tests {
     }
 
     #[test]
+    fn rejects_the_first_range_that_overflows_saiz_for_each_iv_width() {
+        for (iv, limit) in [(0, 42), (8, 40), (16, 39)] {
+            for ranges in [limit, limit + 1] {
+                let mut p = packet(iv, 0);
+                p.truncate(24);
+                for v in [1, 1, ranges * 16, 0x02000000, 0] {
+                    u32_out(&mut p, v);
+                }
+                p.extend(vec![0x23; iv as usize]);
+                p.extend_from_slice(&(ranges as u16).to_be_bytes());
+                for _ in 0..ranges {
+                    p.extend([0, 0, 0, 0, 0, 16]);
+                }
+                assert_eq!(write(&p).is_ok(), ranges == limit);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_invalid_coverage_timing_and_unbounded_records() {
         let p = packet(8, 0);
         for (offset, value) in [(4, 0u32), (8, 0), (20, 12), (24, 4097), (28, 0), (32, 53)] {

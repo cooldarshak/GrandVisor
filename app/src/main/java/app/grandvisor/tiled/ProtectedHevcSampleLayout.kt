@@ -116,23 +116,29 @@ internal object ProtectedHevcSampleLayout {
             "$context: normalised protection map does not cover the complete sample"
         }
 
+        // NALs and their length/header checks are ordered. Keep each cursor
+        // on a partially consumed span so adjacent NALs may share it.
+        var clearIndex = 0
+        var rangeIndex = 0
+        fun clearAt(start: Int): ClearRange? {
+            while (clearIndex < clearRanges.size && clearRanges[clearIndex].endExclusive <= start) clearIndex++
+            return clearRanges.getOrNull(clearIndex)?.takeIf { it.start <= start }
+        }
         fun requireClear(start: Int, length: Int, description: String) {
             val end = Math.addExact(start, length)
-            val range = clearRanges.firstOrNull { start >= it.start && end <= it.endExclusive }
-            require(range != null) { "$context: $description is not fully clear in the subsample map" }
-        }
-
-        fun contiguousClearBytes(start: Int): Int {
-            val range = clearRanges.firstOrNull { start >= it.start && start < it.endExclusive }
-                ?: return 0
-            return range.endExclusive - start
+            val range = clearAt(start)
+            require(range != null && end <= range.endExclusive) {
+                "$context: $description is not fully clear in the subsample map"
+            }
         }
 
         fun rangesForNal(nalOffset: Int, nalLength: Int): List<ProtectionRange> {
             val nalEnd = Math.addExact(nalOffset, nalLength)
             val result = ArrayList<ProtectionRange>()
             var coveredUntil = nalOffset
-            sampleProtectionRanges.forEach { range ->
+            while (rangeIndex < sampleProtectionRanges.size) {
+                val range = sampleProtectionRanges[rangeIndex]
+                if (range.offset >= nalEnd) break
                 val rangeStart = range.offset
                 val rangeEnd = range.endExclusive
                 val intersectionStart = maxOf(nalOffset, rangeStart)
@@ -148,6 +154,8 @@ internal object ProtectedHevcSampleLayout {
                     )
                     coveredUntil = intersectionEnd
                 }
+                if (rangeEnd > nalEnd) break
+                rangeIndex++
             }
             require(coveredUntil == nalEnd) {
                 "$context: protection map does not cover the complete NAL unit"
@@ -181,7 +189,7 @@ internal object ProtectedHevcSampleLayout {
                 nalType = header.type,
                 layerId = header.layerId,
                 temporalIdPlus1 = header.temporalIdPlus1,
-                clearNalPrefixBytes = minOf(nalLengthInt, contiguousClearBytes(nalOffset)),
+                clearNalPrefixBytes = minOf(nalLengthInt, clearRanges[clearIndex].endExclusive - nalOffset),
                 protectionRanges = rangesForNal(nalOffset, nalLengthInt)
             )
             require(nals.size <= MAX_NAL_UNITS) {

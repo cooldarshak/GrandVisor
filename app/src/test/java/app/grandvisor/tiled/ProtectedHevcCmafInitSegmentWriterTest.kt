@@ -48,6 +48,20 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         assertTrue(!ProtectedHevcLiveComposition.exactColdInitialization(first,first.copy(tracks=listOf(track.copy(timescale=1000L)))))
     }
 
+    @Test fun childBoundsIgnoreOpaquePayloadAndRejectInvalidBoxTrees(){
+        val nested = box("free", drmBoxes())
+        assertTrue(ProtectedHevcCmafInitSegmentWriter.signallingBoxes(nested).isEmpty())
+        val truncated = u32(1) + ascii("moov") + u32(0)
+        val overflow = u32(1) + ascii("moov") + ByteArray(8){-1}
+        val deep = (1..18).fold(box("free",byteArrayOf())) { child, _ -> box("moov",child) }
+        for (bad in listOf(truncated,overflow,deep,box("moov",u32(9)+ascii("pssh")),
+            box("stsd",byteArrayOf(1,0,0,0)+u32(0)))) {
+            assertThrows(IllegalArgumentException::class.java){
+                ProtectedHevcCmafInitSegmentWriter.signallingBoxes(bad)
+            }
+        }
+    }
+
     @Test fun equalProtectionBoxesFromIndependentParsesAreAccepted() {
         val original = drmBoxes()
         ProtectedHevcCmafInitSegmentWriter.requireProtectedSignallingPreserved(
@@ -108,6 +122,15 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             HevcClearCmafInitSegmentWriter.Request(7L, 90_000L, sourceOutput))
         for (originalFormat in listOf("hvc1", "hev1")) {
             val protectedInit = protectInit(clear, originalFormat)
+            val moov = findType(protectedInit,"moov")-4
+            val originalSize = readU32(protectedInit,moov)
+            val extended = protectedInit.copyOfRange(0,moov) + u32(1) + ascii("moov") +
+                u32(0) + u32(originalSize+8) + protectedInit.copyOfRange(moov+8,protectedInit.size)
+            val snapshot = extended.copyOf()
+            val large = ProtectedHevcCmafInitSegmentWriter.rewrite(extended,atlas)
+            assertArrayEquals(snapshot,extended)
+            assertEquals(1,readU32(large,moov))
+            assertEquals(originalSize+8+large.size-extended.size,readU32(large,moov+12))
             val before = CmafBoxInspector.inspect(protectedInit)
             assertTrue(before.errors.toString(), before.errors.isEmpty())
             assertTrue(before.tracks.single().encrypted)
@@ -241,6 +264,27 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         val uuid = "edef8ba979d64acea3c827dcd51d21ed"
             .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val pssh = box("pssh", byteArrayOf(0, 0, 0, 0) + uuid + u32(0))
+        val expectedInit = init.copyOf()
+        val expectedMedia = media.copyOf()
+        val endpoint = ProtectedHevcLiveDashSource()
+        try {
+            fun bad(windowScale:Long,dts:Long,duration:Long) = ProtectedHevcLiveComposition.OutputWindow(
+                init.copyOf(),listOf(window.fragments.single().copy(mediaFragment=media.copyOf(),
+                    timescale=windowScale,baseDecodeTimeTicks=dts,durationTicks=duration)))
+            for (invalid in listOf(bad(45_000,900_000,3_600),bad(90_000,900_001,3_600),
+                bad(90_000,900_000,3_599))) {
+                assertThrows(IllegalArgumentException::class.java){ endpoint.publish(invalid,pssh) }
+                assertThrows(IllegalArgumentException::class.java){ endpoint.clockAnchor() }
+            }
+            val unsupported = pssh.copyOf().also { it[8]=2 }
+            assertThrows(IllegalArgumentException::class.java){ endpoint.publish(window.detached(),unsupported) }
+            endpoint.publish(window.detached(),pssh)
+            val anchor=endpoint.clockAnchor()
+            assertEquals(90_000L,anchor.timescale)
+            assertEquals(900_000L,anchor.presentationOffsetTicks)
+            assertThrows(IllegalArgumentException::class.java){endpoint.publish(bad(90_000,900_001,3_600),pssh)}
+            assertEquals(anchor,endpoint.clockAnchor())
+        } finally { endpoint.release() }
         val pkg = ProtectedHevcComposedDashPackageBuilder.build(
             window, pssh, 900_000L, 1_795_233_600_000L
         )
@@ -254,8 +298,8 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             assertEquals(pkg.manifest, checked.manifest)
             assertTrue(checked.resources.isEmpty())
             checked.zero() // Must not mutate the preflight caller-owned bytes.
-            assertTrue(window.initializationSegment.contentEquals(init))
-            assertTrue(window.fragments.single().mediaFragment.contentEquals(media))
+            assertArrayEquals(expectedInit,window.initializationSegment)
+            assertArrayEquals(expectedMedia,window.fragments.single().mediaFragment)
             val receiverManifest = ProtectedHevcComposedDashPackageBuilder.build(
                 window, pssh, 900_000L, 1_795_233_600_000L,
                 validationOnly = true, describeConstantFrameRate = true
@@ -342,6 +386,99 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         assertThrows(kotlinx.coroutines.CancellationException::class.java) {
             ProtectedHevcCmafFragmentWriter.writeOwned(ByteArray(0), request, isCurrent = { false })
         }
+    }
+
+    @Test fun protectedRotationKeepsOldOutputOnRejectionAndCommitsRetryExactlyOnce() {
+        val directory = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")
+        assumeTrue("CI must generate real HEVC fixtures", !directory.isNullOrBlank())
+        val source = File(directory!!, "source_tiled_2x2.hevc")
+        assumeTrue("Generated source fixture missing", source.isFile)
+        val nals = HevcBitstream.splitAnnexB(source.readBytes())
+        val vps = nals.single { it.type == 32 }.bytes
+        val sps = nals.single { it.type == 33 }.bytes
+        val pps = nals.single { it.type == 34 }.bytes
+        val v = HevcParameterSets.parseVps(vps)
+        val s = HevcParameterSets.parseSps(sps)
+        val p = HevcParameterSets.parsePps(pps, s)
+        val params = HevcOutputParameterSetWriter.generate(vps, sps, pps,
+            HevcOutputParameterSetWriter.Request(
+                v.vpsId, s.spsId, p.ppsId, s.width, s.height,
+                requireNotNull(p.tileColumnWidthsInCtbs),
+                requireNotNull(p.tileRowHeightsInCtbs),
+                requireNotNull(p.loopFilterAcrossTiles), 25
+            )
+        )
+        val init = ProtectedHevcCmafInitSegmentWriter.rewrite(
+            protectInit(HevcClearCmafInitSegmentWriter.write(
+                HevcClearCmafInitSegmentWriter.Request(7L, 90_000L, params)), "hev1"), params)
+        val samples=nals.filter { it.type in 0..31 }.take(24).chunked(4).mapIndexed { i, slices ->
+            val iv=ByteArray(16) { (i + 1).toByte() }
+            val bytes=slices.fold(byteArrayOf()) { out, nal -> out + u32(nal.bytes.size) + nal.bytes }
+            val ranges=slices.map { CmafBoxInspector.SubsampleEncryptionRange(it.bytes.size+3,1L) }
+            ProtectedHevcCmafFragmentWriter.Sample(bytes,ranges,iv,ProtectedValueFingerprint.fromBytes("iv",iv),
+                3_600L,if(i==0)0x02000000L else 0x01010000L,0)
+        }
+        val group="rotation"
+        val labels=listOf("programme","driver")
+        val engine=ProtectedHevcLiveComposition
+        fun install(label:String, bytes:ByteArray) {
+            engine.recordCmafResponse(group,label,bytes,CmafBoxInspector.inspect(bytes))
+        }
+        fun mediaGroup(bytes:ByteArray,seq:Long):List<ProtectedHevcLiveComposition.AlignedMedia> {
+            val media=ProtectedHevcCmafFragmentWriter.write(bytes,ProtectedHevcCmafFragmentWriter.Request(
+                7L, (seq-1)*samples.size*3600L,seq,16,samples))
+            val report=CmafBoxInspector.inspect(media,CmafBoxInspector.inspect(bytes))
+            return labels.map { ProtectedHevcLiveComposition.AlignedMedia(it,media.copyOf(),report) }
+        }
+        fun capture(bytes:ByteArray,seq:Long)=engine.recordAlignedMediaGroup(group,mediaGroup(bytes,seq))
+        engine.selectFeeds(group,labels,fullPictures=true)
+        try {
+            labels.forEach{ install(it,init) }
+            capture(init,1)
+            assertEquals(engine.status(group),1L,engine.latestOutputVersion(group))
+            val before=requireNotNull(engine.outputWindow(group))
+            val next=init.copyOf().also { it[findType(it,"tenc")+12]=0x2a }
+            install(labels.first(),next)
+            assertThrows(Exception::class.java) { capture(next,2) }
+            assertEquals(1L,engine.latestOutputVersion(group))
+            val retained=requireNotNull(engine.outputWindow(group))
+            assertArrayEquals(before.initializationSegment,retained.initializationSegment)
+            assertArrayEquals(before.fragments.single().mediaFragment,retained.fragments.single().mediaFragment)
+            retained.zero()
+            before.zero()
+            install(labels.last(),next)
+            capture(next,2)
+            assertEquals(2L,engine.latestOutputVersion(group))
+            val changed=next.copyOf().also { it[findType(it,"pssh")+8]=0x15 }
+            install(labels.first(),changed)
+            capture(changed,3)
+            assertEquals(3L,engine.latestOutputVersion(group))
+            val latest=requireNotNull(engine.outputWindow(group))
+            assertEquals(3L,latest.fragments.single().sequenceNumber)
+            ProtectedHevcCmafInitSegmentWriter.requireProtectedSignallingPreserved(
+                changed,latest.initializationSegment,"rotated synthetic metadata")
+            latest.zero()
+            val four=mediaGroup(changed,4)
+            // Invalidate a fully selected snapshot on its worker. A stale
+            // group must never advance the output or either source cursor.
+            var invalidated=false
+            assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+                engine.recordAlignedMediaGroup(group,four) {
+                    if(!invalidated && !Thread.holdsLock(engine)) {
+                        invalidated=true
+                        install(labels.first(),changed)
+                    }
+                    true
+                }
+            }
+            assertTrue(invalidated)
+            assertEquals(3L,engine.latestOutputVersion(group))
+            // Media3's observer delivers each camera independently.
+            for ((index,item) in four.withIndex()) {
+                engine.recordCmafResponse(group,item.label,item.bytes,item.report)
+                assertEquals(engine.status(group),3L+index,engine.latestOutputVersion(group))
+            }
+        } finally { engine.clearSelection(group,discardInitialization=true) }
     }
 
     @Test fun protectedFragmentCopiesThreeSamplesOnlyOnceIntoExactMdatOrder() {

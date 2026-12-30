@@ -16,6 +16,8 @@ internal class ProtectedProgressivePictureCache<T:Any,V:AutoCloseable>(
         val owners:List<T>,val epoch:Long,val bytes:Long,val value:V,val slices:Int,val direct:Boolean)
     data class Taken<V:AutoCloseable>(val value:V,val slices:Int)
     private val entries=linkedMapOf<Long,Entry<T,V>>()
+    var matched=0
+        private set
     private var used=0L
     private var closed=false
     val hasCapacity get()=!closed&&entries.size<maxEntries&&used<maxBytes
@@ -36,14 +38,15 @@ internal class ProtectedProgressivePictureCache<T:Any,V:AutoCloseable>(
     }
     fun take(ordinal:Long,match:HevcPictureSequenceAligner.PictureMatch,
              proof:HevcPictureSequenceAligner.Result,owners:List<T>,epoch:Long,direct:Boolean=true):Taken<V>?{
+        val entry=entries[ordinal]?:return null
         if(closed||!proof.compatible||!HevcPictureSequenceAligner.isAuthentic(proof)||
             proof.reasons.isNotEmpty()||match !in proof.matches)return null
-        val entry=entries[ordinal]?:return null
         if(entry.epoch!=epoch||entry.direct!=direct||entry.match!=match||entry.offsets!=proof.offsetsByFeed||
             owners.size!=entry.owners.size||
             owners.indices.any{owners[it]!==entry.owners[it]})return null
         entries.remove(ordinal)
         used-=entry.bytes
+        matched++
         return Taken(entry.value,entry.slices)
     }
     override fun close(){

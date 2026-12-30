@@ -113,14 +113,16 @@ internal object ProtectedHevcSampleComposer {
         slices: List<ProtectedHevcSliceHeaderRewriter.Borrowed>,
         nalLengthSize: Int,
         context: String,
-        nativePlan: NativeProtectedPlan? = null
+        nativePlan: NativeProtectedPlan? = null, ivSize:Int=16
     ): Plan = plan(slices.map { slice ->
         Slice(slice.size, slice.protectionRanges, slice.encryptedByteCount,
             { slice.parts.header() }, slice::copyInto, slice::close, slice.parts::writeVerifiedTo, slice.parts)
-    }, nalLengthSize, context, nativePlan)
+    }, nalLengthSize, context, nativePlan, ivSize)
 
     private fun plan(slices: List<Slice>, nalLengthSize: Int, context: String,
-                     nativePlan: NativeProtectedPlan? = null): Plan {
+                     nativePlan: NativeProtectedPlan? = null, ivSize:Int=16): Plan {
+        require(ivSize == 0 || ivSize == 8 || ivSize == 16)
+        val entryLimit=(255-ivSize-2)/6
         require(slices.isNotEmpty()) { "$context: no protected slice NALs were supplied" }
         require(slices.size <= MAX_NAL_UNITS) { "$context: too many slice NALs" }
         require(nalLengthSize in 1..4) { "$context: unsupported NAL length size" }
@@ -148,7 +150,7 @@ internal object ProtectedHevcSampleComposer {
         // The native map is checked against every original validated range,
         // including adjacent CBCS boundaries, without building a second list.
         if (nativePlan?.direct == true) {
-            val nativeRanges = nativePlan.directMap(slices, nalLengthSize, totalSampleBytes.toInt())
+            val nativeRanges = nativePlan.directMap(slices, nalLengthSize, totalSampleBytes.toInt(),ivSize)
             if (nativeRanges != null) {
                 val encryptedTotal = slices.sumOf { it.encryptedByteCount }
                 require(nativeRanges.sumOf { it.encryptedBytes } == encryptedTotal &&
@@ -170,7 +172,7 @@ internal object ProtectedHevcSampleComposer {
             require(encryptedBytes in 0L..MAX_ENCRYPTED_BYTES) {
                 "$context: encrypted-byte count exceeds the CENC 32-bit field"
             }
-            require(subsampleRanges.size < MAX_SUBSAMPLE_RANGES) {
+            require(subsampleRanges.size < entryLimit) {
                 "$context: generated subsample map contains too many entries"
             }
             subsampleRanges += CmafBoxInspector.SubsampleEncryptionRange(
@@ -228,7 +230,7 @@ internal object ProtectedHevcSampleComposer {
         }
 
         val verifiedRanges = nativePlan?.takeUnless { it.direct }?.matchingMap(slices, nalLengthSize,
-            totalSampleBytes.toInt(), subsampleRanges) ?: subsampleRanges
+            totalSampleBytes.toInt(), subsampleRanges, ivSize) ?: subsampleRanges
         return Plan(totalSampleBytes.toInt(), nalLengthSize, slices.size,
             verifiedRanges, encryptedTotal, slices.toList())
     }
@@ -274,7 +276,6 @@ internal object ProtectedHevcSampleComposer {
 
     private const val MAX_SAMPLE_BYTES = 64 * 1024 * 1024
     private const val MAX_NAL_UNITS = 4096
-    private const val MAX_SUBSAMPLE_RANGES = 1_000_000
     private const val MAX_CLEAR_BYTES = 0xffffL
     private const val MAX_ENCRYPTED_BYTES = 0xffff_ffffL
 }
