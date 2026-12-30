@@ -2,6 +2,8 @@ package app.grandvisor.tiled
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.io.IOException
 
 /**
@@ -37,7 +39,15 @@ internal class ArchiveSegmentSingleFlight(private val maxFlights:Int=32,
     }
 
     fun run(number: Int, owner: app.grandvisor.OptionalGroupReceipt? = null,generation:Long=0L, produce: () -> Unit) {
+        val start = System.nanoTime()
+        runCurrent(number, owner, generation, { true },
+            { ArchiveFetchDeadline.remainingNs(start, System.nanoTime()) }, produce)
+    }
+
+    fun runCurrent(number: Int, owner: app.grandvisor.OptionalGroupReceipt?, generation: Long,
+                   current: () -> Boolean, remainingNs: () -> Long, produce: () -> Unit) {
         require(generation>=0)
+        if (!current()) throw ArchiveWarmupCancelledException()
         val key=Key(generation,number)
         val (flight, producer) = synchronized(lock) {
             if (closed) throw IOException("Archive session closed")
@@ -75,7 +85,28 @@ internal class ArchiveSegmentSingleFlight(private val maxFlights:Int=32,
                 }
             }
             try {
+                // The future wakes on publication or close. The short timed
+                // slice only bounds observation of a withdrawn generation.
+                // Never call caller policy while holding the registry lock.
+                while (!producer && !flight.finished.isDone) {
+                    if (!current()) throw ArchiveWarmupCancelledException()
+                    val remaining = remainingNs()
+                    if (remaining <= 0L) {
+                        synchronized(lock) {
+                            if (closed) throw IOException("Archive session closed")
+                            if (!flight.finished.isDone)
+                                throw ArchiveVodMediaException("Archive segment join deadline expired", true)
+                        }
+                        break
+                    }
+                    try {
+                        flight.finished.get(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(50)), TimeUnit.NANOSECONDS)
+                    } catch (_: TimeoutException) {
+                        continue
+                    }
+                }
                 flight.finished.get()
+                if (!producer && !current()) throw ArchiveWarmupCancelledException()
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw interrupted

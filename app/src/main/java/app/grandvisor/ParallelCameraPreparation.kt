@@ -99,11 +99,15 @@ internal class ParallelCameraPreparation<K : Any>(
         val remaining = budget - (now-first)
         val enqueued = System.nanoTime()
         observe(key,"WAITING",0L)
-        attempted[key] = now
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val done = withTimeoutOrNull(remaining) {
+                // jobs prevents duplicates until grant. Do not charge a
+                // cancelled waiter as a socket attempt. started still caps
+                // distinct keys and owns the original deadline across retries.
+                val queuedMs=(System.nanoTime()-enqueued).coerceAtLeast(0L)/1_000_000L
+                val done = withTimeoutOrNull(remaining-queuedMs) {
                     permits.withPermit {
+                        attempted[key] = now
                         observe(key,"GRANTED",(System.nanoTime()-enqueued)/1_000_000L)
                         run()
                         true

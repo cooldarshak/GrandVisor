@@ -12,13 +12,82 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ArchiveMetadataFlightsTest {
+    @Test fun expiredWaitClaimsReadyCopyAndRejectsTruncatedRange() {
+        val uri = Uri.parse("https://fixture.test/init.mp4")
+        val bytes = byteArrayOf(7,8)
+        val response = CmafHttpReader.Response(uri, bytes, 0L, 25L, null, Long.MAX_VALUE,
+            ArchiveResponseFreshness.Outcome.FRESH)
+        for (length in listOf(2L, -1L, 3L)) {
+            val range = 5L to length
+            val receipt = PickerMasterRead(trackDelivery = true)
+            assertTrue(receipt.begin(uri, "wifi", range))
+            assertTrue(receipt.promoteActive())
+            receipt.finish(response, "wifi")
+            val copy = receipt.join(uri, "wifi", 0L, range)
+            try {
+                if (length == 3L) assertNull(copy) else assertArrayEquals(bytes, copy?.bytes)
+                assertNull(receipt.join(uri, "wifi", 0L, range))
+            } finally {
+                copy?.bytes?.fill(0)
+                copy?.closeCharge()
+            }
+        }
+        assertArrayEquals(byteArrayOf(7,8), bytes)
+    }
+
+    @Test fun interruptedSubscriberDoesNotReopenOrRetainLateMetadata() {
+        val uri = Uri.parse("https://fixture.test/init.mp4")
+        val flight = ArchiveMetadataFlights()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val producer = FutureTask {
+            flight.read(uri, "wifi", A4SwitchTiming.Role.INIT, null, { "wifi" }, null, 100) {
+                started.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                CmafHttpReader.Response(uri, byteArrayOf(1), 0, 0, null, Long.MAX_VALUE,
+                    ArchiveResponseFreshness.Outcome.FRESH)
+            }
+        }
+        Thread(producer).start()
+        try {
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            val follower = FutureTask {
+                assertThrows(InterruptedException::class.java) {
+                    flight.read(uri, "wifi", A4SwitchTiming.Role.INIT, null, { "wifi" }, null, 100) {
+                        error("Interrupted follower retried")
+                    }
+                }
+                Thread.currentThread().isInterrupted
+            }
+            val thread = Thread(follower)
+            thread.start()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (thread.state != Thread.State.TIMED_WAITING && thread.isAlive && System.nanoTime() < deadline)
+                Thread.sleep(1)
+            assertEquals(Thread.State.TIMED_WAITING, thread.state)
+            thread.interrupt()
+            assertTrue(follower.get(1, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+        }
+        assertArrayEquals(byteArrayOf(1), producer.get(2,TimeUnit.SECONDS).bytes)
+        assertTrue(flight.idleForTrial())
+    }
+
+    @Test fun pickerAndRegistryShareOneBudget() {
+        org.junit.Assert.assertEquals(2500L,ArchiveMetadataFlights.remainingJoinMs(null,801))
+        org.junit.Assert.assertEquals(1000L,ArchiveMetadataFlights.remainingJoinMs(1,801))
+        org.junit.Assert.assertEquals(0L,ArchiveMetadataFlights.remainingJoinMs(1,1801))
+        org.junit.Assert.assertEquals(0L,ArchiveMetadataFlights.remainingJoinMs(1,2001))
+        org.junit.Assert.assertEquals(0L,ArchiveMetadataFlights.remainingJoinMs(2,1))
+    }
     @Test fun onlyOverlappingEquivalentReadsCanObtainAnIndependentBody() {
         for (outcome in listOf(ArchiveResponseFreshness.Outcome.FRESH,
                               ArchiveResponseFreshness.Outcome.MISSING_LIFETIME,
                               ArchiveResponseFreshness.Outcome.CACHE_CONTROL_DENIED)) {
             val flights = ArchiveMetadataFlights()
             val uri = Uri.parse("https://fixture.test/init.mp4")
-            val range = 5L to 100L
+            val range = 5L to 1L
             val role = A4SwitchTiming.Role.INIT
             val ready = CountDownLatch(1)
             val release = CountDownLatch(1)
@@ -36,7 +105,7 @@ class ArchiveMetadataFlightsTest {
             try {
                 assertTrue(ready.await(5,TimeUnit.SECONDS))
                 assertFalse(flights.idleForTrial())
-                for ((network, requested) in listOf("mobile" to range, "wifi" to (10L to 100L))) {
+                for ((network, requested) in listOf("mobile" to range, "wifi" to (10L to 1L))) {
                     val other = flights.read(uri,network,role,requested,{network},null,100) { result(2) }
                     assertArrayEquals(byteArrayOf(2), other.bytes)
                 }
@@ -63,6 +132,59 @@ class ArchiveMetadataFlightsTest {
                 flights.retire()
             }
         }
+    }
+
+    @Test fun retiringDuringHandoffWakesSubscribersBeforeTheProducerReturns() {
+        val flights = ArchiveMetadataFlights()
+        val uri = Uri.parse("https://fixture.test/init.mp4")
+        val role = A4SwitchTiming.Role.INIT
+        val reading = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val detached = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var handingOff = false
+        val producer = FutureTask {
+            flights.read(uri, "wifi", role, null, {
+                if (handingOff) {
+                    detached.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                }
+                "wifi"
+            }, null, 100) {
+                reading.countDown()
+                check(finish.await(5, TimeUnit.SECONDS))
+                handingOff = true
+                CmafHttpReader.Response(uri, byteArrayOf(1), 0, 0, null, Long.MAX_VALUE,
+                    ArchiveResponseFreshness.Outcome.FRESH)
+            }
+        }
+        Thread(producer).start()
+        try {
+            assertTrue(reading.await(2, TimeUnit.SECONDS))
+            val follower = FutureTask {
+                assertThrows(java.io.IOException::class.java) {
+                    flights.read(uri, "wifi", role, null, { "wifi" }, null, 100) {
+                        error("Retired subscriber started a duplicate read")
+                    }
+                }
+            }
+            val thread = Thread(follower)
+            thread.start()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (thread.state != Thread.State.TIMED_WAITING && thread.isAlive && System.nanoTime() < deadline)
+                Thread.sleep(1)
+            assertEquals(Thread.State.TIMED_WAITING, thread.state)
+            finish.countDown()
+            assertTrue(detached.await(2, TimeUnit.SECONDS))
+            assertFalse(flights.idleForTrial())
+            flights.retire()
+            follower.get(1, TimeUnit.SECONDS)
+        } finally {
+            finish.countDown()
+            release.countDown()
+            flights.retire()
+        }
+        assertArrayEquals(byteArrayOf(1), producer.get(2,TimeUnit.SECONDS).bytes)
     }
 
     @Test fun authorizationChangeRetiresFlightsAndInvalidatesReceiptResidency() {

@@ -5,6 +5,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.launch
 
 class ArchiveFragmentFlightsTest {
     private val media = FiniteArchiveMetadataReuse.FragmentKey("https://fixture/447", 0, 4,
@@ -15,6 +16,133 @@ class ArchiveFragmentFlightsTest {
     private val flights = ArchiveFragmentFlights()
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
+
+    @Test fun priorWakeBelongsToExactPublisherAndSurvivesLateRegistration() = kotlinx.coroutines.runBlocking {
+        for (clear in listOf(false,true)) {
+            val registry=ArchiveFragmentFlights()
+            val first=requireNotNull(registry.publish(key()))
+            val other=requireNotNull(registry.publish(key("other")))
+            val waiter=launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { first.awaitRetirement() }
+            other.close()
+            assertTrue(waiter.isActive)
+            if (clear) registry.clear() else first.finish(bytes,missing,"wifi")
+            kotlinx.coroutines.withTimeout(2000L) {
+                waiter.join()
+                first.awaitRetirement()
+            }
+        }
+    }
+
+    @Test fun retiringTheOriginalWaitDoesNotEndAnExactSubscribersRead() {
+        for (revoked in listOf(false,true)) {
+            val registry = ArchiveFragmentFlights()
+            val publisher = checkNotNull(registry.publish(key()))
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val discarded = CountDownLatch(1)
+            val valid = java.util.concurrent.atomic.AtomicBoolean(true)
+            val body = bytes.copyOf()
+            val original = FutureTask {
+                publisher.readForSubscribers<ByteArray>(
+                    authority = { valid.get() }, ownerCurrent = { true },
+                    load = { cancelled ->
+                        started.countDown()
+                        check(release.await(2,TimeUnit.SECONDS))
+                        if (!revoked) check(!cancelled())
+                        body
+                    },
+                    deliverDetached = { publisher.finish(it,missing,"wifi") },
+                    discard = { it.fill(0); discarded.countDown() })
+            }
+            val thread = Thread(original)
+            thread.start()
+            assertTrue(started.await(1,TimeUnit.SECONDS))
+            assertNull(registry.successor(key(network = "mobile"),4))
+            val survivor = checkNotNull(registry.successor(key(),4))
+            thread.interrupt()
+            thread.join(1_000)
+            assertFalse(thread.isAlive)
+            assertTrue(assertThrows(java.util.concurrent.ExecutionException::class.java) {
+                original.get()
+            }.cause is InterruptedException)
+            assertNull(registry.successor(key(),4))
+            valid.set(!revoked)
+            release.countDown()
+            val received = survivor.take(1_000)
+            if (revoked) assertNull(received) else assertArrayEquals(bytes,received)
+            assertTrue(discarded.await(1,TimeUnit.SECONDS))
+            assertArrayEquals(ByteArray(4),body)
+            assertNull(registry.join(key(),4))
+            registry.clear()
+        }
+    }
+
+    @Test fun cancelledAtFinalClaimStillDeliversTheOriginalUnmodifiedBodyToTheSuccessor() {
+        val publisher = checkNotNull(flights.publish(key()))
+        val successor = checkNotNull(flights.successor(key(),4))
+        val body = bytes.copyOf()
+        val discarded = CountDownLatch(1)
+        val original = Thread.currentThread()
+        assertThrows(java.io.InterruptedIOException::class.java) {
+            publisher.readForSubscribers<ByteArray>(
+                authority = { true },
+                // The producer reports ownership, then the consumer loses
+                // it on the final check immediately before claiming.
+                ownerCurrent = { Thread.currentThread() !== original },
+                load = { body },
+                deliverDetached = { publisher.finish(it,missing,"wifi") },
+                discard = { it.fill(0); discarded.countDown() })
+        }
+        assertArrayEquals(bytes,successor.take(1_000))
+        assertTrue(discarded.await(1,TimeUnit.SECONDS))
+        assertArrayEquals(ByteArray(4),body)
+    }
+
+    @Test fun lastSubscriberDepartureOrRegistryRetirementInterruptsTheSocketOwner() {
+        for (clear in listOf(false,true)) {
+            val registry = ArchiveFragmentFlights()
+            val publisher = checkNotNull(registry.publish(key()))
+            val opened = CountDownLatch(1)
+            val interrupted = CountDownLatch(1)
+            val original = FutureTask {
+                publisher.readForSubscribers<ByteArray>(
+                    authority = { true }, ownerCurrent = { true },
+                    load = {
+                        opened.countDown()
+                        try {
+                            Thread.sleep(5_000)
+                            error("Leaked socket")
+                        } catch (cancel: InterruptedException) {
+                            interrupted.countDown()
+                            throw cancel
+                        }
+                    }, deliverDetached = { error("Stale delivery") }, discard = { it.fill(0) })
+            }
+            val thread = Thread(original)
+            thread.start()
+            assertTrue(opened.await(1,TimeUnit.SECONDS))
+            val receiver = checkNotNull(registry.successor(key(),4))
+            thread.interrupt()
+            thread.join(1_000)
+            assertFalse(thread.isAlive)
+            assertEquals(1L,interrupted.count)
+            if (clear) registry.clear()
+            assertNull(receiver.take(0))
+            assertTrue(interrupted.await(1,TimeUnit.SECONDS))
+            registry.clear()
+        }
+    }
+
+    @Test fun attachedOwnerKeepsOriginalBytesAndRetainsNormalPublicationOrder() {
+        val publisher = checkNotNull(flights.publish(key()))
+        val receiver = checkNotNull(flights.successor(key(),4))
+        val result = publisher.readForSubscribers<ByteArray>(authority = { true }, ownerCurrent = { true },
+            load = { bytes }, deliverDetached = { fail("unexpected detached delivery") },
+            discard = { fail("attached worker owns the bytes") })
+        assertSame(bytes, result)
+        publisher.finish(result, missing, "wifi")
+        assertArrayEquals(bytes,receiver.take(100))
+    }
 
     @Test fun retiredPriorCannotBorrowProgressFromAnIdenticalNewFlight() {
         val first=checkNotNull(flights.publish(key()))
@@ -78,7 +206,7 @@ class ArchiveFragmentFlightsTest {
         assertEquals(1, observer.declines)
     }
 
-    private class Prefix : ProgressiveReadObserver {
+    private class Prefix(private val onTail: () -> Unit = {}) : ProgressiveReadObserver {
         val first = CountDownLatch(1)
         val reads = mutableListOf<Triple<Int, Int, Long>>()
         var target: ByteArray? = null
@@ -92,6 +220,7 @@ class ArchiveFragmentFlightsTest {
         override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
             assertSame(target, bytes)
             reads += Triple(offset, count, arrivedAt)
+            if (offset > 0) onTail()
             first.countDown()
         }
         override fun decline() { declines++ }
@@ -204,6 +333,57 @@ class ArchiveFragmentFlightsTest {
             flights.clear()
         } finally { unblock.countDown() }
         assertNull(task.get(1, TimeUnit.SECONDS))
+    }
+
+    @Test fun retryCannotBorrowPriorProgressOrAttachItsTailToWithdrawnScratch() {
+        val source = checkNotNull(flights.publish(key()))
+        val receiver = checkNotNull(flights.join(key(), 4))
+        val observer = Prefix()
+        source.prefix(bytes, 3, 110L)
+        val take = FutureTask { receiver.takeIndexed(2_000, null, observer) }
+        Thread(take).start()
+        assertTrue(observer.first.await(1, TimeUnit.SECONDS))
+        source.withdraw()
+        source.declared(4, 200L)
+        assertFalse(flights.advancingPrior(key(), 4, 200L))
+        val retry = byteArrayOf(1,2,3,9)
+        source.prefix(retry, 1, 210L)
+        assertArrayEquals(byteArrayOf(1,0,0,0), source.copyPrefix(4, 0, null)?.first)
+        source.prefix(retry, 4, 230L)
+        source.finish(retry, missing, "wifi")
+        assertArrayEquals(retry, take.get(1, TimeUnit.SECONDS))
+        assertEquals(listOf(Triple(0,3,110L)), observer.reads)
+        assertEquals(1, observer.declines)
+        assertArrayEquals(ByteArray(4), observer.target)
+    }
+
+    @Test fun retirementDuringTailReconstructionWipesThePrivateCopy() {
+        val source = checkNotNull(flights.publish(key()))
+        val subscriber = checkNotNull(flights.join(key(), 4))
+        val observer = Prefix { flights.clear() }
+        source.prefix(bytes, 2, 110L)
+        val take = FutureTask { subscriber.takeIndexed(2_000, null, observer) }
+        Thread(take).start()
+        assertTrue(observer.first.await(1, TimeUnit.SECONDS))
+        source.prefix(bytes, 4, 120L)
+        source.finish(bytes, missing, "wifi")
+        assertNull(take.get(1, TimeUnit.SECONDS))
+        assertEquals(1, observer.declines)
+        assertArrayEquals(ByteArray(4), observer.target)
+        assertArrayEquals(byteArrayOf(1,2,3,4), bytes)
+    }
+
+    @Test fun bothConsumersDeclineAnIncompleteRangeOrDeclaredBody() {
+        for (length in listOf(4L, -1L)) {
+            val request = key(fragment = media.copy(length = length))
+            val source = checkNotNull(flights.publish(request))
+            if (length < 0) source.declared(4, System.nanoTime())
+            val first = checkNotNull(flights.join(request, 4))
+            val next = checkNotNull(flights.successor(request, 4))
+            source.finish(bytes.copyOf(3), missing, "wifi")
+            assertNull(first.take(100))
+            assertNull(next.take(100))
+        }
     }
 
     @Test fun provisionalBodiesNeverReachTheAttestedSubscriber() {

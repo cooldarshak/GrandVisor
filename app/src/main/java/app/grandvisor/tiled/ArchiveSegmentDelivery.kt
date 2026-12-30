@@ -98,7 +98,8 @@ internal class ArchiveSegmentDelivery(
             }
             if (retained != null) return retained
             try {
-                production.run(number, owner,generation) {
+                production.runCurrent(number, owner, generation, ::currentGeneration,
+                    { ArchiveFetchDeadline.remainingNs(requestedAt, nowNs()) }) {
                     checkCurrent()
                     if (!contains(number)) {
                         if (ArchiveFetchDeadline.remainingNs(requestedAt, nowNs()) == 0L) {

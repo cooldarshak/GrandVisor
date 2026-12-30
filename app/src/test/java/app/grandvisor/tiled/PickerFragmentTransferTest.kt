@@ -51,6 +51,59 @@ class PickerFragmentTransferTest {
         }
     }
 
+    @Test fun aSupersededCutCanPassAnUnfinishedTransferToItsExactSuccessor() {
+        val owner = FiniteArchiveMetadataReuse { 0L }
+        val scope = owner.scope("ua","auth","ticket")
+        val (picker,receipt) = scope.withWarmReceipt()
+        val ticket = checkNotNull(scope.fragmentTicket())
+        val transfer = checkNotNull(picker.beginPicker(source(),ticket,1_000L))
+        val bytes = byteArrayOf(1,2,3)
+        try {
+            assertNull(transfer.take(2L) { if (transfer.waiting) 0L else 500L })
+            assertFalse(transfer.waiting)
+            val successor = checkNotNull(scope.expectingReceipt(receipt).pickerTransfer(source(), ticket))
+            var offered = false
+            val result = successor.take(8L) {
+                if (transfer.waiting && !offered) {
+                    assertNull(transfer.take(8L) { 500L })
+                    offered = transfer.offer(bytes,800L)
+                    assertTrue(offered)
+                }
+                500L
+            }
+            assertSame(bytes, checkNotNull(result).bytes)
+            assertNull(transfer.take(8L) { 500L })
+            assertEquals(1,receipt.consumedFragments())
+        } finally { owner.clear() }
+    }
+
+    @Test fun overlappingCompanionsRemainIndependentlyAddressableUntilRetirement() {
+        val owner = FiniteArchiveMetadataReuse { 0L }
+        val scope = owner.scope("ua","auth","ticket")
+        val (picker,receipt) = scope.withWarmReceipt()
+        val ticket = checkNotNull(scope.fragmentTicket())
+        val reader = scope.expectingReceipt(receipt)
+        val other = source(key.copy(uri = "second"), label = "channel-2")
+        val first = checkNotNull(picker.beginPicker(source(),ticket,1_000L))
+        val second = checkNotNull(picker.beginPicker(other,ticket,1_000L))
+        try {
+            assertSame(first,reader.pickerTransfer(source(),ticket))
+            assertSame(second,reader.pickerTransfer(other,ticket))
+            assertNull(picker.beginPicker(source(),ticket,1_000L))
+            val body = byteArrayOf(1,2,3)
+            assertNull(first.take(8L) {
+                if (first.waiting && body[0].toInt() != 0) {
+                    assertTrue(first.offer(body,800L))
+                    receipt.retireReads()
+                }
+                500L
+            })
+            assertArrayEquals(ByteArray(3),body)
+            assertNull(reader.pickerTransfer(other,ticket))
+            assertNull(second.take(8L) { 500L })
+        } finally { owner.clear() }
+    }
+
     @Test fun onlyExactMediaOwnerRenditionClockAndNetworkCanSubscribe() {
         val owner = FiniteArchiveMetadataReuse { 0L }
         val scope = owner.scope("ua","auth","ticket")

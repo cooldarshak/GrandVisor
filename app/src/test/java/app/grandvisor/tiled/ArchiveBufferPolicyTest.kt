@@ -301,6 +301,49 @@ class ArchiveBufferPolicyTest {
         }
     }
 
+    @Test fun obsoleteOrExpiredJoinDetachesWithoutCancellingSharedProducer() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val coordinator = ArchiveSegmentSingleFlight()
+        val pool = Executors.newFixedThreadPool(2)
+        val current = java.util.concurrent.atomic.AtomicBoolean(true)
+        val waiting = CountDownLatch(1)
+        try {
+            val producer = pool.submit {
+                coordinator.run(9) {
+                    started.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                }
+            }
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            val follower = pool.submit {
+                assertThrows(ArchiveWarmupCancelledException::class.java) {
+                    coordinator.runCurrent(9, null, 0L, current::get, {
+                        waiting.countDown()
+                        TimeUnit.SECONDS.toNanos(10)
+                    }) { fail("Unexpected duplicate production") }
+                }
+            }
+            assertTrue(waiting.await(2, TimeUnit.SECONDS))
+            current.set(false)
+            follower.get(1, TimeUnit.SECONDS)
+            val timeout = assertThrows(ArchiveVodMediaException::class.java) {
+                coordinator.runCurrent(9, null, 0L, { true }, { 0L }) { fail("Duplicate producer") }
+            }
+            assertFalse(ArchiveSegmentNetworkRecovery.eligible(timeout))
+            assertFalse(producer.isDone)
+            coordinator.runCurrent(9, null, 0L, { true }, {
+                release.countDown()
+                producer.get(2, TimeUnit.SECONDS)
+                0L // Publication just won the race with the absolute deadline.
+            }) { fail("Duplicate producer") }
+        } finally {
+            release.countDown()
+            coordinator.close()
+            pool.shutdownNow()
+        }
+    }
+
     @Test fun shutdownUnblocksJoiningForegroundWithoutWaitingForStalledProducer() {
         val registered = CountDownLatch(2)
         val started = CountDownLatch(1)

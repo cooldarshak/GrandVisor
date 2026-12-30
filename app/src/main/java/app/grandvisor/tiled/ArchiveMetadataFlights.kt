@@ -9,25 +9,48 @@ import app.grandvisor.A4SwitchTiming
  * it against its own HLS parent. No completed HTTP body stays in this table.
  */
 internal class ArchiveMetadataFlights {
+    companion object {
+        // A picker and the metadata registry may point at the same
+        // producer. Never pay both full timeout budgets for that read.
+        fun remainingJoinMs(pickerStart:Long?,now:Long):Long = when {
+            pickerStart==null -> 2500L
+            pickerStart<0 || now<pickerStart -> 0L
+            else -> (1800L-(now-pickerStart)).coerceAtLeast(0L)
+        }
+    }
     private data class Key(val uri: Uri, val network: Any, val role: A4SwitchTiming.Role,
                            val range: Pair<Long, Long>?)
     private val pending = mutableMapOf<Key, MutableList<PickerMasterRead>>()
+    // Keep followers addressable through delivery even after the producer
+    // stops taking subscriptions. Each one owns its own cancellation.
+    private val followers = mutableSetOf<PickerMasterRead>()
     private var retired = false
 
-    @Synchronized fun idleForTrial() = !retired && pending.isEmpty()
+    @Synchronized fun idleForTrial() = !retired && pending.isEmpty() && followers.isEmpty()
 
-    @Synchronized fun retire() {
-        retired = true
-        pending.values.forEach { waiters -> waiters.forEach { it.retire() } }
-        pending.clear()
+    fun retire() {
+        val cancelled = synchronized(this) {
+            retired = true
+            pending.clear()
+            followers.toList().also { followers.clear() }
+        }
+        cancelled.forEach { it.retire() }
     }
 
     fun read(uri: Uri, scope: Any, role: A4SwitchTiming.Role, range: Pair<Long, Long>?,
              currentScope: () -> Any?, timing: A4SwitchTiming?, maxBytes: Int,
              trackJoinedCopies: Boolean = false,
-             load: () -> CmafHttpReader.Response): CmafHttpReader.Response {
+             load: () -> CmafHttpReader.Response): CmafHttpReader.Response =
+        readWithin(uri,scope,role,range,currentScope,timing,maxBytes,trackJoinedCopies,null,load)
+
+    fun readWithin(uri:Uri,scope:Any,role:A4SwitchTiming.Role,range:Pair<Long,Long>?,
+                   currentScope:()->Any?,timing:A4SwitchTiming?,maxBytes:Int,
+                   trackJoinedCopies:Boolean,pickerStart:Long?,
+                   load:()->CmafHttpReader.Response):CmafHttpReader.Response {
         fun openCurrent(): CmafHttpReader.Response {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Archive metadata read cancelled")
             if (currentScope() != scope) throw java.io.IOException("Archive network changed")
+            if (synchronized(this) { retired }) throw java.io.IOException("Archive authorization ended")
             return load()
         }
         if (currentScope() != scope) throw java.io.IOException("Archive network changed")
@@ -37,9 +60,10 @@ internal class ArchiveMetadataFlights {
             val peers = pending[key]
             when {
                 retired -> throw java.io.IOException("Archive authorization ended")
-                peers != null && peers.size < 4 -> PickerMasterRead(trackJoinedCopies).also {
+                peers != null && peers.size < 4 && followers.size < 16 * 4 -> PickerMasterRead(trackJoinedCopies).also {
                     check(it.begin(uri, scope, range) && it.promoteActive())
                     peers.add(it)
+                    followers.add(it)
                 }
                 peers == null && pending.size < 16 -> {
                     leader = true
@@ -51,18 +75,32 @@ internal class ArchiveMetadataFlights {
         }
         if (waiter != null) {
             val start = android.os.SystemClock.elapsedRealtime()
-            val response = try { waiter.join(uri, scope, 2_500L, range) }
-                finally { synchronized(this) { pending[key]?.remove(waiter) } }
+            val response = try { waiter.join(uri, scope, remainingJoinMs(pickerStart,start), range) }
+                finally {
+                    synchronized(this) {
+                        pending[key]?.remove(waiter)
+                        followers.remove(waiter)
+                    }
+                }
             val now = android.os.SystemClock.elapsedRealtime()
-            val active = synchronized(this) { !retired }
-            if (response != null && response.bytes.size <= maxBytes && active && currentScope() == scope &&
-                maxOf(response.metadataExpiresAtMs, response.snapshotUntilMs) > now) {
-                timing?.metadataJoined(role, now - start)
-                return response
+            if (response != null) {
+                var adopted = false
+                try {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException("Archive metadata join cancelled")
+                    if (response.bytes.size <= maxBytes && currentScope() == scope &&
+                        maxOf(response.metadataExpiresAtMs, response.snapshotUntilMs) > now &&
+                        synchronized(this) { !retired }) {
+                        timing?.metadataJoined(role, now - start)
+                        adopted = true
+                        return response
+                    }
+                } finally {
+                    if (!adopted) {
+                        response.bytes.fill(0)
+                        response.closeCharge()
+                    }
+                }
             }
-            response?.bytes?.fill(0)
-            response?.closeCharge()
-            if (!active) throw java.io.IOException("Archive authorization ended")
             // Failed, oversized, uncacheable or cancelled leader. This caller
             // still has its normal standalone authorized request.
             return openCurrent()
@@ -73,9 +111,21 @@ internal class ArchiveMetadataFlights {
         try {
             return openCurrent().also { response = it }
         } finally {
-            val network = currentScope()
-            synchronized(this) {
-                pending.remove(key)?.forEach { it.finish(response, network) }
+            // Never hold the entire flight registry during up to four
+            // 512 KiB copies and memory accounting. Once detached, a new
+            // leader for this key cannot inherit these subscribers.
+            val peers = synchronized(this) { pending.remove(key) }
+            if (!peers.isNullOrEmpty()) {
+                var delivered = 0
+                try {
+                    val network = currentScope()
+                    for (peer in peers) {
+                        peer.finish(response, network)
+                        delivered++
+                    }
+                } finally {
+                    for (i in delivered until peers.size) peers[i].retire()
+                }
             }
         }
     }

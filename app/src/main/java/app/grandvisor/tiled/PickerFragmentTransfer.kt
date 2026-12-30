@@ -30,12 +30,14 @@ internal class PickerFragmentTransfer(
 
     class Delivery(val bytes: ByteArray, val pickerId: Long, val epoch: Long)
     private val done = CountDownLatch(1)
-    private var claimed = false
     private var maxBytes = 0L
     private var expires = 0L
     private var pending: ByteArray? = null
     @Volatile var waiting = false
         private set
+
+    // A queued delivery must stay reachable until taken or retired.
+    internal fun drained(): Boolean = done.count == 0L && !waiting
 
     fun matches(request: Source, mediaEpoch: Long): Boolean =
         ticket == mediaEpoch && owner.mediaCurrent(ticket) && source.matches(request)
@@ -63,8 +65,10 @@ internal class PickerFragmentTransfer(
         val budget = minOf(untilMs - nowMs(), remainingMs(), MAX_WAIT_MS)
         if (budget <= 0L || limit <= 0 || source.key.length > limit) return null
         synchronized(this) {
-            if (claimed || done.count == 0L || !owner.mediaCurrent(ticket)) return null
-            claimed = true
+            // A superseded edit can withdraw before offer. Its replacement
+            // may subscribe to the same live receipt. An offer, retirement
+            // or source completion permanently closes admission via done.
+            if (waiting || done.count == 0L || !owner.mediaCurrent(ticket)) return null
             maxBytes = limit
             waiting = true
         }

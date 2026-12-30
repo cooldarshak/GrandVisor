@@ -25,6 +25,135 @@ internal class ArchiveFragmentFlights {
     inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
         internal fun matches(body: FiniteArchiveMetadataReuse.CameraBody) = key.media.body() == body
         internal val waiting = mutableSetOf<Receiver>()
+        // Notification only. Always revalidate epoch, body and clock after wake.
+        private val retiredSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+        internal suspend fun awaitRetirement() = retiredSignal.await()
+        internal fun notifyRetirement() { retiredSignal.complete(Unit) }
+        private var originalGone = false
+        private var networkWorker: Thread? = null
+
+        // Only the current subscribers may finish a relinquished transfer.
+        // Never let a later unrelated selection revive a cancelled read.
+        internal fun acceptsJoin() = !originalGone
+        internal fun cancelIfUnowned() {
+            if (originalGone && waiting.isEmpty() && active[key] === this) networkWorker?.interrupt()
+        }
+        internal fun revoke() { networkWorker?.interrupt() }
+
+        /**
+         * A fetch batch owns the wait, not the socket. Transfer ownership of
+         * an already-open read only to an exact subscriber still in this
+         * registry. The detached path may inspect and deliver private copies,
+         * never write the old graph, populate its cache or extend a deadline.
+         */
+        internal fun <T : Any> readForSubscribers(
+            authority: () -> Boolean,
+            ownerCurrent: () -> Boolean,
+            load: (cancelled: () -> Boolean) -> T,
+            deliverDetached: (T) -> Unit,
+            discard: (T) -> Unit,
+        ): T {
+            val offered = CountDownLatch(1)
+            val decision = CountDownLatch(1)
+            var claimed = false
+            var handoff: T? = null
+            val error = java.util.concurrent.atomic.AtomicReference<Throwable>()
+            fun cancelled(boundary: Boolean = true): Boolean {
+                if (Thread.currentThread().isInterrupted) return true
+                val current = ownerCurrent()
+                val detached = synchronized(this@ArchiveFragmentFlights) {
+                    if (active[key] !== this) return true
+                    val alone = !current || originalGone
+                    if (alone && waiting.isEmpty()) return true
+                    alone
+                }
+                // The attached batch retains its usual cancellation path.
+                // Avoid allocating an authority snapshot per network chunk
+                // except while the original owner has relinquished its read.
+                return (boundary || detached) && !authority()
+            }
+            val task = Runnable {
+                var owned: T? = null
+                try {
+                    synchronized(this@ArchiveFragmentFlights) { networkWorker = Thread.currentThread() }
+                    if (cancelled() || !ownerCurrent() || synchronized(this@ArchiveFragmentFlights) { originalGone })
+                        throw java.io.InterruptedIOException("Archive transfer retired")
+                    val response = load { cancelled(boundary = false) }
+                    owned = response
+                    if (cancelled()) throw java.io.InterruptedIOException("Archive authority changed")
+                    val current = ownerCurrent()
+                    val offerOwner = synchronized(this@ArchiveFragmentFlights) {
+                        if (!originalGone && current && active[key] === this) {
+                            handoff = response
+                            true
+                        } else false
+                    }
+                    if (offerOwner) {
+                        // Remain the sole disposal owner until the original
+                        // waiter has explicitly taken the result. Interruption
+                        // between signal and claim still serves the successor.
+                        offered.countDown()
+                        while (!decision.await(50L, TimeUnit.MILLISECONDS)) {
+                            if (!ownerCurrent() || cancelled()) break
+                        }
+                    }
+                    val detached = synchronized(this@ArchiveFragmentFlights) {
+                        if (!claimed) originalGone = true
+                        handoff = null
+                        !claimed
+                    }
+                    if (detached && !cancelled()) deliverDetached(response)
+                } catch (failure: Throwable) {
+                    error.set(failure)
+                } finally {
+                    val release = synchronized(this@ArchiveFragmentFlights) {
+                        networkWorker = null
+                        handoff = null
+                        !claimed
+                    }
+                    try {
+                        if (release) owned?.let { discard(it) }
+                    } finally {
+                        try { if (release) close() }
+                        finally { offered.countDown() }
+                    }
+                }
+            }
+            try {
+                try {
+                    bodyWorkers.execute(task)
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    // Never queue behind another transfer or add a duplicate.
+                    // Saturation falls back to the original batch ownership.
+                    if (cancelled() || !ownerCurrent()) throw java.io.InterruptedIOException("Archive read expired")
+                    return load { !ownerCurrent() || cancelled(boundary = false) }
+                }
+            } catch (failure: Throwable) {
+                close()
+                throw failure
+            }
+            try {
+                offered.await()
+                error.get()?.let { throw it }
+                if (!ownerCurrent() || cancelled()) throw java.io.InterruptedIOException("Archive owner retired")
+                return synchronized(this@ArchiveFragmentFlights) {
+                    if (active[key] !== this || originalGone || Thread.currentThread().isInterrupted)
+                        throw java.io.InterruptedIOException("Archive transfer retired")
+                    val result = handoff ?: throw java.io.InterruptedIOException("Archive body unavailable")
+                    claimed = true
+                    result
+                }
+            } finally {
+                synchronized(this@ArchiveFragmentFlights) {
+                    if (!claimed) {
+                        originalGone = true
+                        cancelIfUnowned()
+                    }
+                }
+                decision.countDown()
+            }
+        }
+
         // Copy a committed prefix under the response's private guard. Its
         // producer may continue appending and unrelated flights keep running.
         private val prefixCopy = Any()
@@ -92,6 +221,10 @@ internal class ArchiveFragmentFlights {
                 waiting.forEach { it.signalPrefix() }
             }
         }
+        // A retry may reuse this publisher, never its provisional bytes.
+        // Accessed only with the flight registry held.
+        internal var attempt = 0L
+            private set
         private var mediaEnd=0
         internal fun boundary(bytes:ByteArray, extent:Int) {
             synchronized(this@ArchiveFragmentFlights) {
@@ -105,7 +238,11 @@ internal class ArchiveFragmentFlights {
             if (body!=null && active[key]===this && committed in 1 until mediaEnd) mediaEnd else 0
 
         internal fun forgetPrefix() {
+            attempt++
             body = null
+            end = 0
+            at = 0L
+            advancedNs = 0L
             mediaEnd = 0
             expected = 0
             received = 0
@@ -118,11 +255,12 @@ internal class ArchiveFragmentFlights {
             // only for a bounded copy already holding this response's guard.
             synchronized(prefixCopy) { }
         }
-        internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?, advanced: Semaphore? = null): Triple<ByteArray,Int,Long>? =
+        internal fun copyPrefix(limit: Long, offset: Int, target: ByteArray?, advanced: Semaphore? = null,
+                                forAttempt: Long? = null): Triple<ByteArray,Int,Long>? =
             synchronized(prefixCopy) {
                 val (bytes, committed, arrivedAt) = synchronized(this@ArchiveFragmentFlights) {
                     advanced?.drainPermits()
-                    if (active[key] !== this) return null
+                    if (active[key] !== this || (forAttempt != null && forAttempt != attempt)) return null
                     val current = body ?: return null
                     if (end <= offset || current.size > limit || (target != null && target.size != current.size)) return null
                     Triple(current, end, at)
@@ -137,14 +275,18 @@ internal class ArchiveFragmentFlights {
                 if (active[key] !== this) null else {
                     body = null
                     active.remove(key)
-                    val eligible = network == key.network && (freshness == ArchiveResponseFreshness.Outcome.FRESH ||
+                    val eligible = bytes != null && bytes.isNotEmpty() &&
+                        (key.media.length < 0 || bytes.size.toLong() == key.media.length) &&
+                        (expected == 0 || expected == bytes.size) &&
+                        network == key.network && (freshness == ArchiveResponseFreshness.Outcome.FRESH ||
                         freshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
                     val subscribers = waiting.toList()
                     waiting.clear()
-                    finishing = eligible && bytes != null && subscribers.isNotEmpty()
+                    finishing = eligible && subscribers.isNotEmpty()
                     Triple(subscribers, lastReadNs, bytes.takeIf { eligible })
                 }
             }
+            notifyRetirement()
             if (completion == null) {
                 synchronized(prefixCopy) { }
                 return
@@ -170,6 +312,7 @@ internal class ArchiveFragmentFlights {
     inner class Receiver internal constructor(private val source: Publisher, private val limit: Long) {
         internal fun matches(body: FiniteArchiveMetadataReuse.CameraBody) = source.matches(body)
         private val ready = CountDownLatch(1)
+        private val attempt = source.attempt
         // #178 had indexed overlaps as short as 3 ms. Wake the private
         // indexer on its first new extent instead of polling every 6 ms.
         // Writes coalesce under the registry lock and never await a reader.
@@ -192,7 +335,7 @@ internal class ArchiveFragmentFlights {
             val accepted = synchronized(this@ArchiveFragmentFlights) {
                 if (this !in receivers) false else {
                     pending = copy
-                    lastReadNs = arrivedAt
+                    lastReadNs = if (source.attempt == attempt) arrivedAt else 0L
                     earlyInput = early?.takeIf { it.size == bytes.size }
                     true
                 }
@@ -245,7 +388,7 @@ internal class ArchiveFragmentFlights {
                             if (budget <= 0L) return null
                         }
                         if (observer != null) {
-                            val prefix = source.copyPrefix(limit, committed, scratch, advanced)
+                            val prefix = source.copyPrefix(limit, committed, scratch, advanced, attempt)
                             if (prefix != null) {
                                 val (target, end, at) = prefix
                                 scratch = target
@@ -254,7 +397,9 @@ internal class ArchiveFragmentFlights {
                                 committed = end
                             }
                             if (!boundarySent) {
-                                val extent=synchronized(this@ArchiveFragmentFlights) { source.boundaryFor(committed) }
+                                val extent=synchronized(this@ArchiveFragmentFlights) {
+                                    if (source.attempt == attempt) source.boundaryFor(committed) else 0
+                                }
                                 if (extent!=0 && observer.acceptsTail()) {
                                     boundarySent=true
                                     observer.singleBody(extent)
@@ -296,11 +441,15 @@ internal class ArchiveFragmentFlights {
                 validated.copyInto(target, committed, committed)
                 validated.fill(0)
                 checkNotNull(observer).read(target, committed, target.size - committed, arrivedAt)
+                // The observer may spend time reconstructing the tail as
+                // the session retires. Keep scratch private until it returns.
+                if (synchronized(this@ArchiveFragmentFlights) { retired }) return null
                 scratch = null
                 return target
             } finally {
                 val unused = synchronized(this@ArchiveFragmentFlights) {
                     source.waiting.remove(this)
+                    source.cancelIfUnowned()
                     receivers.remove(this)
                     retire()
                 }
@@ -337,7 +486,7 @@ internal class ArchiveFragmentFlights {
 
     @Synchronized private fun subscribe(key:Key, limit:Long, max:Int):Receiver? {
         val source = active[key] ?: return null
-        if (source.waiting.size >= max || receivers.size >= MAX_FLIGHTS || limit <= 0L) return null
+        if (!source.acceptsJoin() || source.waiting.size >= max || receivers.size >= MAX_FLIGHTS || limit <= 0L) return null
         return Receiver(source, limit).also {
             source.waiting += it
             receivers += it
@@ -347,16 +496,18 @@ internal class ArchiveFragmentFlights {
     fun clear() {
         // Also retire copies delivered before this epoch ended but still
         // waiting for their subscriber. They are no longer active publishers.
-        val unused = synchronized(this) {
+        val (unused,publishers) = synchronized(this) {
             retired = true
+            val publishers=active.values.toList()
             // The registry retires its private copies only. Each producer
             // still waits for a borrowed prefix before it can wipe the body.
-            active.values.forEach { it.forgetPrefix(); it.waiting.clear() }
+            active.values.forEach { it.revoke(); it.forgetPrefix(); it.waiting.clear() }
             active.clear()
             val unused = receivers.mapNotNull { it.retire() }
             receivers.clear()
-            unused
+            unused to publishers
         }
+        publishers.forEach { it.notifyRetirement() }
         unused.forEach { it.fill(0) }
     }
 
@@ -369,6 +520,13 @@ internal class ArchiveFragmentFlights {
             else -> 450L
         }
 
+        // At most two existing 8 MiB clear reads can outlive their batches
+        // across the process. There is no work queue or retained response.
+        private val bodyWorkers = java.util.concurrent.ThreadPoolExecutor(
+            0, 2, 15L, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
+            java.util.concurrent.ThreadFactory { task ->
+                Thread(task, "GrandVisorArchiveTransfer").apply { isDaemon = true }
+            })
         private const val MAX_FLIGHTS = 16
         private const val RECHECK_MS = 25L
     }

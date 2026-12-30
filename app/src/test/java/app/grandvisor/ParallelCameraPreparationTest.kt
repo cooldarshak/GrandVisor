@@ -8,6 +8,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ParallelCameraPreparationTest {
+    @Test fun cancelledBeforeGrantMayRejoinWithoutResettingTheDistinctBudget() = runBlocking<Unit> {
+        val workers=ParallelCameraPreparation<String>(1)
+        val completed=CompletableDeferred<Unit>()
+        assertTrue(workers.submit(this,"ant",1,1,{ throw it }) { fail() })
+        workers.retain { false }
+        assertTrue(workers.submit(this,"ant",2,1,{ throw it }) { completed.complete(Unit) })
+        withTimeout(2000L) { completed.await() }
+        assertFalse(workers.submit(this,"ant",3,1,{ throw it }) { fail() })
+        assertTrue(workers.submit(this,"had",4,1,{ throw it }) { fail() })
+        workers.retain { false }
+        assertFalse(workers.submit(this,"nor",5,1,{ throw it }) { fail() })
+    }
+
     @Test fun cancelledParentCannotOccupyAWorkerOrSpendANewAttempt() = runBlocking<Unit> {
         val pool=ParallelCameraPreparation<String>(1)
         val parent=kotlinx.coroutines.Job().also { it.cancel() }

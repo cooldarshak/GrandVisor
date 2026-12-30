@@ -44,26 +44,48 @@ internal class PickerMasterRead(private val trackDelivery: Boolean = false) {
         return true
     }
 
-    @Synchronized fun finish(response: CmafHttpReader.Response?, scope: Any?) {
-        if (done.count == 0L) return
+    private var copying = false
+    fun finish(response: CmafHttpReader.Response?, scope: Any?) {
+        val source = synchronized(this) {
+            if (done.count == 0L || copying) return
+            val requested = range
+            if (retired || !promoted || response == null || response.uri.toString() != url || scope != network ||
+                response.bytes.size !in 1..512*1024 ||
+                (requested != null && (requested.first < 0L ||
+                    (requested.second != -1L && requested.second != response.bytes.size.toLong()))) ||
+                (response.metadataFreshness != ArchiveResponseFreshness.Outcome.FRESH &&
+                    response.metadataFreshness != ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)) {
+                retire()
+                return
+            }
+            copying = true
+            response
+        }
+        // Copies and memory accounting must not block withdrawal. The original
+        // remains owned by the producer until finish returns.
+        var charge: CmafHttpReader.ReadCharge? = null
+        var copy: ByteArray? = null
+        var handedOff = false
         try {
-            if (!retired && promoted && response != null && response.uri.toString() == url && scope == network &&
-                response.bytes.size in 1..512*1024 &&
-                (response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH ||
-                    response.metadataFreshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)) {
-                val charge = if (trackDelivery) CmafHttpReader.ReadCharge() else null
-                try {
-                    charge?.add(response.bytes.size)
-                    delivery = CmafHttpReader.Response(response.uri, response.bytes.copyOf(), 0L,
-                        response.metadataTtlMs, charge, response.metadataExpiresAtMs, response.metadataFreshness,
-                        response.snapshotUntilMs)
-                } catch (failure: Throwable) {
-                    charge?.close()
-                    throw failure
+            if (trackDelivery) charge = CmafHttpReader.ReadCharge()
+            charge?.add(source.bytes.size)
+            copy = source.bytes.copyOf()
+            val candidate = CmafHttpReader.Response(source.uri, copy, 0L,
+                source.metadataTtlMs, charge, source.metadataExpiresAtMs, source.metadataFreshness,
+                source.snapshotUntilMs)
+            synchronized(this) {
+                if (!retired) {
+                    delivery = candidate
+                    handedOff = true
+                    done.countDown()
                 }
             }
         } finally {
-            if (delivery == null) retire() else done.countDown()
+            if (!handedOff) {
+                retire()
+                copy?.fill(0)
+                charge?.close()
+            }
         }
     }
 
@@ -78,13 +100,20 @@ internal class PickerMasterRead(private val trackDelivery: Boolean = false) {
             waiting = true
         }
         try {
-            if (!done.await(timeoutMs,TimeUnit.MILLISECONDS)) return null
-            synchronized(this) { return delivery.also { delivery = null } }
-        } finally {
-            synchronized(this) {
-                waiting = false
-                retire()
-            }
+            done.await(timeoutMs,TimeUnit.MILLISECONDS)
+        } catch (interrupted: InterruptedException) {
+            synchronized(this) { waiting = false; retire() }
+            Thread.currentThread().interrupt()
+            throw interrupted
+        }
+        // Completion may race the timeout. Claim or revoke under one monitor
+        // so a late producer cannot publish to a detached subscriber.
+        return synchronized(this) {
+            waiting = false
+            val result = delivery
+            delivery = null
+            retire()
+            result
         }
     }
 }
