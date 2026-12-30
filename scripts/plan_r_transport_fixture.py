@@ -13,6 +13,25 @@ CHUNK = 64 * 1024
 shared = asyncio.Lock()
 
 
+if os.environ.get("A31_STALL_FIXTURE"):
+    # Only the isolated Hypercorn 0.17.3 loopback process. Its H3 handler
+    # ignores STOP_SENDING and otherwise attempts a 500 on a reset QUIC
+    # stream, aborting the entire UDP server and unrelated selected reads.
+    from aioquic.quic.events import StopSendingReceived
+    from hypercorn.protocol import quic
+    from hypercorn.protocol.events import StreamClosed
+
+    class StallAwareH3(quic.H3Protocol):
+        async def handle(self, event):
+            if isinstance(event, StopSendingReceived):
+                stream = self.streams.get(event.stream_id)
+                if stream is not None and stream.scope["path"].startswith("/fixture/hold/"):
+                    await stream.handle(StreamClosed(stream_id=event.stream_id))
+            await super().handle(event)
+
+    quic.H3Protocol = StallAwareH3
+
+
 async def app(scope, receive, send):
     if scope["type"] == "lifespan":
         while True:
@@ -48,6 +67,12 @@ async def app(scope, receive, send):
         # No additional bytes until the test has observed cancellation.
         for _ in range(400):
             if marker.with_suffix(".done").is_file():
+                if scope["http_version"] == "3":
+                    # The marker and the actual QUIC reset travel separately.
+                    # Do not attempt to write another byte on a reset stream.
+                    while (await asyncio.wait_for(receive(), timeout=2))["type"] != "http.disconnect":
+                        pass
+                    return
                 break
             await asyncio.sleep(.02)
         if not body:

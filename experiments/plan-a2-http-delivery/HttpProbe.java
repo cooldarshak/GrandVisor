@@ -20,6 +20,10 @@ public class HttpProbe {
         String key=(body?"body-":"headers-")+protocol;
         Path marker=Path.of(System.getenv("A31_STALL_FIXTURE"),key);
         var ready=new java.util.concurrent.CountDownLatch(1);
+        // The prefix can arrive before the worker enters its next read.
+        // Observe cancellation polls on this JNI thread until it has passed
+        // the two read guards and polled the blocked chunk future twice.
+        var waiting=new java.util.concurrent.CountDownLatch(4);
         long[] stalled=new long[10];
         Arrays.fill(stalled,-1);
         var probe=new java.util.concurrent.FutureTask<Long>(()->{
@@ -33,7 +37,12 @@ public class HttpProbe {
                 return (long)NativePlanRHttp.read(handle,first,0,1);
             }finally{check(NativePlanRHttp.closeTimed(handle,stalled),"cancelled response retirement");}
         });
-        Thread loader=new Thread(probe,"a31-optional");
+        Thread loader=new Thread(probe,"a31-optional"){
+            @Override public boolean isInterrupted(){
+                if(Thread.currentThread()==this && ready.getCount()==0)waiting.countDown();
+                return super.isInterrupted();
+            }
+        };
         loader.setDaemon(true);
         loader.start();
         try{
@@ -42,7 +51,10 @@ public class HttpProbe {
                 Thread.sleep(5);
             check(Files.exists(marker) && Files.readString(marker).equals(new String[]{"1.1","2","3"}[protocol-1]),
                 "missing or wrong negotiated protocol "+key);
-            if(body)check(ready.await(2,java.util.concurrent.TimeUnit.SECONDS),"no prefix "+key);
+            if(body){
+                check(ready.await(2,java.util.concurrent.TimeUnit.SECONDS),"no prefix "+key);
+                check(waiting.await(2,java.util.concurrent.TimeUnit.SECONDS),"no blocked read "+key);
+            }
             check(!probe.isDone(),"not stalled "+key);
             long selected=NativePlanRHttp.openWithRole(protocol,request(origin+"/health"),false,0,-1,false);
             check(selected>0,"selected call refused "+key);
