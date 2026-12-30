@@ -28,11 +28,12 @@ internal class ParallelCameraPreparation<K : Any>(
     private fun retryable(error:Exception):Boolean {
         val causes = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
         return causes.none { it is java.net.ProtocolException || it is javax.net.ssl.SSLException ||
-            it is java.util.concurrent.CancellationException ||
+            it is java.util.concurrent.CancellationException || it is OriginSpeculativeOverloadException ||
+            it is OriginAdmissionCancelledException ||
             it is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ||
             it is app.grandvisor.tiled.PermanentCaptureException } &&
             causes.any { it is java.net.SocketTimeoutException || it is java.net.SocketException ||
-                it is java.io.EOFException }
+                it is java.io.EOFException || it is java.io.InterruptedIOException && !Thread.currentThread().isInterrupted }
     }
 
     fun clear() {

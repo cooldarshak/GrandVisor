@@ -879,7 +879,7 @@ internal class HevcArchiveVodSession(
         val epoch = productionEpoch
         if (closed || sourceInputs.size !in 1..9 || reservedAtlasSlots != null ||
             !adaptiveVideoEligible || compactTrialBaseline != null ||
-            !pickerPreparationEligible || !recoveryThermalRoom || reserveMs < 12_000L ||
+            !pickerPreparationEligible || !recoveryThermalRoom || reserveMs < 6_000L ||
             committedSeek.get() != null ||
             now - lastPrebuildAttemptMs < 400L || !current()) return
         val currentWindow = catchUpMediaWindow(positionMs)
@@ -900,7 +900,7 @@ internal class HevcArchiveVodSession(
             // initialization. Do not depend on a second idle roster sweep.
             if (fresh()==null && !closed && current() && frameRate==50.0) {
                 val lane=sourceInputs.indices.firstOrNull { sourceInputs[it].label!=clockLabel &&
-                    sourceInputs[it].format?.height==540 } ?: return@submit
+                    (sourceInputs[it].format?.height==540 || actualSourceDimensions[sourceInputs[it].label]?.second==540) } ?: return@submit
                 try {
                     sourceInitialization.read { bytes ->
                         observeSpareFormat(bytes[lane],validatedInitializations[lane],50f,
@@ -920,9 +920,13 @@ internal class HevcArchiveVodSession(
                 if (!valid()) return@prepare null
                 val memory = NativeStitchingDeviceBudget.sample(context) ?: return@prepare null
                 if (memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory)) return@prepare null
+                // Respect the same two-copy budget, but bound copies to the
+                // admitted lane budget instead of charging every stage 50 MiB.
+                val limit = SpeculativeMemoryAdmission.limit(memory)
+                val cap = minOf(PrebuiltCameraCut.SOURCE_LIMIT.toLong(),
+                    (4L + 2L * sourceInputs.size) * 1024 * 1024)
                 val reservation = SpeculativeMemoryAdmission.process.tryReserve(
-                    2L*PrebuiltCameraCut.SOURCE_LIMIT + 2L*1024*1024,
-                    SpeculativeMemoryAdmission.limit(memory)) ?: return@prepare null
+                    2L*cap + 2L*1024*1024, limit) ?: return@prepare null
                 var readyToStore = false
                 var inputs = emptyList<PrebuiltCameraCut.Input>()
                 try {
@@ -931,14 +935,14 @@ internal class HevcArchiveVodSession(
                     val geometry = progressiveGeometry(sourceTiles + donor.tile, 50.0)
                         ?.copy(fullCodedCanvas = true) ?: return@prepare null
                     val keys = cameraKeys(number) ?: return@prepare null
-                    inputs = reuse.prebuiltInputs(keys,target) ?: return@prepare null
+                    inputs = reuse.prebuiltInputs(keys,target,cap) ?: return@prepare null
                     val sizes = IntArray(inputs.size+1) { i -> inputs.getOrNull(i)?.bytes?.size ?: 1 }
                     val packet = sourceInitialization.read { inits ->
                         encodeProgressivePacket(1L, number+1L, donor.clock, geometry,
                             inits + donor.bytes, ByteArray(0), sizes)
                     }
                     try {
-                        if (!valid()) return@prepare null
+                        if (!valid() || !store.makeRoom(target)) return@prepare null
                         handle = NativeProgressiveDownload.openStaged(packet, NativeClearArchiveJob.MAX_PACKET,
                             NativeClearArchiveJob.MAX_PACKET, store.owner, target.startUs, target.durationUs)
                     } finally { packet.fill(0) }
@@ -965,6 +969,8 @@ internal class HevcArchiveVodSession(
                         reservation.close()
                 }
             }
+            if (!ready && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("PitwallPlanS","A11_STAGE_DECLINED feeds=${sourceInputs.size+1} sequence=${number+1} native=${handle>0} current=${valid()}")
             if (ready && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("PitwallPlanS", "A7_PREBUILD result=STAGED sequence=${number+1} stage=$handle " +
                     "feeds=${sourceInputs.size+1} rows=$rows precomputeUs=${(System.nanoTime()-start)/1_000}")
@@ -3362,7 +3368,8 @@ internal class HevcArchiveVodSession(
                     cameraDemand.get()?.first?.let { sample ->
                         (sample.ordinaryRecovery || sample.previousKeyframeTrial) && sample.upcomingCameraChange &&
                             sample.advancing && sample.speed == 1f && sample.programmeFrameRate == 50.0 &&
-                            (sample.programmeBufferMs ?: 0L) >= 12_000L
+                            (sample.programmeBufferMs ?: 0L) >= maxOf(8_000L,
+                                groups[number].durationUs / 1000L + 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
                     } == true
                 if(!cacheOnly&&sourceInputs.size>1&&reservedAtlasSlots==null&&
                     (progressiveTrial || productionProgressive && (earlyReader != null || indexedRecovery) && !localCameraInputs(number))&&

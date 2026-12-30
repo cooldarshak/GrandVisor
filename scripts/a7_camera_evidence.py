@@ -546,7 +546,7 @@ def report(source):
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
-            flags.update(k for k in span_fields + ("clockMissing","clockFaults") if int(values.get(k, 0)) > 0)
+            flags.update(k for k in span_fields + ("clockMissing","clockFaults","submittedOnly") if int(values.get(k, 0)) > 0)
             if not all(k in values for k in span_fields):
                 flags.add("missingFields")
         elif "A7_TRIALS planned=" in line:

@@ -233,7 +233,7 @@ internal class CatchUpCodecAdapter(
         if (run.decided && stagedFormat != null) return
         // Nonblocking. A bounded number of private outputs plus at most
         // one public buffer, with no sleeps or extra input requests.
-        repeat(if (run.decided) 4 else RecoveryPictures.MAX_OVERLAP + 2) {
+        repeat(if (run.decided) 4 else RecoveryPictures.EXTENDED_OVERLAP + 2) {
             val info = MediaCodec.BufferInfo()
             val index = delegate.dequeueOutputBufferIndex(info)
             if (index < 0) {
@@ -426,7 +426,7 @@ internal class CatchUpCodecAdapter(
         if (DiagnosticLogs.recording) request.diagnostic("QUEUE_PLAN",
             "decision=${schedule.queue} overlap=${n-schedule.first} leadUs=$lead coverUs=$cover " +
                 "ownedTailUs=$ownedTail ready=${ready.size} held=$extra reserveTarget=$target " +
-                "tailTooFar=${ownedTail>=RecoveryPictures.MAX_OVERLAP*RecoveryPictures.STEP} " +
+                "tailTooFar=${ownedTail>=RecoveryPictures.overlapLimit(lead,cover)*RecoveryPictures.STEP} " +
                 "normalPackets=${prefix.size} selectedPackets=${schedule.packets.size} rate=$boundedRate")
         request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${run.prefix.size} queued=${n-schedule.first} " +
             "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$boundedRate advertisedFps=$rate " +

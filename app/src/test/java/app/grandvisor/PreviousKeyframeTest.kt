@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PreviousKeyframeTest {
+    @Test fun directorOwnedTailFrom193CanBeReplacedOnlyWithContinuousCoverAndEnoughRate() {
+        val sent = 28
+        for ((lead, cover) in listOf(504696L to 320000L,475296L to 300000L,
+                503262L to 320000L,477507L to 300000L)) {
+            fun run(rate: Double, reserve: Long) =
+                data.schedule(sent,data.prefix(sent),lead,reserve,140000L,rate)
+            val fast = run(225.0,cover)
+            assertEquals(RecoveryPictures.QueueDecision.REPLACE,fast.queue)
+            assertTrue(sent-fast.first in 8..10)
+            assertEquals(sent,run(10.0,cover).first)
+            assertEquals(sent,run(225.0,240000L).first)
+        }
+    }
+
     @Test fun pendingLongPrefixGetsAtMostOneReorderWindowBeforeTheFirstCoverCheck() {
         for (remaining in listOf(280_000L, 520_000L, 640_000L)) {
             assertEquals(3, RecoveryPictures.prefillPackets(remaining, 300_000L))

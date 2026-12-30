@@ -4,12 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A11OwnerTest {
+    @Test fun predictorCoverageNeverCreditsTheDefenderBeforeThePassOrAnotherRoute() {
+        for (route in CameraOutput.Route.values()) for (secure in listOf(true,false)) for (live in listOf(true,false)) {
+            val receiver = route in setOf(CameraOutput.Route.GOOGLE,CameraOutput.Route.GRANDVISOR)
+            val output = CameraOutput(route,secure,live,receiver)
+            val coverage = DirectorEventCoverage()
+            val results = mutableListOf<DirectorEventCoverage.Result>()
+            val chaser = DirectorEventCoverage.Key(DirectorView.PREDICTOR,100,listOf("16"))
+            val after = DirectorEventCoverage.Key(DirectorView.PREDICTOR,500,listOf("4"))
+            coverage.sample(3,output,100,setOf(chaser),setOf("4"),results::add)
+            coverage.sample(3,output,300,setOf(chaser),setOf("16"),results::add)
+            coverage.sample(3,output,500,setOf(chaser,after),setOf("16"),results::add)
+            coverage.sample(3,output,600,setOf(chaser,after),setOf("16","4"),results::add)
+            coverage.sample(3,output.copy(live=!live),800,emptySet(),emptySet(),results::add)
+            assertEquals(300L,results.single { it.key==chaser }.first)
+            assertEquals(600L,results.single { it.key==after }.first)
+            assertTrue(results.all { it.reason=="DISCONTINUITY" })
+        }
+    }
+
     @Test fun independentRetriesAcrossAllOwners() {
         for (route in CameraOutput.Route.values()) for (secure in listOf(true,false)) for (live in listOf(true,false)) {
             val output = CameraOutput(route, secure, live, route in listOf(CameraOutput.Route.GRANDVISOR,CameraOutput.Route.GOOGLE))
             val logs = mutableListOf<String>()
             val ledger = DirectorLaneLedger(1500, { true }) { logs.add(it) }
-            val shot = DirectorShot(DirectorView.BATTLE_PAIR,listOf("1","2"),500)
+            val shot = DirectorShot(DirectorView.OVERTAKES,listOf("1","2"),500)
             val events = setOf(DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers))
             ledger.observe(1,output,10,events,emptySet())
             ledger.request(shot,"1",20)

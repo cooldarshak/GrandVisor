@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrebuiltCameraCutTest {
+    @Test fun rejectedBuildKeepsBothVerifiedWindows() {
+        val store = PrebuiltCameraCut({ 100L }) { true }
+        val token = Any()
+        val first = PrebuiltCameraCut.Window(5L,"net",0L,1920000L)
+        val second = first.copy(startUs=1920000L)
+        try {
+            for (w in listOf(first,second)) assertTrue(store.prepare(w) {
+                Triple(1L+w.startUs,listOf(PrebuiltCameraCut.Input(byteArrayOf(1),token,2000L)),AutoCloseable {})
+            })
+            assertFalse(store.prepare(first.copy(startUs=3840000L)) { null })
+            assertTrue(store.contains(first))
+            assertTrue(store.contains(second))
+        } finally { store.clear() }
+    }
+
     @Test fun unchangedCountStillRequiresOrderedSourceAndCodecIdentity() {
         val store = PrebuiltCameraCut({100L}) { true }
         val a = PrebuiltCameraCut.Lane("A","init",1,540)

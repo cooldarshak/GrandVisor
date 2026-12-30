@@ -82,7 +82,7 @@ class ParallelCameraPreparationTest {
     }
 
     @Test fun readyEventsShareSpareSlotsAndColdPairsStayTogether() {
-        val shot = DirectorShot(DirectorView.BATTLE_PAIR,listOf("43","77"),100)
+        val shot = DirectorShot(DirectorView.OVERTAKES,listOf("43","77"),100)
         val second = DirectorShot(DirectorView.PIT_EXIT,listOf("10","5"),101)
         val candidates = listOf(shot to shot.drivers,second to second.drivers)
         fun group(slots: Int, have: Set<String>, installed: Set<String> = emptySet()) =

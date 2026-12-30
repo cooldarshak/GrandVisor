@@ -53,14 +53,31 @@ internal object A7PhoneEvidence {
         val reads = timing.optJSONArray("reads") ?: return false
         val roles = setOf("MASTER","VIDEO_PLAYLIST","INIT")
         val seen = mutableSetOf<String>()
+        val attempts = mutableSetOf<Long>()
+        var failedMasterEnd = -1.0
         for (i in 0 until reads.length()) {
             val read = reads.optJSONObject(i) ?: return false
             if (read.optInt("lane",-1) != lane) continue
             val role=read.optString("role")
             if (role !in roles) continue
-            if (read.has("source") || !read.optBoolean("completed") ||
-                read.optLong("requestId",-1) <= 0 || read.optLong("bytes",-1) <= 0 ||
-                !(read.optDouble("beginMs") >= 0.0 && read.optDouble("endMs") >= read.optDouble("beginMs"))) return false
+            val id = read.optLong("requestId",-1)
+            val begin = read.optDouble("beginMs")
+            val end = read.optDouble("endMs")
+            if (read.has("source") || id <= 0 || !attempts.add(id) || !begin.isFinite() ||
+                !end.isFinite() || begin < 0 || end < begin) return false
+            // An unsuccessful, empty master request did not supply any
+            // metadata. Require the subsequent network success on this lane
+            // and keep the failed attempt in the original choice duration.
+            if (role == "MASTER") {
+                if (begin < failedMasterEnd) return false
+                if (read.opt("completed") == false && role !in seen &&
+                    read.has("bytes") && (read.isNull("bytes") || read.optLong("bytes",-1) == 0L) &&
+                    read.optLong("discardedBodyBytes",-1) == 0L && !read.has("firstByteMs")) {
+                    failedMasterEnd = end
+                    continue
+                }
+            }
+            if (!read.optBoolean("completed") || read.optLong("bytes",-1) <= 0) return false
             seen.add(role)
         }
         return seen == roles

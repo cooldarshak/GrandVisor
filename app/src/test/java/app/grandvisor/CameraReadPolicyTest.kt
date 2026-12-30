@@ -38,8 +38,8 @@ class CameraReadPolicyTest {
 
     @Test fun reserveBothSidesBeforeAnotherForecast() {
         val roster = (1..4).associate { it.toString() to listOf(Channel("Car",it,racingNumber=it)) }
-        val first = DirectorShot(DirectorView.BATTLE_PAIR,listOf("1","2"),2100)
-        val second = DirectorShot(DirectorView.BATTLE_PAIR,listOf("3","4"),2200)
+        val first = DirectorShot(DirectorView.OVERTAKES,listOf("1","2"),2100)
+        val second = DirectorShot(DirectorView.OVERTAKES,listOf("3","4"),2200)
         val shots = listOf(second,first)
         fun ranked(room: Int) = CameraReadPolicy.participants(shots,roster,room).keys.map { it.racingNumber }
         assertEquals(emptyList<Int>(),ranked(0))

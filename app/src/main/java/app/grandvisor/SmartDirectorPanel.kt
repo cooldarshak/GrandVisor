@@ -20,6 +20,10 @@ internal fun SmartDirectorOptions(app: AppState) {
         PlayerSwitchRow(view.title, view in app.settings.directorViews, Modifier.tvFocusReceipt(app, view.title)) {
             app.setDirectorView(view, it)
         }
+        if (view == DirectorView.PREDICTOR && view in app.settings.directorViews) {
+            Text("Show the chaser for one minute. Add the new chaser after a pass. Uses the overtake prediction interval.", style = Type.footnote)
+            if (!app.settings.overtakeAlertsEnabled || !app.settings.overtakeOptions.predictor) PredictionInterval(app)
+        }
     }
     val preference = app.settings.directorVisiblePreference.takeIf { it > 0 }?.toString() ?: "Auto"
     Text("Visible onboards · $preference", style = Type.footnote)

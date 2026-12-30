@@ -57,24 +57,7 @@ private fun OvertakeAlertOptions(app: AppState) {
         update(o.copy(predictor = it))
     }
     if(o.predictor){
-        var input by remember{mutableStateOf(OvertakeGap.format(o.thresholdMs))}
-        val value=OvertakeGap.setting(input)
-        OutlinedTextField(value=input,onValueChange={input=it},label={Text("Prediction interval (seconds)")},
-            singleLine=true,isError=value==null,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
-            supportingText={Text("0.001–5.000 seconds. Current: "+OvertakeGap.format(o.thresholdMs)+"s")})
-        TextButton(onClick={value?.let{update(o.copy(thresholdMs=it));input=OvertakeGap.format(it)}},
-            enabled=value!=null){Text("Apply interval")}
-        if(app.isTv){
-            // DPAD-only editing can reach every integer millisecond without IME.
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                listOf(-10,-1,1,10).forEach{step->
-                    val candidate=(value?:o.thresholdMs)+step
-                    TextButton(onClick={input=OvertakeGap.format(candidate)},enabled=candidate in 1..5000){
-                        Text((if(step>0)"+" else "")+step+" ms")
-                    }
-                }
-            }
-        }
+        PredictionInterval(app)
     }
     PlayerSwitchRow("Confirmed pass alerts",o.confirmed){update(o.copy(confirmed=it))}
     Text("Popup duration: "+OvertakeDuration.label(o.durationMs),style=Type.subhead,modifier=Modifier.padding(top=10.dp))
@@ -187,10 +170,10 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         var visible by remember(owner){mutableStateOf(emptyList<OvertakeQueue.Visible>())}
         var observedShot by remember(owner, observeOnly) { mutableStateOf<DirectorShot?>(null) }
         var observedYellow by remember(owner, observeOnly) { mutableStateOf(false) }
-        val directorPredictor = director && (DirectorView.CLOSE_BATTLES in views || DirectorView.BATTLE_PAIR in views)
-        val directorConfirmed = director && DirectorView.OVERTAKES in views
+        val directorPredictor = director && DirectorView.PREDICTOR in views
+        val directorConfirmed = director && (DirectorView.OVERTAKES in views || directorPredictor)
         val alertOptions = o.detectionOptions()
-        val directorOptions = OvertakeOptions(predictor = directorPredictor, confirmed = directorConfirmed)
+        val directorOptions = OvertakeOptions(predictor = directorPredictor, confirmed = directorConfirmed, thresholdMs = setting.thresholdMs)
         val currentAlerts by rememberUpdatedState(alertOptions)
         val currentCapacity by rememberUpdatedState(capacity)
         val currentSound by rememberUpdatedState(o.sound)
@@ -415,6 +398,31 @@ internal fun OvertakeStrip(items:List<OvertakeQueue.Visible>,drivers:Map<String,
                         }
                         Text((if(items.size>1)if(confirmed)"PASS · "else"GAP · "else"")+detail+status,color=accent,fontSize=(10*f).sp,maxLines=1)
                     }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+internal fun PredictionInterval(app: AppState) {
+    val o = app.settings.overtakeOptions
+    fun update(v: OvertakeOptions) = app.settings.updateOvertakeOptions(v)
+    var input by remember(o.thresholdMs){mutableStateOf(OvertakeGap.format(o.thresholdMs))}
+    val value=OvertakeGap.setting(input)
+    OutlinedTextField(value=input,onValueChange={input=it},label={Text("Prediction interval (seconds)")},
+        singleLine=true,isError=value==null,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
+        supportingText={Text("0.001–5.000 seconds. Current: "+OvertakeGap.format(o.thresholdMs)+"s")})
+    TextButton(onClick={value?.let{update(o.copy(thresholdMs=it));input=OvertakeGap.format(it)}},
+        enabled=value!=null){Text("Apply interval")}
+    if(app.isTv){
+        // DPAD-only editing can reach every integer millisecond without IME.
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            listOf(-10,-1,1,10).forEach{step->
+                val candidate=(value?:o.thresholdMs)+step
+                TextButton(onClick={input=OvertakeGap.format(candidate)},enabled=candidate in 1..5000){
+                    Text((if(step>0)"+" else "")+step+" ms")
                 }
             }
         }

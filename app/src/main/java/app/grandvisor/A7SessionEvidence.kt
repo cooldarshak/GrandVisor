@@ -10,8 +10,11 @@ internal class A7SessionEvidence {
                       val decoders: Int, val buffering: Boolean, val playing: Boolean,
                       val audible: Boolean, val editing: Boolean,
                       val videoPtsUs: Long? = null, val sink: ProgrammeSinkTrace.Clock? = null,
-                      val output: CameraOutput? = null)
+                      val output: CameraOutput? = null, val submittedOnly: Boolean = false)
 
+    private var missingVideo = 0
+    private var missingSink = 0
+    private var submittedSamples = 0
     private var clockMissing = 0
     private var clockFaults = 0
     private var maxSampleGap = 0L
@@ -43,6 +46,7 @@ internal class A7SessionEvidence {
         private set
 
     fun observe(row: Sample, emit: (String) -> Unit) {
+        if (row.submittedOnly) submittedSamples++
         var old = last
         if (old != null && (row.output != old.output || row.video !== old.video || row.audio !== old.audio || row.clock != old.clock ||
                 row.now < old.now || row.under < old.under || row.breaks < old.breaks ||
@@ -70,11 +74,14 @@ internal class A7SessionEvidence {
             val a0 = old.sink
             val a1 = row.sink
             if (p == null || q == null || a0 == null || a1 == null || gap) {
+                if (p == null || q == null) missingVideo++
+                if (a0 == null || a1 == null) missingSink++
                 clockMissing++
                 faults++
             } else if (q <= p || a1.owner != a0.owner || a1.positionUs <= a0.positionUs ||
                 a1.bytes < a0.bytes || a1.resets != a0.resets) {
                 clockFaults++
+                interruptionsObserved++
                 faults++
             }
         }
@@ -112,6 +119,7 @@ internal class A7SessionEvidence {
         "A7_SESSION reason=$reason epoch=${row.clock} durationMs=${row.now-started} samples=$samples unknown=$unknown " +
             "drops=$drops outputBreaks=$breaks underruns=$under audioErrors=$errors videoEvents=$videoEvents audioEvents=$audioEvents " +
             "betweenDrops=$outsideDrops betweenUnderruns=$outsideUnder betweenBreaks=$outsideBreaks " +
+            "missingVideo=$missingVideo missingSink=$missingSink submittedOnly=$submittedSamples " +
             "clockMissing=$clockMissing clockFaults=$clockFaults maxSampleGapMs=$maxSampleGap firstBreakMs=${firstBreakMs ?: -1} " +
             "route=${row.output?.route} secure=${row.output?.protected} live=${row.output?.live} " +
             "bufferingSamples=$buffering decoderMismatchSamples=$mismatch notPlayingSamples=$interruptions inaudibleSamples=$missingAudio"
@@ -121,6 +129,9 @@ internal class A7SessionEvidence {
         emit(report(reason,row))
         last = null
         faults++
+        missingVideo = 0
+        missingSink = 0
+        submittedSamples = 0
         clockMissing = 0
         clockFaults = 0
         maxSampleGap = 0

@@ -5,7 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 /** Confined to the playback looper. Request identity includes the authorized
  * resource and the window. The controller is only a subscriber. */
 internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _,_,_ -> }) {
-    private val workers = ParallelCameraPreparation<CameraRequest>(foreground=CameraDeliveryPolicy.SHARED_FOREGROUND, observe=observe)
+    private val workers = ParallelCameraPreparation<CameraRequest>(workers=3, foreground=CameraDeliveryPolicy.SHARED_FOREGROUND, observe=observe)
     private val interests = mutableMapOf<CameraRequest,MutableSet<Boolean>>()
     private fun identity(key:CameraRequest) = if (CameraDeliveryPolicy.SHARED_FOREGROUND) key.copy(director=false) else key
     private fun prune() = interests.keys.removeAll { !workers.active(it) }

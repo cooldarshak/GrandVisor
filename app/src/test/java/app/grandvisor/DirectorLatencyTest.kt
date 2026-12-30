@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DirectorLatencyTest {
-    private val pair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("5", "51"), 10_000L)
+    private val pair = DirectorShot(DirectorView.OVERTAKES, listOf("5", "51"), 10_000L)
 
     @Test fun pairedLiveUsesItsOwnAtlasAndOtherOutputsStayGated() {
         fun observe(live: Boolean = true, paired: Boolean = false, baked: Boolean = false,
@@ -46,16 +46,16 @@ class DirectorLatencyTest {
     }
 
     @Test fun confirmedShotsAndAlreadyPreparedPredictionsHaveNoExtraDwell() {
-        for (view in DirectorView.entries - DirectorView.CLOSE_BATTLES)
+        for (view in DirectorView.entries - DirectorView.PREDICTOR)
             assertFalse(pair.copy(view = view).needsObservation(10_000, 10_000, 500, prepared = false))
-        val preview = pair.copy(view = DirectorView.CLOSE_BATTLES)
+        val preview = pair.copy(view = DirectorView.PREDICTOR)
         assertTrue(preview.needsObservation(10_499, 10_000, 500, prepared = false))
         assertFalse(preview.needsObservation(10_500, 10_000, 500, prepared = false))
         assertFalse(preview.needsObservation(10_000, 10_000, 500, prepared = true))
     }
 
     @Test fun aWaitingPairGetsTheNextMediaCutButNeverDisplacesAnImmediateRevealOrAnIncident() {
-        val other = DirectorShot(DirectorView.BATTLE_PAIR, listOf("30", "27"), 11_000L)
+        val other = DirectorShot(DirectorView.OVERTAKES, listOf("30", "27"), 11_000L)
         val incident = DirectorShot(DirectorView.INCIDENT, listOf("16"), 11_500L)
         val detected = mapOf(pair to 10_000L, other to 11_000L, incident to 11_500L)
         fun choose(at: Long, installed: Set<String> = emptySet(), urgent: Boolean = false, room: Int = 2): DirectorShot? {

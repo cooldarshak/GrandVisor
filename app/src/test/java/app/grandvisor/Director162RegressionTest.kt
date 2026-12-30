@@ -105,7 +105,7 @@ class Director162RegressionTest {
     @Test fun measureBothSidesOnlyDuringObservedProgrammeTimeForEveryOutput() {
         for (route in CameraOutput.Route.entries) for (secure in listOf(false,true)) for (live in listOf(false,true)) {
             val output = CameraOutput(route,secure,live,route == CameraOutput.Route.GRANDVISOR)
-            val key = DirectorEventCoverage.Key(DirectorView.BATTLE_PAIR,100,listOf("4","44"))
+            val key = DirectorEventCoverage.Key(DirectorView.OVERTAKES,100,listOf("4","44"))
             val coverage = DirectorEventCoverage()
             val results = mutableListOf<DirectorEventCoverage.Result>()
             fun tick(t: Long, drivers: Set<String>, epoch: Long = 1, active: Boolean = true) =

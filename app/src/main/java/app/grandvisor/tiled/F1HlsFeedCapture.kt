@@ -657,7 +657,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // with reserve. The programme has its own playback connections.
             val cached = feeds.indices.filterTo(mutableSetOf()) { feeds[it].manifestUrl in resident }
             val priority = if (incoming.isNotEmpty() && earlyWindow != null &&
-                programmeReserveMs >= ArchiveCameraChange.METADATA_OVERLAP_MS &&
+                programmeReserveMs >= 6_000L &&
                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) incoming
             else cached.ifEmpty { incoming }
             val dynamic = metadataWorkers.dynamic
@@ -679,6 +679,34 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
             fun overlapIncoming(exact: LoadedVod?, active: java.util.concurrent.atomic.AtomicInteger,
                                 workers: Int): ArchiveCameraInit<CameraMap>? {
+                // Single-programme replay can start the first body while the
+                // shared initialization is in flight. Publish only after the
+                // exact init, protection state and network scope are verified.
+                if (exact != null && !editingReplay && feeds.size == 1 && incumbentLabels.isEmpty() &&
+                    productionContext != null && !speculativeMetadata && positionMs == 0L &&
+                    finiteReuse?.snapshotsEnabled() == true && competing == 0 && initialThermalStatus in 0..2 &&
+                    exact.offer.feed.label == clockLabel && earlyReads.isEmpty()) {
+                    val first = exact.playlist.segments.firstOrNull() ?: return null
+                    val network = metadataScope() ?: return null
+                    if (!exact.playlist.hasProgramDateTime || first.relativeStartTimeUs != 0L) return null
+                    val target = PickerMediaWindow(0L,exact.playlist.startTimeUs,first.durationUs)
+                    val binding = ArchiveCameraInit<CameraMap>()
+                    earlyReads.add(overlapOwner.launch(Dispatchers.IO) {
+                        val task = coroutineContext[kotlinx.coroutines.Job]
+                        try {
+                            runInterruptible {
+                                readEarlyCamera(exact,target,0,null,pending=binding) {
+                                    task?.isActive == true && network == metadataScope()
+                                }
+                            }
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (failure: Exception) {
+                            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                "A11_STARTUP_EARLY fallback=${failure.javaClass.simpleName}")
+                        } finally { binding.close() }
+                    })
+                    return binding
+                }
                 val window = earlyWindow ?: return null
                 if (editNetwork == null || editNetwork != metadataScope()) return null
                 if (exact == null && active.get() <= workers - 2) retryPrior.get()?.let {
@@ -1261,7 +1289,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     init.url == map.url && init.byteRangeOffset == map.byteRangeOffset &&
                     init.byteRangeLength == map.byteRangeLength
             }) {
-            val pending = if (editingReplay && beforeInit != null) beforeInit(LoadedVod(offer, playlist, null)) else null
+            val pending = beforeInit?.invoke(LoadedVod(offer, playlist, null))
             val shared = try {
                 loadInit(offer, playlist, first).also { init ->
                     if (pending != null) pending.resolve(cameraMap(init, ClearCompositionCertificates.digest(init.bytes)))

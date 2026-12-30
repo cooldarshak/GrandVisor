@@ -318,13 +318,17 @@ internal class RecoveryPictures private constructor(
     fun schedule(sent: Int, normal: List<Int>, normalLeadUs: Long, coverUs: Long,
                  lastOwnedUsBeforeBoundary: Long, rate: Double): Schedule {
         fun ordinary(reason: QueueDecision) = Schedule(sent, normal, reason)
-        if (lastOwnedUsBeforeBoundary !in STEP until MAX_OVERLAP * STEP)
+        // #193 had a 140 ms owned tail with 300–320 ms of continuous
+        // decoded output. Keep the ordinary six-frame path unchanged when
+        // the extra runway or decoded coverage is absent.
+        val overlapLimit = overlapLimit(normalLeadUs,coverUs)
+        if (lastOwnedUsBeforeBoundary !in STEP until overlapLimit * STEP)
             return ordinary(QueueDecision.NO_OWNED_TAIL)
         if (lastOwnedUsBeforeBoundary % STEP != 0L) return ordinary(QueueDecision.OFF_CLOCK)
         if (!closedPrefix(sent)) return ordinary(QueueDecision.OPEN_PREFIX)
         val lastGap = (lastOwnedUsBeforeBoundary / STEP).toInt()
         var rejection = QueueDecision.NO_OVERLAP
-        for (overlap in minOf(MAX_OVERLAP, sent - 1) downTo lastGap + 1) {
+        for (overlap in minOf(overlapLimit, sent - 1) downTo lastGap + 1) {
             val lead = normalLeadUs - overlap * STEP
             val blocked = when {
                 lead < MIN_FRAMES * STEP -> QueueDecision.SHORT_LEAD
@@ -352,6 +356,9 @@ internal class RecoveryPictures private constructor(
             (size<=(4 shl 20) || room >= (64L shl 20) + size*4L)
 
         const val MAX_OVERLAP = 6
+        const val EXTENDED_OVERLAP = 10
+        fun overlapLimit(leadUs: Long, coverUs: Long): Int =
+            if (leadUs in 420_000L..520_000L && coverUs >= 300_000L) EXTENDED_OVERLAP else MAX_OVERLAP
         const val STEP = 20_000L
         const val GROUP_US = 96 * STEP
         const val MIN_FRAMES = 8

@@ -10,7 +10,7 @@ class Director161RegressionTest {
         assertEquals(setOf("A","B","C","D"),directorOverflow(4,5,groups))
         assertTrue(directorOverflow(5,5,groups).isEmpty())
         assertTrue(directorOverflow(1,4,emptyList()).isEmpty())
-        for (view in listOf(DirectorView.CLOSE_BATTLES,DirectorView.BATTLE_PAIR,DirectorView.OVERTAKES)) {
+        for (view in listOf(DirectorView.PIT_EXIT,DirectorView.RESTART,DirectorView.OVERTAKES)) {
             assertFalse(DirectorShot(view,listOf("1"),10).hasParticipants)
             assertFalse(DirectorShot(view,listOf("1","1"),10).hasParticipants)
             assertTrue(DirectorShot(view,listOf("1","2"),10).hasParticipants)
@@ -79,7 +79,7 @@ class Director161RegressionTest {
     }
 
     @Test fun aMixedReadinessBattleCannotLoseItsDefender() {
-        val battle = DirectorShot(DirectorView.BATTLE_PAIR,listOf("4","44"),100)
+        val battle = DirectorShot(DirectorView.OVERTAKES,listOf("4","44"),100)
         val pass = DirectorShot(DirectorView.OVERTAKES,listOf("44","16"),101)
         for (batch in listOf(true,false)) {
             fun group(slots: Int, visible: Set<String> = emptySet()) = directorWholeShots(

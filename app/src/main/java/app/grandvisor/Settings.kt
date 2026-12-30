@@ -478,7 +478,7 @@ class Settings(context: Context) {
     internal val directorViews: Set<DirectorView> get() = (if (cameraTestMode == DirectorMode.AUTO) DirectorView.entries.toSet() else null) ?: storedDirectorViews
     private var storedDirectorViews by mutableStateOf(
         prefs.getStringSet("smartDirectorViews", null)?.let { names ->
-            DirectorView.entries.filter { it.name in names }.toSet()
+            DirectorView.entries.filter { it.name in names || it == DirectorView.PREDICTOR && ("BATTLE_PAIR" in names || "CLOSE_BATTLES" in names) }.toSet()
         } ?: DirectorView.entries.filter { view ->
             if (view == DirectorView.PIT_STOPS) prefs.getBoolean("directorPitOnboards", true) else view.defaultOn
         }.toSet()

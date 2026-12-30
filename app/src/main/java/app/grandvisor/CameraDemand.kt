@@ -18,6 +18,18 @@ internal object CameraDemand {
     fun rollingBatch(count:Int):Set<Int> =
         if (count>4) setOf(0,count-2,count-1) else emptySet()
 
+    // Foreground requests can use one slot during replenishment. Keep
+    // two seconds beyond the player floor and never borrow at low memory.
+    fun requestedSlots(reserve: Long, constrained: Boolean, preparing: Int): Int {
+        if (preparing < 0 || reserve < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS + 2000L) return 0
+        if (constrained) return deliverySlots(reserve,true,preparing)
+        return when {
+            reserve < 6000L -> if (preparing == 0) 1 else 0
+            reserve >= 12000L -> (3-preparing).coerceIn(0,3)
+            else -> deliverySlots(reserve,false,preparing)
+        }
+    }
+
     fun deliverySlots(reserve:Long,constrained:Boolean,preparing:Int):Int {
         if (reserve<6000 || preparing<0) return 0
         val cap=if (constrained || reserve<9000) 1 else 2

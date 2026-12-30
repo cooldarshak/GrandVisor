@@ -62,7 +62,7 @@ class CameraTransportTest {
         val context=org.robolectric.RuntimeEnvironment.getApplication()
         val settings=Settings(context)
         settings.updateDirectorMode(DirectorMode.SHADOW)
-        settings.updateDirectorView(DirectorView.BATTLE_PAIR,false)
+        settings.updateDirectorView(DirectorView.PREDICTOR,false)
         settings.updateCameraLevel(CameraLevel.METADATA)
         settings.cameraTestMode=DirectorMode.OFF
         assertEquals(DirectorMode.OFF,settings.directorMode)
@@ -71,7 +71,7 @@ class CameraTransportTest {
         assertEquals(CameraLevel.MOVING,settings.cameraLevel)
         val restarted=Settings(context)
         assertEquals(DirectorMode.SHADOW,restarted.directorMode)
-        assertFalse(DirectorView.BATTLE_PAIR in restarted.directorViews)
+        assertFalse(DirectorView.PREDICTOR in restarted.directorViews)
         settings.cameraTestMode=null
         assertEquals(restarted.directorViews,settings.directorViews)
         assertEquals(CameraLevel.METADATA,settings.cameraLevel)

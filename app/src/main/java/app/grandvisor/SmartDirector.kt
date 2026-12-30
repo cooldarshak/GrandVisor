@@ -48,7 +48,7 @@ internal enum class DirectorReason(val title: String, val score: Int) {
     INCIDENT("Car stopped on track", 100),
     OVERTAKE("Confirmed overtake", 80),
     PIT_STOP("Entered the pits", 65),
-    BATTLE("Close battle", 30),
+    BATTLE("Overtake predictor", 70),
 }
 
 internal data class DirectorMoment(val driver: String, val utc: Long, val reason: DirectorReason, val opponent: String? = null)

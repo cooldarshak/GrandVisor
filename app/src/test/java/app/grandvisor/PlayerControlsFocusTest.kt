@@ -171,7 +171,7 @@ class PlayerControlsFocusTest {
             rule.setContent { AppTheme { Column(Modifier.verticalScroll(rememberScrollState())) { OvertakeSettingsPanel(owner) } } }
             val predictor = rule.onNodeWithText("Overtake predictor")
             val predictedPass = rule.onNodeWithText("Predicted pass alerts")
-            val battlePair = rule.onNodeWithText("Battle Pair")
+            val battlePair = rule.onNodeWithText("Auto-open chasing onboard")
             predictor.requestFocus().assertIsOff().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             predictor.assertIsOn().assertIsFocused()
             rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
@@ -198,8 +198,8 @@ class PlayerControlsFocusTest {
             rule.onNodeWithText("Fastest laps").assertDoesNotExist()
             battlePair.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             rule.runOnIdle {
-                assertEquals(initialDirectorViews - DirectorView.BATTLE_PAIR +
-                    if (DirectorView.BATTLE_PAIR in initialDirectorViews) emptySet() else setOf(DirectorView.BATTLE_PAIR),
+                assertEquals(initialDirectorViews - DirectorView.PREDICTOR +
+                    if (DirectorView.PREDICTOR in initialDirectorViews) emptySet() else setOf(DirectorView.PREDICTOR),
                     Settings(context).directorViews)
             }
             predictor.requestFocus().performKeyInput { pressKey(Key.DirectionCenter) }

@@ -32,17 +32,25 @@ internal class PrebuiltCameraCut(
 
     @Synchronized fun contains(window: Window) = (staged[window]?.expires ?: Long.MIN_VALUE) > now()
 
+    // Do not evict a verified window on a memory, geometry or cache
+    // miss. Release the native slot only at the last possible moment.
+    @Synchronized fun makeRoom(window: Window): Boolean {
+        if (building != window || generation != buildingGeneration) return false
+        val slots = if (app.grandvisor.CameraDeliveryPolicy.TWO_WINDOWS) 2 else 1
+        if (staged.size >= slots) {
+            val victim = staged.keys.firstOrNull { it.incumbents != window.incumbents || it.lanes != window.lanes }
+                ?: staged.keys.minBy { it.startUs }
+            discard(victim)
+        }
+        return true
+    }
+    private var buildingGeneration = -1L
+
     fun prepare(window: Window, build: () -> Triple<Long, List<Input>, AutoCloseable>?): Boolean {
         val ticket = synchronized(this) {
             if (building != null || contains(window)) return false
             staged.values.filter { it.expires <= now() }.forEach { discard(it.window) }
-            // Preserve the nearest useful candidate if the next build fails.
-            val slots = if (app.grandvisor.CameraDeliveryPolicy.TWO_WINDOWS) 2 else 1
-            if (staged.size >= slots) {
-                val victim = staged.keys.firstOrNull { it.incumbents != window.incumbents || it.lanes != window.lanes }
-                    ?: staged.keys.minBy { it.startUs }
-                discard(victim)
-            }
+            buildingGeneration = generation
             building = window
             generation
         }
@@ -51,7 +59,7 @@ internal class PrebuiltCameraCut(
             val candidate = Staged(window, inputs.map { it.token }, handle,
                 minOf(now() + HOLD_MS, inputs.minOf { it.expiresAtMs }), reservation)
             return synchronized(this) {
-                if (generation != ticket || candidate.expires <= now()) {
+                if (generation != ticket || candidate.expires <= now() || !makeRoom(window)) {
                     retire(candidate)
                     false
                 } else {

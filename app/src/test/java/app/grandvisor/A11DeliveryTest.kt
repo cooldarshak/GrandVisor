@@ -7,6 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A11DeliveryTest {
+    @Test fun foregroundDemandProtectsLowReserveAndConstrainedDevices() {
+        assertEquals(0,CameraDemand.requestedSlots(3999,false,0))
+        assertEquals(1,CameraDemand.requestedSlots(4000,false,0))
+        assertEquals(0,CameraDemand.requestedSlots(4000,false,1))
+        assertEquals(0,CameraDemand.requestedSlots(4000,true,0))
+        assertEquals(1,CameraDemand.requestedSlots(12000,true,0))
+        assertEquals(2,CameraDemand.requestedSlots(12000,false,1))
+    }
+
     @Test fun longLeadPollsAdditionalOutputWithinExistingCodecBound() {
         assertEquals(12,RecoveryPictures.reserveTarget(315000,8))
         assertEquals(13,RecoveryPictures.reserveTarget(373170,8))
@@ -90,7 +99,7 @@ class A11DeliveryTest {
     @Test fun latePartnerAndCutoffKeepOriginalDetection() {
         val coverage = DirectorEventCoverage()
         val output = CameraOutput(CameraOutput.Route.TV,false,true,false)
-        val key = DirectorEventCoverage.Key(DirectorView.CLOSE_BATTLES,100,listOf("44","87"))
+        val key = DirectorEventCoverage.Key(DirectorView.PREDICTOR,100,listOf("44","87"))
         val results = mutableListOf<DirectorEventCoverage.Result>()
         for (time in listOf(100L,400L,900L)) {
             coverage.sample(1,output,time,setOf(key),if(time==100L) setOf("44") else key.drivers.toSet(),results::add)

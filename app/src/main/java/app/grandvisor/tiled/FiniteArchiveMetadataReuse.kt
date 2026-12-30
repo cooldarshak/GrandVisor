@@ -1347,7 +1347,8 @@ internal class FiniteArchiveMetadataReuse(
 
         // Take only already resident, independently inspected clear bytes.
         // This lookup does not extend leases or record a foreground cache hit.
-        internal fun prebuiltInputs(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window):
+        internal fun prebuiltInputs(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window,
+                                    maxBytes: Long = PrebuiltCameraCut.SOURCE_LIMIT.toLong()):
             List<PrebuiltCameraCut.Input>? {
             val entries = synchronized(owner) {
                 if (window.scope != fragmentTicket() || !snapshotsEnabled() || keys.isEmpty()) return null
@@ -1357,7 +1358,7 @@ internal class FiniteArchiveMetadataReuse(
                         it.expires > now && it.networkScope == window.network && it.warmReceipt == null
                     } ?: return null
                 }
-                if (entries.sumOf { it.bytes.size.toLong() } > PrebuiltCameraCut.SOURCE_LIMIT) return null
+                if (entries.sumOf { it.bytes.size.toLong() } > minOf(maxBytes,PrebuiltCameraCut.SOURCE_LIMIT.toLong())) return null
                 entries.onEach { it.copies++ }
             }
             val copies = mutableListOf<PrebuiltCameraCut.Input>()

@@ -269,6 +269,10 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(out["previousKeyframe"]["recoveredUnder1000"], 0)
         self.assertEqual(out["priorStages"], {"INDEXED": 1})
 
+    def test_codec_submission_is_not_display_proof(self):
+        evidence = report(["A7_SESSION reason=SAMPLE submittedOnly=1 clockMissing=0"])
+        self.assertIn("submittedOnly", evidence["observedSessionFlags"])
+
     def test_session_counters_are_cumulative_and_keep_unknowns(self):
         out = report(["A7_SESSION reason=SAMPLE betweenDrops=1"]*2 +
                      ["A7_TRIALS planned=4 attempted=3 confirmed=2 fresh=1 under700Continuous=0 under1000Continuous=1"])
