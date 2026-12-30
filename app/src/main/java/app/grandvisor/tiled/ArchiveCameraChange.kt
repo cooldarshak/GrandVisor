@@ -506,6 +506,18 @@ internal object ArchiveCameraChange {
             (measuredNearCut || availableMs in 550L..6_000L && excess in 1L..(availableMs / 3))
     }
 
+    /** A comparable origin sample can rescue a parent that a much
+     * larger programme response would skip. Preserve the entire arm margin,
+     * the existing probe watchdog and enough time for a fallback fetch. */
+    fun comparableReadMs(cost:Long?,available:Long,forecast:Long,reserve:Long,
+                         workers:Int,busy:Int,thermalRoom:Boolean,speed:Float):Long? {
+        if (cost==null || cost !in 1L..4000L || speed!=1f || !thermalRoom || workers<1 ||
+            busy!=0 || available !in 150L..6000L || forecast !in (available+1)..120000L) return null
+        val budget=cost+(cost+3)/4+100L
+        val fallback=available+forecast+QUEUE_LEAD_MS+2L*app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        return budget.takeIf { it<=available && reserve>=fallback }
+    }
+
     /** One missing source may fit even when the incumbent's full response
      * slightly exceeds the candidate runway. The existing watcher cancels at
      * the last usable cut. Budget both this probe and one later read against

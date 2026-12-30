@@ -5,6 +5,36 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
+    @Test fun admissionComparisonSeparatesMissingEvidenceFromRefusal(){
+        fun sample(reserve:Long=12000,read:Long?=300L,heat:Int=2,pressure:Boolean?=false,
+                   programme:Int=0,workers:Int=1,speed:Float=1f,available:Long=400)=
+            CameraAdmissionComparison.evaluate(reserve,speed,read,available,true,heat,pressure,programme,workers,1)
+        for ((i,threshold) in listOf(4000L,6000L,8000L,9000L,12000L).withIndex()) {
+            assertEquals((1L shl i)-1,sample(threshold-1).passedFloors)
+            assertEquals((2L shl i)-1,sample(threshold).passedFloors)
+        }
+        assertEquals(1L,sample().verdict)
+        assertEquals(1300L,sample(speed=2f).consumedMs)
+        assertEquals(-1L,sample(read=null).verdict)
+        assertEquals(-1L,sample(pressure=null).verdict)
+        for (case in listOf(sample(heat=3),sample(pressure=true),sample(programme=1),
+                sample(workers=0),sample(available=300),sample(reserve=1)))
+            assertEquals(0L,case.verdict)
+    }
+
+    @Test fun unseenCameraNeedsThreeComparableRecentTransfersInThisNetwork() {
+        val history=ArchiveOriginRunway()
+        for (ms in listOf(100L,150L,125L)) history.observe("cdn","route",1000,ms,100)
+        assertEquals(150L,history.estimate("cdn","route",800,100))
+        assertEquals(225L,history.estimate("cdn","route",1500,100))
+        assertNull(history.estimate("other","route",1000,100))
+        assertNull(history.estimate("cdn","other",1000,100))
+        assertNull(history.estimate("cdn","route",1000,99))
+        assertNull(history.estimate("cdn","route",1000,12101))
+        assertNull(history.estimate("cdn","route",2001,100))
+        repeat(22) { history.observe("other","route",500,50,101) }
+        assertNull(history.estimate("cdn","route",1000,102))
+    }
     @Test fun measuredDeadlineUsesMissingLanesAndAvailableWorkers() {
         val forecast = ArchiveFetchOrder(3)
         val sizes = longArrayOf(900,300,250)

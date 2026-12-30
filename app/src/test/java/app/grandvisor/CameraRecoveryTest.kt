@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraRecoveryTest {
+    @Test fun onlyLateInputCanRetainAnAlreadyRequestedHealthyTransfer() {
+        val recovery=CameraRecovery()
+        assertTrue(recovery.retainRequested("INPUT",4000,true,2))
+        assertFalse(recovery.retainRequested("INPUT",3999,true,2))
+        assertFalse(recovery.retainRequested("INPUT",4000,false,2))
+        assertFalse(recovery.retainRequested("INPUT",4000,true,3))
+        for (why in listOf("IDENTITY","AUDIO","RESOURCE","BUFFERING","CLOCK","PRESENTATION","CPU"))
+            assertFalse(recovery.retainRequested(why,12000,true,1))
+    }
+
     @Test fun badgeOnlyInvalidatesWhenTheDisplayedValuesChange() {
         val state = CardState(3, emptyList(), emptyList(), 3100L, null, "0.2", false)
         val all = OnboardMetric.entries.toSet()

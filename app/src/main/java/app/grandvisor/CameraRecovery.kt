@@ -14,6 +14,11 @@ internal class CameraRecovery {
     private var healthySince: Long? = null
     private var previous: Long? = null
 
+    // A late key event sheds speculative work. An already requested
+    // transfer remains useful only while every playback guard still holds.
+    fun retainRequested(pressure:String?,reserve:Long,healthy:Boolean,heat:Int) =
+        healthy && reserve>=4_000L && heat in 0..2 && (pressure==null || pressure=="INPUT")
+
     fun canReadRequestedMetadata() = healthySince != null && when (reason) {
         "STABLE", "CAPACITY", "PRESENTATION", "CLOCK", "BUFFERING" -> true
         else -> false

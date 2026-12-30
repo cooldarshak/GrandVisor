@@ -8,6 +8,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectorCoverageTest {
+    @Test fun pairedDwellStartsOnlyWithMatchingMotionAndSurvivesSetupTimeout() {
+        val clock=DirectorReceiverClock(8500)
+        clock.expect(8)
+        assertFalse(clock.accept(8000,8))
+        assertFalse(clock.motion(8200,7))
+        assertFalse(clock.visible)
+        assertTrue(clock.motion(9000,8))
+        assertTrue(clock.current(68000))
+        assertFalse(clock.motion(10000,8))
+        val early=DirectorReceiverClock(1000)
+        early.expect(1)
+        assertFalse(early.motion(800,1))
+        assertTrue(early.accept(900,1))
+        val load=DirectorReceiverClock(8500)
+        assertFalse(load.accept(8000,null))
+        assertFalse(load.motion(9000,null,7999))
+        assertTrue(load.motion(9000,null,8700))
+        val missing=DirectorReceiverClock(8500)
+        assertFalse(missing.accept(8000,null))
+        assertFalse(missing.current(13000))
+    }
+
     @Test fun replayContinuesOnlyAfterAnOwnedPartialSubmissionWithinTheOriginalWindow() {
         val receipt=org.json.JSONObject().put("a6",org.json.JSONObject().put("controller","DIRECTOR"))
             .put("outcome","MOVING_REQUESTED_ATLAS").put("requestedSources",org.json.JSONArray().put("main").put("1"))

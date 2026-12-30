@@ -6,8 +6,8 @@ import kotlinx.coroutines.CoroutineScope
  * resource and the window. The controller is only a subscriber. */
 internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _,_,_ -> }) {
     private val workers = ParallelCameraPreparation<CameraRequest>(workers=3, foreground=CameraDeliveryPolicy.SHARED_FOREGROUND, observe=observe)
-    private val interests = mutableMapOf<CameraRequest,MutableSet<Boolean>>()
-    private fun identity(key:CameraRequest) = if (CameraDeliveryPolicy.SHARED_FOREGROUND) key.copy(director=false) else key
+    private val interests = mutableMapOf<CameraRequest,MutableSet<CameraRequest>>()
+    private fun identity(key:CameraRequest) = key.copy(director=key.director && !CameraDeliveryPolicy.SHARED_FOREGROUND,draft=false)
     private fun prune() = interests.keys.removeAll { !workers.active(it) }
 
     fun clear() { interests.clear(); workers.clear() }
@@ -15,8 +15,8 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
 
     fun retain(keep:(CameraRequest)->Boolean) {
         prune()
-        interests.forEach { (key,controllers) ->
-            controllers.removeAll { !keep(key.copy(director=it)) }
+        interests.values.forEach { controllers ->
+            controllers.removeAll { !keep(it) }
         }
         interests.values.removeAll { it.isEmpty() }
         workers.retain { it in interests }
@@ -25,7 +25,7 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
     fun active(key:CameraRequest):Boolean {
         val resource=identity(key)
         if (!workers.active(resource)) return false
-        interests.getOrPut(resource) { mutableSetOf() }.add(key.director)
+        interests.getOrPut(resource) { mutableSetOf() }.add(key)
         return true
     }
 
@@ -40,7 +40,7 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
                     CameraFailureEvidence.describe(error))
             failed(error)
         },run)
-        if (accepted) interests[resource]=mutableSetOf(key.director)
+        if (accepted) interests[resource]=mutableSetOf(key)
         return accepted
     }
 }

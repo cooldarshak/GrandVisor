@@ -10,6 +10,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun comparableOriginRescuesOnlyWhileTwoReadsFitAndProgrammeHasPriority() {
+        fun rescue(cost:Long?=200L,available:Long=350L,reserve:Long=5600L,
+                   workers:Int=1,busy:Int=0,room:Boolean=true,speed:Float=1f) =
+            ArchiveCameraChange.comparableReadMs(cost,available,900L,reserve,workers,busy,room,speed)
+        assertEquals(350L,rescue())
+        assertNull(rescue(cost=null))
+        assertNull(rescue(cost=201))
+        assertNull(rescue(available=349))
+        assertNull(rescue(reserve=5599))
+        assertNull(rescue(workers=0))
+        assertNull(rescue(busy=1))
+        assertNull(rescue(room=false))
+        assertNull(rescue(speed=2f))
+    }
+
     @Test fun f1LayoutsAllowAdaptiveArchiveEdits() {
         for (layout in LayoutMode.entries.filter { it.isF1Style }) {
             assertTrue(layout.name, layout.allowsArchiveCameraEdit(adaptive = true))

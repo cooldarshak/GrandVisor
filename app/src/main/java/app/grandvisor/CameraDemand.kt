@@ -152,6 +152,11 @@ internal object CameraDemand {
 
     // Optional cameras must never trade down a known programme rendition.
     // Leave a genuine user quality change or upgrade to the normal fitter.
+    fun preservesOtherSources(before:Map<String,Pair<Int,Int>>?,after:Map<String,Pair<Int,Int>>,
+                              upgraded:Set<String>):Boolean =
+        before!=null && upgraded.size==1 && before.keys==after.keys && before.keys.containsAll(upgraded) &&
+            before.all { (label,size) -> label in upgraded || after[label]==size }
+
     fun retainProgramme(height: Int, requested: Int?, automatic: Boolean, retainedAuto: Boolean,
                         qualityEdit: Boolean): Boolean =
         !qualityEdit && height > 0 && (requested == 0 && (automatic || retainedAuto) ||
@@ -241,7 +246,8 @@ internal object CameraDemand {
 internal data class CameraRequest(
     val content:Long, val channel:Channel, val director:Boolean, val epoch:Long,
     val display:Long, val cast:Long, val permission:Long, val network:Any, val scope:Any,
-    private val locator:String, val height:Int, val parentUs:Long, val durationUs:Long
+    private val locator:String, val height:Int, val parentUs:Long, val durationUs:Long,
+    val draft:Boolean=false
 ) {
     override fun toString()="CameraRequest(driver=${channel.racingNumber},height=$height)"
 }

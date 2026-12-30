@@ -2,6 +2,9 @@ package app.grandvisor
 
 /** Shared camera preferences and private preparation order. */
 internal object CameraReadPolicy {
+    fun externalFloor(enabled:Boolean,quality:VideoQuality):Int =
+        if (enabled && quality.maxHeight>=720) 720 else 0
+
     // The shortlist can outlive a full layout. Four transport permits bound
     // active work; a low-memory or warm device considers fewer cameras.
     fun shortlistSize(constrained: Boolean): Int = if (constrained) 4 else 6

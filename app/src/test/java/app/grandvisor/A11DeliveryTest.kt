@@ -7,6 +7,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A11DeliveryTest {
+    @Test fun firstSubmissionOfNewClockCannotEnterOldReport() {
+        val evidence=A7SessionEvidence()
+        val log=mutableListOf<String>()
+        val initial=A7SessionEvidence.Sample(100,1,Any(),Any(),Any(),0,0,0,0,0,0,1,false,true,true,false)
+        evidence.observe(initial,log::add)
+        evidence.observe(initial.copy(clock=2,now=200,submittedOnly=true),log::add)
+        assertTrue(log.single { "reason=NEW_EPOCH" in it }.contains("submittedOnly=0 "))
+        assertTrue(log.last().contains("submittedOnly=1 "))
+    }
+
+    @Test fun externalFloorCannotOverrideExplicitOrInheritedLowCaps() {
+        for (quality in VideoQuality.values()) {
+            assertEquals(0,CameraReadPolicy.externalFloor(false,quality))
+            val floor=CameraReadPolicy.externalFloor(true,quality)
+            assertTrue(floor<=quality.maxHeight)
+            assertEquals(if (quality.targetHeight in 1..719) 0 else 720,floor)
+        }
+    }
+
+    @Test fun recoveryCannotResizeProgrammeOrAnotherOnboard() {
+        val before=mapOf("main" to (1920 to 1080),"a" to (640 to 360),"b" to (960 to 540))
+        val after=before+("a" to (960 to 540))
+        fun valid(sizes:Map<String,Pair<Int,Int>>)=CameraDemand.preservesOtherSources(before,sizes,setOf("a"))
+        assertTrue(valid(after))
+        assertFalse(valid(after+("main" to (1280 to 720))))
+        assertFalse(valid(after+("b" to (640 to 360))))
+        assertFalse(valid(after-"b"))
+        assertFalse(CameraDemand.preservesOtherSources(null,after,setOf("a")))
+    }
+
     @Test fun foregroundDemandProtectsLowReserveAndConstrainedDevices() {
         assertEquals(0,CameraDemand.requestedSlots(3999,false,0))
         assertEquals(1,CameraDemand.requestedSlots(4000,false,0))
@@ -60,6 +90,26 @@ class A11DeliveryTest {
         withTimeout(1000){while (!broker.drained()) yield()}
         assertEquals(1,starts)
     }
+    @Test fun dismissingPickerDoesNotCancelAppliedBodyButLastSubscriberDoes() = runBlocking<Unit> {
+        val broker=CameraInputBroker()
+        val draft=CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,
+            "net","scope","private",540,55,22,draft=true)
+        val applied=draft.copy(draft=false)
+        val started=CompletableDeferred<Unit>()
+        val cancelled=CompletableDeferred<Unit>()
+        assertTrue(broker.submit(this,draft,100,1,{throw it}) {
+            try { started.complete(Unit); awaitCancellation() } finally { cancelled.complete(Unit) }
+        })
+        withTimeout(1000) { started.await() }
+        assertTrue(broker.active(applied))
+        broker.retain { !it.draft }
+        assertFalse(cancelled.isCompleted)
+        assertTrue(broker.active(applied))
+        broker.retain { it.director }
+        withTimeout(1000) { cancelled.await() }
+        assertFalse(broker.active(applied))
+    }
+
     @Test fun theSameDeadlineGuidesFetchAndStaging() {
         val a=PickerMediaWindow(0,0,1920000)
         val b=PickerMediaWindow(1920,1920000,1920000)

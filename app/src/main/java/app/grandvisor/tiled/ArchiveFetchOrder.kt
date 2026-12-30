@@ -59,3 +59,52 @@ internal class ArchiveFetchOrder(private val count:Int){
             .thenBy { it })
     }
 }
+
+/** Cross-camera comparison only. No paths, credentials, bodies or readiness
+ * claims. Keep the most recent complete reads from this replay generation. */
+internal class ArchiveOriginRunway {
+    private class Sample(val origin:String,val network:Any,val bytes:Int,val ms:Long,val at:Long)
+    private val history=ArrayDeque<Sample>(24)
+
+    @Synchronized fun observe(origin:String,network:Any,bytes:Int,ms:Long,at:Long) {
+        if (origin.isBlank() || bytes !in 1..8*1024*1024 || ms !in 1..60_000) return
+        if (history.size==24) history.removeFirst()
+        history.addLast(Sample(origin,network,bytes,ms,at))
+    }
+
+    // Do not scale connection setup time down for smaller requests. Require
+    // comparable sizes so tiny ranged requests cannot predict a whole GOP.
+    @Synchronized fun estimate(origin:String,network:Any,bytes:Long,now:Long):Long? {
+        if (bytes !in 1L..8L*1024*1024) return null
+        val costs=history.mapNotNull {
+            if (now-it.at !in 0..12_000 || it.network!=network || it.origin!=origin ||
+                bytes*2<it.bytes || bytes>2L*it.bytes) null
+            else maxOf(it.ms,(it.ms*bytes+it.bytes-1)/it.bytes)
+        }.sorted()
+        if (costs.size<3) return null
+        return costs[(3*costs.size-1)/4]
+    }
+}
+
+/** Diagnostics only. Compare each existing threshold against the same
+ * immutable sample. A missing observation has no vote in either direction. */
+internal object CameraAdmissionComparison {
+    private val floors=longArrayOf(4000,6000,8000,9000,12000)
+    data class Result(val passedFloors:Long,val consumedMs:Long,val verdict:Long)
+    fun evaluate(reserve:Long, speed:Float, measuredMs:Long?, availableMs:Long,
+                 unread:Boolean, thermal:Int, memoryPressure:Boolean?, programme:Int,
+                 workers:Int, missing:Int):Result {
+        val mask=if (reserve<0) -1L else floors.foldIndexed(0L) { bit,m,floor ->
+            if (reserve>=floor) m or (1L shl bit) else m
+        }
+        if (measuredMs==null || measuredMs !in 0..120000L || reserve<0 ||
+            !speed.isFinite() || speed<=0f || speed>8f || thermal<0 || memoryPressure==null ||
+            missing !in 0..10 || programme<0 || workers<0 || missing>0 && measuredMs==0L)
+            return Result(mask,-1,-1)
+        val consumed=ceil((measuredMs+ArchiveCameraChange.QUEUE_LEAD_MS)*speed.toDouble()).toLong()
+        val fits=unread && thermal<=2 && !memoryPressure &&
+            (missing==0 || workers>0 && programme==0) && measuredMs<availableMs &&
+            reserve-consumed>=app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        return Result(mask,consumed,if (fits) 1 else 0)
+    }
+}
