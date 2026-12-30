@@ -17,7 +17,9 @@ internal class HudPresentationProbe(private val owner:Long,
     private val deferSceneQueries:Boolean=false):AutoCloseable {
     private data class Pending(val id:Long,val submitted:Long,val stamp:HudFrameStamp?,
         var retryAfter:Long = 0L, var accessRetries:Int = 0)
-    private val pending=ArrayDeque<Pending>(8)
+    private val pendingLimit = 8
+    private val pending = ArrayDeque<Pending>(pendingLimit)
+    private var backlogSkipped = 0L
     var observedStamped:((HudFrameStamp,Long,Long)->Unit)?=null
     private var requested=0L
     private var completed=0L
@@ -57,7 +59,7 @@ internal class HudPresentationProbe(private val owner:Long,
     fun counters():String =
         "totalRequested=$totalRequested totalCompleted=$allCompleted totalInvalid=$totalInvalid " +
             "totalQueryFailed=$totalFailed totalExpired=$totalExpired totalIdFailed=$totalIdFailed " +
-            "abandoned=$abandoned pending=${pending.size} capability=${if(unsupported) "UNSUPPORTED" else "UNKNOWN_OR_AVAILABLE"} statuses=${statuses.entries.joinToString(","){ "${it.key}:${it.value}" }} otherStatuses=$otherStatuses"
+            "abandoned=$abandoned pending=${pending.size} backlogSkipped=$backlogSkipped capability=${if(unsupported) "UNSUPPORTED" else "UNKNOWN_OR_AVAILABLE"} statuses=${statuses.entries.joinToString(","){ "${it.key}:${it.value}" }} otherStatuses=$otherStatuses"
     private var start=0L
     fun beforeSwap():Long? {
         if(closed||unsupported)return null
@@ -65,6 +67,12 @@ internal class HudPresentationProbe(private val owner:Long,
         if(unsupported)return null
         start=now()
         if(start<nextIdAttemptNs||start<nextQueryAttemptNs)return null
+        // Keep admitted frame IDs until an actual observation or expiry.
+        // A full diagnostic queue says nothing about the displayed picture.
+        if (pending.size >= pendingLimit) {
+            backlogSkipped++
+            return null
+        }
         val id=nextId()
         if(id<0){
             idFailed++;totalIdFailed++;status("id",id)
@@ -81,7 +89,10 @@ internal class HudPresentationProbe(private val owner:Long,
     fun afterSwap(id:Long?,stamp:HudFrameStamp?){
         if(closed||id==null)return
         requested++;totalRequested++
-        if(pending.size>=8){pending.removeFirst();expired++;totalExpired++}
+        if (pending.size >= pendingLimit) {
+            abandoned++
+            return
+        }
         // Texture consumers may only publish the frame record on a later refresh.
         pending.addLast(Pending(id,start,stamp,if (deferSceneQueries) now()+32_000_000L else 0L))
         poll()

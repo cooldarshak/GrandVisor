@@ -44,17 +44,19 @@ internal fun SmartDirectorOptions(app: AppState) {
     } else {
         Text("Follows the chaser and simultaneous pit stops as camera space allows. Your main feed keeps playing.",
             style = Type.footnote)
-        SmartDirectorCoverageStatus(app)
-        SmartDirectorPitStatus(app)
+        // Keep the options readable without duplicating live announcements
+        // from the viewer while this sheet is entering or leaving.
+        SmartDirectorCoverageStatus(app, announce = false)
+        SmartDirectorPitStatus(app, announce = false)
         if (app.directorHasCoverageToUndo) PlayerSecondaryButton("Undo Director onboards", app::undoDirectorCoverage)
     }
 }
 
 @Composable
-internal fun SmartDirectorCoverageStatus(app: AppState, modifier: Modifier = Modifier) {
+internal fun SmartDirectorCoverageStatus(app: AppState, modifier: Modifier = Modifier, announce: Boolean = true) {
     if (app.settings.directorMode != DirectorMode.AUTO) return
     val notice = app.directorCoverageNotice ?: return
-    key(app.hudClockEpoch) { DirectorNotice(notice, modifier) }
+    key(app.timingOverlayOwner, app.hudClockEpoch) { DirectorNotice(notice, modifier, announce) }
 }
 
 internal fun distinctDirectorNotice(text: String): String =
@@ -68,30 +70,34 @@ internal fun directorPitNames(visits: List<DirectorPitVisit>, drivers: Map<Strin
 private val DirectorNoticeShape = RoundedCornerShape(12.dp)
 
 @Composable
-private fun Announcement(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = Type.footnote, modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite })
+private fun Announcement(text: String, modifier: Modifier = Modifier, announce: Boolean) {
+    Text(text, style = Type.footnote, modifier = if (announce)
+        modifier.semantics { liveRegion = LiveRegionMode.Polite } else modifier)
 }
 
 @Composable
-internal fun DirectorNotice(notice: String, modifier: Modifier = Modifier) {
+internal fun DirectorNotice(notice: String, modifier: Modifier = Modifier, announce: Boolean = true) {
     val text = remember(notice) { distinctDirectorNotice(notice) }
     if (text.isEmpty()) return
     Column(modifier.background(UiInk.surface, DirectorNoticeShape)
         .padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Announcement(text)
+        Announcement(text, announce = announce)
     }
 }
 
 @Composable
-internal fun SmartDirectorPitStatus(app: AppState, modifier: Modifier = Modifier) {
+internal fun SmartDirectorPitStatus(app: AppState, modifier: Modifier = Modifier, announce: Boolean = true) {
     val mode = app.settings.directorMode
     if (!app.settings.directorPitOnboards || (mode != DirectorMode.SUGGEST && mode != DirectorMode.AUTO)) return
     val visits = app.directorPitVisits
     if (visits.isEmpty()) return
     val drivers = app.timing?.drivers.orEmpty()
-    key(app.hudClockEpoch) {
-        val notice = remember(visits, drivers) { "In the pits · ${directorPitNames(visits, drivers)}" }
+    val wave = remember(visits) {
+        visits.sortedWith(compareBy({ it.enteredUtc }, { it.driver })).distinctBy { it.driver }
+    }
+    key(app.timingOverlayOwner, app.hudClockEpoch, wave) {
+        val notice = remember(wave, drivers) { "In the pits · ${directorPitNames(wave, drivers)}" }
         Announcement(notice, modifier.background(UiInk.surface, DirectorNoticeShape)
-            .padding(horizontal = 10.dp, vertical = 4.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp), announce)
     }
 }

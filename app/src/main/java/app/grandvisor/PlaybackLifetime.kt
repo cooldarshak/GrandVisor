@@ -99,7 +99,19 @@ internal object PlaybackLifetime {
         private val application = context.applicationContext
         private var castContext: CastContext? = null
         private var initialising = false
+        private var castStart: Job? = null
         private var closed = false
+        // Let the controller draw before invoking Play Services. Its entry
+        // point requires main, even though module loading uses an executor.
+        private fun scheduleCast() {
+            if (closed || !attached || !controllerVisible || initialising ||
+                castContext != null || castStart?.isActive == true) return
+            castStart = scope.launch {
+                kotlinx.coroutines.android.awaitFrame()
+                kotlinx.coroutines.yield()
+                if (controllerVisible) initializeCast()
+            }
+        }
         private fun initializeCast() {
             if (closed || initialising || castContext != null || !attached) return
             initialising = true
@@ -158,12 +170,12 @@ internal object PlaybackLifetime {
                 app.restore()
                 app.updater.checkOnLaunch()
             }
-            initializeCast()
             reconcileCastWatchdog()
         }
         fun setControllerVisible(token: Any, visible: Boolean) {
             if (ownsController(token)) {
                 controllerVisible = visible
+                if (visible) scheduleCast() else castStart?.cancel()
                 reconcileCastWatchdog()
             }
         }
@@ -197,7 +209,7 @@ internal object PlaybackLifetime {
         fun refreshCastSession() {
             if (closed || !attached) return
             DefaultNetworkEpoch.configure(application)
-            initializeCast()
+            scheduleCast()
             castContext?.sessionManager?.currentCastSession?.let(app::onGoogleCastSessionAvailable)
         }
         override fun close() {

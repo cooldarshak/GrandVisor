@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -107,6 +108,10 @@ object LiveConnection {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val client = OkHttpClient.Builder()
+        // The hub and negotiation endpoints carry account credentials.
+        // A redirect must never forward them or the negotiation cookie.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
@@ -352,7 +357,13 @@ object LiveConnection {
                 while (true) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     check(worker.isActive) { "Live recording worker retired unexpectedly" }
-                    val token = TokenStore.load(context) ?: firstToken
+                    val token = TokenStore.timingToken(context, firstToken)
+                    if (token == null) {
+                        // The recorder can still be winding down after
+                        // sign-out. Never negotiate with its old credential.
+                        delay(RECONNECT_MS)
+                        continue
+                    }
                     try {
                         setStatus("Connecting to live timing…", actor)
                         connectOnce(context, token, userAgent, actor)
@@ -408,11 +419,16 @@ object LiveConnection {
         val negotiated = negotiate(token, userAgent)
         currentCoroutineContext().ensureActive()
         if (owner != generation) throw CancellationException("Live timing owner replaced")
+        if (TokenStore.timingToken(context, token) != token)
+            throw IOException("Live timing authorization changed")
         val inbox = LiveFrameInbox()
         // The token goes in the URL too: browsers can't set headers on a WebSocket, so SignalR
         // servers commonly read it from access_token there.
         val request = Request.Builder()
-            .url("$HUB?id=${negotiated.first}&access_token=$token")
+            .url(HUB.toHttpUrl().newBuilder()
+                .addQueryParameter("id", negotiated.first)
+                .addQueryParameter("access_token", token)
+                .build())
             .header("Authorization", "Bearer $token")
             .header("User-Agent", userAgent)
             .apply { negotiated.second?.let { header("Cookie", it) } }
@@ -427,7 +443,7 @@ object LiveConnection {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                inbox.close(IOException(response?.let { "HTTP ${it.code}" } ?: t.message ?: "connection failed"))
+                inbox.close(IOException(response?.let { "HTTP ${it.code}" } ?: "connection failed"))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

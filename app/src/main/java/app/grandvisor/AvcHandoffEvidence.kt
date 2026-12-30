@@ -75,8 +75,18 @@ internal class AvcHandoffEvidence {
     fun observeDrops(owner: Any, late: java.util.concurrent.atomic.AtomicLong) {
         if (owner === token && lateRows !== late) {
             lateRows = late
-            lateBase = late.get()
+            // Changing the late-row counter starts a new resource window.
+            // Preserve the handoff clock and live playback motion proof.
+            baselineResourceWindow(late.get())
         }
+    }
+
+    private var movingBase = 0L
+    private var gapsBase = 0L
+    private fun baselineResourceWindow(late: Long) {
+        lateBase = late
+        movingBase = movingUpdates
+        gapsBase = gaps
     }
 
     data class Window(val updates: Long, val dropped: Long, val gaps: Long, val feeds: Int)
@@ -90,10 +100,15 @@ internal class AvcHandoffEvidence {
         cpuCounters?.takeIf { phase == Phase.SINGLE_ACTIVE }?.snapshot()
 
     fun resourceWindow(): Window? {
-        if (phase != Phase.SINGLE_ACTIVE || movingUpdates < 2) return null
-        val count=lateRows?.get() ?: return null
-        if (lateBase<0 || count<lateBase) return null
-        return Window(movingUpdates, count-lateBase, gaps, channels.size)
+        if (phase != Phase.SINGLE_ACTIVE) return null
+        val count = lateRows?.get() ?: return null
+        if (lateBase < 0 || count < lateBase) {
+            baselineResourceWindow(count)
+            return null
+        }
+        val updates = movingUpdates - movingBase
+        if (updates < 2) return null
+        return Window(updates, count - lateBase, gaps - gapsBase, channels.size)
     }
 
     private var channels = emptyList<Int>()
@@ -402,8 +417,8 @@ internal class AvcHandoffEvidence {
         firstMotionNs = 0L
         lastMotionNs = 0L
         movingUpdates = 0L
-        lateBase = lateRows?.get() ?: 0L
         gaps = 0L
+        baselineResourceWindow(lateRows?.get() ?: 0L)
     }
 
     fun move(owner: Any, next: Phase): Boolean {

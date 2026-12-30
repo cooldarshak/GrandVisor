@@ -135,8 +135,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.key
 import coil.imageLoader
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.semantics.liveRegion
 import java.util.Locale
 
 private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
@@ -572,9 +574,32 @@ internal fun ArtPage(
     }
 }
 
-private val DayFormat = SimpleDateFormat("MMM d", Locale.getDefault())
+/** The activity can stay alive while the user changes time zones.
+ * Share a single observer between schedule rows and weekend cards. */
+@Composable
+private fun rememberWeekendDates(): DateTimeFormatter {
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    var zone by remember(context) { mutableStateOf(ZoneId.systemDefault()) }
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                zone = ZoneId.systemDefault()
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(context, receiver,
+            android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        zone = ZoneId.systemDefault()
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return remember(locale, zone) { DateTimeFormatter.ofPattern("MMM d", locale).withZone(zone) }
+}
 
-private fun dates(w: WeekendInfo) = "${DayFormat.format(Date(w.startMs))} – ${DayFormat.format(Date(w.endMs))}"
+private fun DateTimeFormatter.dates(w: WeekendInfo): String {
+    fun day(ms: Long) = format(java.time.Instant.ofEpochMilli(ms))
+    return "${day(w.startMs)} – ${day(w.endMs)}"
+}
 
 /**
  * A weekend's schedule as F1 TV lays it out: a column per day, each event with its start time,
@@ -584,13 +609,14 @@ private fun dates(w: WeekendInfo) = "${DayFormat.format(Date(w.startMs))} – ${
 private fun WeekendSchedule(
     app: AppState,
     weekend: WeekendInfo,
+    dates: DateTimeFormatter,
     events: List<CatalogItem>,
     sessions: List<CatalogItem>,
     title: String,
     action: Pair<String, () -> Unit>? = null,
 ) {
-    val locale = LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
-    val zone = java.time.ZoneId.systemDefault()
+    val locale = dates.locale
+    val zone = requireNotNull(dates.zone)
     fun date(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
     val days = remember(events, zone) {
         events.filter { it.startMs > 0 }.groupBy { date(it.startMs) }.toList()
@@ -802,7 +828,10 @@ fun SignInScreen(app: AppState) {
                     modifier = Modifier.pressable { useToken = true }.padding(vertical = 8.dp),
                 )
             }
-            app.message?.let { Text(it, style = UiType.footnote.copy(color = UiInk.live)) }
+            app.message?.let { message ->
+                Text(message, style = UiType.footnote.copy(color = UiInk.live),
+                    modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+            }
         }
     }
 }
@@ -810,6 +839,7 @@ fun SignInScreen(app: AppState) {
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
+    val dayFormat = rememberWeekendDates()
     val configuration = LocalConfiguration.current
     val fontScale = LocalDensity.current.fontScale
     LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp, fontScale) {
@@ -827,7 +857,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
     val latestContent = latest?.let { app.weekendContent[it.meetingKey] }
     val upcoming = app.weekends.filter { it.startMs > now }
     val suggestions = app.suggestions(now).ifEmpty {
-        listOfNotNull(app.featuredWeekend(now)?.let { Pick("${roundLabel(it)} · ${dates(it)}", weekend = it) })
+        listOfNotNull(app.featuredWeekend(now)?.let { Pick("${roundLabel(it)} · ${dayFormat.dates(it)}", weekend = it) })
     }
     val raceDay = suggestions.firstOrNull { pick ->
         val weekend = pick.weekend
@@ -957,7 +987,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                 fun continueWatching() {
                     app.recents.toList().takeIf { it.isNotEmpty() && app.tiles.isEmpty() }?.let { recents ->
                         item {
-                            Shelf(app, "Continue watching", recents, itemKey = { it.contentId }) { saved, width ->
+                            Shelf(app, "Continue watching", recents, key = "home-resume", itemKey = { it.contentId }) { saved, width ->
                                 val left = (saved.durationMs - saved.positionMs).coerceAtLeast(0) / 1000
                                 val weekend = saved.title.substringBefore(" · ")
                                 Box(Modifier.width(width)) {
@@ -994,7 +1024,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                 // The carousel leads with what's live; a row only when there's more than one.
                 if (app.liveNow.size > 1) {
                     item {
-                        Shelf(app, "Live now", app.liveNow.toList()) { item, width ->
+                        Shelf(app, "Live now", app.liveNow.toList(), key = "home-live") { item, width ->
                             ArtCard(item.image, item.title, item.subtitle, width, live = true) {
                                 app.watch(item)
                             }
@@ -1009,12 +1039,12 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                 if (latest != null && latestContent != null && latestContent.schedule.isNotEmpty()) {
                     // The weekend's schedule under the carousel, as on F1 TV's home page, until the weekend ends.
                     if (!latestContent.scheduleOver(now)) item {
-                        WeekendSchedule(app, latest, latestContent.schedule, latestContent.sessions, latest.name, action = "Weekend" to { app.open(Screen.Weekend(latest)) })
+                        WeekendSchedule(app, latest, dayFormat, latestContent.schedule, latestContent.sessions, latest.name, action = "Weekend" to { app.open(Screen.Weekend(latest)) })
                         BrowseSectionGap()
                     }
                 } else if (latest != null && latestContent != null && latestContent.sessions.isNotEmpty()) {
                     item {
-                        Shelf(app, latest.name, latestContent.sessions.reversed()) { item, width ->
+                        Shelf(app, latest.name, latestContent.sessions.reversed(), key = "home-sessions-${latest.meetingKey}") { item, width ->
                             ArtCard(item.image, item.title, sessionLine(item), width, live = item.live, upcoming = item.upcoming) {
                                 app.watch(item)
                             }
@@ -1041,7 +1071,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                 if (app.liveNow.isEmpty()) continueWatching()
 
                 item {
-                    Shelf(app, "${app.season} season", app.pastWeekends(now)) { w, width ->
+                    Shelf(app, "${app.season} season", app.pastWeekends(now), key = "home-season-${app.season}") { w, width ->
                         val key = "card-${w.meetingKey}"
                         ArtCard(w.image, w.name, "${roundLabel(w)} · ${w.place}", width, artKey = key) {
                             app.open(Screen.Weekend(w, key))
@@ -1051,9 +1081,9 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                 }
 
                 item {
-                    Shelf(app, "Coming up", upcoming) { w, width ->
+                    Shelf(app, "Coming up", upcoming, key = "home-upcoming-${app.season}") { w, width ->
                         val key = "card-${w.meetingKey}"
-                        ArtCard(w.image, w.name, dates(w), width, dimmed = true, artKey = key) {
+                        ArtCard(w.image, w.name, dayFormat.dates(w), width, dimmed = true, artKey = key) {
                             app.open(Screen.Weekend(w, key))
                         }
                     }
@@ -1062,7 +1092,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
 
                 f1Rows.firstOrNull { it.tag == CatalogRow.ARCHIVE }?.let { row ->
                     val items = unique(row)
-                    item { VideoShelf(app, "Popular races from the archive", items, action = "View all" to { app.open(Screen.Archive) }) }
+                    item { VideoShelf(app, "Popular races from the archive", items, key = "home-archive", action = "View all" to { app.open(Screen.Archive) }) }
                 }
 
                 item {
@@ -1422,6 +1452,7 @@ private fun PageDots(count: Int, pager: PagerState, modifier: Modifier) {
 
 @Composable
 fun WeekendScreen(app: AppState, weekend: WeekendInfo, artKey: String?) {
+    val dayFormat = rememberWeekendDates()
     val content = app.weekendContent[weekend.meetingKey]
     val fadeDurationMs = if (LocalReduceMotion.current) 0 else Motion.BROWSE_FADE_MS
     ArtPage(
@@ -1431,7 +1462,7 @@ fun WeekendScreen(app: AppState, weekend: WeekendInfo, artKey: String?) {
         listState = rememberLazyListState(),
         leading = { backdrop -> GlyphButton(Icons.Rounded.ArrowBackIosNew, "Back", backdrop = backdrop) { app.back() } },
         hero = {
-            Text("${roundLabel(weekend)} · ${dates(weekend)}", style = UiType.footnote.copy(color = UiInk.primary.copy(alpha = 0.8f)))
+            Text("${roundLabel(weekend)} · ${dayFormat.dates(weekend)}", style = UiType.footnote.copy(color = UiInk.primary.copy(alpha = 0.8f)))
             Text(weekend.name, style = UiType.largeTitle, modifier = Modifier.padding(top = 2.dp))
             Text(weekend.place, style = UiType.subhead)
         },
@@ -1458,7 +1489,7 @@ fun WeekendScreen(app: AppState, weekend: WeekendInfo, artKey: String?) {
                 // F1 TV's own layout: the schedule by day, then its rows in its order
                 // (live and replays, press conferences, past races here).
                 item {
-                    WeekendSchedule(app, weekend, content.schedule, content.sessions, "Schedule")
+                    WeekendSchedule(app, weekend, dayFormat, content.schedule, content.sessions, "Schedule")
                     BrowseSectionGap()
                 }
                 content.rows.forEachIndexed { index, row ->

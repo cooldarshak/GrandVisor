@@ -5,6 +5,20 @@ import org.json.JSONObject
 /** Reuse the actual player callbacks captured at both endpoints. Endpoint
  * counts alone never prove that the same decoder or audio track survived. */
 internal object A7PhoneEvidence {
+    // A lane mask describes the selection at intent. Check it against
+    // the source actually added whenever the trace carries both lists.
+    private fun incomingLane(report: JSONObject, intent: JSONObject): Int {
+        val lane = intent.singleIncomingLane()
+        if (lane <= 0 || !report.has("requestedSources")) return lane
+        val requested = report.optJSONArray("requestedSources") ?: return -1
+        val added = report.optJSONArray("addedSources") ?: return -1
+        if (added.length() != 1) return -1
+        val label = added.opt(0) as? String ?: return -1
+        if (label.isBlank() || requested.opt(lane) != label) return -1
+        if ((0 until requested.length()).count { requested.opt(it) == label } != 1) return -1
+        return lane
+    }
+
     /** A cold request needs a missing input and an actual post-Apply
      * transfer on the new lane. An unrelated programme read cannot qualify. */
     fun category(report: JSONObject): String {
@@ -21,14 +35,15 @@ internal object A7PhoneEvidence {
             !director && (picker?.optBoolean("freshOnboardAtChoice") != true ||
                 picker.optString("predecodeAtApply") != "NONE") ||
             intent.optInt("pendingPreviouslySelected",-1) != 0) return "UNVERIFIED"
+        val lane = incomingLane(report, intent)
+        if (lane <= 0) return "UNVERIFIED"
         val readiness = timing.optJSONObject("verifiedReadinessAtActivation") ?: return "UNVERIFIED"
         val supply = readiness.optJSONArray("incomingSupply")?.optString(0)
         if (readiness.optBoolean("warmReady") || supply=="RESIDENT") return "PREPARED"
         if (supply !in setOf("MASTER","PLAYLIST","INIT","VIDEO") ||
             timing.optBoolean("pickerPromoted")) return "UNVERIFIED"
-        val lane = intent.singleIncomingLane()
         val reads = timing.optJSONArray("reads") ?: return "UNVERIFIED"
-        if (lane <= 0 || report.optJSONArray("addedSources")?.length()!=1) return "UNVERIFIED"
+        if (report.optJSONArray("addedSources")?.length()!=1) return "UNVERIFIED"
         val incoming = (0 until reads.length()).mapNotNull { reads.optJSONObject(it) }
             .filter { it.optString("role")=="VIDEO" && it.optInt("lane",-1)==lane }
         val network = incoming.filter { it.optLong("requestId",-1) > 0 && it.optDouble("beginMs") >= 0 &&
@@ -114,7 +129,7 @@ internal object A7PhoneEvidence {
         val start=lead?.takeIf { it.isFinite() && it>=0 } ?: return
         val motion=confirmed?.plus(start)
         result.put("choiceToMotionMs",motion ?: JSONObject.NULL)
-        val visible=timing.optJSONObject("atIntent")?.singleIncomingLane() ?: return
+        val visible=incomingLane(report, timing.optJSONObject("atIntent") ?: return)
         if (visible<=0 || timing.optJSONObject("atIntent")?.optInt("incomingCount")!=1) return
         val traceDelay=if (director) start else start+(pick?.optDouble("applyToTraceMs") ?: Double.NaN)
         if (!traceDelay.isFinite() || traceDelay<start) return

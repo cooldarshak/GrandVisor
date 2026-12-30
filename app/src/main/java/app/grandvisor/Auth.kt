@@ -18,6 +18,12 @@ object TokenStore {
     @Synchronized fun load(context: Context): String? {
         val privateStore = prefs(context)
         val old = legacy(context)
+        // Logout and legacy cleanup are separate preference files. A
+        // process death between the writes must not revive an old login.
+        if (privateStore.getBoolean(SIGNED_OUT, false)) {
+            if (old.contains(KEY)) old.edit().remove(KEY).apply()
+            return null
+        }
         val existing = privateStore.getString(KEY, null)
         val token = existing ?: old.getString(KEY, null) ?: return null
         if (old.contains(KEY)) {
@@ -32,13 +38,20 @@ object TokenStore {
         return token
     }
 
-    @Synchronized fun save(context: Context, token: String) = prefs(context).edit().putString(KEY, token).apply()
+    /** A retained recorder may outlive the activity that supplied the
+     * initial credential. Explicit sign-out also revokes that fallback. */
+    @Synchronized internal fun timingToken(context: Context, initial: String): String? =
+        if (prefs(context).getBoolean(SIGNED_OUT, false)) null else load(context) ?: initial
+
+    @Synchronized fun save(context: Context, token: String) =
+        prefs(context).edit().putString(KEY, token).remove(SIGNED_OUT).apply()
 
     @Synchronized fun clear(context: Context) {
-        prefs(context).edit().remove(KEY).apply()
+        prefs(context).edit().remove(KEY).putBoolean(SIGNED_OUT, true).apply()
         legacy(context).edit().remove(KEY).apply()
     }
 
+    private const val SIGNED_OUT = "signed_out"
     private const val MIGRATION = "migration_write"
     private const val KEY = "ascendon"
 }

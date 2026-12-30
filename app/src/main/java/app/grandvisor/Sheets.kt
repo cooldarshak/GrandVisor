@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -866,7 +867,7 @@ fun SettingsScreen(app: AppState) {
                     SwitchRow("Small camera previews", s.previewCameras) {
                         s.updateCameraPreviews(it); app.resetCameraWork()
                     }
-                    SettingsHint("On a phone, eligible onboards can start at 270p and sharpen as playback settles. Individual camera quality settings stay fixed.")
+                    SettingsHint("Onboards request 540p by default. Available quality depends on the feed and playback device. Individual camera quality settings stay fixed.")
                     SettingsSubheading("Streaming and DRM")
                     SwitchRow("Software DRM", s.softwareDrm, s::updateSoftwareDrm)
                     SettingsHint("Requests authorized Widevine L3 playback. Some devices are more stable in this mode. When off, normal hardware-secure negotiation is used. Content availability and capture restrictions still apply.")
@@ -1033,9 +1034,11 @@ fun PlanPrompt(app: AppState) {
                 .widthIn(max = 460.dp)
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                 .background(UiInk.surface)
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp)
         ) {
             val context = androidx.compose.ui.platform.LocalContext.current
+            var browserMissing by remember { mutableStateOf(false) }
             Text("This account can't play video yet", style = UiType.title2)
             Text(
                 "You're signed in, but this F1 TV account doesn't have a plan that includes video, so F1 won't stream anything to it.",
@@ -1052,13 +1055,27 @@ fun PlanPrompt(app: AppState) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             ) {
                 SecondaryButton("Open F1 TV") {
-                    context.startActivity(
-                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://f1tv.formula1.com"))
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://f1tv.formula1.com"))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    browserMissing = try {
+                        context.startActivity(intent)
+                        false
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        true
+                    } catch (_: SecurityException) {
+                        true
+                    }
                 }
                 PrimaryButton("OK") { app.closePlanPrompt(false) }
             }
+            if (browserMissing) Text(
+                "This device can’t open a browser. Visit f1tv.formula1.com on another device.",
+                style = UiType.footnote,
+                modifier = Modifier.padding(top = 8.dp).semantics {
+                    liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                },
+            )
             Text(
                 "Use another account",
                 style = UiType.subhead,
