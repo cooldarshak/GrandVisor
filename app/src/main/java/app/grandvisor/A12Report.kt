@@ -251,6 +251,24 @@ internal object A12Report {
             (1..6).joinToString(" / ") { grid.getJSONObject(key).getString("E$it") })
     }
 
+    /** One outer launch can checkpoint many qualification rounds. Export
+     * once on exit, even if cancellation landed between two rounds. Never
+     * publish the preceding sweep after a rejected start or failed resume. */
+    class AutoPublication {
+        private var latest:String?=null
+
+        fun committed(run:JSONObject) { latest=run.getString("id") }
+
+        fun finish(journal:A12Journal, publish:(JSONObject,Sequence<JSONObject>)->Unit):Boolean {
+            val id=latest ?: return false
+            latest=null
+            val saved=checkNotNull(journal.load())
+            check(saved.getString("id")==id)
+            publish(saved,journal.history(saved))
+            return true
+        }
+    }
+
     // Export only structured A12 receipts. Raw system logs may contain secrets
     // from outside the run. Rotate at row boundaries and verify every byte.
     fun export(context: Context, run: JSONObject, history: Sequence<JSONObject> = sequenceOf(run)): Uri {
@@ -277,7 +295,7 @@ internal object A12Report {
                         val name = "events-$index.jsonl"
                         logs.put(name)
                         write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity actualPhase offsetUs entryUs readyNs startupReadyMs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
                                 .put("report",row.optJSONObject("report")).put("run",serial).toString()
                         })
                     }

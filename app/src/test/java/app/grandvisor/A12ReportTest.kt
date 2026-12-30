@@ -119,4 +119,46 @@ class A12ReportTest {
         assertEquals("Fail",row.getString("timing"))
         assertEquals("DEADLINE",row.getString("reason"))
     }
+
+    @Test fun exportOnceForEntireQualificationIncludingInterruptedFinalRound() {
+        assertEquals("Download/Pitwall/",BenchmarkPublication.A12_FOLDER)
+        val folder=java.nio.file.Files.createTempDirectory("a12-publication").toFile()
+        try {
+            val journal=A12Journal(folder)
+            val auto=A12Report.AutoPublication()
+            repeat(100) { round ->
+                journal.archive()
+                val checkpoint=JSONObject().put("id",java.util.UUID.randomUUID().toString())
+                    .put("round",round).put("attempts",JSONArray())
+                    .put("state",if (round==99) "RUNNING" else "FINISHED")
+                journal.save(checkpoint)
+                auto.committed(checkpoint)
+            }
+            assertTrue(auto.finish(journal) { latest, history ->
+                assertEquals("INTERRUPTED",latest.getString("state"))
+                assertEquals(99,latest.getInt("round"))
+                assertEquals(100,history.count())
+            })
+            assertTrue(!auto.finish(journal) { _,_ -> error("duplicate") })
+            assertTrue(!A12Report.AutoPublication().finish(journal) { _,_ -> error("stale export") })
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun failedPublicationKeepsManualRetryAndRejectsUnownedHead() {
+        val folder=java.nio.file.Files.createTempDirectory("a12-publication").toFile()
+        try {
+            val journal=A12Journal(folder)
+            val checkpoint=JSONObject().put("id",java.util.UUID.randomUUID().toString())
+                .put("attempts",JSONArray()).put("state","FINISHED")
+            journal.save(checkpoint)
+            val auto=A12Report.AutoPublication()
+            auto.committed(checkpoint)
+            val failure=runCatching { auto.finish(journal) { _,_ -> throw java.io.IOException() } }
+            assertTrue(failure.exceptionOrNull() is java.io.IOException)
+            assertEquals(checkpoint.getString("id"),journal.load()?.getString("id"))
+            auto.committed(JSONObject().put("id","different"))
+            val stale=runCatching { auto.finish(journal) { _,_ -> throw AssertionError() } }
+            assertTrue(stale.exceptionOrNull() is IllegalStateException)
+        } finally { folder.deleteRecursively() }
+    }
 }

@@ -10121,16 +10121,16 @@ class AppState(
     private fun a12Position() = if (castPlaybackHandedOff) remoteCastClock.positionMs()
         else benchmarkPlaybackOwner?.playerOrNull?.currentPosition ?: -1L
 
-    private fun a12Entry(): Triple<Long,Long,Int>? {
-        if (castPlaybackHandedOff) return null
-        val graph = benchmarkPlaybackOwner?.archiveVideoGraph ?: return null
-        val now = a12Position()*1000L
+    private fun a12Entry(positionMs:Long=a12Position()): Triple<Long,Long,Int>? {
+        if (castPlaybackHandedOff || positionMs !in 0L..Long.MAX_VALUE/1000L) return null
+        // After a splice the original graph still owns audio. Only the
+        // published scene can establish the current video entry interval.
+        val graph = benchmarkPlaybackOwner?.archiveSceneSession ?: return null
         val rate = graph.frameRate.takeIf { it.isFinite() && it in 1.0..240.0 } ?: return null
-        if (now < 0L) return null
-        val piece = graph.pieces(graph.segmentAt(now)).firstOrNull { now in it.startUs until it.endUs } ?: return null
-        val frames = (piece.endUs-piece.startUs)*rate/1_000_000.0
+        val (start,end) = graph.inspectedWindow(positionMs*1000L) ?: return null
+        val frames = (end-start)*rate/1_000_000.0
         if (frames !in 2.0..512.0 || kotlin.math.abs(frames-Math.round(frames))>0.01) return null
-        return Triple(piece.startUs,piece.endUs,Math.round(frames).toInt())
+        return Triple(start,end,Math.round(frames).toInt())
     }
     internal fun a12Estimate(single: String?, qualification: Boolean, candidate: CameraCoordinator.Candidate): String {
         val out = cameraOutput()
@@ -10157,7 +10157,7 @@ class AppState(
                 }
                 a12Results=summary
                 if (file!=null) {
-                    a12Status="Export verified · Downloads/GrandVisor/A12"
+                    a12Status="Export verified · ${BenchmarkPublication.A12_FOLDER}"
                     try { A12Report.share(context,file) }
                     catch (_:android.content.ActivityNotFoundException) { a12Status+=" · No sharing app installed" }
                 }
@@ -10184,6 +10184,7 @@ class AppState(
         cameraSuiteRunning=true
         a12Running=true
         a12Results=""
+        val publication=A12Report.AutoPublication()
         a12Status="Preparing A12"
         cameraSuiteJob=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
@@ -10193,7 +10194,7 @@ class AppState(
                     true
                 }!=true) { a12Status="Cannot open local diagnostics. Check storage."; return@launch }
                 if (tiles.singleOrNull()!==main) return@launch
-                val playback=A12Playback(main,drivers)
+                val playback=A12Playback(main,drivers,publication)
                 playback.execute(single,qualification,resume,retry,candidate)
                 while (playback.nextRound()) {
                     kotlinx.coroutines.delay(250)
@@ -10205,6 +10206,20 @@ class AppState(
                 a12Status="A12 stopped · ${e.javaClass.simpleName}. Check Results and storage."
             } finally {
                 if (scoped && !DiagnosticLogs.isEnabled(context)) DiagnosticLogs.scopedRecording(context,false)
+                // Keep the runner locked until readback succeeds or fails.
+                // Stop cancels the trials, never the final evidence write.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    try {
+                        val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            publication.finish(a12Journal) { checkpoint,history ->
+                                A12Report.export(context,checkpoint,history)
+                            }
+                        }
+                        if (saved) a12Status+=" · A12 ZIP verified in ${BenchmarkPublication.A12_FOLDER}"
+                    } catch (failure:Exception) {
+                        a12Status+=" · ZIP save failed (${failure.javaClass.simpleName}). Check storage and retry Export."
+                    }
+                }
                 cameraSuiteRunning=false
                 a12Running=false
                 cameraSuiteJob=null
@@ -10213,7 +10228,8 @@ class AppState(
         }.also { it.start() }
     }
 
-    private inner class A12Playback(private var main: Tile, private val drivers: List<Channel>) {
+    private inner class A12Playback(private var main: Tile, private val drivers: List<Channel>,
+                                    private val publication:A12Report.AutoPublication) {
         private val output = cameraOutput()
         private val owner = a12OwnerMode()
         private val content = main.contentId
@@ -10380,6 +10396,7 @@ class AppState(
         }
         private suspend fun persist() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             a12Journal.save(run)
+            publication.committed(run)
         }
 
         private var retryOnly=false
@@ -10588,6 +10605,74 @@ class AppState(
             }
         }
         private var matchedPosition: Long?=null
+        /** E1/E2 setup runs before intent. A settled seek can still have
+         * CameraRecovery OFF. Wait for actual admission, never override it. */
+        private suspend fun prepareTrial(additions:List<Channel>, removals:List<Channel>,
+                                         resident:Boolean, title:String):Boolean = kotlinx.coroutines.coroutineScope {
+            val level=if (resident) CameraLevel.COMPRESSED else CameraLevel.METADATA
+            if (settings.cameraLevel<level || !PlanRProduction.prefetch || !PlanRProduction.reuse ||
+                pickerLowRam || constrainedTv || isTclG09() || a7Job?.isActive==true) return@coroutineScope false
+            val job=async(start=kotlinx.coroutines.CoroutineStart.LAZY) {
+                A12Preparation.await(additions,
+                    valid={ valid() && auth==AuthState.SIGNED_IN && settings.cameraLevel>=level },
+                    admitted={
+                        val recovered=settled() && cameraRecovery.level>=level
+                        val status=if (recovered) "checking camera inputs" else "waiting for programme recovery"
+                        cameraSuiteStatus="$title · $status"
+                        recovered
+                    },
+                    request={ channel,receipt ->
+                        // A retry must never cancel another lane in this batch.
+                        prepareParallelCameras(content,listOf(channel),headersOnly=!resident,result=receipt)
+                    },
+                    verify={ trialInputsReady(additions,removals,resident) })
+            }
+            a7Job=job
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(A12Preparation.SETUP_MS) { job.await() }==true
+            } finally {
+                job.cancel()
+                if (a7Job===job) a7Job=null
+            }
+        }
+
+        /** Re-sample the single current cut, including retained programme
+         * inputs. A worker can finish just as its original parent expires. */
+        private fun trialInputsReady(additions:List<Channel>, removals:List<Channel>, resident:Boolean):Boolean {
+            val host=runningClearProgramme(content, allowDirectorOutput=true) ?: return false
+            val graph=host.archiveVideoGraph ?: return false
+            val scene=host.archiveSceneSession ?: return false
+            val player=host.player
+            if (host.activeVideoDecoderCount!=1 || observedActiveVideoDecoders!=1 ||
+                host.recoveringProgramme || host.buffering || !host.programmeAudioReady(mutedAll) ||
+                player.playbackParameters.speed!=1f || player.totalBufferedDuration<6_000L) return false
+            val next=graph.nextPickerMediaWindow(player.currentPosition,1f) ?: return false
+            val networkScope=PlanRMediaTransport.metadataCacheScope() ?: return false
+            val cache=finiteArchiveMetadataReuse.activeScope(userAgent,api.ascendon ?: return false,
+                api.entitlement ?: return false) ?: return false
+            val session=sessions[content] ?: return false
+            val draft=FeedPicker(content,"Camera timing")
+            val requests=additions.associate { channel ->
+                val stream=runCatching { session.channelStream(channel,content) }.getOrNull() ?: return false
+                if (stream.licenseUrl!=null || stream.profileGroup!=host.sourceStream.profileGroup) return false
+                val height=cameraCeiling(draft,stream.profileLabel,tiles.size+1,false)
+                stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to height)
+            }
+            if (requests.size!=additions.size) return false
+            val before=System.nanoTime()
+            if (!resident) return cache.metadataOnlyTrial(requests,networkScope,before,next.programmeStartUs,next.durationUs)
+            val retained=tiles.filter { it.channel !in removals }.associate { tile ->
+                val label=tile.feed.sourceStream.profileLabel
+                label to (scene.actualSourceDimensions[label]?.second ?: return false)
+            }
+            if (!scene.residentPickerIncumbents(next,retained,networkScope,before)) return false
+            return requests.all { (label,request) ->
+                cache.preparedCamera(label,request.first,request.second,false,networkScope,
+                    next.programmeStartUs,next.durationUs,before,1_000L)?.state ==
+                    app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT
+            }
+        }
+
         private suspend fun attempt(c:A12Case, row:JSONObject, title:String): String {
             if (!waitFor { settled() }) return "SETUP_TIMEOUT"
             val previous=tiles.filter { it!==main }.map { it.channel }
@@ -10704,7 +10789,9 @@ class AppState(
                             }
                         }==true
                     }
-                } else if (output.remote || output.live || output.protected) false else kotlinx.coroutines.coroutineScope {
+                } else if (output.remote || output.live || output.protected) false
+                else if (c.experiment=="E1" || c.experiment=="E2") prepareTrial(additions,removals,resident,title)
+                else kotlinx.coroutines.coroutineScope {
                     // One receipt per lane. The first worker cannot release a
                     // resident batch, and later lanes must not evict earlier ones.
                     val jobs=additions.associateWith { kotlinx.coroutines.CompletableDeferred<Boolean>() }
@@ -10874,24 +10961,39 @@ class AppState(
             }
         }
 
+        private var previousIndexMiss=false
         private suspend fun phase(c:A12Case,row:JSONObject):Boolean {
-            if (c.phase<0) return false
             val frames=run.getInt("frames")
-            return kotlinx.coroutines.withTimeoutOrNull(8000L) {
+            if (c.phase !in 0 until frames || castPlaybackHandedOff) return false
+            var sawIndex=false
+            var sawReady=false
+            val started=System.nanoTime()
+            val matched=kotlinx.coroutines.withTimeoutOrNull(8000L) {
                 while (valid()) {
-                    val entry=a12Entry()
-                    if (entry!=null && entry.third==frames) {
-                        val us=a12Position()*1000L-entry.first
-                        val actual=(us*frames/(entry.second-entry.first)).toInt()
-                        if (us>=0L && actual==c.phase) {
-                            row.put("actualPhase",actual).put("offsetUs",us).put("entryUs",entry.first)
+                    val position=a12Position()
+                    val entry=a12Entry(position)
+                    if (entry!=null) {
+                        sawIndex=true
+                        val ready=settled()
+                        sawReady=sawReady || ready
+                        val now=position*1000L
+                        val actual=A12Campaign.phaseAt(now,entry,frames,ready)
+                        if (actual==c.phase) {
+                            row.put("actualPhase",actual).put("offsetUs",now-entry.first).put("entryUs",entry.first)
                             return@withTimeoutOrNull true
                         }
+                    } else if (!sawIndex && previousIndexMiss && System.nanoTime()-started>=500_000_000L) {
+                        // Reprobe each case, without burning eight seconds per
+                        // arm when the route has stopped supplying an index.
+                        break
                     }
-                    kotlinx.coroutines.delay(5)
+                    kotlinx.coroutines.delay(if (entry==null) 25L else 5L)
                 }
                 false
             }==true
+            previousIndexMiss=!sawIndex
+            row.put("phaseIndexed",sawIndex).put("phaseReady",sawReady)
+            return matched
         }
 
         private suspend fun startup(row:JSONObject):String {
@@ -10952,9 +11054,7 @@ class AppState(
             val injected=c.operation!="DIRECTOR_NATURAL"
             if (injected && output.live) return "LIVE_PAIR_UNAVAILABLE"
             val before=latestSelectionId
-            val detector=DirectorCoverage()
-            val utc=mapTimeMs()
-            if (injected && (utc==null || timing==null)) return "NO_TIMING_CLOCK"
+            row.put("injected",injected)
             val participants=chosen.map { it.racingNumber.toString() }
             val op=c.operation
             val required=when(op) {
@@ -10965,7 +11065,8 @@ class AppState(
                 else -> DirectorView.PREDICTOR
             }
             if (injected && required !in settings.directorViews) return "VIEW_DISABLED"
-            row.put("injected",injected)
+            var replay:A12DirectorReplay?=null
+            var staleSuppressed=false
             a12Replay=injected
             try {
                 mode(DirectorMode.AUTO)
@@ -10974,28 +11075,20 @@ class AppState(
                         if (injected) {
                             val time=mapTimeMs() ?: return@withTimeoutOrNull false
                             val session=timing ?: return@withTimeoutOrNull false
-                            val stamp=requireNotNull(utc)
-                            val primary=participants.first()
-                            val other=participants.getOrNull(1) ?: drivers.firstOrNull { it !in chosen }?.racingNumber?.toString()
-                            val moments=when (op) {
-                                "DIRECTOR_STALE" -> listOf(DirectorMoment(primary,stamp-maxOf(SmartDirector.MAX_AGE_MS,60000L)-1,
-                                    DirectorReason.BATTLE,other))
-                                "DIRECTOR_PASS","DIRECTOR_PAIRS" -> participants.chunked(2).map {
-                                    DirectorMoment(it.first(),stamp,DirectorReason.OVERTAKE,it.last())
-                                }
-                                "DIRECTOR_INCIDENT" -> listOf(DirectorMoment(primary,stamp,DirectorReason.INCIDENT))
-                                "DIRECTOR_PIT","DIRECTOR_RESTART" -> emptyList()
-                                else -> listOf(DirectorMoment(primary,stamp,DirectorReason.BATTLE,other))
+                            if (required !in settings.directorViews) return@withTimeoutOrNull false
+                            val stream=replay ?: A12DirectorReplay(session,op,participants,time,
+                                participants.getOrNull(1) ?: drivers.firstOrNull { it !in chosen }?.racingNumber?.toString()
+                            ).also { replay=it }
+                            val shots=stream.shots(time,required)
+                            val pits=stream.pits
+                            if (shots.isEmpty() && pits==null) {
+                                staleSuppressed=op=="DIRECTOR_STALE"
+                                return@withTimeoutOrNull false
                             }
-                            val shots=when (op) {
-                                "DIRECTOR_RESTART" -> listOf(DirectorShot(DirectorView.RESTART,participants,stamp))
-                                else -> detector.sample(session,time,null,moments,settings.directorViews)
-                                    .filter { it.view==required && it.drivers.all(participants::contains) }
-                            }
-                            val pits=if (op=="DIRECTOR_PIT") DirectorPitFrame(participants.map { DirectorPitVisit(it,stamp) },emptyMap()) else null
-                            if (shots.isEmpty() && pits==null) return@withTimeoutOrNull false
                             if (!row.optBoolean("initiated")) row.put("initiated",true).put("intentNs",System.nanoTime())
-                            applyDirectorCoverageTick(hudClockEpoch,time,shots,false,pits)
+                            val epoch=hudClockEpoch
+                            applyDirectorCoverageTick(epoch,time,shots,false,pits)
+                            if (pits!=null) applyDirectorPitTick(epoch,pits)
                         } else if (!row.optBoolean("initiated") && directorCoverageShots.isNotEmpty()) {
                             row.put("initiated",true).put("intentNs",System.nanoTime())
                                 .put("driver",directorCoverageShots.flatMap { it.drivers }.distinct().joinToString(","))
@@ -11006,16 +11099,22 @@ class AppState(
                 }==true
                 if (!found) return when {
                     row.optBoolean("initiated") -> "NO_DIRECTOR_EDIT"
-                    op=="DIRECTOR_STALE" -> "STALE_SUPPRESSED"
+                    staleSuppressed -> "STALE_SUPPRESSED"
+                    injected && replay==null -> "NO_TIMING_CLOCK"
+                    injected -> "INJECTED_SIGNAL_REJECTED"
                     else -> "NO_ELIGIBLE_EVENT"
                 }
                 val result=observe(row,before+1,title,chosen.takeIf { injected })
-                if (op=="DIRECTOR_PIT") mapTimeMs()?.let { exit ->
-                    applyDirectorCoverageTick(hudClockEpoch,exit,emptyList(),false,
-                        DirectorPitFrame(emptyList(),participants.associateWith { exit }))
+                if (op=="DIRECTOR_PIT" && valid()) mapTimeMs()?.let { exit ->
+                    val epoch=hudClockEpoch
+                    val frame=DirectorPitFrame(emptyList(),participants.associateWith { exit })
+                    applyDirectorCoverageTick(epoch,exit,emptyList(),false,frame)
+                    applyDirectorPitTick(epoch,frame)
                 }
                 return result
             } finally {
+                // A cancelled replay must not leave synthetic visits available for a later edit.
+                if (directorPitVisits===replay?.pits?.visits) directorPitVisits=emptyList()
                 a12Replay=false
                 used.addAll(tiles.filter { it!==main && isTemporaryDirectorOnboard(it) }.map { it.channel })
                 mode(DirectorMode.OFF)
@@ -21217,6 +21316,10 @@ class AppState(
     }
 
     internal fun directorPitTick(epoch: Long, frame: DirectorPitFrame) {
+        if (!a12Replay) applyDirectorPitTick(epoch,frame)
+    }
+
+    private fun applyDirectorPitTick(epoch: Long, frame: DirectorPitFrame) {
         if (epoch != hudClockEpoch) return
         nativeDirectorPreflight?.let { pending ->
             pending.incomingPit?.let { visit ->

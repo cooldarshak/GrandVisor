@@ -9,7 +9,7 @@ No physical qualification is recorded by this change.
 1. Sign in and play one entitled main programme at 1× with sound in single decoder mode. Connect the intended receiver before starting a Cast run.
 2. Open Layout → Diagnostics → Show advanced diagnostics → Camera timing. Select **Run all A12 experiments**. The default schedule includes comparison arms. E3 closes and reopens an eligible local default programme. A receiver stays connected. Quick check is a diagnostic run. Qualification can take many hours and consume substantial data.
 3. Stop from the player strip if needed. Resume on the original programme, build and output. The saved run retains earlier failures. Use **Run failed or missing cases** to revisit gaps.
-4. Open Results and Export. The verified ZIP in Downloads/GrandVisor/A12 contains structured records. Keep the ZIP for each build. For independent analysis use `python3 scripts/a11_qualification.py --a12 PATH.zip`.
+4. When a sweep finishes or is stopped, the app automatically writes one verified ZIP to `Download/Pitwall/` alongside the playback logs. It includes the saved rounds for this sweep. Results → Export remains available for sharing or retrying a failed save. Keep the ZIP for each build. For independent analysis use `python3 scripts/a11_qualification.py --a12 PATH.zip`.
 
 ## Production paths
 

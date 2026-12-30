@@ -19,6 +19,12 @@ internal data class A12Case(val experiment: String, val arm: String, val operati
 }
 
 internal object A12Campaign {
+    fun phaseAt(positionUs:Long, entry:Triple<Long,Long,Int>?, frames:Int, settled:Boolean):Int? {
+        if (!settled || entry==null || entry.third!=frames || frames !in 2..512) return null
+        val (start,end)=entry
+        if (start<0 || positionUs !in start until end || end-start>512_000_000L) return null
+        return ((positionUs-start)*frames/(end-start)).toInt()
+    }
     val experiments = listOf("E3","E2","E1","E4","E5","E6")
     fun phases(frames: Int, qualification: Boolean, seed: Long): List<Int> {
         if (frames !in 2..512) return emptyList()

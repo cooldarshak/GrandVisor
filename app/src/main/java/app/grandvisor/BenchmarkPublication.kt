@@ -17,8 +17,10 @@ internal object BenchmarkPublication {
     fun write(context:Context, name:String, type:String, emit:(OutputStream)->Unit):String =
         publish(context,name,type,"Download/Pitwall/Benchmark/PlanR/",emit).first
 
+    const val A12_FOLDER = "Download/Pitwall/"
+
     fun writeA12(context:Context, name:String, emit:(OutputStream)->Unit):android.net.Uri =
-        publish(context,name,"application/zip","Download/GrandVisor/A12/",emit).second
+        publish(context,name,"application/zip",A12_FOLDER,emit).second
 
     private fun publish(context:Context, name:String, type:String, folder:String,
                         emit:(OutputStream)->Unit):Pair<String,android.net.Uri> {

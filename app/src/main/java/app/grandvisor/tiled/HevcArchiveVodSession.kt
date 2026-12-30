@@ -2166,6 +2166,7 @@ internal class HevcArchiveVodSession(
                         recoveryPredecessor.clear()
                         cache.clear()
                         gopIndex.clear()
+                        phaseWindows.clear()
                         val after = cache.memorySnapshot()
                         before.unique-after.unique to after.retiredPinned
                     }
@@ -2546,6 +2547,14 @@ internal class HevcArchiveVodSession(
         val stage=stagedGroups[group] ?: return@synchronized null
         val owner=stage.storage.get() ?: return@synchronized null
         stage.id.takeIf { stage.epoch==productionEpoch && gopIndex[group]?.first?.get() === owner }
+    }
+
+    // Playback can be 50+ seconds behind the reader. Keep timing only,
+    // never leases, CMAF headers or a claim that these samples are resident.
+    private val phaseWindows = linkedMapOf<Int,List<Pair<Long,Long>>>()
+    internal fun inspectedWindow(positionUs:Long):Pair<Long,Long>? = synchronized(cacheLock) {
+        if (closed || positionUs<0L || groups.isEmpty()) return@synchronized null
+        phaseWindows[segmentAt(positionUs)]?.firstOrNull { positionUs>=it.first && positionUs<it.second }
     }
 
     private val gopIndex = linkedMapOf<Int, Pair<java.lang.ref.WeakReference<Any>, List<ArchiveGop>>>()
@@ -3983,6 +3992,11 @@ internal class HevcArchiveVodSession(
                         if (stagedGroups.size>=12) stagedGroups.remove(stagedGroups.keys.first())
                         stagedGroups[number]=PublishedStage(epoch,produced.stagedId,
                             java.lang.ref.WeakReference<Any>(nativeFragment.storageIdentity))
+                    }
+                    phaseWindows.remove(number)
+                    if (pieces.isNotEmpty()) {
+                        if (phaseWindows.size>=96) phaseWindows.remove(phaseWindows.keys.first())
+                        phaseWindows[number]=pieces.map { it.startUs to it.endUs }
                     }
                     gopIndex.remove(number)
                     if (verifiedParent || pieces.isNotEmpty()) {

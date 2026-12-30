@@ -23,6 +23,7 @@ internal class ArchiveFragmentFlights {
     private var retired = false
 
     inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
+        internal fun matches(body: FiniteArchiveMetadataReuse.CameraBody) = key.media.body() == body
         internal val waiting = mutableSetOf<Receiver>()
         // Copy a committed prefix under the response's private guard. Its
         // producer may continue appending and unrelated flights keep running.
@@ -167,6 +168,7 @@ internal class ArchiveFragmentFlights {
     }
 
     inner class Receiver internal constructor(private val source: Publisher, private val limit: Long) {
+        internal fun matches(body: FiniteArchiveMetadataReuse.CameraBody) = source.matches(body)
         private val ready = CountDownLatch(1)
         // #178 had indexed overlaps as short as 3 ms. Wake the private
         // indexer on its first new extent instead of polling every 6 ms.
@@ -307,6 +309,11 @@ internal class ArchiveFragmentFlights {
             }
         }
     }
+
+    // A completed publisher can still have a private copy waiting for a
+    // subscriber. Neither that nor a different label makes the body cold.
+    @Synchronized internal fun vacantForTrial(body: FiniteArchiveMetadataReuse.CameraBody) =
+        !retired && active.keys.none { it.media.body() == body } && receivers.none { it.matches(body) }
 
     @Synchronized fun publish(key: Key): Publisher? {
         if (retired || active.size >= MAX_FLIGHTS || key in active) return null

@@ -72,6 +72,42 @@ class DirectorCoverageTest {
         SessionTiming(type, racers, tracks, states, outline, true, emptyList(), 1_000L, laps = laps,
             flags = flags, clock = clock, live = live, marshalSectors = listOf(Corner(1, 0f, 0f)))
 
+    @Test fun injectedReplayUsesPlaybackTimeEvenBeforeLightsOutWithoutChangingNaturalEligibility() {
+        val archive = SessionTiming("Race", racers, emptyMap(), emptyMap(), outline, true,
+            emptyList(), 1_000L, startedUtc = 100_000L)
+        val stamp = 57_000L
+        val signal = DirectorMoment("4", stamp, DirectorReason.BATTLE, "16")
+        fun natural() = DirectorCoverage().sample(archive, stamp, null, listOf(signal), setOf(DirectorView.PREDICTOR))
+        assertTrue(natural().isEmpty())
+        val replay = A12DirectorReplay(archive, "DIRECTOR_REPLAY", listOf("4"), stamp, "16")
+        val shot = replay.shots(stamp, DirectorView.PREDICTOR).single()
+        assertEquals(listOf("4"), shot.drivers)
+        assertEquals(stamp, shot.utc)
+        assertEquals(shot, replay.shots(stamp + 100L, DirectorView.PREDICTOR).single())
+        assertTrue(natural().isEmpty())
+        val stale = A12DirectorReplay(archive, "DIRECTOR_STALE", listOf("4"), stamp, "16")
+        assertTrue(stale.shots(stamp, DirectorView.PREDICTOR).isEmpty())
+    }
+
+    @Test fun injectedEventsKeepBothPairsAndCorroborateOnlyTheSelectedIncident() {
+        val archive = timing(emptyMap()).apply {
+            archivePartial = true
+            directorControl = listOf(DirectorControlEvent(900L, "16", "Unrelated incident"))
+        }
+        val drivers = listOf("4", "16", "30", "10")
+        val pairs = A12DirectorReplay(archive, "DIRECTOR_PAIRS", drivers, 1_000L)
+        assertEquals(drivers.chunked(2).toSet(),
+            pairs.shots(1_000L, DirectorView.OVERTAKES).map { it.drivers }.toSet())
+        val pass = A12DirectorReplay(archive, "DIRECTOR_PASS", drivers.take(2), 1_000L)
+        assertEquals(drivers.take(2), pass.shots(1_000L, DirectorView.OVERTAKES).single().drivers)
+        val incident = A12DirectorReplay(archive, "DIRECTOR_INCIDENT", listOf("4"), 1_000L)
+        assertEquals(listOf("4"), incident.shots(1_000L, DirectorView.INCIDENT).single().drivers)
+        assertTrue(archive.archivePartial)
+        assertEquals("16", archive.directorControl.single().driver)
+        val pit = A12DirectorReplay(archive, "DIRECTOR_PIT", drivers.take(2), 1_000L)
+        assertEquals(listOf(DirectorPitVisit("4", 1_000L), DirectorPitVisit("16", 1_000L)), pit.pits?.visits)
+    }
+
     @Test fun previewingTwoUpcomingVisitsCannotConsumeTheVisiblePitEvents() {
         val sample = timing(mapOf(
             "4" to laps(1_000L to row(1), 3_000L to row(1,inPit=true)),

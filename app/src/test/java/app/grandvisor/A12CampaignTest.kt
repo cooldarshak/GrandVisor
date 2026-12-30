@@ -7,6 +7,17 @@ import org.junit.Test
 import java.util.UUID
 
 class A12CampaignTest {
+    @Test fun phaseRequiresCurrentInspectedIntervalAndSettledEdit() {
+        val window=Triple(2_499_840_000L,2_501_760_000L,96)
+        assertEquals(0,A12Campaign.phaseAt(window.first+10_000,window,96,true))
+        assertEquals(95,A12Campaign.phaseAt(window.second-1,window,96,true))
+        assertNull(A12Campaign.phaseAt(window.second,window,96,true))
+        assertNull(A12Campaign.phaseAt(window.first,window,96,false))
+        assertNull(A12Campaign.phaseAt(window.first,window,48,true))
+        assertNull(A12Campaign.phaseAt(window.first,null,96,true))
+        assertEquals(3,A12Campaign.phaseAt(60_000,Triple(0L,80_000L,4),4,true))
+    }
+
     @Test fun coldStartupPrecedesWarmWorkAndBothLayoutArmsVisitEveryCount() {
         val plan=A12Campaign.plan(null,false,96,55L)
         assertEquals("STARTUP",plan.first().operation)

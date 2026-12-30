@@ -935,9 +935,22 @@ internal class FiniteArchiveMetadataReuse(
                                   promoted: WarmReceipt?): List<Supply>? =
             inspectSupply(requests,network,beforeNs,startUs,durationUs,promoted,0L)
 
+        // Diagnostic eligibility only. The final report must still prove
+        // actual reuse and an independent post-selection video transfer.
+        internal fun metadataOnlyTrial(requests: Map<String, Pair<String, Int>>, network: Any,
+                                       beforeNs: Long, startUs: Long, durationUs: Long): Boolean =
+            inspectSupply(requests,network,beforeNs,startUs,durationUs,null,0L,requireVacant=true)
+                ?.all { it == Supply.VIDEO } == true
+
+        internal fun vacantForTrial(body: CameraBody): Boolean = synchronized(owner) {
+            snapshotsEnabled() && epoch == owner.generation && owner.mediaAllowed &&
+                bodyHistory(body) == "UNSEEN_IN_EPOCH" && body !in owner.pendingCameraBytes &&
+                owner.fragments.keys.none { it.body() == body } && owner.flights.vacantForTrial(body)
+        }
+
         private fun inspectSupply(requests: Map<String, Pair<String, Int>>, network: Any,
                                   beforeNs: Long, startUs: Long, durationUs: Long,
-                                  promoted: WarmReceipt?, reserveMs: Long): List<Supply>? = synchronized(owner) {
+                                  promoted: WarmReceipt?, reserveMs: Long, requireVacant: Boolean = false): List<Supply>? = synchronized(owner) {
             if (requests.isEmpty() || epoch != owner.generation || !owner.mediaAllowed ||
                 !snapshotsEnabled() || startUs <= 0 || durationUs <= 0) return null
             val now = owner.nowMs()
@@ -976,6 +989,7 @@ internal class FiniteArchiveMetadataReuse(
                 val key = FragmentKey(uri(segment.url), segment.byteRangeOffset, segment.byteRangeLength,
                     digest, segment.relativeStartTimeUs, segment.durationUs,
                     media.discontinuitySequence + segment.relativeDiscontinuitySequence)
+                if (requireVacant && !vacantForTrial(key.body())) return@map Supply.UNKNOWN
                 val hit = owner.fragments.entries.firstOrNull { (candidate, entry) ->
                     key == candidate && entry.expires > now && entry.storedAtNs <= beforeNs &&
                         entry.networkScope == network && (entry.warmReceipt == null || entry.warmReceipt === promoted)
