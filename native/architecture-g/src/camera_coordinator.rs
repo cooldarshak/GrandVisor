@@ -361,6 +361,14 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             if e[7] != 1 && e[7] != 2 {
                 return 1;
             }
+            // A group may be parseable before every selected lane is
+            // accounted for. Only the second transition can authorize a cut.
+            if e[7] == 2
+                && (s[PHASE] != USABLE
+                    || (0..10).any(|i| s[REQUIRED] & (1 << i) != 0 && s[LANE + i] == 0))
+            {
+                return 3;
+            }
             s[PHASE] = if e[7] == 1 { USABLE } else { STAGED };
         }
         6 => {
@@ -586,6 +594,10 @@ mod tests {
         assert_eq!(apply(&mut s, &receipt), 2);
         assert_eq!(s, snapshot);
         assert_eq!(apply(&mut s, &event(5, &[8, 2, 1])), 0);
+        let partial = s;
+        assert_eq!(apply(&mut s, &event(5, &[8, 2, 2])), 3);
+        assert_eq!(s, partial);
+        assert_eq!(apply(&mut s, &event(4, &[8, 2, 1, 3, 64])), 0);
         assert_eq!(apply(&mut s, &event(5, &[8, 2, 2])), 0);
         assert_eq!(apply(&mut s, &event(8, &[8, 2, 1_140_000, 1])), 2);
         assert_eq!(apply(&mut s, &event(8, &[8, 2, 1_650_000, 1])), 0);
@@ -607,6 +619,12 @@ mod tests {
         ] {
             let mut s = edit();
             assert_eq!(apply(&mut s, &plan()), 0);
+            assert_eq!(apply(&mut s, &event(4, &[8, 1, 1, 1, 32])), 0);
+            assert_eq!(apply(&mut s, &event(4, &[8, 1, 2, 2, 64])), 0);
+            let acquiring = s;
+            assert_eq!(apply(&mut s, &event(5, &[8, 1, 2])), 3);
+            assert_eq!(s, acquiring);
+            assert_eq!(apply(&mut s, &event(5, &[8, 1, 1])), 0);
             assert_eq!(apply(&mut s, &event(5, &[8, 1, 2])), 0);
             assert_eq!(apply(&mut s, &event(8, &[8, 1, 1_580_000, 1])), 0);
             let mut end = event(6, &[NS + 1, second, mask, audio, 1]);

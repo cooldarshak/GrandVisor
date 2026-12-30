@@ -28,6 +28,108 @@ class CameraDecisionTest {
         longArrayOf(input[1],input[2],input[3],input[8],input[10],input[19],1_800_000L,64).copyInto(out)
         return 0
     }
+    @Test fun sameParentRetryRejectsLateCompletionAndKeepsOriginalDeadline() {
+        val operations=mutableListOf<Long>()
+        val production=CameraDecision { state,event ->
+            operations.add(event[0])
+            when (event[0]) {
+                1L -> {
+                    state[1]=event[2]; state[2]=event[3]; state[3]=event[5]
+                    state[4]=event[5]+700_000_000
+                }
+                3L -> { state[6]++; state[14]=event[5] }
+                4L,5L,8L -> {
+                    assertEquals(state[6],event[6])
+                    assertEquals(10L,event[5])
+                }
+            }
+            0
+        }
+        production.begin(77,8,100L,3)
+        val edit=requireNotNull(production.current(77,8))
+        val shot=edit.snapshot(8,true,1,0,false)
+        fun start()=requireNotNull(shot.acquire(10,clock,1_000_000,2_000_000,1,0,60,true))
+        val old=start()
+        val live=start()
+        assertFalse(old.staged())
+        assertTrue(live.received(1,false,true,4096))
+        assertTrue(live.usable())
+        assertTrue(live.staged())
+        assertTrue(live.submitted(1_800_000))
+        assertEquals(700_000_100L,edit.deadline)
+        production.invalidate()
+        assertFalse(live.submitted(1_900_000))
+        assertNull(shot.acquire(10,clock,1_000_000,2_000_000,1,0,60,true))
+        assertEquals(listOf(1L,2L,3L,2L,3L,4L,5L,5L,8L,7L),operations)
+    }
+
+    @Test fun manualOwnerSurvivesDirectorAndSubmissionCannotCertifyPhysicalOutput() {
+        val ops=mutableListOf<Long>()
+        val d=CameraDecision { state,event ->
+            ops.add(event[0])
+            when(event[0]) {
+                1L -> {
+                    state[1]=event[2]; state[2]=event[3]; state[3]=event[5]
+                    state[4]=event[5]+700_000_000L
+                }
+                3L -> {state[6]++; state[14]=event[5]}
+                6L -> {
+                    assertEquals(2L,event[7])
+                    assertEquals(0L,event[8])
+                    assertEquals(0L,event[9])
+                }
+            }
+            0
+        }
+        val signal=System.nanoTime()
+        assertTrue(d.begin(77,8,signal,3,2,1))
+        val manual=requireNotNull(d.current(77,8))
+        assertFalse(d.begin(77,8,signal,2,4,1))
+        assertSame(manual,d.current(77,8))
+        assertFalse(manual.awaitingMotion())
+        assertFalse(manual.finishSubmission(signal,signal+1))
+        val transfer=requireNotNull(manual.snapshot(8,true,1,0,false)
+            .acquire(10,clock,1_000_000,2_000_000,1,0,60,true))
+        assertTrue(transfer.received(1,false,false,8192))
+        assertTrue(transfer.usable())
+        assertTrue(transfer.staged())
+        assertTrue(transfer.submitted(1_800_000))
+        assertTrue(manual.awaitingMotion())
+        assertFalse(manual.finishSubmission(signal,signal))
+        assertTrue(manual.finishSubmission(signal,System.nanoTime()))
+        assertFalse(manual.finishSubmission(signal,System.nanoTime()))
+        assertFalse(manual.awaitingMotion())
+        assertNull(d.current(77,8))
+        assertEquals(listOf(1L,2L,3L,4L,5L,5L,8L,6L),ops)
+        assertTrue(d.begin(77,8,signal,2,4,1))
+    }
+
+    @Test fun refusedReplacementKeepsActiveTransferAndRetirementSnapshot() {
+        var refuse=false
+        val d=CameraDecision { row,event ->
+            if (event[0]==1L && refuse) 3 else {
+                if (event[0]==1L) {
+                    row[1]=event[2]; row[2]=event[3]; row[3]=event[5]
+                    row[4]=event[5]+700_000_000L
+                } else if (event[0]==7L) row[11]=-2
+                0
+            }
+        }
+        val now=System.nanoTime()
+        assertTrue(d.begin(1,2,now,3))
+        val original=requireNotNull(d.current(1,2))
+        refuse=true
+        assertFalse(d.begin(1,2,now,3))
+        assertTrue(original.current())
+        assertNull(d.lastTerminal)
+        refuse=false
+        assertFalse(d.begin(1,2,now,3,1024))
+        assertTrue(d.begin(1,2,now,3))
+        assertFalse(original.current())
+        assertEquals(original.id,d.lastTerminal?.intent)
+        assertEquals(-2L,d.lastTerminal?.verdict)
+    }
+
     @Test fun liveProofExcludesReservedReadAndAdjacentParent() {
         repeat(2) {
             val plan=snapshot.plan(clock,1_000_000,2_000_000,1,false,60) { input,out ->

@@ -39,6 +39,30 @@ class ProgressiveCmafLocalReadTest {
     private fun unit(parent:ByteArray,index:Int)=HeapFragmentLease.take(ByteArray(119){(index+1).toByte()}.apply{
         parent.copyInto(this,116,148+index*3,151+index*3)
     })
+    @Test fun stalledHashCannotBlockEarlyReadOrPublishAfterClose(){
+        val read=ProgressiveCmafLocalRead(1,1,0,-1,{true},{})
+        assertTrue(read.offer(0,unit(parent(),0)))
+        val entered=java.util.concurrent.CountDownLatch(1)
+        val resume=java.util.concurrent.CountDownLatch(1)
+        val lease=unit(parent(),1)
+        val stalled=object:FragmentReadLease by lease {
+            override fun readTo(target:ByteArray,offset:Int,start:Int,count:Int){
+                entered.countDown()
+                check(resume.await(10,java.util.concurrent.TimeUnit.SECONDS))
+                lease.readTo(target,offset,start,count)
+            }
+        }
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val offer=pool.submit<Boolean>{ read.offer(1,stalled) }
+            assertTrue(entered.await(3,java.util.concurrent.TimeUnit.SECONDS))
+            val consume=pool.submit<Int>{ read.read(ByteArray(119),0,119).also { read.close() } }
+            assertEquals(119,consume.get(3,java.util.concurrent.TimeUnit.SECONDS).toInt())
+            resume.countDown()
+            assertFalse(offer.get(3,java.util.concurrent.TimeUnit.SECONDS))
+        } finally { resume.countDown(); pool.shutdownNow(); read.close(); lease.close() }
+    }
+
     @Test fun successiveUnitsReadBeforeFullParentWithoutRepeatingSamples(){
         val parent=parent()
         val read=ProgressiveCmafLocalRead(1,1,0,-1,{true},{fail("Unexpected poison")})

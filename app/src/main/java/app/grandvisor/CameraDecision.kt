@@ -40,13 +40,27 @@ internal fun cameraEntryTimes(clock:ArchiveStartupClock,start:Long,end:Long,
 
 /** Per playback owner. Selection is serialized by AppState. Media workers
  * can never revive a superseded edit or refresh its deadline on retry. */
-internal class CameraDecision {
+internal class CameraDecision(
+    private val reduce:(LongArray,LongArray)->Int = { state,event ->
+        NativeSessionShadow.nativeCameraStep(1,state,event)
+    }
+) {
     // The Rust reducer owns the production record. These two arrays belong
-    // exclusively to the playback looper and are never shared with telemetry.
-    private val state=LongArray(48)
+    // to this owner. Worker callbacks and the playback looper serialize only
+    // the bounded reducer step. No media work or telemetry runs under this lock.
+    private var state=LongArray(48)
+    private var candidate=LongArray(48)
+    data class Terminal(val intent:Long,val epoch:Long,val plan:Long,val group:Long,
+                        val publishedUs:Long,val verdict:Long,val submitted:Boolean)
+    @Volatile var lastTerminal:Terminal?=null
+        private set
+    private fun freeze(request:Request) {
+        lastTerminal=Terminal(request.id,request.epoch,state[6],state[14],state[30],state[11],
+            request.awaitingMotion())
+    }
     private val event=LongArray(48)
     private fun transition(op:Long,id:Long,epoch:Long,signal:Long=0,priority:Int=0,
-                           content:Long=0,mask:Long=0,route:Long=0):Int {
+                           content:Long=0,mask:Long=0,route:Long=0,body:LongArray?=null,target:LongArray=state):Int {
         event.fill(0)
         val now=System.nanoTime()
         event[0]=op; event[1]=id; event[2]=epoch; event[3]=id; event[4]=now
@@ -55,33 +69,100 @@ internal class CameraDecision {
             event[8]=if (priority==3) 1 else 2
             event[9]=mask; event[10]=route; event[11]=content
         }
-        return try { NativeSessionShadow.nativeCameraStep(1,state,event) }
+        body?.copyInto(event,5)
+        return try { reduce(target,event) }
             catch (_:LinkageError) { -1 }
     }
     @Volatile private var active:Request? = null
 
-    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long) {
+    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long) {
+        @Volatile private var committed=false
+        internal fun noteCommit() { committed=true }
+        fun awaitingMotion() = committed && current()
+        // The renderer callback carries a submission, not proof of continuous
+        // audio or physical display. Never upgrade it to a passing verdict.
+        fun finishSubmission(firstNs:Long,secondNs:Long):Boolean = synchronized(this@CameraDecision) {
+            if (!current() || !committed || firstNs<signal || secondNs<=firstNs || secondNs>System.nanoTime())
+                return@synchronized false
+            val result=transition(6,id,epoch,body=longArrayOf(firstNs,secondNs,requiredMask,0,0))
+            if (result==0) { freeze(this@Request); active=null }
+            result==0
+        }
         fun current() = active === this
         fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
             Snapshot(this,epoch,authorised,decoders,heat,pressure)
     }
-    fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0) {
-        invalidate()
+    @Synchronized fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0):Boolean {
+        val previous=current(content,epoch)
+        if (previous!=null && previous.priority>priority && System.nanoTime()<previous.deadline) return false
+        if (epoch<0 || signal<=0 || signal>System.nanoTime() || priority !in 2..3 ||
+            mask !in 0L..1023L || route !in 0L..3L) return false
+        // Prepare on an unowned row. A rejected BEGIN must not retire the
+        // committed reader or cancel the outstanding manual transfer.
         val id=serial.incrementAndGet()
-        val status=transition(1,id,epoch,signal,priority,content,mask,route)
-        if (status==0) active=Request(content,state[1],state[3],priority,state[2],state[4])
-        else if (status<0) active=Request(content,epoch,signal,priority,id,signal+700_000_000L)
+        candidate.fill(0)
+        val status=transition(1,id,epoch,signal,priority,content,mask,route,target=candidate)
+        if (status>0) return false
+        if (status==0 && (candidate[1]!=epoch || candidate[2]!=id || candidate[3]!=signal ||
+                candidate[4]!=signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L)) return false
+        if (status<0) {
+            candidate.fill(0)
+            candidate[14]=-1
+            candidate[30]=-1
+        }
+        invalidate()
+        val retired=state
+        state=candidate
+        candidate=retired
+        active=Request(content,epoch,signal,priority,id,
+            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask)
+        return true
     }
     fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }
-    fun invalidate() {
+    @Synchronized fun invalidate() {
         val previous=active ?: return
+        if (transition(7,previous.id,previous.epoch)!=0) state[11]=0
+        freeze(previous)
         active=null
-        if (transition(7,previous.id,previous.epoch)!=0) state.fill(0)
+    }
+
+    // Bind callbacks to the exact plan that opened their parent. A retry
+    // can use the same group number, so the group alone is insufficient.
+    inner class Transfer internal constructor(private val request:Request,val group:Int,private val version:Long) {
+        private fun send(op:Long,vararg args:Long):Boolean = synchronized(this@CameraDecision) {
+            request.current() && state[6]==version && state[14]==group.toLong() &&
+                transition(op,request.id,request.epoch,body=longArrayOf(group.toLong(),version,*args))==0
+        }
+        fun received(lane:Int,cached:Boolean,joined:Boolean,bytes:Int)=
+            send(4,lane.toLong(),when { cached->2L; joined->3L; else->1L },bytes.toLong())
+        fun usable()=send(5,1)
+        fun staged()=send(5,2)
+        fun submitted(cutUs:Long)=send(8,cutUs,1).also { if (it) request.noteCommit() }
     }
 
     data class Result(val acquisition:Long,val entryUs:Long,val flags:Long)
     inner class Snapshot(private val request:Request, private val epoch:Long, private val authorised:Boolean,
                          private val decoders:Int, private val heat:Int, private val pressure:Boolean) {
+        fun acquire(group:Int,clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,busy:Int,
+                    readMs:Long,measured:Boolean):Transfer? {
+            if (!request.current() || !authorised || request.epoch!=epoch || !clock.upcomingCameraChange ||
+                !clock.advancing || group<0 || clock.rendererReadUs<0 || clock.positionMs<0) return null
+            val speed=kotlin.math.ceil(clock.speed.toDouble()*1000).toLong()
+            val lead=ArchiveCameraChange.QUEUE_LEAD_MS
+            val estimate=readMs.coerceIn(-1,120000)
+            val cuts=cameraEntryTimes(clock,start,end,estimate.coerceAtLeast(0)+lead,speed)
+            val buffer=clock.programmeBufferMs ?: -1L
+            val forecast=longArrayOf(group.toLong(),ArchiveTimelineSearch.msToUs(clock.positionMs),speed,
+                clock.rendererReadUs,buffer,workers.toLong(),busy.toLong(),estimate,0,0,lead,
+                PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),0,if (measured) 1 else 0,cuts.size.toLong(),*cuts)
+            return synchronized(this@CameraDecision) {
+                if (!request.current() || transition(2,request.id,epoch,body=longArrayOf(buffer,heat.toLong(),
+                    decoders.toLong(),if (pressure) 0 else 1))!=0 ||
+                    transition(3,request.id,epoch,body=forecast)!=0) null
+                else Transfer(request,group,state[6])
+            }
+        }
+
         fun plan(clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,resident:Boolean,estimate:Long,
                  invoke:(LongArray,LongArray)->Int = native):Result? {
             val live=active ?: return null

@@ -187,34 +187,67 @@ internal class ProgressiveCmafLocalRead(
     }
     /** Caller owns the lease until true is returned. The optional cold
      * initializer runs before the first unit becomes observable to open/read. */
-    fun offer(ordinal:Int,unit:FragmentReadLease,beforeFirst:()->Boolean={true}):Boolean=synchronized(lock){
-        if(!accepts() || ordinal!=proofs.size || unit.size !in 117..2*1024*1024 ||
-            pending.size>=32 || unit.size>4*1024*1024-queuedBytes)return@synchronized false
-        val proof=ProgressiveUnitProof(unit.size,digestLease(unit))
-        if(ordinal==0 && !beforeFirst()){proof.digest.fill(0);return@synchronized false}
-        pending.addLast(Pending(publishedBytes,unit))
-        proofs.add(proof)
-        queuedBytes=Math.addExact(queuedBytes,unit.size)
-        publishedBytes=Math.addExact(publishedBytes,unit.size)
-        ready=true;lock.notifyAll();true
+    private val producer = Any()
+    fun offer(ordinal:Int,unit:FragmentReadLease,beforeFirst:()->Boolean={true}):Boolean {
+        // Serialize producers, never Media3, while hashing the caller's lease.
+        synchronized(producer) {
+            fun eligible()=accepts() && ordinal==proofs.size && unit.size in 117..2*1024*1024 &&
+                pending.size<32 && unit.size<=4*1024*1024-queuedBytes
+            synchronized(lock) { if (!eligible()) return false }
+            val proof=ProgressiveUnitProof(unit.size,digestLease(unit))
+            var adopted=false
+            try {
+                synchronized(lock) {
+                    if (!eligible() || ordinal==0 && (!beforeFirst() || !eligible())) return false
+                    pending.addLast(Pending(publishedBytes,unit))
+                    proofs.add(proof)
+                    queuedBytes=Math.addExact(queuedBytes,unit.size)
+                    publishedBytes=Math.addExact(publishedBytes,unit.size)
+                    adopted=true
+                    ready=true
+                    lock.notifyAll()
+                    return true
+                }
+            } finally {
+                if (!adopted) proof.digest.fill(0)
+            }
+        }
     }
     private fun retirePending(){
         while(pending.isNotEmpty())pending.removeFirst().lease.close()
         queuedBytes=0
     }
     private fun clearProofs(){proofs.forEach{it.digest.fill(0)};proofs.clear()}
-    fun finish(view:ProgressiveCmafView):Boolean=synchronized(lock){
-        if(closed || !current() || failure!=null){view.close();return@synchronized false}
-        try{
-            if(proofs.withIndex().any{(ordinal,proof)->!view.matches(ordinal,proof.size,proof.digest)})
-                throw ArchiveVodMediaException("Completed Rust parent disagrees with independently delivered units",false)
-        }catch(error:Exception){
-            try{view.close()}finally{failLocked(error)}
-            return@synchronized false
+    fun finish(view:ProgressiveCmafView):Boolean {
+        synchronized(producer) {
+            // A concurrent close/fail can wipe the live ledger during the
+            // comparison. Snapshot only the bounded digests, never the body.
+            fun open()=!closed && current() && failure==null && complete==null
+            val snapshot=synchronized(lock) {
+                if (!open()) null else proofs.map { it.copy(digest=it.digest.copyOf()) }
+            }
+            if (snapshot==null) { view.close(); return false }
+            var installed=false
+            try {
+                try {
+                    if(snapshot.withIndex().any{(ordinal,proof)->!view.matches(ordinal,proof.size,proof.digest)})
+                        throw ArchiveVodMediaException("Completed Rust parent disagrees with independently delivered units",false)
+                } catch(error:Exception) {
+                    synchronized(lock) { if (open()) failLocked(error) }
+                    return false
+                }
+                synchronized(lock) {
+                    if (!open() || snapshot.size!=proofs.size) return false
+                    complete=view
+                    installed=true
+                    try{retirePending()}finally{clearProofs();ready=true;lock.notifyAll()}
+                    return true
+                }
+            } finally {
+                snapshot.forEach { it.digest.fill(0) }
+                if (!installed) view.close()
+            }
         }
-        complete=view
-        try{retirePending()}finally{clearProofs();ready=true;lock.notifyAll()}
-        true
     }
     private fun failLocked(error:Throwable){
         if(closed || failure!=null)return
