@@ -178,6 +178,16 @@ internal object CameraDemand {
     fun recoverablePromotion(staged:Int, actual:Int?, ceiling:Int, pinned:Boolean):Boolean =
         !pinned && staged == actual && (staged == 270 || staged == 360) && staged < minOf(540,ceiling)
 
+    // A normal add may fit below its target even without a preview request.
+    // Recover only a new onboard with a measured low rendition. Retained
+    // inputs, explicit choices and Director caps keep their original owners.
+    fun recoverableAddition(driver: Boolean, incumbent: Boolean, pinned: Boolean,
+                             requested: Int?, actual: Int?, directorTarget: Int?): Boolean {
+        if (!driver || incumbent || pinned || requested == null || actual == null) return false
+        val target = minOf(requested, directorTarget ?: requested, 540)
+        return (actual == 270 || actual == 360) && actual < target
+    }
+
     fun upgradeHeight(current: Int, offers: List<Pair<Int, Int>>, ceiling: Int,
                       feeds: Int, attempt: Int): Int? {
         if (current !in setOf(270,360) || feeds < 2 || attempt !in 0..1) return null

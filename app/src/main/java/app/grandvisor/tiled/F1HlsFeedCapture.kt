@@ -175,6 +175,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private data class PreparedOffers(
         val offers: List<Offer>, val selected: Offer, val playlist: HlsMediaPlaylist, val expiryMs: Long,
         val window: PublishedMediaWindow,
+        val transientSibling: String?,
+        val epoch: app.grandvisor.DefaultNetworkEpochReducer.Snapshot,
     )
     private class PublishedInput(
         override val window: PublishedMediaWindow, val handoff: RollingFeedHandoff<PreparedOffers>?,
@@ -255,10 +257,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                          val remainingMaster: String? = null,
                          // Never synchronously reopen a transient optional failure
                          // from the foreground rolling manifest loop.
-                         val transientSibling: String? = null)
+                         val transientSibling: String? = null,
+                         val handoffExpiryMs: Long = Long.MAX_VALUE,
+                         val handoffEpoch: app.grandvisor.DefaultNetworkEpochReducer.Snapshot? = null)
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Ladder>()
     private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
+    // The idle probe may finish without another output window. Publish the
+    // offer separately from source dimensions, which require a committed SPS.
+    @Volatile internal var recoveredOfferRevision = 0L
+        private set
     private val qualityLock = Any()
     private var qualityOwner: Pair<String,List<F1DashFeedCapture.Feed>>? = null
     private var qualityJob: kotlinx.coroutines.Job? = null
@@ -328,7 +336,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     return@runInterruptible emptyList()
                                 parsed.variants.filter {
                                     it.format.roleFlags and C.ROLE_FLAG_TRICK_PLAY == 0 &&
-                                        it.format.height == target && declaredHevc(it.format)
+                                        it.format.width > 0 && it.format.height == target && declaredHevc(it.format)
                                 }.map { it.format.width to it.format.height }
                             } finally { response.bytes.fill(0) }
                         }
@@ -344,8 +352,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         if (!job.isActive || qualityOwner !== owner || offers[request.label] !== ladder) return@launch
                         val stale = authority.network() != epoch
                         budget.finish(stale)
-                        if (!stale && dimensions.isNotEmpty())
+                        if (!stale && dimensions.isNotEmpty()) {
                             advertised[request.label] = (advertised[request.label].orEmpty() + dimensions).distinct()
+                            recoveredOfferRevision++
+                        }
                     }
                 }
                 return
@@ -2047,6 +2057,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val adopted = if (published.isNotEmpty())
                 feeds.map { feed -> takePublished(feed, utc, published)?.takeIf { prepared ->
                     if (live) !prepared.playlist.hasEndTag else prepared.playlist.hasEndTag || allowGrowing && utc != null
+                }?.also { prepared ->
+                    // A second poll may otherwise reopen a slow sibling on the
+                    // foreground path. Retain only this authorized ladder, never
+                    // a live playlist, and keep the original handoff deadline.
+                    offers[feed.label] = Ladder(feed, prepared.offers,
+                        transientSibling = prepared.transientSibling,
+                        handoffExpiryMs = prepared.expiryMs, handoffEpoch = prepared.epoch)
                 } } else emptyList()
             fun ladder(index: Int) = adopted.getOrNull(index)?.offers ?: authorizedOffers(feeds[index],
                 preferredTarget = feeds[index].preferredHeight)
@@ -2910,7 +2927,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 return expandAlternative(ladder, preparedResponse, optional = true)
             return ladder.variants
         }
-        val cached = offers[feed.label]
+        val cached = offers[feed.label]?.takeIf { entry ->
+            entry.handoffEpoch == null || (entry.request == feed &&
+                entry.handoffEpoch == rollingAuthority?.network() &&
+                android.os.SystemClock.elapsedRealtime() < entry.handoffExpiryMs)
+        }
         if (preparedResponse == null && cached != null && cached.request.manifestUrl == feed.manifestUrl &&
             cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) {
             val current = if (cached.request == feed) cached else Ladder(feed, cached.variants, cached.remainingMaster, cached.transientSibling)
@@ -3102,7 +3123,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 started + app.grandvisor.PickerWarmSelectionPolicy.PICKER_BUDGET_MS)
             val handoff = if (authority != null && network != null && deadline > now && network.known &&
                 network == authority.network()) {
-                val prepared = PreparedOffers(offers, selected, playlist, deadline, window)
+                val sibling = this@F1HlsFeedCapture.offers[feed.label]
+                    ?.takeIf { it.request == feed && it.variants === offers }?.transientSibling
+                val prepared = PreparedOffers(offers, selected, playlist, deadline, window, sibling, network)
                 RollingFeedHandoff(feed, authority, network, started, deadline, window, prepared)
             } else null
             PublishedInput(window, handoff)

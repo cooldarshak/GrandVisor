@@ -1167,6 +1167,10 @@ class F1HlsFeedCaptureTest {
                     net.requested.any { it.contains("/f0/") && it.endsWith("/init.mp4") })
                 assertEquals(if (directive == "no-store") 4 else 2,
                     net.requested.count { it.contains("/f1/") && it.endsWith(".m3u8") })
+                val before = net.requested.count { it.endsWith("/f1/master.m3u8") }
+                apply.captureAtPosition("rolling-handoff", sources, 0L, live = true)
+                assertEquals(before, net.requested.count { it.endsWith("/f1/master.m3u8") })
+                assertTrue(net.requested.count { it.endsWith("/f1/video.m3u8") } >= 2)
             } finally {
                 prepared.close()
                 apply.reset()
@@ -2463,6 +2467,7 @@ seg.m4s
                 repeat(8) { if (next.capturedFeeds > 0) next = poll() }
                 assertEquals(0, next.capturedFeeds)
                 assertNull(next.detail, next.failure)
+                assertEquals(0L, capture.recoveredOfferRevision)
                 val version = requireNotNull(capture.latestOutputVersion("retry-$mode"))
                 val mediaReads = net.requested.count { it.endsWith(".m4s") }
                 if (mode == "explicit" || mode == "unknownEpoch" || mode == "tls") {
@@ -2482,6 +2487,7 @@ seg.m4s
                 }
                 repeat(2) { assertNull(poll().failure) }
                 assertEquals(2, calls.get())
+                assertEquals(1L, capture.recoveredOfferRevision)
                 assertEquals(version, capture.latestOutputVersion("retry-$mode"))
                 assertTrue(net.requested.none { it.endsWith("/higher.m3u8") })
                 assertEquals(mediaReads, net.requested.count { it.endsWith(".m4s") })

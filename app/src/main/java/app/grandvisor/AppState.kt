@@ -15439,7 +15439,16 @@ class AppState(
                                 (actualHeights[label] ?: target) < target
                             }.keys
                             preparedDirectorHeights = preparedDirectorHeights - belowTarget
-                            val projected = quickLabels + compactLimits.keys + upgradePreviews.keys + belowTarget
+                            val ordinaryFallback = if (selectionAddition && !controlledPlaybackExperiment &&
+                                !exactQualityTrial && !fixedTclDecoder && previousVideoGraph?.adaptiveVideoEligible == true)
+                                selected.mapNotNull { tile ->
+                                    val label = tile.feed.sourceStream.profileLabel
+                                    label.takeIf { CameraDemand.recoverableAddition(
+                                        !tile.audible && tile.channel.racingNumber != null && !tile.channel.isDefault,
+                                        label in fixedExisting, label in pinned, desired[label], actualHeights[label],
+                                        directorTargets[label]) }
+                                } else emptyList()
+                            val projected = quickLabels + compactLimits.keys + upgradePreviews.keys + belowTarget + ordinaryFallback
                             preparedPreviewHeights = CameraDemand.visiblePreviews(carriedPreviews,projected,
                                 actualHeights,pinned,::previewCeiling) - preparedDirectorHeights.keys
                             if (directorTargets.isNotEmpty() && DiagnosticLogs.recording)
@@ -16985,6 +16994,7 @@ class AppState(
         // transfer this permission to a different player, MPD or DRM mode.
         // Each capture remembers only the representation it actually installed.
         // A later capture may keep the same FeedPlayer and replace its MPD.
+        var publishedOfferRevision = 0L
         var installedRepresentationId: String? = null
         val previousRollingAtlas = if (retainedRolling) protectedRollingScene?.descriptor else null
         fun stillOwnsRollingVideo():Boolean = previousRollingAtlas != null &&
@@ -17750,6 +17760,14 @@ class AppState(
                     }
                     val captureStarted=android.os.SystemClock.elapsedRealtime()
                     val snapshot = captureProgramme(programmePosition)
+                    val offerRevision = capture.recoveredOfferRevision
+                    if (offerRevision > publishedOfferRevision && playbackWork.capture === capture &&
+                        protectedCompositionHost === host && installedRepresentationId != null &&
+                        installedAtlasFor(host.feed)?.codecFormatId == installedRepresentationId &&
+                        protectedRollingScene?.sourceLabels == labels && selectedTiles.all { it in tiles }) {
+                        recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
+                        publishedOfferRevision = offerRevision
+                    }
                     measuredStartupLead.observe(snapshot.outputTiming?.endUs,
                         (android.os.SystemClock.elapsedRealtime()-captureStarted).coerceAtLeast(1L),
                         playbackSpeed,snapshot.failure==null&&snapshot.capturedFeeds==feeds.size)

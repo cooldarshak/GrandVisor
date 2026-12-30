@@ -18,6 +18,21 @@ class CameraHeaderSweepTest {
         assertFalse(CameraDemand.canOverlapPublication(true,live,live,stale))
     }
 
+    @Test fun recoverOnlyMeasuredNewOnboardsBelowTheirEffectiveTarget() {
+        fun eligible(height:Int?=360, requested:Int?=540, director:Int?=null, driver:Boolean=true,
+                     incumbent:Boolean=false, pinned:Boolean=false) =
+            CameraDemand.recoverableAddition(driver,incumbent,pinned,requested,height,director)
+        assertTrue(eligible())
+        assertTrue(eligible(270,540,360))
+        assertFalse(eligible(null))
+        assertFalse(eligible(540,1080))
+        assertFalse(eligible(requested=0))
+        assertFalse(eligible(director=360))
+        assertFalse(eligible(driver=false))
+        assertFalse(eligible(incumbent=true))
+        assertFalse(eligible(pinned=true))
+    }
+
     @Test fun prioritizeEligibleDirectorDriversWithoutRepeatingThemOrOpeningExtraSlots() {
         val sweep = CameraHeaderSweep()
         val roster = listOf("1","2","3","4")

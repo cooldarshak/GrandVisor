@@ -67,6 +67,7 @@ internal class F1ArchiveFeedCapture(
     private val hls get() = checkNotNull(hlsCapture)
     private var usingHls = false
     private var finiteOffers: Map<String, List<Pair<Int, Int>>> = emptyMap()
+    internal val recoveredOfferRevision get() = if (usingHls) hls.recoveredOfferRevision else 0L
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>>
         get() = if (usingHls) hls.offeredSourceDimensions
             else dashCapture?.offeredSourceDimensions.orEmpty().ifEmpty { finiteOffers }
