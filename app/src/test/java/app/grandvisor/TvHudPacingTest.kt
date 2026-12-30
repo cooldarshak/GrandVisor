@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TvHudPacingTest {
+    @Test fun controlsYieldToEditsAndCountTailBuckets() {
+        val control = CameraWindowTiming(0)
+        val edit = CameraWindowTiming(1)
+        assertTrue(control.startControl())
+        try {
+            assertFalse(edit.startControl())
+            for (i in 1L..100L) control.record(i,when {
+                i<=95 -> 10_000_001L
+                i<=99 -> 100_000_000L
+                else -> Long.MAX_VALUE
+            },16_000_000L,0,0,0,0,0,0)
+            val result=control.snapshot()
+            assertEquals(11,result.getInt("p95Ms"))
+            assertEquals(100,result.getInt("p99Ms"))
+            assertEquals(5,result.getInt("stalls100Ms"))
+            assertEquals(1,result.getInt("over500Ms"))
+            edit.start()
+            control.stop()
+            assertSame(edit,CameraWindowTiming.active())
+        } finally { edit.stop(); control.stop() }
+    }
+
     @Test fun remoteNavigationBoundsOnlyOptionalWork() {
         val p = TvHudPacing()
         assertEquals(15L, p.markerNs(15, 0))

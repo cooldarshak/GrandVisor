@@ -194,3 +194,9 @@ Checkpoint ledger starting at 091d074 on rustnativev3. The earlier all-or-nothin
 | 10 Evidence | Single A12 and A–F entry, owner-specific restoration checks, automatic export with strict cold classification | Complete historical probe isolation and integrated per-owner evidence manifest | 3/4 |
 
 For a combined run use Layout → Diagnostics → Camera timing → **Run all camera tests**. The separate **Run all A12 experiments** remains available for a focused run. The combined task must record missing or unsupported phases explicitly. An emulator pass does not count as authorized F1 playback. No physical cell is closed by this snapshot. In particular, client logic cannot create an unavailable rendition, change upstream GOP spacing, or infer receiver audio continuity from a sender acknowledgement.
+
+### HUD control measurements
+
+Full qualification runs capture main-only HUD samples after the timed cases and before restoration. The four configurations are off, track map, timing tower and both. Each has a separate warmup and stable playback observation. Sender window timings stay separate from receiver timings. A missing window, no frames, a dropped report or an interruption cannot qualify a configuration. The short controls do not establish the ten-minute thermal soak criterion.
+
+The event files include process CPU and wall time around the complete attempt, including setup. Neither duration replaces input-to-motion timing. The UI frame histogram records rounded-up millisecond durations with 501 denoting any duration above 500 ms. Report that overflow count separately. The export records only validated numeric source rectangles. An older receiver without matching evidence cannot certify retained motion.

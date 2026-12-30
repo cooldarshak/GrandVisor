@@ -136,7 +136,7 @@ internal object A12Report {
             .put("events",trace?.optJSONArray("events"))
             .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
                 "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
-            .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports worstNs layoutNs drawNs syncNs commandNs swapNs textureUpdates firstUpdateFromTraceNs maxUpdateGapNs windowCommitCallbackFromTraceNs physicalPresentation"))
+            .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports p50Ms p95Ms p99Ms stalls100Ms over500Ms worstNs layoutNs drawNs syncNs commandNs swapNs textureUpdates firstUpdateFromTraceNs maxUpdateGapNs windowCommitCallbackFromTraceNs physicalPresentation"))
             .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingLane incomingMask laneOrderMismatch incomingAlreadyInstalled pendingPreviouslySelected"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs choiceToApplyMs applyToTraceMs predecodeAtApply"))
             .put("reads",JSONArray(timing.rows("reads").map {
@@ -456,6 +456,10 @@ internal object A12Report {
                 val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
                     .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
                     .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
+                manifest.put("hudControlGap",checkpoint.optString("hudControlGap").safe())
+                    .put("hudControls",JSONArray(checkpoint.rows("hudControls").map {
+                        it.select("hud scope elapsedNs positionMs cpuMs thermal faults stable frames overDeadline lostReports p50Ms p95Ms p99Ms stalls100Ms over500Ms worstNs")
+                    }))
                 checkpoint.optJSONObject("a11")?.let { manifest.put("a11",cameraManifest(it)) }
                 val rows = checkpoint.rows("attempts")
                 val logs = JSONArray()
@@ -463,7 +467,7 @@ internal object A12Report {
                     val name = "events-$index.jsonl"
                     logs.put(name)
                     write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs")
                             .put("report",row.optJSONObject("report")).put("run",serial).toString()
                     })
                 }

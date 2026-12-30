@@ -9,6 +9,18 @@ internal class CameraWindowTiming(private val startedNs: Long) {
     private var lastNs = 0L
     private var frames = 0
     private var missed = 0
+    // Fixed allocation, no sorting or allocation on the FrameMetrics callback.
+    // Buckets are millisecond upper bounds. 501 represents overflow.
+    private val durations = IntArray(502)
+    private var stalls = 0
+    private fun percentile(p:Int):Int {
+        var remaining = (frames.toLong()*p + 99)/100
+        for (i in durations.indices) {
+            remaining -= durations[i]
+            if (remaining <= 0) return i
+        }
+        return 501
+    }
     private var lost = 0
     private var worst = 0L
     private var layout = 0L
@@ -49,6 +61,7 @@ internal class CameraWindowTiming(private val startedNs: Long) {
     }
 
     fun start() { current.set(this) }
+    fun startControl() = current.compareAndSet(null,this)
     @Synchronized fun stop() {
         closed = true
         current.compareAndSet(this, null)
@@ -59,6 +72,8 @@ internal class CameraWindowTiming(private val startedNs: Long) {
         if (closed || vsyncNs < startedNs || vsyncNs <= lastNs || totalNs < 0 || budget <= 0) return
         lastNs = vsyncNs
         frames++
+        durations[((totalNs.coerceAtMost(501_000_000L)+999_999)/1_000_000).toInt()]++
+        if (totalNs >= 100_000_000L) stalls++
         lost += dropped.coerceAtLeast(0)
         if (totalNs > budget) missed++
         if (totalNs <= worst) return
@@ -73,7 +88,9 @@ internal class CameraWindowTiming(private val startedNs: Long) {
     @Synchronized fun snapshot(): JSONObject {
         val result = JSONObject().put("frames",frames).put("overDeadline",missed)
             .put("lostReports",lost).put("scope","PLAYER_WINDOW_SAMPLED_DURING_EDIT")
-        if (frames > 0) result.put("worstNs",worst).put("layoutNs",layout).put("drawNs",draw)
+        if (frames > 0) result.put("worstNs",worst)
+            .put("p50Ms",percentile(50)).put("p95Ms",percentile(95)).put("p99Ms",percentile(99))
+            .put("stalls100Ms",stalls).put("over500Ms",durations.last()).put("layoutNs",layout).put("drawNs",draw)
             .put("syncNs",sync).put("commandNs",command).put("swapNs",swap)
         if (updates>0) {
             result.put("textureUpdates",updates).put("firstUpdateFromTraceNs",firstUpdate-startedNs)

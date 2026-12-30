@@ -10464,6 +10464,52 @@ class AppState(
             return true
         }
 
+        // Run after the timed trials, before restoring viewer controls. This
+        // cannot warm cold trials or displace a pending selection measurement.
+        private suspend fun hudControls() {
+            val controls = org.json.JSONArray()
+            run.remove("hudControlGap")
+            run.put("hudControls",controls)
+            if (!valid() || !clean() || !valid()) {
+                run.put("hudControlGap","MAIN_UNAVAILABLE")
+                return
+            }
+            val initialFaults = cameraEvidence.interruptionsObserved
+            for (i in 0..3) {
+                if (!valid() || tiles.singleOrNull() !== main) break
+                val mask = (i + run.optInt("round")) and 3
+                expectedMap = if (mask and 1 == 1) MapMode.TRACK else MapMode.OFF
+                expectedTower = mask >= 2
+                mapMode = expectedMap
+                towerOpen = expectedTower
+                layoutRequest++
+                cameraSuiteStatus = "Main playback · HUD control ${i+1}/4"
+                if (!stabilize("HUD_WARMUP") || initialFaults != cameraEvidence.interruptionsObserved) {
+                    if (reason.isEmpty()) reason = "CONTINUITY_BREAK"
+                    break
+                }
+                val start = System.nanoTime()
+                val timing = CameraWindowTiming(start)
+                if (!timing.startControl()) {
+                    run.put("hudControlGap","ACTIVE_EDIT")
+                    break
+                }
+                val cpu = android.os.Process.getElapsedCpuTime()
+                val position = a12Position()
+                val stable = try { stabilize("HUD_SAMPLE") } finally { timing.stop() }
+                val sample = timing.snapshot().put("scope",if (output.remote) "SENDER_WINDOW" else "PLAYER_WINDOW")
+                    .put("hud",mask).put("positionMs",position).put("elapsedNs",System.nanoTime()-start)
+                    .put("cpuMs",android.os.Process.getElapsedCpuTime()-cpu).put("thermal",thermal)
+                    .put("faults",cameraEvidence.interruptionsObserved-initialFaults)
+                    .put("stable",stable && tiles.singleOrNull() === main && initialFaults == cameraEvidence.interruptionsObserved)
+                controls.put(sample)
+                if (!sample.getBoolean("stable")) {
+                    if (reason.isEmpty()) reason = "CONTINUITY_BREAK"
+                    break
+                }
+            }
+        }
+
         private suspend fun setupSeek(position:Long):Boolean {
             if (!valid()) return false
             changedPosition=true
@@ -10660,6 +10706,7 @@ class AppState(
                     persist()
                     if (!observingCameraChanges) observeCameraChanges()
                     val started=System.nanoTime()
+                    val cpuStart = android.os.Process.getElapsedCpuTime()
                     val unsupported=when(path) {
                         CameraCoordinator.Candidate.BASELINE -> null
                         CameraCoordinator.Candidate.ACQUISITION ->
@@ -10681,6 +10728,8 @@ class AppState(
                             CameraCoordinator.rollback(cameraGate)
                         }
                     }
+                    row.put("attemptCpuMs",android.os.Process.getElapsedCpuTime()-cpuStart)
+                        .put("attemptWallNs",System.nanoTime()-started)
                     val continuity=alarm || row.optString("continuity")=="Fail"
                     if (continuity) A12StableWindow.fail(row)
                     row.put("setupNs",(row.optLong("intentNs",System.nanoTime())-started).coerceAtLeast(0L))
@@ -10701,6 +10750,10 @@ class AppState(
                         // undispatched action only once on a fresh baseline.
                         if (!row.optBoolean("initiated") && retried.add(index)) todo.addFirst(index)
                     }
+                }
+                if (reason.isEmpty() && run.optBoolean("qualification") && !retryOnly) {
+                    a12ColdControl=false
+                    hudControls()
                 }
                 finished=reason.isEmpty()
             } finally {
@@ -10846,6 +10899,7 @@ class AppState(
                 if (run.optBoolean("qualification")) {
                     expectedMap=if (hud and 1==1) MapMode.TRACK else MapMode.OFF
                     expectedTower=hud>=2
+                    row.put("map",expectedMap.name).put("tower",expectedTower)
                     mapMode=expectedMap
                     towerOpen=expectedTower
                     layoutRequest++
