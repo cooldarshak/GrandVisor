@@ -1849,6 +1849,9 @@ internal class HevcArchiveVodSession(
                 // Compare an unseen camera with recent programme deliveries.
                 // Never treat a prediction as a hit or skip a cut on this evidence.
                 var comparable:Long?=null
+                // Keep the raw estimate for shadow rejection statistics. comparable
+                // is filtered by the rescue policy and would bias the sample.
+                var shadowOriginMs:Long?=null
                 if ((app.grandvisor.DiagnosticLogs.recording || currentClock.decision!=null &&
                         observed==null && estimate>available) && keys!=null && local!=null &&
                     keys.size-local.size==1 && finiteReuse!=null) {
@@ -1862,6 +1865,7 @@ internal class HevcArchiveVodSession(
                             .toLong()*key.durationUs.coerceIn(0,60_000_000)/8_000_000L)
                         val cost=uri.encodedAuthority?.takeIf { uri.scheme=="https" && uri.userInfo==null }
                             ?.let { finiteReuse.runway(ticket)?.estimate(it,net,bytes,android.os.SystemClock.elapsedRealtime()) }
+                        shadowOriginMs=cost
                         val runway=if (cost==null) -1L else reserve-
                             kotlin.math.ceil((cost+ArchiveCameraChange.QUEUE_LEAD_MS)*clock.speed.toDouble()).toLong()
                         val verdict=when {
@@ -1923,13 +1927,13 @@ internal class HevcArchiveVodSession(
                 if (actionTrace!=null && app.grandvisor.DiagnosticLogs.recording) {
                     val pressure=finiteReuse?.recentlyFull()
                     val missing=hits?.let { sourceInputs.size-it } ?: -1
-                    val measured=observed ?: comparable
+                    val measured=observed ?: shadowOriginMs
                     val comparison=CameraAdmissionComparison.evaluate(reserve,currentClock.speed,measured,
                         available,observedEarlierCut && last>currentClock.reservedThroughUs,
                         observedHeat,pressure,programmeReads,workers,missing)
                     app.grandvisor.A12Trace.event(actionTrace.id,"admissionComparison",System.nanoTime(),
                         "group" to spec.group.toLong(),"reserveMs" to reserve,"floors" to comparison.passedFloors,
-                        "legacyMs" to app.grandvisor.CameraDemand.deliveryRunway(currentClock.recentReadMs,sourceInputs.size),
+                        "legacyMs" to app.grandvisor.CameraDemand.deliveryRunway(currentClock.recentReadMs,hits ?: sourceInputs.size),
                         "leadMs" to ArchiveCameraChange.QUEUE_LEAD_MS,"forecastMs" to baselineRead,
                         "measuredMs" to (measured ?: -1L),"consumedMs" to comparison.consumedMs,
                         "availableMs" to available,"workers" to workers.toLong(),"missing" to missing.toLong(),
