@@ -78,7 +78,7 @@ internal class CameraDecision(
     // cut. A delayed callback cannot consume an earlier reservation.
     private var armed: Transfer? = null
 
-    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long) {
+    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long, val nativeActive:Boolean = false) {
         @Volatile private var committed=false
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
@@ -129,7 +129,7 @@ internal class CameraDecision(
         state=candidate
         candidate=retired
         active=Request(content,epoch,signal,priority,id,
-            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask)
+            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask,status==0)
         return true
     }
     fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }
@@ -193,7 +193,7 @@ internal class CameraDecision(
             // Streamed prefixes have no indexed parent. Keep only their
             // original transfer. Never synthesize a lane from queue state.
             if (lanes==null) return@synchronized original?.takeIf {
-                it.group==group && it.belongsTo(request) && state[5]==4L
+                it.group==group && it.belongsTo(request) && state[5]==4L && state[7]==cutUs
             }?.let { bind() }
             if (lanes.size !in 1..10 || request.requiredMask ushr lanes.size != 0L ||
                 lanes.any { it.bytes<=0 }) return@synchronized null
@@ -207,7 +207,10 @@ internal class CameraDecision(
                 }) return@synchronized null
             if (original != null && same && state[5] == 4L && state[7] == cutUs &&
                 lanes.indices.all { state[33+it] != 0L }) return@synchronized bind()
-            val transfer=acquire(group,clock,cutUs,endUs,1,0,0,true) ?: return@synchronized null
+            // A verified boundary has already paid for acquisition and assembly.
+            // Keep reader and renderer fences, without budgeting the read a second time.
+            val transfer=planTransfer(group,clock,cutUs,endUs,1,0,0,true,0L) ?: return@synchronized null
+            if (state[7]!=cutUs) return@synchronized null
             for ((i,lane) in lanes.withIndex()) {
                 if (state[33+i]==0L && !transfer.received(i,lane.cached,lane.joined,lane.bytes))
                     return@synchronized null
@@ -217,11 +220,14 @@ internal class CameraDecision(
         }
 
         fun acquire(group:Int,clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,busy:Int,
-                    readMs:Long,measured:Boolean):Transfer? {
+                    readMs:Long,measured:Boolean):Transfer? =
+            planTransfer(group,clock,start,end,workers,busy,readMs,measured,ArchiveCameraChange.QUEUE_LEAD_MS)
+
+        private fun planTransfer(group:Int,clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,busy:Int,
+                                 readMs:Long,measured:Boolean,lead:Long):Transfer? {
             if (!request.current() || !authorised || request.epoch!=epoch || !clock.upcomingCameraChange ||
                 !clock.advancing || group<0 || clock.rendererReadUs<0 || clock.positionMs<0) return null
             val speed=kotlin.math.ceil(clock.speed.toDouble()*1000).toLong()
-            val lead=ArchiveCameraChange.QUEUE_LEAD_MS
             val estimate=readMs.coerceIn(-1,120000)
             val cuts=cameraEntryTimes(clock,start,end,estimate.coerceAtLeast(0)+lead,speed)
             val buffer=clock.programmeBufferMs ?: -1L

@@ -3276,6 +3276,7 @@ class AppState(
                                 directed.startViewingInterval(at)
                             }
                             localReceiverDecoderReceipt = receipt to at
+                            A12ReceiverControl.paired(localConnection,receipt,at,body)
                         }
                     }
                     if (sampleWallBase != null) remoteWallClockBaseMs = sampleWallBase
@@ -4147,6 +4148,7 @@ class AppState(
                             event.optInt("seeking", -2), event.optLong("totalFrames", -2),
                             event.optLong("droppedFrames", -2))
                         val accepted = googleReceiverStats.accept(googleLoadId, id, now, sample)
+                        if (accepted) A12ReceiverControl.google(session,id,now,sample)
                         if (accepted && castRelay?.needsBitrateSample == true) googleReserveRevision.value++
                         if (accepted && DiagnosticLogs.recording) {
                             android.util.Log.i("PitwallCast", "GOOGLE_RECEIVER_STATS loadId=$googleLoadId elapsedMs=$now " +
@@ -10897,12 +10899,23 @@ class AppState(
                 }
                 val cpu = android.os.Process.getElapsedCpuTime()
                 val position = a12Position()
-                val stable = try { stabilize("HUD_SAMPLE") } finally { timing.stop() }
+                val control = if (output.remote) A12ReceiverControl(
+                    if (localChosen) localConnection else googleCastSession,
+                    if (localChosen) localLoadId else googleLoadId,
+                    if (localChosen) castTimingEpoch else null) else null
+                val stable = try {
+                    stabilize("HUD_SAMPLE") && (control?.collect {
+                        valid() && tiles.singleOrNull() === main && expectedMap == mapMode && expectedTower == towerOpen &&
+                            control.matches(if (localChosen) localConnection else googleCastSession,
+                                if (localChosen) localLoadId else googleLoadId, if (localChosen) castTimingEpoch else null)
+                    } ?: true)
+                } finally { timing.stop() }
                 val sample = timing.snapshot().put("scope",if (output.remote) "SENDER_WINDOW" else "PLAYER_WINDOW")
                     .put("hud",mask).put("positionMs",position).put("elapsedNs",System.nanoTime()-start)
                     .put("cpuMs",android.os.Process.getElapsedCpuTime()-cpu).put("thermal",thermal)
                     .put("faults",cameraEvidence.interruptionsObserved-initialFaults)
                     .put("stable",stable && tiles.singleOrNull() === main && initialFaults == cameraEvidence.interruptionsObserved)
+                control?.let { sample.put("receiverControl", it.result()) }
                 controls.put(sample)
                 if (!sample.getBoolean("stable")) {
                     if (reason.isEmpty()) reason = "CONTINUITY_BREAK"
@@ -16155,12 +16168,14 @@ class AppState(
                                             if (standby.previewHeights.any { (label,h) -> session.actualSourceDimensions[label]?.second != h })
                                                 throw IOException("Preview rendition changed")
                                         }
-                                        val armedTransfer = cameraEdit?.takeIf {
+                                        val matchingEdit = cameraEdit?.takeIf {
                                             it.current() && boundary.source.sourceLabels ==
                                                 visibleSelection.map { tile -> tile.feed.sourceStream.profileLabel }
-                                        }?.let { request ->
+                                        }
+                                        val armedTransfer = matchingEdit?.let { request ->
                                             val armClock = app.grandvisor.tiled.ArchiveStartupClock(
                                                 position, speed, host.feed.player.isPlaying, upcomingCameraChange = true,
+                                                queuedCutsUs = listOf(boundary.startUs),
                                                 rendererReadUs = readThrough, programmeBufferMs = host.feed.player.totalBufferedDuration,
                                                 reservedThroughUs = previousVideoGraph.localVideoSplice.reservedThroughUs,
                                                 decision = request.snapshot(hudClockEpoch,
@@ -16169,7 +16184,9 @@ class AppState(
                                                     observedActiveVideoDecoders,archiveWorkThermalStatus,avcRetentionUnderPressure))
                                             boundary.source.cameraTransferAtArm(boundary.group,boundary.startUs,boundary.endUs,armClock)
                                         }
-                                        if (armedTransfer == null && boundary.source.hasCameraTransfer(boundary.group)) {
+                                        if (armedTransfer == null && (boundary.source.hasCameraTransfer(boundary.group) ||
+                                                ordinaryAddition && cameraEdit?.nativeActive == true &&
+                                                    (matchingEdit != null || !cameraEdit.current()))) {
                                             cameraBlock = CameraBlock.QUEUE
                                             session.startupStage("CAMERA_ENTRY_SUPERSEDED")
                                             return@arm

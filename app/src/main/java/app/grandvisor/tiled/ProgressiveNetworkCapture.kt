@@ -261,6 +261,16 @@ internal class ProgressiveNetworkCapture(
     private val committed=IntArray(inits.size)
     private val arrived=java.util.concurrent.atomic.AtomicIntegerArray(inits.size)
     private val submitted=IntArray(inits.size)
+
+    // Called from the first successfully packaged unit's sink. "arrived"
+    // includes HTTP bytes still waiting for native parsing. Count only the
+    // contiguous bytes accepted by this same native composition.
+    @Synchronized internal fun submittedPrefixBytes(): IntArray? {
+        if (retired || indexed || handle <= 0L || deliveryOrdinal != 0 || latestPictures <= 0 ||
+            !isCurrent() || buffers.indices.any { !exactExtents[it] || submitted[it] <= 0 ||
+                submitted[it] > committed[it] || submitted[it] > arrived.get(it) }) return null
+        return submitted.copyOf()
+    }
     private var groupBudget:SpeculativeMemoryAdmission.Group?=null
     @Synchronized fun useGroupBudget(group:SpeculativeMemoryAdmission.Group) {
         if (handle==0L && !retired && trial==null && declaredBytes==0L) groupBudget=group
