@@ -2386,6 +2386,87 @@ seg.m4s
         }
     }
 
+    @Test fun rollingIdleProbeRevalidatesOnlyAuthorizedMissingHeightWithoutSwitchingTheGraph() = runBlocking {
+        val original = network(2).files
+        val camera = feeds(2)[1]
+        val primary = camera.manifestUrl
+        val low = primary.replace("master", "low")
+        val sibling = primary.replace("master", "sibling")
+        val base = original.getValue(primary).decodeToString()
+        val target = base.replace("960x540", "1280x720").replace("video.m3u8", "higher.m3u8")
+        for (mode in listOf("original", "timeout", "offline", "tls", "explicit", "unknownEpoch")) {
+            val alternative = mode == "timeout" || mode == "offline" || mode == "tls"
+            val probe = if (alternative) sibling else primary
+            val files = java.util.concurrent.ConcurrentHashMap(original)
+            if (alternative) {
+                files[primary] = base.replace("hvc1.1.6.L93.B0", "avc1.640028").toByteArray()
+                files[low] = base.toByteArray()
+                files[sibling] = target.toByteArray()
+            }
+            val net = Network(files)
+            val epoch = app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, mode != "unknownEpoch", 7)
+            val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) { epoch }
+            val capture = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
+            val request = camera.copy(preferredHeight = if (mode == "explicit") 540 else 720,
+                alternativeManifestUrls = if (alternative) listOf(low, sibling) else emptyList())
+            val sources = listOf(feeds(2)[0], request)
+            val blocked = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            net.beforeOpen = { spec ->
+                if (spec.uri.toString() == probe) {
+                    if (calls.incrementAndGet() == 1) {
+                        if (mode == "timeout") throw java.net.SocketTimeoutException("optional")
+                        if (mode == "offline") throw java.io.IOException("optional")
+                        if (mode == "tls") throw javax.net.ssl.SSLException("permanent")
+                    } else {
+                        blocked.countDown()
+                        check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                }
+            }
+            try {
+                suspend fun poll() = capture.captureAtPosition("retry-$mode", sources, 100)
+                val first = poll()
+                assertNull(first.detail, first.failure)
+                assertEquals(2, first.capturedFeeds)
+                assertEquals(1, calls.get())
+                if (!alternative) files[primary] = target.toByteArray()
+                // Consume the fixture up to its first genuine idle poll.
+                var next = poll()
+                repeat(8) { if (next.capturedFeeds > 0) next = poll() }
+                assertEquals(0, next.capturedFeeds)
+                assertNull(next.detail, next.failure)
+                val version = requireNotNull(capture.latestOutputVersion("retry-$mode"))
+                val mediaReads = net.requested.count { it.endsWith(".m4s") }
+                if (mode == "explicit" || mode == "unknownEpoch" || mode == "tls") {
+                    assertEquals(1, calls.get())
+                    assertEquals(listOf(960 to 540), capture.offeredSourceDimensions[request.label])
+                    continue
+                }
+                assertTrue(blocked.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                // Another poll can finish while the metadata server is stalled.
+                assertNull(poll().failure)
+                assertEquals(2, calls.get())
+                assertEquals(listOf(960 to 540), capture.offeredSourceDimensions[request.label])
+                release.countDown()
+                kotlinx.coroutines.withTimeout(3000) {
+                    while ((1280 to 720) !in capture.offeredSourceDimensions[request.label].orEmpty())
+                        kotlinx.coroutines.delay(5)
+                }
+                repeat(2) { assertNull(poll().failure) }
+                assertEquals(2, calls.get())
+                assertEquals(version, capture.latestOutputVersion("retry-$mode"))
+                assertTrue(net.requested.none { it.endsWith("/higher.m3u8") })
+                assertEquals(mediaReads, net.requested.count { it.endsWith(".m4s") })
+                assertEquals(listOf(960 to 540, 1280 to 720), capture.offeredSourceDimensions[request.label])
+            } finally {
+                release.countDown()
+                capture.reset()
+            }
+        }
+    }
+
     @Test fun rollingHlsChecksRemainingAuthorizedMasterForRequestedHeightAndPreservesLowerFallback() = runBlocking {
         val camera = feeds(2)[1]
         val first = camera.manifestUrl.replace("master", "first")

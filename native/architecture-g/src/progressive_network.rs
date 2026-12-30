@@ -129,6 +129,9 @@ pub(crate) struct StagedNetworkProgressive {
     window: StagedWindow,
     created: std::time::Instant,
     input_limit: usize,
+    lengths: [usize; MAX_FEEDS],
+    written: [usize; MAX_FEEDS],
+    incumbents: usize,
 }
 
 #[cfg_attr(not(target_os="android"),allow(dead_code))]
@@ -147,7 +150,10 @@ impl StagedNetworkProgressive {
         // and its real track metadata can enter only through a fresh bind.
         if parsed.lengths[parsed.feeds-1]!=1 { return Err(Error::Metadata); }
         let stream=parsed.open(output_limit)?;
-        Ok(Self { stream,config,window,created:std::time::Instant::now(),input_limit })
+        let lengths = parsed.lengths;
+        let incumbents = parsed.feeds - 1;
+        Ok(Self { stream,config,window,created:std::time::Instant::now(),input_limit,
+            lengths, incumbents, written: [0; MAX_FEEDS] })
     }
 
     pub(crate) fn expired(&self) -> bool {
@@ -156,10 +162,25 @@ impl StagedNetworkProgressive {
 
     pub(crate) fn incumbent_rows(&self) -> usize { self.stream.stream.incumbent_rows() }
 
-    pub(crate) fn push_with(&mut self, feed: usize, count: usize,
+    /// Only the staging registry supplies whole, privately copied cache
+    /// bodies. An ordinary network push cannot declare an extent. Check every
+    /// offset against the full array length, including after the first chunk.
+    pub(crate) fn push_body(&mut self, feed: usize, offset: usize, count: usize, size: usize,
                             fill: impl FnOnce(&mut [u8])->bool) -> Result<usize,Error> {
         if self.expired() || count==0 || count>64*1024 { return Err(Error::Limit); }
+        if feed >= self.incumbents || self.written[feed] != offset ||
+            size <= 1 || offset.checked_add(count).ok_or(Error::Extent)? > size {
+            return Err(Error::Extent);
+        }
+        if self.lengths[feed] == 1 {
+            let total = self.lengths.iter().sum::<usize>().checked_add(size - 1).ok_or(Error::Limit)?;
+            if offset != 0 || total > self.input_limit.min(24*1024*1024) { return Err(Error::Limit); }
+            self.stream.stream.declare_staged_incumbent(feed, size)?;
+            self.lengths[feed] = size;
+        }
+        if size != self.lengths[feed] { return Err(Error::Extent); }
         self.stream.stream.push_staged_incumbent(feed,count,fill)?;
+        self.written[feed] += count;
         Ok(0)
     }
 
@@ -180,7 +201,8 @@ impl StagedNetworkProgressive {
             prepared.geometry[..8]!=actual.geometry[..8] ||
             prepared.geometry[12..]!=actual.geometry[12..] ||
             prepared.inits[..incumbents]!=actual.inits[..incumbents] ||
-            prepared.lengths[..incumbents]!=actual.lengths[..incumbents] ||
+            self.lengths[..incumbents]!=actual.lengths[..incumbents] ||
+            self.written[..incumbents]!=actual.lengths[..incumbents] ||
             actual.lengths[incumbents]<=1 {
             return Err(Error::Metadata);
         }
@@ -331,8 +353,8 @@ mod tests{
                 let length=if truncate && lane==0 {body.len()-1}else{body.len()};
                 // Several retained feeds can arrive separately. The ready
                 // rows must contain all incumbents and no incoming picture.
-                for chunk in body[..length].chunks(4096) {
-                    assert_eq!(stage.push_with(lane,chunk.len(),|dst|{dst.copy_from_slice(chunk);true}),Ok(0));
+                for (n,chunk) in body[..length].chunks(4096).enumerate() {
+                    assert_eq!(stage.push_body(lane,n*4096,chunk.len(),body.len(),|dst|{dst.copy_from_slice(chunk);true}),Ok(0));
                 }
             }
             assert_eq!(stage.incumbent_rows()>0,!truncate);
@@ -345,6 +367,35 @@ mod tests{
                 stream.push_with(lane,chunk.len(),|dst|{dst.copy_from_slice(chunk);true}).unwrap();
             }
         };
+        // Missing incumbents arrive in reverse order. No extent can be
+        // inferred from a partial append, replaced or shifted mid-transfer.
+        let mut later = make(&placeholder, 1);
+        let mut cursor = parsed.geometry.len() + 4;
+        for init in &parsed.inits[..incoming] {
+            later[cursor+4..cursor+8].copy_from_slice(&1u32.to_be_bytes());
+            cursor += 8 + init.len();
+        }
+        let mut partial = StagedNetworkProgressive::open(later, MAX_ATLAS_BYTES,MAX_ATLAS_BYTES,window).unwrap();
+        for size in [0,1,24*1024*1024+1,usize::MAX] {
+            assert!(partial.push_body(0,0,1,size,|_|panic!("invalid extent copied")).is_err());
+        }
+        assert!(partial.push_body(incoming,0,1,32,|_|false).is_err());
+        for lane in (0..incoming).rev() {
+            let body = bodies[lane];
+            assert!(partial.push_body(lane,1,1,body.len(),|_|false).is_err());
+            for (n,chunk) in body.chunks(4096).enumerate() {
+                let offset = n*4096;
+                partial.push_body(lane,offset,chunk.len(),body.len(),|dst|{dst.copy_from_slice(chunk);true}).unwrap();
+                assert!(partial.push_body(lane,0,1,body.len(),|_|false).is_err());
+                assert!(partial.push_body(lane,offset+chunk.len(),1,body.len()+1,|_|false).is_err());
+                assert!(partial.stream.stream.declare_staged_incumbent(lane,body.len()).is_err());
+            }
+            if lane > 0 { assert_eq!(partial.incumbent_rows(),0); }
+        }
+        let mut incremental = bind(partial,packet,window).unwrap();
+        push(&mut incremental,incoming,bodies[incoming]);
+        assert_eq!(incremental.finish().unwrap(),expected);
+
         let mut bound=bind(stage(false),packet,window).unwrap();
         push(&mut bound,incoming,bodies[incoming]);
         assert_eq!(bound.finish().unwrap(),expected);

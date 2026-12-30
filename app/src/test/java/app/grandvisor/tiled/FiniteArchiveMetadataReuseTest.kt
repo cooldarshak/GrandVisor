@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun prebuildPartialReceiptNeverInventsAMissingLaneOrChangesItsOwner() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }
+        val scope = cache.scope("ua","token","entitlement")
+        val ticket = requireNotNull(scope.fragmentTicket())
+        val key = FiniteArchiveMetadataReuse.FragmentKey("a",0,2,"init",1000L,1000L,0)
+        val keys = listOf(key,key.copy(uri="b"))
+        val window = PrebuiltCameraCut.Window(ticket,"net",1000L,1000L,2)
+        fun put(index: Int) = scope.rememberReplayFragment(keys[index],byteArrayOf(1,2),1000,64,ticket,"net",false)
+        assertTrue(put(1))
+        val lanes = requireNotNull(scope.prebuiltLanes(keys,window))
+        assertNull(lanes.first())
+        assertNotNull(lanes.last())
+        assertNull(scope.prebuiltOwners(keys,window))
+        assertTrue(put(0))
+        assertSame(lanes.last(),scope.prebuiltOwners(keys,window)!!.last())
+        assertNull(scope.prebuiltOwners(keys,window.copy(network="changed")))
+        now = 1100
+        assertNull(scope.prebuiltOwners(keys,window))
+        cache.clear()
+        assertNull(scope.prebuiltLanes(keys,window))
+    }
+
     @Test fun prebuildCopiesArePrivateAndExpiryDuringTheCopyPreventsAdoption() {
         var reads = 0
         var expireOnRecheck = false

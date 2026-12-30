@@ -262,7 +262,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val startedMs: Long,
     ) : AutoCloseable {
         val cache = ReceiverReplayStartup()
-        var manifestReady = false
+        val manifest = ReceiverManifestSignal()
         var worker: Job? = null
         var expiry: Job? = null
 
@@ -270,6 +270,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             expiry?.cancel()
             worker?.cancel()
             cache.close()
+            manifest.finish()
         }
     }
     private var earlyReplayPreparation: EarlyReplayPreparation? = null
@@ -1052,10 +1053,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (key is PairedArchivePreparationKey) {
                     val initializers = early.cache.prepareArchiveHls(Uri.parse(key.url), factory) ?: return@launch
                     if (!ownsEarlyReplay(early)) return@launch
-                    early.manifestReady = true
+                    early.manifest.publish()
                     if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=STAGED " +
                         "load=${key.playbackId} route=ARCHIVE_HLS elapsedMs=${SystemClock.elapsedRealtime() - early.startedMs}")
-                    runInterruptible(Dispatchers.IO) { early.cache.prepareArchiveInitializers(initializers, factory) }
+                    early.cache.prepareArchiveInitializers(initializers, factory)
                     return@launch
                 }
                 check(key is PairedReplayPreparationKey)
@@ -1068,16 +1069,20 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 } ?: return@launch
                 if (!ownsEarlyReplay(early)) return@launch
-                early.manifestReady = true
+                early.manifest.publish()
                 if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=STAGED " +
                     "load=${key.playbackId} live=${key.live} protected=${authorization != null} " +
                     "elapsedMs=${SystemClock.elapsedRealtime() - early.startedMs}")
-                runInterruptible(Dispatchers.IO) { early.cache.prepareInitializers(manifest, key.programme, factory) }
+                early.cache.prepareInitializers(manifest, key.programme, factory)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
                     "CAST_REPLAY_EARLY step=SKIPPED type=${failure.javaClass.simpleName}")
+            } finally {
+                // A denied grant, malformed response or cancelled worker must
+                // wake an attached PLAY without waiting for its deadline.
+                early.manifest.finish()
             }
         }
     }
@@ -1094,15 +1099,28 @@ class PitwallReceiverActivity : ComponentActivity() {
         return early
     }
 
-    private fun readyEarlyReplay(early: EarlyReplayPreparation?, grant: ReceiverWidevine?,
-                                 loadStartedMs: Long): EarlyReplayPreparation? {
+    private suspend fun readyEarlyReplay(early: EarlyReplayPreparation?, grant: ReceiverWidevine?,
+                                         loadStartedMs: Long, ownsCandidate: () -> Boolean): EarlyReplayPreparation? {
         early ?: return null
-        val ready = early.manifestReady && early.grant === grant && ownsEarlyReplay(early)
+        val started = SystemClock.elapsedRealtime()
+        val pending = early.manifest.pending
+        // Reuse an authorized manifest already on the wire rather than
+        // cancelling it at PLAY. Spend at most 60 ms of the original local
+        // PLAY budget, bounded also by the incumbent buffer and offer age.
+        val remainingAge = ReceiverReplayStartup.MAX_AGE_MS - (started - early.startedMs)
+        val reserve = if (ownsCandidate() && early.incumbent === player && !early.incumbent.isReleased)
+            early.incumbent.totalBufferedDuration - PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS else 0L
+        val wait = ReceiverReplayWindow.remainingOptionalMs(loadStartedMs, started,
+            minOf(60L, remainingAge, reserve))
+        val ready = early.manifest.joinWithin(wait) {
+            ownsCandidate() && loadEpoch == early.epoch + 1L && early.grant === grant && ownsEarlyReplay(early)
+        } && early.cache.resident(Uri.parse(early.key.url))
         if (!ready) early.close()
         val native = early.key as? PairedReplayPreparationKey
         if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY " +
             "step=${if (ready) "ATTACHED" else "MISSED"} load=${early.key.playbackId} live=${native?.live == true} " +
-            "protected=${native?.authorization != null} overlapMs=${loadStartedMs - early.startedMs}")
+            "protected=${native?.authorization != null} overlapMs=${loadStartedMs - early.startedMs} " +
+            "manifestPending=$pending joinBudgetMs=$wait joinElapsedMs=${SystemClock.elapsedRealtime()-started}")
         return early.takeIf { ready }
     }
 
@@ -1284,7 +1302,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 val preflightGrant = activeGrant?.takeIf {
                     reusableAccount != null && request != null && it.coversContinuation(request)
                 }
-                val earlyReady = readyEarlyReplay(early, preflightGrant, preparationStartedMs)
+                val earlyReady = readyEarlyReplay(early, preflightGrant, preparationStartedMs, ::ownsCandidate)
+                if (!ownsCandidate()) return@launch
                 startup = earlyReady?.cache
                 val initialTimeline = if (replayOrigin != null)
                     prepareRelayReplayTimeline(nextBody, replayPreflightTransport(requireNotNull(preflightFactory), earlyReady),
@@ -1363,8 +1382,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                                             "wholeCutResident=$resident previousIdr=UNAVAILABLE_PERIOD_HANDOFF")
                                     }
                                 } else if (!automaticCamera) {
-                                    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                        cache.prepare(initialTimeline.manifest, replayOrigin, warmMs, programme, preflightFactory)
+                                    cache.prepare(initialTimeline.manifest, replayOrigin, warmMs, programme, preflightFactory)
+                                    if (DiagnosticLogs.recording) {
+                                        val resident = cache.coversCut(initialTimeline.manifest, replayOrigin, warmMs, programme)
+                                        Log.i("PitwallReceiver", "CAST_CAMERA_PREPARE owner=PAIRED_RECEIVER live=$liveContinuation " +
+                                            "protected=${request != null} automatic=false ordinary=true leadMs=${warmMs-requestedMs} " +
+                                            "elapsedMs=${SystemClock.elapsedRealtime()-preparationStartedMs} wholeCutResident=$resident")
                                     }
                                 }
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

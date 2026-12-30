@@ -2399,7 +2399,7 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(
         drop(registry);
         let mut slot=PROGRESSIVE_STAGED.lock().ok()?;
         let (_,stage)=slot.iter_mut().find(|(id,_)|*id==handle)?;
-        jint::try_from(stage.push_with(feed as usize,count as usize,fill).ok()?).ok()
+        jint::try_from(stage.push_body(feed as usize,offset as usize,count as usize,length as usize,fill).ok()?).ok()
     }));
     match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
 }

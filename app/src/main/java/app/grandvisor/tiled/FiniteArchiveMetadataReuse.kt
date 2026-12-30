@@ -1376,6 +1376,9 @@ internal class FiniteArchiveMetadataReuse(
         // Retry hint only. Identity changes bypass a prior miss, but do not
         // confer authority. prebuiltInputs still pins and rechecks every body.
         internal fun prebuiltOwners(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window): List<Any>? =
+            prebuiltLanes(keys, window)?.let { lanes -> lanes.map { it ?: return null } }
+
+        internal fun prebuiltLanes(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window): List<FragmentUsage?>? =
             synchronized(owner) {
                 if (!snapshotsEnabled() || window.scope != fragmentTicket() ||
                     keys.size != window.incumbents) return@synchronized null
@@ -1384,7 +1387,7 @@ internal class FiniteArchiveMetadataReuse(
                     owner.fragments.entries.firstOrNull { it.key == key }?.value?.takeIf {
                         it.expires > now && it.networkScope == window.network &&
                             !it.retired && it.warmReceipt == null
-                    }?.usage ?: return@synchronized null
+                    }?.usage
                 }
             }
 

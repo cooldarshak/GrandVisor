@@ -8,6 +8,10 @@ on:
         type: choice
         options: [disabled, verify, inventory, fixtures]
         default: disabled
+      verification_only:
+        description: Run native, Android, receiver and emulator checks without release signing
+        type: boolean
+        default: false
       emulator_proof_only:
         description: Run the A4 phone and TV fixtures without signing or uploading an APK
         type: boolean
@@ -226,6 +230,14 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "parkedDraftOnlyReusesPreviouslyParsedLanesUnderExactAuthority",
+              "prebuildPartialReceiptNeverInventsAMissingLaneOrChangesItsOwner",
+              "claimedCutRetainsTheOriginalApplyThroughLatePublication",
+              "interruptedBackoffReleasesBothLocksAndRestoresOriginalOrder",
+              "transferAndWorkerRetriesShareOneDeadline",
+              "manifestJoinChecksOriginalOwnerAtAdmissionAndCompletion",
+              "ordinaryStartupOverlapsVideoAndMissingMapAndReusesAudioMap",
+              "rollingIdleProbeRevalidatesOnlyAuthorizedMissingHeightWithoutSwitchingTheGraph",
               "seekAndCapacityWakeParkedOwnerIndependently",
               "manualOwnerSurvivesDirectorAndSubmissionCannotCertifyPhysicalOutput",
               "combinedManifestSeparatesLegacyPhasesAndRejectsUnstructuredDetails",
@@ -743,6 +755,7 @@ jobs:
             "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-90000.mp4"
           PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_a4_candidate_smoke scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_plan_a31_routes scripts.test_pitwall_production_wiring
       - name: Build with the existing GrandVisor signing key
+        if: ${{ !inputs.verification_only }}
         shell: bash
         env:
           APK_SIGNING_KEYSTORE_BASE64: ${{ secrets.APK_SIGNING_KEYSTORE_BASE64 }}
@@ -764,6 +777,7 @@ jobs:
           cp LICENSE THIRD_PARTY_NOTICES LICENSES/F1-TV-Tizen-MIT.txt app/src/main/assets/licenses/
           ./gradlew --daemon :app:assembleDebug
       - name: Verify the installed app identity, signer and version
+        if: ${{ !inputs.verification_only }}
         id: identity
         shell: bash
         env:
@@ -806,6 +820,7 @@ jobs:
           echo "apk-sha256=$(cut -d' ' -f1 SHA256SUMS)" >> "$GITHUB_OUTPUT"
           printf 'APK %s, Android version code %s, signer %s\n' "$version" "$code" "$actual" >> "$GITHUB_STEP_SUMMARY"
       - name: Package the matching Google Cast web receiver separately
+        if: ${{ !inputs.verification_only }}
         uses: actions/upload-artifact@v4
         with:
           name: grandvisor-cast-receiver
@@ -813,6 +828,7 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         id: upload
+        if: ${{ !inputs.verification_only }}
         with:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
@@ -974,6 +990,7 @@ jobs:
 
   signed-smoke:
     needs: [candidate]
+    if: ${{ !inputs.verification_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:

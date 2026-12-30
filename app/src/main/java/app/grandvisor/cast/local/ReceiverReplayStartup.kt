@@ -21,13 +21,36 @@ import app.grandvisor.MediaMemoryAccounting
 import app.grandvisor.tiled.CmafHttpReader
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** Signal the validated manifest independently of optional initializer reads.
+ * Only the owner that validated the preparation key can adopt the cache.
+ * Cancelling a waiter must never cancel a producer still owned elsewhere. */
+internal class ReceiverManifestSignal {
+    private val resolved = CompletableDeferred<Boolean>()
+    val pending: Boolean get() = !resolved.isCompleted
+
+    fun publish() { resolved.complete(true) }
+    fun finish() { resolved.complete(false) }
+
+    suspend fun joinWithin(waitMs: Long, current: () -> Boolean): Boolean {
+        if (!current()) return false
+        val ready = when {
+            !pending -> resolved.await()
+            waitMs <= 0L -> false
+            else -> withTimeoutOrNull(waitMs) { resolved.await() } == true
+        }
+        return ready && current()
+    }
+}
 
 /** One-use startup bytes for a single paired replay load. All requests go
  * through the same scoped relay transport. Widevine still owns licences and
@@ -42,21 +65,21 @@ internal class ReceiverReplayStartup(
     private var accepting = true
     private var closed = false
 
-    /** Initializers first, then the current programme audio and video segment.
-     * The paired provider publishes standalone objects rather than ranges. */
-    fun prepare(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
-                factory: DataSource.Factory) {
-        val resources = startupResources(manifest, originMs, positionMs, programme) ?: return
-        fill(resources, factory, MAX_BYTES)
-    }
+    /** Ordinary startup has the same verified resource dependencies as a
+     * moving cut. Reuse its three-worker limit and one shared byte ceiling. */
+    suspend fun prepare(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
+                        factory: DataSource.Factory) =
+        prepareMotion(manifest, originMs, positionMs, programme, factory, MAX_BYTES)
 
     /** Stage a parsed offer without touching Media3, its programme clock or DRM. */
     fun prepareManifest(uri: Uri, factory: DataSource.Factory, limit: Int,
                         accept: (DashManifest) -> Boolean): DashManifest? {
         if (!mayStage(uri)) return null
-        val bytes = CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(), limit, verifyEnd = true).bytes
+        val response = CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(), limit, verifyEnd = true)
+        val bytes = response.bytes
         var transferred = false
         try {
+            if (response.uri != uri) return null
             val manifest = ByteArrayInputStream(bytes).use { DashManifestParser().parse(uri, it) }
             if (!accept(manifest)) return null
             val age = if (manifest.dynamic) DYNAMIC_MANIFEST_AGE_MS else MAX_AGE_MS
@@ -68,10 +91,10 @@ internal class ReceiverReplayStartup(
     }
 
     /** These two immutable resources do not depend on the future playhead. */
-    fun prepareInitializers(manifest: DashManifest, programme: Int, factory: DataSource.Factory) {
+    suspend fun prepareInitializers(manifest: DashManifest, programme: Int, factory: DataSource.Factory) {
         val chosen = startupRepresentations(manifest, programme) ?: return
         val resources = initializers(chosen) ?: return
-        fill(resources, factory, AUDIO_BYTES + VIDEO_INIT_BYTES)
+        stageInitializers(resources, factory)
     }
 
     /** A paired clear archive publishes immutable playlists in one exact
@@ -102,8 +125,30 @@ internal class ReceiverReplayStartup(
         }
     }
 
-    fun prepareArchiveInitializers(initializers: Set<Uri>, factory: DataSource.Factory) {
-        fill(initializers, factory, AUDIO_BYTES + VIDEO_INIT_BYTES)
+    suspend fun prepareArchiveInitializers(initializers: Set<Uri>, factory: DataSource.Factory) =
+        stageInitializers(initializers, factory)
+
+    /** Up to two exact paired-relay maps, independently downloadable. Keep
+     * resident playlists and the same map byte cap through re-entry. */
+    private suspend fun stageInitializers(resources: Set<Uri>, factory: DataSource.Factory) {
+        if (resources.size !in 1..2) return
+        motion.withLock {
+            val missing = synchronized(this) {
+                if (!accepting || closed) return
+                resources.filterNot { resident(it) }
+            }
+            if (missing.isEmpty()) return
+            val remaining = synchronized(this) {
+                AUDIO_BYTES + VIDEO_INIT_BYTES - resources.sumOf { staged[it]?.bytes?.size ?: 0 }
+            }
+            if (remaining <= 0) return
+            val transport = SharedMotionBudget(factory, remaining)
+            coroutineScope {
+                for (uri in missing) launch {
+                    runInterruptible(Dispatchers.IO) { fill(listOf(uri), transport, remaining) }
+                }
+            }
+        }
     }
 
     private fun stageHlsMedia(uri: Uri, factory: DataSource.Factory): HlsMediaPlaylist? =
@@ -227,14 +272,20 @@ internal class ReceiverReplayStartup(
         val reader = CmafHttpReader(factory)
         var remaining = limit
         for (uri in resources) {
-            if (remaining <= 0 || Thread.currentThread().isInterrupted || !mayStage(uri)) break
-            val bytes = try {
-                reader.read(DataSpec.Builder().setUri(uri).build(), remaining, verifyEnd = true).bytes
+            if (remaining <= 0 || Thread.currentThread().isInterrupted) break
+            val skip = synchronized(this) {
+                if (!accepting || closed) return
+                resident(uri)
+            }
+            if (skip) continue
+            val response = try {
+                reader.read(DataSpec.Builder().setUri(uri).build(), remaining, verifyEnd = true)
             } catch (_: java.io.IOException) {
                 // A rolling segment can expire without invalidating the other resources.
                 continue
             }
-            if (remember(uri, bytes)) remaining -= bytes.size else bytes.fill(0)
+            val bytes = response.bytes
+            if (response.uri == uri && remember(uri, bytes)) remaining -= bytes.size else bytes.fill(0)
         }
     }
 
@@ -259,7 +310,9 @@ internal class ReceiverReplayStartup(
             val number = index.getSegmentNum(periodPositionUs, manifest.getPeriodDurationUs(0))
             val segment = index.getSegmentUrl(number)
             if (segment.start != 0L || segment.length != C.LENGTH_UNSET.toLong()) return null
-            resources.add(segment.resolveUri(base))
+            // The cache transfers each URI exactly once. An aliased map or
+            // segment cannot prove all four reads for this relay cut.
+            if (!resources.add(segment.resolveUri(base))) return null
         }
         return resources
     }
@@ -281,12 +334,20 @@ internal class ReceiverReplayStartup(
             val base = representation.baseUrls.singleOrNull()?.url ?: return null
             val init = representation.initializationUri ?: return null
             if (init.start != 0L || init.length != C.LENGTH_UNSET.toLong()) return null
-            resources.add(init.resolveUri(base))
+            if (!resources.add(init.resolveUri(base))) return null
         }
         return resources
     }
 
-    @Synchronized private fun mayStage(uri: Uri) = accepting && !closed && uri !in staged
+    @Synchronized fun resident(uri: Uri): Boolean {
+        val entry = staged[uri] ?: return false
+        if (!closed && now() < entry.expiresAtMs) return true
+        staged.remove(uri)
+        release(entry.bytes)
+        return false
+    }
+
+    @Synchronized private fun mayStage(uri: Uri) = accepting && !closed && !resident(uri)
 
     @Synchronized private fun remember(uri: Uri, bytes: ByteArray, ageMs: Long = MAX_AGE_MS): Boolean {
         if (!accepting || closed || bytes.isEmpty() || uri in staged) return false

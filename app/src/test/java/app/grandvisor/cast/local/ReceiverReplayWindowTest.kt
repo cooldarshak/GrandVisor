@@ -8,6 +8,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -21,6 +23,83 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReceiverReplayWindowTest {
+    @Test fun manifestJoinChecksOriginalOwnerAtAdmissionAndCompletion() = runBlocking {
+        val ready = ReceiverManifestSignal()
+        ready.publish()
+        ready.finish()
+        assertTrue(ready.joinWithin(0) { true })
+        assertFalse(ready.joinWithin(0) { false })
+        val pending = ReceiverManifestSignal()
+        assertFalse(pending.joinWithin(0) { true })
+        assertFalse(pending.joinWithin(1) { true })
+        assertTrue(pending.pending)
+        var sameLoad = true
+        val crossed = async(start = CoroutineStart.UNDISPATCHED) { pending.joinWithin(5000) { sameLoad } }
+        val current = async(start = CoroutineStart.UNDISPATCHED) { pending.joinWithin(5000) { true } }
+        assertFalse(current.isCompleted)
+        sameLoad = false
+        pending.publish()
+        assertFalse(crossed.await())
+        assertTrue(current.await())
+        val discarded = ReceiverManifestSignal()
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { discarded.joinWithin(5000) { true } }
+        discarded.finish()
+        discarded.publish()
+        assertFalse(waiting.await())
+    }
+
+    @Test fun ordinaryStartupOverlapsVideoAndMissingMapAndReusesAudioMap() = runBlocking {
+        val opened = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val bodyStarted = java.util.concurrent.CountDownLatch(1)
+        val network = DataSource.Factory {
+            val body = ByteArrayDataSource(ByteArray(16))
+            object : DataSource by body {
+                override fun open(dataSpec: DataSpec): Long {
+                    val name = requireNotNull(dataSpec.uri.lastPathSegment)
+                    opened.add(name)
+                    if (name == "v1.m4s") bodyStarted.countDown()
+                    if (name == "init.mp4") assertTrue("Video blocked on the missing initializer",
+                        bodyStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    return body.open(dataSpec)
+                }
+            }
+        }
+        val manifest = manifest()
+        ReceiverReplayStartup { 0L }.use { cache ->
+            val audio = Uri.parse("https://example.test/audio-init.mp4")
+            cache.prepareArchiveInitializers(setOf(audio), network)
+            assertTrue(cache.resident(audio))
+            cache.prepare(manifest, 10_000L, 15_000L, 0, network)
+            assertTrue(cache.coversCut(manifest, 10_000L, 15_000L, 0))
+            cache.prepare(manifest, 10_000L, 15_000L, 0, network)
+            assertEquals(4, opened.size)
+            assertEquals(4, opened.distinct().size)
+            assertEquals(64, cache.seal())
+            cache.prepare(manifest, 10_000L, 16_000L, 0, network)
+            assertEquals(4, opened.size)
+        }
+    }
+
+    @Test fun ordinaryStartupNeverReportsAnAliasedOrRedirectedResourceAsAWholeCut() = runBlocking {
+        val changed = Uri.parse("https://example.test/other.m4s")
+        val aliased = DashManifestParser().parse(Uri.parse("https://example.test/manifest.mpd"),
+            manifestXml().replace("v1.m4s", "a1.m4s").byteInputStream())
+        val network = DataSource.Factory {
+            val source = ByteArrayDataSource(ByteArray(8))
+            object : DataSource by source {
+                override fun getUri(): Uri? = if (source.uri?.lastPathSegment == "v1.m4s") changed else source.uri
+            }
+        }
+        ReceiverReplayStartup { 0L }.use { cache ->
+            cache.prepare(aliased, 10_000L, 15_000L, 0, network)
+            assertFalse(cache.coversCut(aliased, 10_000L, 15_000L, 0))
+            val original = manifest()
+            cache.prepare(original, 10_000L, 15_000L, 0, network)
+            assertFalse(cache.coversCut(original, 10_000L, 15_000L, 0))
+            assertEquals(24, cache.seal())
+        }
+    }
+
     @Test fun explicitWorkWinsAndRetargetCannotRestartTheReceiverBudget() {
         assertFalse(ReceiverReplayWindow.mayReplace(true,false))
         assertTrue(ReceiverReplayWindow.mayReplace(true,null))
@@ -91,8 +170,8 @@ class ReceiverReplayWindowTest {
         assertFalse(opened.contains("private-key"))
     }
 
-    @Test fun preparesOneManifestAndOnlyTheExactProgrammeInitializersBeforeFinalPlayback() {
-        val opens = mutableListOf<String?>()
+    @Test fun preparesOneManifestAndOnlyTheExactProgrammeInitializersBeforeFinalPlayback() = runBlocking {
+        val opens = java.util.Collections.synchronizedList(mutableListOf<String?>())
         val preparedReads = mutableListOf<Uri>()
         val uri = Uri.parse("https://example.test/manifest.mpd")
         val manifestBytes = manifestXml().toByteArray()
@@ -115,7 +194,9 @@ class ReceiverReplayWindowTest {
         ReceiverReplayStartup { now }.use { cache ->
             val staged = requireNotNull(cache.prepareManifest(uri, factory, 256_000) { it.dynamic })
             cache.prepareInitializers(staged, 0, factory)
-            assertEquals(listOf("manifest.mpd", "audio-init.mp4", "init.mp4"), opens)
+            assertEquals("manifest.mpd", opens.first())
+            assertEquals(3, opens.size)
+            assertEquals(setOf("audio-init.mp4", "init.mp4"), opens.drop(1).toSet())
             val playback = cache.factory(factory) { preparedReads.add(it) }
             fun open(url: Uri) {
                 val source = playback.createDataSource()
@@ -221,9 +302,9 @@ class ReceiverReplayWindowTest {
         assertFalse(ReceiverReplayWindow.programmeEdgesMatch(aligned, originUs, aligned, originUs, cut, 1))
     }
 
-    @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() {
+    @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() = runBlocking {
         var now = 0L
-        val reads = mutableListOf<String?>()
+        val reads = java.util.Collections.synchronizedList(mutableListOf<String?>())
         val network = DataSource.Factory {
             val body = ByteArrayDataSource(byteArrayOf(1, 2, 3, 4))
             object : DataSource by body {
@@ -240,7 +321,8 @@ class ReceiverReplayWindowTest {
             cache.prepare(programme, 10_000L, 15_000L, 0, network)
             assertTrue(cache.coversCut(programme, 10_000L, 15_000L, 0))
             assertFalse(cache.coversCut(programme, 10_000L, 16_000L, 0))
-            assertEquals(listOf("audio-init.mp4", "init.mp4", "a1.m4s", "v1.m4s"), reads)
+            assertEquals(4, reads.size)
+            assertEquals(setOf("audio-init.mp4", "init.mp4", "a1.m4s", "v1.m4s"), reads.toSet())
             assertEquals(16, cache.seal())
             reads.clear()
             val playback = cache.factory(network)

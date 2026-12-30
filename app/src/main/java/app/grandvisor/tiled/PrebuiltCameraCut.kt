@@ -103,6 +103,65 @@ internal class PrebuiltCameraCut(
     }
 
     data class Input(val bytes: ByteArray, val token: Any, val expiresAtMs: Long)
+    /** One private, non-adoptable stage. Tokens are detached scalar receipts,
+     * never heap bodies. The worker exclusively owns a draft between take and
+     * park. Its first opening bounds both the partial and completed lifetime. */
+    class Draft(val window: Window, val session: Any, val epoch: Long, val donor: Any,
+                val handle: Long, val reservation: AutoCloseable, var until: Long) {
+        val lanes = arrayOfNulls<Input>(window.incumbents)
+        var bytes = 0L
+            private set
+        fun record(index: Int, input: Input) {
+            check(lanes[index] == null && input.bytes.size > 1)
+            lanes[index] = Input(EMPTY, input.token, input.expiresAtMs)
+            bytes += input.bytes.size
+            until = minOf(until, input.expiresAtMs)
+        }
+        fun matches(key: Window, graph: Any, generation: Long, format: Any,
+                    owners: List<Any?>, now: Long): Boolean =
+            window == key && session === graph && epoch == generation && donor === format &&
+                now < until && lanes.size == owners.size &&
+                lanes.indices.all { lanes[it] == null || lanes[it]?.token === owners[it] }
+        private companion object { val EMPTY = ByteArray(0) }
+    }
+
+    private var draft: Draft? = null
+    private var draftExpiry: ScheduledFuture<*>? = null
+
+    private fun detachDraft(): Draft? {
+        draftExpiry?.cancel(false)
+        draftExpiry = null
+        return draft.also { draft = null }
+    }
+
+    fun resume(window: Window, session: Any, epoch: Long, donor: Any, owners: List<Any?>): Draft? {
+        val previous = synchronized(this) {
+            if (building != window || generation != buildingGeneration) return null
+            detachDraft()
+        } ?: return null
+        if (previous.matches(window, session, epoch, donor, owners, now())) return previous
+        discard(previous)
+        return null
+    }
+
+    @Synchronized fun roomForDraft(): Boolean =
+        staged.size < (if (app.grandvisor.CameraDeliveryPolicy.TWO_WINDOWS) 2 else 1)
+
+    @Synchronized fun park(item: Draft): Boolean {
+        val remaining = item.until - now()
+        if (building != item.window || generation != buildingGeneration || draft != null ||
+            !roomForDraft() || remaining <= 0L || item.lanes.none { it != null } ||
+            item.lanes.all { it != null }) return false
+        draftExpiry = expiryExecutor.schedule({
+            val retired = synchronized(this) { if (draft === item) detachDraft() else null }
+            retired?.let(::discard)
+        }, remaining, TimeUnit.MILLISECONDS)
+        draft = item
+        return true
+    }
+
+    fun discard(item: Draft) = release(item.handle, item.reservation)
+
     private data class Staged(
         val window: Window, val owners: List<Any>, val handle: Long, val expires: Long,
         val reservation: AutoCloseable,
@@ -198,9 +257,10 @@ internal class PrebuiltCameraCut(
     fun clear() {
         val released = synchronized(this) {
             generation++
-            staged.keys.toList().mapNotNull(::detach)
+            staged.keys.toList().mapNotNull(::detach) to detachDraft()
         }
-        released.forEach(::retire)
+        released.first.forEach(::retire)
+        released.second?.let(::discard)
     }
 
     private fun detach(window: Window): Staged? {
@@ -208,11 +268,13 @@ internal class PrebuiltCameraCut(
         return staged.remove(window)
     }
 
-    private fun retire(candidate: Staged) {
-        val confirmed = try { dispose(candidate.handle) }
+    private fun retire(candidate: Staged) = release(candidate.handle, candidate.reservation)
+
+    private fun release(handle: Long, reservation: AutoCloseable) {
+        val confirmed = try { dispose(handle) }
         catch (_: RuntimeException) { false }
         catch (_: LinkageError) { false }
-        if (confirmed) candidate.reservation.close()
+        if (confirmed) reservation.close()
         else Log.e("GrandVisorSingleDecoder", "A7_PREBUILD retirement=UNCONFIRMED")
     }
 

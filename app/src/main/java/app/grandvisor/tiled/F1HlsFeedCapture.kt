@@ -226,10 +226,111 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         return try{read()}finally{shadow?.end(kind,key,ticket)}
     }
     private class Ladder(val request: F1DashFeedCapture.Feed, val variants: List<Offer>,
-                         val remainingMaster: String? = null)
+                         val remainingMaster: String? = null,
+                         // Never synchronously reopen a transient optional failure
+                         // from the foreground rolling manifest loop.
+                         val transientSibling: String? = null)
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Ladder>()
     private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
+    private val qualityLock = Any()
+    private var qualityOwner: Pair<String,List<F1DashFeedCapture.Feed>>? = null
+    private var qualityJob: kotlinx.coroutines.Job? = null
+    private val qualityAttempts = mutableMapOf<String, Pair<Int,Long>>()
+    private var qualityClosed = false
+    private var qualityCommitted = false
+
+    private fun bindQualityOwner(group: String, feeds: List<F1DashFeedCapture.Feed>) = synchronized(qualityLock) {
+        val current = qualityOwner
+        if (qualityClosed || current != null && current.first == group && current.second == feeds)
+            return@synchronized
+        qualityJob?.cancel()
+        qualityAttempts.clear()
+        qualityCommitted = false
+        qualityOwner = group to feeds.map { it.copy(alternativeManifestUrls = it.alternativeManifestUrls.toList()) }
+    }
+
+    /** Only an idle poll after successful composition may look for a missing
+     * requested height. Keep the current graph pinned. An advertised height
+     * enables an explicit retry through normal init, protection and clock
+     * checks. It never authorizes a passive geometry change or source restart.
+     * One speculative master at a time, at most two probes per lane and owner. */
+    private fun revalidateMissingHeight(group: String, feeds: List<F1DashFeedCapture.Feed>, selected: List<Offer>) {
+        val authority = rollingAuthority ?: return
+        if (previousStartUs == null || clearOutput == null || latestOutputVersion(group) == null) return
+        val epoch = authority.network().takeIf { it.known } ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(qualityLock) {
+            val owner = qualityOwner ?: return
+            if (!qualityCommitted || group != owner.first || feeds != owner.second || qualityJob?.isCompleted == false) return
+            for ((index, request) in feeds.withIndex()) {
+                val target = request.preferredHeight?.takeIf { it in 1..maximumHeight } ?: continue
+                val active = selected[index]
+                if ((active.format?.height ?: continue) !in 1 until target) continue
+                val ladder = offers[request.label] ?: continue
+                if (ladder.request != request || ladder.variants.none { it === active } ||
+                    advertised[request.label].orEmpty().any { it.second == target }) continue
+                val sibling = ladder.transientSibling
+                val master = if (sibling != null) {
+                    if (clearOutput != true || sibling !in request.alternativeManifestUrls ||
+                        active.feed.manifestUrl !in request.alternativeManifestUrls) continue
+                    sibling
+                } else {
+                    if (active.feed.manifestUrl != request.manifestUrl) continue
+                    request.manifestUrl
+                }
+                val uri = Uri.parse(master)
+                if (uri.scheme != "https" || uri.host.isNullOrEmpty()) continue
+                val attempt = qualityAttempts[request.label]
+                if (attempt != null && (attempt.first >= 2 || now < attempt.second)) continue
+                val count = attempt?.first ?: 0
+                qualityAttempts[request.label] = count + 1 to now + 30_000L
+                // An owned job rather than a child of captureAtPosition. Waiting
+                // for a speculative network read would block the programme poll.
+                qualityJob = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    val job = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
+                    val dimensions: List<Pair<Int, Int>> = try {
+                        runInterruptible {
+                            if (authority.network() != epoch) return@runInterruptible emptyList()
+                            val response = reader.read(uri, 512 * 1024, speculative = true,
+                                recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION,
+                                playbackReadCancelled = { !job.isActive || authority.network() != epoch })
+                            try {
+                                if (response.uri != uri) return@runInterruptible emptyList()
+                                val parsed = HlsPlaylistParser().parse(uri, ByteArrayInputStream(response.bytes))
+                                    as? HlsMultivariantPlaylist ?: return@runInterruptible emptyList()
+                                if (sibling != null && (parsed.sessionKeyDrmInitData.isNotEmpty() ||
+                                        parsed.tags.any { it.startsWith("#EXT-X-SESSION-KEY:") }))
+                                    return@runInterruptible emptyList()
+                                parsed.variants.filter {
+                                    it.format.roleFlags and C.ROLE_FLAG_TRICK_PLAY == 0 &&
+                                        it.format.height == target && declaredHevc(it.format)
+                                }.map { it.format.width to it.format.height }
+                            } finally { response.bytes.fill(0) }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        // An authorization, validation or TLS failure is final
+                        // for this owner. Only a transient failure can retry.
+                        if (!CaptureFailure.from(failure).retryable) synchronized(qualityLock) {
+                            if (qualityOwner === owner) qualityAttempts[request.label] = 2 to Long.MAX_VALUE
+                        }
+                        return@launch
+                    }
+                    if (dimensions.isEmpty()) return@launch
+                    synchronized(qualityLock) {
+                        if (job.isActive && qualityOwner === owner && offers[request.label] === ladder &&
+                            authority.network() == epoch) {
+                            advertised[request.label] = (advertised[request.label].orEmpty() + dimensions).distinct()
+                        }
+                    }
+                }
+                return
+            }
+        }
+    }
+
     private val vodPlaylists = java.util.concurrent.ConcurrentHashMap<FiniteArchiveMetadataReuse.PlaylistKey, HlsMediaPlaylist>()
     private val initializations = java.util.concurrent.ConcurrentHashMap<String, Init>()
     private val actual = java.util.concurrent.ConcurrentHashMap<String, ManifestProtocol>()
@@ -1899,6 +2000,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
         try {
             require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
+            bindQualityOwner(group, feeds)
             val urgentLanes=app.grandvisor.CameraDemand.rollingBatch(feeds.size)
             stage = "per-feed-hevc-rendition"
             // Protected HLS is not DASH. Its old chooseCommon() discarded the user's
@@ -2025,9 +2127,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 maximumLeadUs = maximumLeadUs)
                 ?: return@withContext if (adopted.any { it != null })
                     captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing)
-                else snapshot(group, format, null, 0,
-                    if (previousStartUs == null) CaptureFailure("HLS fragment alignment failure at the archive position", growingOrigin != null) else null,
-                    "Waiting for the next aligned HLS archive segment")
+                else {
+                    revalidateMissingHeight(group, feeds, selected)
+                    snapshot(group, format, null, 0,
+                        if (previousStartUs == null) CaptureFailure("HLS fragment alignment failure at the archive position", growingOrigin != null) else null,
+                        "Waiting for the next aligned HLS archive segment")
+                }
             val segments = playlists.zip(aligned).map { (playlist, candidate) -> playlist.segments[candidate.number.toInt()] }
             if (segments.indices.any { index ->
                     val prepared = adopted.getOrNull(index) ?: return@any false
@@ -2442,6 +2547,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 trial?.rollingGroup(reports.count{it!=null})
                 discontinuityGate.commit(labels, discontinuities, aligned.first().absoluteStartUs)
                 previousStartUs = aligned.first().absoluteStartUs
+                synchronized(qualityLock) {
+                    if (qualityOwner?.first == group && qualityOwner?.second == feeds) qualityCommitted = true
+                }
                 programmes = selected.indices.mapNotNull { index ->
                     val offer = selected[index]
                     val master = offer.master ?: return@mapNotNull null
@@ -2515,6 +2623,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     fun widevinePssh(): ByteArray? = pssh?.copyOf()
 
     fun reset() {
+        synchronized(qualityLock) {
+            qualityClosed = true
+            qualityOwner = null
+            qualityJob?.cancel()
+            qualityJob = null
+            qualityAttempts.clear()
+        }
         metadataSchedulerShadow?.close()
         programmes = emptyMap()
         synchronized(initializations) {
@@ -2776,7 +2891,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val cached = offers[feed.label]
         if (preparedResponse == null && cached != null && cached.request.manifestUrl == feed.manifestUrl &&
             cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) {
-            val current = if (cached.request == feed) cached else Ladder(feed, cached.variants, cached.remainingMaster)
+            val current = if (cached.request == feed) cached else Ladder(feed, cached.variants, cached.remainingMaster, cached.transientSibling)
             if (current !== cached) offers[feed.label] = current
             return fitting(current)
         }
@@ -2819,6 +2934,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val url = ladder.remainingMaster ?: return ladder.variants
         val feed = ladder.request
         val prior = advertised[feed.label].orEmpty()
+        var transientSibling: String? = null
         val extra = try {
             loadOffers(feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList()), requireMaster = true,
                 preparedResponse = preparedResponse)
@@ -2826,19 +2942,26 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             emptyList()
         } catch (e: java.net.SocketTimeoutException) {
             if (!optional || Thread.currentThread().isInterrupted) throw e
+            transientSibling = url
             emptyList()
         } catch (e: java.io.InterruptedIOException) {
             throw e
         } catch (e: java.io.IOException) {
             if (Thread.currentThread().isInterrupted) throw e
             if (!optional) throw AvcOnlyHlsOffer(feed)
+            if (CaptureFailure.from(e).retryable) transientSibling = url
             emptyList()
         }
         advertised[feed.label] = (prior + advertised[feed.label].orEmpty()).distinct()
         val combined = ladder.variants + extra
-        offers[feed.label] = Ladder(feed, combined)
+        offers[feed.label] = Ladder(feed, combined, transientSibling = transientSibling)
         return combined
     }
+
+    private fun declaredHevc(format: Format): Boolean =
+        format.width > 0 && format.height > 0 && format.codecs?.split(',')?.any { codec ->
+            MimeTypes.getMediaMimeType(codec.trim()) == MimeTypes.VIDEO_H265
+        } == true
 
     private fun loadOffers(feed: F1DashFeedCapture.Feed, requireMaster: Boolean = false,
                            preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): List<Offer> {
@@ -2860,10 +2983,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 if (videoCodecs.isNotEmpty() && videoCodecs.all { codecs ->
                         codecs.isNotEmpty() && codecs.all { it == MimeTypes.VIDEO_H264 }
                     }) throw AvcOnlyHlsOffer(feed)
-                val variants = playable.filter {
-                    it.format.codecs?.split(',')?.any { codec -> MimeTypes.getMediaMimeType(codec.trim()) == MimeTypes.VIDEO_H265 } == true &&
-                        it.format.width > 0 && it.format.height > 0
-                }
+                val variants = playable.filter { declaredHevc(it.format) }
                 // Preserve the complete authorized HEVC ladder, before the current
                 // quality cap. Otherwise a 540p selection would hide 1080p forever.
                 advertised[feed.label] = variants.map { it.format.width to it.format.height }.distinct()

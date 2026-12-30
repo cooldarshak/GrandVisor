@@ -752,7 +752,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertEqual(prebuild.count("SpeculativeMemoryAdmission.process.tryReserve("), 1)
         self.assertLess(prebuild.index("SpeculativeMemoryAdmission.limit(memory)"),
                         prebuild.index("NativeProgressiveDownload.openStaged("))
-        self.assertIn("Triple(handle,inputs,reservation)", prebuild)
+        self.assertIn("store.resume(target,prebuildSession,epoch,donor,owners) ?: openDraft()", prebuild)
+        self.assertLess(prebuild.index("parked = store.park(draft)"),
+                        prebuild.index("NativeProgressiveDownload.incumbentRows(handle)"))
+        self.assertIn("Triple(handle,receipts,draft.reservation).also { handedOff = true }", prebuild)
+        self.assertIn("if (!handedOff && !parked) store.discard(draft)", prebuild)
+        self.assertIn("finally { input.bytes.fill(0) }", prebuild)
         self.assertIn("reservation.close()", prebuild)
         self.assertIn("SpeculativeMemoryAdmission.limit(fresh)", archive)
         self.assertIn("SpeculativeMemoryAdmission.limit(currentMemory)", archive)

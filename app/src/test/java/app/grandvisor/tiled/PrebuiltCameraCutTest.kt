@@ -4,6 +4,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrebuiltCameraCutTest {
+    @Test fun parkedDraftOnlyReusesPreviouslyParsedLanesUnderExactAuthority() {
+        val graph = Any()
+        val donor = Any()
+        val first = Any()
+        val second = Any()
+        val key = PrebuiltCameraCut.Window(1,"net",0,1920000,2)
+        val closed = mutableListOf<Long>()
+        var refunded = 0
+        val store = PrebuiltCameraCut({ 100L }) { closed.add(it) }
+        fun parked(id: Long) {
+            assertFalse(store.prepare(key) {
+                val draft = PrebuiltCameraCut.Draft(key,graph,1,donor,id,AutoCloseable { refunded++ },3300L)
+                draft.record(0,PrebuiltCameraCut.Input(ByteArray(54),first,2000L))
+                assertEquals(2000L,draft.until)
+                assertTrue(draft.lanes[0]!!.bytes.isEmpty())
+                assertTrue(store.park(draft))
+                null
+            })
+            assertFalse(store.contains(key))
+        }
+        parked(61L)
+        assertFalse(store.prepare(key) {
+            assertNull(store.resume(key,graph,1,donor,listOf(Any(),second)))
+            null
+        })
+        assertEquals(1,refunded)
+        parked(62L)
+        assertTrue(store.prepare(key) {
+            val draft = requireNotNull(store.resume(key,graph,1,donor,listOf(first,second)))
+            assertFalse(draft.matches(key,graph,2,donor,listOf(first,second),100L))
+            assertFalse(draft.matches(key,Any(),1,donor,listOf(first,second),100L))
+            assertFalse(draft.matches(key,graph,1,Any(),listOf(first,second),100L))
+            assertFalse(draft.matches(key,graph,1,donor,listOf(first,second),2000L))
+            draft.record(1,PrebuiltCameraCut.Input(ByteArray(46),second,3000L))
+            assertEquals(100L,draft.bytes)
+            assertFalse(store.park(draft))
+            Triple(draft.handle,draft.lanes.filterNotNull(),draft.reservation)
+        })
+        assertEquals(62L,store.adopt(key,listOf(first,second)){true})
+        parked(63L)
+        store.clear()
+        assertEquals(3,refunded)
+        assertEquals(listOf(61L,63L),closed)
+    }
+
     @Test fun onlyNewestEligibleWakeRunsAndFailureDoesNotStrandWorker() {
         val scheduled = mutableListOf<Runnable>()
         val calls = mutableListOf<Int>()

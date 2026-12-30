@@ -690,6 +690,24 @@ impl ProgressiveAtlas<'_>{
     pub fn pictures_prepared(&self)->usize{self.samples.len()}
     pub fn incumbent_rows(&self)->usize{self.early_rows}
 
+    /// A one-byte sentinel on an incumbent means its cache lease did not
+    /// exist at open. Never resize a declared extent, an active feed or the
+    /// vacant camera. The caller has admitted the aggregate byte budget.
+    #[cfg(any(target_os="android",test))]
+    pub(crate) fn declare_staged_incumbent(&mut self, lane: usize, size: usize) -> Result<(), Error> {
+        if self.failed || lane >= self.feeds.len().saturating_sub(1) ||
+            !(2..=crate::bmff::MAX_BYTES).contains(&size) {
+            return Err(Error::Extent);
+        }
+        let input = &mut self.feeds[lane];
+        if input.total != 1 || !input.bytes.is_empty() || input.layout.is_some() {
+            return Err(Error::Metadata);
+        }
+        input.bytes.try_reserve_exact(size).map_err(|_| Error::Capacity)?;
+        input.total = size;
+        Ok(())
+    }
+
     #[cfg(any(target_os="android",test))]
     pub(crate) fn push_staged_incumbent(&mut self, feed: usize, count: usize,
                                          fill: impl FnOnce(&mut [u8])->bool) -> Result<(),Error> {

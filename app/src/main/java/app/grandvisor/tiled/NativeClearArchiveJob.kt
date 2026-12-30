@@ -226,7 +226,7 @@ internal object NativeClearArchiveJob {
             while (true) {
                 checkCurrent()
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Native clear cancelled")
-                val remaining = timeoutMs * 1_000_000L - (System.nanoTime() - started)
+                val remaining = timeoutMs * 1_000_000L - (System.nanoTime() - submittedAt)
                 if (remaining <= 0L) {
                     // The former acquire loop allowed a terminal result on
                     // its final deadline check; preserve that exact contract.

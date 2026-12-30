@@ -874,8 +874,9 @@ internal class HevcArchiveVodSession(
 
     @Volatile private var spareFormat: SpareFormat? = null
     private val prebuildRetry = CutRetry()
+    private val prebuildSession = Any()
     private data class CutAttempt(val epoch: Long, val window: PrebuiltCameraCut.Window,
-                                  val spareObservedMs: Long, val owners: List<Any>)
+                                  val spareObservedMs: Long, val owners: List<Any?>)
     @Volatile private var previousStageBlock: String? = null
     private fun stageBlock(reason: String) {
         if (app.grandvisor.DiagnosticLogs.recording && previousStageBlock != reason) {
@@ -931,15 +932,22 @@ internal class HevcArchiveVodSession(
             val candidates = listOfNotNull(preferred, next, currentWindow)
                 .map { segmentAt(it.positionMs*1_000L) }.distinct()
             var blocked = "NO_WINDOW"
+            var partial: Triple<Int, PrebuiltCameraCut.Window, List<FiniteArchiveMetadataReuse.FragmentUsage?>>? = null
             val (number, target, owners) = candidates.firstNotNullOfOrNull { n ->
                 val key = prebuiltWindow(n,sourceInputs.size)
                 if (key == null) { blocked = "NO_BINDING"; return@firstNotNullOfOrNull null }
                 if (store.contains(key)) { blocked = "ALREADY_STAGED"; return@firstNotNullOfOrNull null }
                 val keys = cameraKeys(n) ?: run { blocked = "INELIGIBLE_RESOURCE"; return@firstNotNullOfOrNull null }
-                val resident = reuse.prebuiltOwners(keys,key)
+                val resident = reuse.prebuiltLanes(keys,key)
                     ?: run { blocked = "MISSING_INCUMBENT"; return@firstNotNullOfOrNull null }
+                if (resident.any { it == null }) {
+                    if (partial == null && resident.any { it != null } && store.roomForDraft())
+                        partial = Triple(n,key,resident)
+                    blocked = "MISSING_INCUMBENT"
+                    return@firstNotNullOfOrNull null
+                }
                 Triple(n,key,resident)
-            } ?: return@submit stageBlock(blocked)
+            } ?: partial ?: return@submit stageBlock(blocked)
             fun fresh() = spareFormat?.takeIf { it.ticket==target.scope && it.network==target.network &&
                 android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..15_000L }
             // A successor graph can reuse an installed 540p camera's validated
@@ -968,68 +976,96 @@ internal class HevcArchiveVodSession(
             var rows = 0
             var reusableBytes = 0L
             var handle = 0L
+            var parked = false
+            var resumed = 0
             val ready = store.prepare(target) {
                 if (!valid()) return@prepare null
                 val memory = NativeStitchingDeviceBudget.sample(context) ?: return@prepare null
                 if (memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory)) return@prepare null
-                // Respect the same two-copy budget, but bound copies to the
-                // admitted lane budget instead of charging every stage 50 MiB.
-                val limit = SpeculativeMemoryAdmission.limit(memory)
-                val cap = minOf(PrebuiltCameraCut.SOURCE_LIMIT.toLong(),
+                val cap = minOf(PrebuiltCameraCut.SOURCE_LIMIT.toLong() - 1L,
                     (4L + 2L * sourceInputs.size) * 1024 * 1024)
-                val reservation = SpeculativeMemoryAdmission.process.tryReserve(
-                    2L*cap + 2L*1024*1024, limit) ?: return@prepare null
-                var readyToStore = false
-                var inputs = emptyList<PrebuiltCameraCut.Input>()
-                try {
-                    // The successor uses a composed canvas even if there
-                    // is only a single programme in the incumbent.
+                if (owners.sumOf { it?.size?.toLong() ?: 0L } > cap) return@prepare null
+                val keys = cameraKeys(number) ?: return@prepare null
+                fun openDraft(): PrebuiltCameraCut.Draft? {
+                    // Never evict a complete usable cut for speculative partial work.
+                    if (owners.any { it == null } && !store.roomForDraft()) return null
                     val geometry = progressiveGeometry(sourceTiles + donor.tile, 50.0)
-                        ?.copy(fullCodedCanvas = true) ?: return@prepare null
-                    val keys = cameraKeys(number) ?: return@prepare null
-                    inputs = reuse.prebuiltInputs(keys,target,cap) ?: return@prepare null
-                    if (inputs.indices.any { inputs[it].token !== owners[it] }) return@prepare null
-                    reusableBytes = inputs.sumOf { it.bytes.size.toLong() }
-                    val sizes = IntArray(inputs.size+1) { i -> inputs.getOrNull(i)?.bytes?.size ?: 1 }
-                    val packet = sourceInitialization.read { inits ->
-                        encodeProgressivePacket(1L, number+1L, donor.clock, geometry,
-                            inits + donor.bytes, ByteArray(0), sizes)
-                    }
+                        ?.copy(fullCodedCanvas = true) ?: return null
+                    val reservation = SpeculativeMemoryAdmission.process.tryReserve(
+                        2L*cap + 2L*1024*1024, SpeculativeMemoryAdmission.limit(memory)) ?: return null
+                    var transferred = false
                     try {
-                        if (!valid() || !store.makeRoom(target)) return@prepare null
-                        handle = NativeProgressiveDownload.openStaged(packet, NativeClearArchiveJob.MAX_PACKET,
-                            NativeClearArchiveJob.MAX_PACKET, store.owner, target.startUs, target.durationUs)
-                    } finally { packet.fill(0) }
-                    if (handle <= 0L) return@prepare null
-                    for ((lane,input) in inputs.withIndex()) {
-                        var offset = 0
-                        while (offset < input.bytes.size) {
-                            if (!valid()) return@prepare null
-                            val count = minOf(64*1024, input.bytes.size-offset)
-                            if (NativeProgressiveDownload.push(handle,lane,input.bytes,offset,count) < 0)
-                                return@prepare null
-                            offset += count
+                        val sizes = IntArray(owners.size+1) { i -> owners.getOrNull(i)?.size ?: 1 }
+                        val packet = sourceInitialization.read { inits ->
+                            encodeProgressivePacket(1L, number+1L, donor.clock, geometry,
+                                inits + donor.bytes, ByteArray(0), sizes)
                         }
+                        val deadline = android.os.SystemClock.elapsedRealtime() + PrebuiltCameraCut.HOLD_MS
+                        try {
+                            if (!valid() || !store.makeRoom(target)) return null
+                            handle = NativeProgressiveDownload.openStaged(packet, NativeClearArchiveJob.MAX_PACKET,
+                                NativeClearArchiveJob.MAX_PACKET, store.owner, target.startUs, target.durationUs)
+                        } finally { packet.fill(0) }
+                        if (handle <= 0L) return null
+                        return PrebuiltCameraCut.Draft(target, prebuildSession, epoch, donor, handle,
+                            reservation,deadline).also { transferred = true }
+                    } finally {
+                        if (!transferred && (handle <= 0L || NativeProgressiveDownload.close(handle)))
+                            reservation.close()
+                    }
+                }
+                val draft = store.resume(target,prebuildSession,epoch,donor,owners) ?: openDraft() ?: return@prepare null
+                handle = draft.handle
+                resumed = draft.lanes.count { it != null }
+                var handedOff = false
+                try {
+                    // Copy one immutable, inspected body at a time. Native parses
+                    // each lane as it arrives. Only all-lane rows are adoptable.
+                    for ((lane,receipt) in owners.withIndex()) {
+                        if (receipt == null || draft.lanes[lane] != null) continue
+                        if (!valid() || android.os.SystemClock.elapsedRealtime() >= draft.until) return@prepare null
+                        val input = reuse.prebuiltInputs(listOf(keys[lane]),target,cap-draft.bytes)
+                            ?.singleOrNull() ?: return@prepare null
+                        try {
+                            if (input.token !== receipt || input.bytes.size != receipt.size || receipt.size <= 1)
+                                return@prepare null
+                            var offset = 0
+                            while (offset < input.bytes.size) {
+                                if (!valid()) return@prepare null
+                                val count = minOf(64*1024, input.bytes.size-offset)
+                                if (NativeProgressiveDownload.push(handle,lane,input.bytes,offset,count) < 0)
+                                    return@prepare null
+                                offset += count
+                            }
+                            draft.record(lane,input)
+                        } finally { input.bytes.fill(0) }
+                    }
+                    reusableBytes = draft.bytes
+                    val latest = reuse.prebuiltLanes(keys,target) ?: return@prepare null
+                    if (!valid() || spareFormat !== donor || !draft.matches(target,prebuildSession,epoch,
+                            donor,latest,android.os.SystemClock.elapsedRealtime())) return@prepare null
+                    if (draft.lanes.any { it == null }) {
+                        parked = store.park(draft)
+                        return@prepare null
                     }
                     rows = NativeProgressiveDownload.incumbentRows(handle)
                     if (rows !in 1..96 || !valid()) return@prepare null
-                    readyToStore = true
-                    Triple(handle,inputs,reservation)
-                } catch (_: RuntimeException) { null }
-                  catch (_: LinkageError) { null }
-                finally {
-                    inputs.forEach { it.bytes.fill(0) }
-                    if (!readyToStore && (handle <= 0L || NativeProgressiveDownload.close(handle)))
-                        reservation.close()
+                    val receipts = draft.lanes.map { requireNotNull(it).copy(expiresAtMs=draft.until) }
+                    Triple(handle,receipts,draft.reservation).also { handedOff = true }
+                } finally {
+                    if (!handedOff && !parked) store.discard(draft)
                 }
             }
             prebuildRetry.result(attempt, android.os.SystemClock.elapsedRealtime(), ready)
             if (ready) previousStageBlock = null
-            if (!ready && app.grandvisor.DiagnosticLogs.recording)
+            if (parked && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("PitwallPlanS","A11_STAGE_PARTIAL sequence=${number+1} lanes=${owners.count { it != null }} " +
+                    "required=${owners.size} resumed=$resumed residentBytes=$reusableBytes")
+            if (!ready && !parked && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("PitwallPlanS","A11_STAGE_DECLINED feeds=${sourceInputs.size+1} sequence=${number+1} native=${handle>0} current=${valid()}")
             if (ready && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("PitwallPlanS", "A7_PREBUILD result=STAGED sequence=${number+1} stage=$handle " +
-                    "feeds=${sourceInputs.size+1} rows=$rows residentBytes=$reusableBytes slot=${target.vacantIndex} " +
+                    "feeds=${sourceInputs.size+1} rows=$rows resumed=$resumed residentBytes=$reusableBytes slot=${target.vacantIndex} " +
                     "readyNs=${System.nanoTime()} precomputeUs=${(System.nanoTime()-start)/1_000}")
         }
         if (busy != 0L) stageBlock("WORKER_BUSY_$busy")

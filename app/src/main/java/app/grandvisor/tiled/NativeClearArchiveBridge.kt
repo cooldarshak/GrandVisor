@@ -73,6 +73,9 @@ internal class NativeClearArchiveBridge(
 
     private val control = Any()
     @Volatile private var state = State()
+    // Serialize one owner's transactions even when an empty owner yields
+    // the process arena. Other sessions need not wait for its memory retry.
+    private val productionTurn = ReentrantLock(true)
     private val work = ReentrantLock()
     // Accessed only under work, except immutable status in state.
     private var engine: NativeStitchingEngine? = null
@@ -194,12 +197,24 @@ internal class NativeClearArchiveBridge(
                 val interval = if (finalCheck) 350_000_000L - (before - firstRejection)
                     else 50_000_000L shl retries
                 val cap = minOf(remaining, interval.coerceAtLeast(0))
-                val returned = signal.awaitChange(seen, cap, !finalCheck) {
-                    val snapshot = state
-                    !snapshot.closed && snapshot.epoch == epoch
+                check(engine == null && productionTurn.isHeldByCurrentThread && strictOwner?.get() === this)
+                strictOwner = null
+                val returned = yieldEmptyArena(strictWork, work) {
+                    signal.awaitChange(seen, cap, !finalCheck) {
+                        val snapshot = state
+                        !snapshot.closed && snapshot.epoch == epoch
+                    }
                 }
                 checkCurrent(epoch)
                 if (deadlineNs - System.nanoTime() <= 0) throw failure
+                claimStrictOwner()
+                engine?.let { transferred ->
+                    if (transferred.budget.inputBytes >= input && transferred.budget.outputBytes >= output) {
+                        check(transferred.seek() > 0)
+                        return transferred
+                    }
+                    closeOwned()
+                }
                 retries++
                 Log.i("GrandVisorSingleDecoder", "S_NATIVE_ADMISSION_RETRY attempt=$retries returned=$returned waitNs=${System.nanoTime()-before}")
             }
@@ -287,33 +302,42 @@ internal class NativeClearArchiveBridge(
         // engine ownership on workers; independent published fragment leases
         // stay valid and can continue feeding the old decoder.
         val queueStart = System.nanoTime()
-        strictWork.lockInterruptibly()
-        val queueWaitNs = System.nanoTime() - queueStart
+        val epoch = state.epoch
+        productionTurn.lockInterruptibly()
         try {
-            val previous = strictOwner?.get()
-            if (previous !== this) {
-                previous?.detachEngineForReplacement()?.let { transferred ->
-                    // Reuse the already admitted arena across compatible
-                    // scene owners. JNI seek fences all old jobs/caches.
-                    // Do not lose an already detached engine if interrupted
-                    // between ownership transfer and acquisition of this lock.
-                    work.lock()
-                    try {
-                        if (Thread.currentThread().isInterrupted || state.context == null ||
-                            state.closed || engine != null) transferred.close()
-                        else {
-                            engine = transferred
-                            engineEpoch = -1L
-                            clearProof()
-                            Log.i("GrandVisorSingleDecoder", "S_NATIVE_ENGINE_TRANSFER reused=true")
-                        }
-                    } finally { work.unlock() }
-                }
-                strictOwner = java.lang.ref.WeakReference(this)
+            strictWork.lockInterruptibly()
+            try {
+                val queueWaitNs = System.nanoTime() - queueStart
+                checkCurrent(epoch)
+                claimStrictOwner()
+                return composeNativeOnly(request, priorInitialization, foreground, timeoutMs,
+                    retainNativeArchiveMedia, streamed, queueWaitNs, queueStart, epoch)
+            } finally { strictWork.unlock() }
+        } finally { productionTurn.unlock() }
+    }
+
+    private fun claimStrictOwner() {
+        val previous = strictOwner?.get()
+        if (previous !== this) {
+            previous?.detachEngineForReplacement()?.let { transferred ->
+                // Reuse the already admitted arena across compatible
+                // scene owners. JNI seek fences all old jobs/caches.
+                // Do not lose an already detached engine if interrupted
+                // between ownership transfer and acquisition of this lock.
+                work.lock()
+                try {
+                    if (Thread.currentThread().isInterrupted || state.context == null ||
+                        state.closed || engine != null) transferred.close()
+                    else {
+                        engine = transferred
+                        engineEpoch = -1L
+                        clearProof()
+                        Log.i("GrandVisorSingleDecoder", "S_NATIVE_ENGINE_TRANSFER reused=true")
+                    }
+                } finally { work.unlock() }
             }
-            return composeNativeOnly(request, priorInitialization, foreground, timeoutMs,
-                retainNativeArchiveMedia, streamed, queueWaitNs)
-        } finally { strictWork.unlock() }
+            strictOwner = java.lang.ref.WeakReference(this)
+        }
     }
 
     /** Derive geometry from independently parsed source parameter sets; never
@@ -370,7 +394,7 @@ internal class NativeClearArchiveBridge(
 
     private fun composeNativeOnly(request: HevcClearCmafGridComposer.Request, prior: ByteArray?,
                                   foreground: Boolean, timeoutMs: Long, retainMedia: Boolean,
-                                  streamed: ProgressiveNetworkCapture.Result?, queueWaitNs: Long): Produced {
+                                  streamed: ProgressiveNetworkCapture.Result?, queueWaitNs: Long, started: Long, requestedEpoch: Long): Produced {
         val ownerQueueStarted = System.nanoTime()
         work.lockInterruptibly()
         val ownerQueueWaitNs = System.nanoTime() - ownerQueueStarted
@@ -378,7 +402,7 @@ internal class NativeClearArchiveBridge(
         var output: NativeClearArchiveJob.WindowOutput? = null
         var reason = "NATIVE_CLEAR_VALIDATION_REJECTED"
         try {
-            checkCurrent(selected.epoch)
+            checkCurrent(requestedEpoch)
             val context = requireNotNull(selected.context)
             val count = request.feeds.first().mediaFragments.size
             require(count in 1..NativeClearArchiveJob.MAX_WINDOW)
@@ -428,8 +452,8 @@ internal class NativeClearArchiveBridge(
                 engineEpoch = selected.epoch
                 clearProof()
             }
-            val admissionDeadline = System.nanoTime() +
-                timeoutMs.coerceIn(0L, MAX_ARCHIVE_WORKER_WAIT_MS) * 1_000_000L
+            val hardTimeout = if (retainMedia) maxOf(timeoutMs, MAX_ARCHIVE_WORKER_WAIT_MS) else timeoutMs
+            val admissionDeadline = started + hardTimeout * 1_000_000L
             fun ensureEngine(bytes: Int) {
                 val existing = engine?.budget
                 if (existing != null && existing.inputBytes >= inputSize && existing.outputBytes >= bytes) return
@@ -440,8 +464,6 @@ internal class NativeClearArchiveBridge(
             var growth = 0
             var workerRetry = false
             var filterRetry = false
-            val started = System.nanoTime()
-            val hardTimeout = if (retainMedia) maxOf(timeoutMs, MAX_ARCHIVE_WORKER_WAIT_MS) else timeoutMs
             val matchingStream = streamed != null && count == 1 && trial === streamed.trial &&
                 streamed.epoch == selected.epoch && streamed.sequence == request.firstOutputSequenceNumber &&
                 streamed.track == request.outputTrackId && streamed.rate == rate &&
@@ -547,8 +569,11 @@ internal class NativeClearArchiveBridge(
                     request.firstOutputSequenceNumber, rate.first, rate.second,
                     geometry, inits, media, progressive, layout)
                 try {
+                    // Admission, arena transfer and all retries spend the same worker budget.
+                    val left = workerRemainingMs(started, System.nanoTime(), hardTimeout)
+                    if (left == 0L) throw NativeClearArchiveJob.DeadlineException()
                     output = NativeClearArchiveJob.executeWindow(active, parts, count,
-                        foreground, hardTimeout, context.takeIf { retainMedia }) { checkCurrent(selected.epoch) }
+                        foreground, left, context.takeIf { retainMedia }) { checkCurrent(selected.epoch) }
                     break
                 } catch (failure: NativeClearArchiveJob.OutputCapacityException) {
                     reason = "NATIVE_CLEAR_OUTPUT_PACKET_LIMIT"
@@ -574,7 +599,8 @@ internal class NativeClearArchiveBridge(
                     } else throw failure
                     closeOwned()
                 } catch (failure: RuntimeException) {
-                    if (workerRetry || (failure !is NativeClearArchiveJob.DeadlineException &&
+                    if (workerRetry || workerRemainingMs(started, System.nanoTime(), hardTimeout) == 0L ||
+                        (failure !is NativeClearArchiveJob.DeadlineException &&
                             failure !is NativeClearArchiveJob.BackpressureException)) throw failure
                     workerRetry = true
                     closeOwned()
@@ -1221,6 +1247,24 @@ internal class NativeClearArchiveBridge(
     }
 
     companion object {
+        // Always restore both locks in the original order, including on
+        // interruption. The caller rechecks epoch before touching any owner.
+        internal inline fun <T> yieldEmptyArena(arena: ReentrantLock, owner: ReentrantLock, wait: () -> T): T {
+            check(arena.holdCount == 1 && owner.holdCount == 1)
+            owner.unlock()
+            arena.unlock()
+            try { return wait() }
+            finally {
+                arena.lock()
+                owner.lock()
+            }
+        }
+
+        internal fun workerRemainingMs(startNs: Long, nowNs: Long, totalMs: Long): Long {
+            val spentNs = nowNs - startNs
+            if (spentNs < 0 || totalMs !in 1..60_000L) return 0
+            return (totalMs - spentNs / 1_000_000L).coerceAtLeast(0L)
+        }
         private val strictWork = ReentrantLock(true)
         private var strictOwner: java.lang.ref.WeakReference<NativeClearArchiveBridge>? = null
         private const val MAX_ARCHIVE_WORKER_WAIT_MS = 5_000L
