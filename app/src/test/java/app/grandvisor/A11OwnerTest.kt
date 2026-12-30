@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A11OwnerTest {
+    @Test fun silentObservationPreservesDetectionAndRejectsAmbiguousTiming() {
+        val coverage = DirectorEventCoverage()
+        val key = DirectorEventCoverage.Key(DirectorView.PIT_STOPS, 100, listOf("44"))
+        val output = CameraOutput(CameraOutput.Route.PHONE, false, false, false)
+        fun sample(at: Long, vararg keys: DirectorEventCoverage.Key) =
+            coverage.sample(1, output, at, keys.toSet(), emptySet()) {}
+        val now = System.nanoTime() + 30_000_000_000L
+        fun waitMs() = coverage.waitMillis(1, output, "PIT_STOPS", setOf("44"), now)
+        sample(100, key)
+        val original = requireNotNull(waitMs())
+        sample(200, key)
+        assertEquals(original, requireNotNull(waitMs()), 0.0)
+        sample(300, key, key.copy(utc = 300))
+        assertNull(waitMs())
+        sample(400, key)
+        assertEquals(original, requireNotNull(waitMs()), 0.0)
+        sample(500)
+        assertNull(waitMs())
+    }
+
     @Test fun predictorCoverageNeverCreditsTheDefenderBeforeThePassOrAnotherRoute() {
         for (route in CameraOutput.Route.values()) for (secure in listOf(true,false)) for (live in listOf(true,false)) {
             val receiver = route in setOf(CameraOutput.Route.GOOGLE,CameraOutput.Route.GRANDVISOR)

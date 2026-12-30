@@ -27,8 +27,10 @@ internal class DirectorEventCoverage {
     fun waitMillis(clock: Long, route: CameraOutput, view: String, drivers: Set<String>, nowNs: Long): Double? {
         if (epoch != clock || route != output || drivers.isEmpty()) return null
         val first = drivers.minOf { driver ->
-            active.filterKeys { it.view.name == view && driver in it.drivers }
-                .values.singleOrNull()?.receiptNs ?: return null
+            // Do not allocate a filtered map on every driver admission.
+            // Two matching events have ambiguous ownership.
+            active.entries.singleOrNull { (key, _) -> key.view.name == view && driver in key.drivers }
+                ?.value?.receiptNs ?: return null
         }
         return (nowNs-first).takeIf { it >= 0L }?.div(1e6)
     }

@@ -2,6 +2,8 @@ package app.grandvisor
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Explicit setup only. Recovery after a seek takes multiple healthy samples.
  * A denied admission is not a finished attempt. Each worker still uses the
@@ -14,7 +16,7 @@ internal object A12Preparation {
         request: (T, CompletableDeferred<Boolean>) -> Boolean,
         verify: () -> Boolean,
         nowMs: () -> Long = { System.nanoTime()/1_000_000L },
-        pause: suspend () -> Unit = { delay(125L) }
+        pause: (suspend () -> Unit)? = null
     ): Boolean {
         if (lanes.isEmpty() || lanes.distinct().size != lanes.size) return false
         val start = nowMs()
@@ -56,7 +58,16 @@ internal object A12Preparation {
                         }
                     }
                 }
-                pause()
+                // Listen only to outstanding work. A refused request or an
+                // immediate failure must not produce a busy retry loop.
+                if (pause != null) pause() else {
+                    val waiting = pending.values.map { it.second }.filterNot { it.isCompleted }
+                    val remaining = (SETUP_MS - (nowMs() - start)).coerceIn(0L, 125L)
+                    if (waiting.isEmpty()) delay(remaining)
+                    else withTimeoutOrNull(remaining) {
+                        select<Unit> { for (receipt in waiting) receipt.onJoin { } }
+                    }
+                }
             }
             return false
         } finally {

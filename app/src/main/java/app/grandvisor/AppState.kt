@@ -21824,8 +21824,9 @@ class AppState(
             if (!pits.hasExited(visit)) keys.add(DirectorEventCoverage.Key(DirectorView.PIT_STOPS,visit.enteredUtc,listOf(visit.driver)))
         }
         directorCoverageRequests.observe(epoch,route,android.os.SystemClock.elapsedRealtime(),keys,submitted)
-        if (!DiagnosticLogs.recording) return
+        // First detection anchors production deadlines even without a diagnostic recording.
         directorEventCoverage.sample(epoch,route,utc,keys,submitted) { r ->
+            if (!DiagnosticLogs.recording) return@sample
             android.util.Log.i("GrandVisorDirector","DIRECTOR_EVENT_COVERAGE view=${r.key.view} " +
                 "drivers=${r.key.drivers.joinToString(",")} eventUtc=${r.key.utc} detectedUtc=${r.detected} " +
                 "firstTogetherMs=${r.first?.minus(r.detected)} remainingMs=${r.first?.let { r.ended-it }} " +

@@ -5,10 +5,29 @@ import app.grandvisor.tiled.ArchiveResponseFreshness
 import app.grandvisor.tiled.FiniteArchiveMetadataReuse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
 
 class A12PreparationTest {
+    @Test fun asynchronousReceiptsWakeSetupAndRecheckOwnership() = runBlocking {
+        var valid = true
+        var attempts = 0
+        val receipts = mutableListOf<CompletableDeferred<Boolean>>()
+        val result = A12Preparation.await(listOf(1, 2), { valid }, { true }, { lane, receipt ->
+            receipts.add(receipt)
+            attempts++
+            if (lane == 1) launch {
+                valid = false
+                receipt.complete(true)
+            }
+            true
+        }, { error("Stale owner must not verify") })
+        assertFalse(result)
+        assertEquals(2, attempts)
+        assertTrue(receipts.last().isCancelled)
+    }
+
     @Test fun seekRecoveryAndCapacityRejectionDoNotLoseTheTrial() = runBlocking {
         var now=0L
         var calls=0
