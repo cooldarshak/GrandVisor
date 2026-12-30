@@ -261,10 +261,9 @@ internal class CatchUpRequest(
         try {
             val fragment=ByteArray(previous.size)
             previous.read(lease,fragment,0,0,fragment.size)
-            val init=source.initialization()
             // Ask Rust to mark disposable pictures over the maximum hidden
             // prefix. The actual reveal can only shorten that prefix.
-            val proof=HevcCatchUpProof.inspect(fragment,95,init)
+            val (init,proof)=source.inspectPrevious(key.epoch,previous,lease,fragment,this)
             val samples=proof.samples ?: return declineProof("RUST_REJECT",proof.reason)
             val sets=HevcClearCmafGridComposer.extractParameterSets(init,samples.first().nalLengthSize)
             val result=RecoveryPictures.build(previous.startUs,proof.media,samples,sets)

@@ -20,7 +20,8 @@ internal object HevcCatchUpProof {
     /** Decode order. Tick zero is the initial IDR, each tick is 20 ms.
      * Always use the media returned with the samples. Cache and fallback bytes
      * stay unchanged even when the recovery copy needs to preserve queued output. */
-    fun inspect(fragment: ByteArray, revealTick: Int, init: ByteArray): Proof {
+    fun inspect(fragment: ByteArray, revealTick: Int, init: ByteArray,
+                verified: ((IntArray) -> Unit)? = null): Proof {
         fun decline(reason: String) = Proof(null, fragment, "proof=$reason")
         if (revealTick !in 0..511 || fragment.size !in 1..(32 shl 20) ||
             init.size !in 1..(2 shl 20)) return decline("INPUT_SIZE")
@@ -30,7 +31,9 @@ internal object HevcCatchUpProof {
         } catch (_: LinkageError) {
             return decline("JNI_LINKAGE")
         } ?: return decline("JNI_EMPTY")
-        return decodePlan(fragment, revealTick, words)
+        return decodePlan(fragment, revealTick, words).also {
+            if (it.samples != null) verified?.invoke(words)
+        }
     }
 
     /** JNI returns either -1 and bounded structural diagnostics, or a plan.

@@ -4877,7 +4877,7 @@ internal class HevcArchiveVodSession(
                                         !Thread.currentThread().isInterrupted && authorized() &&
                                         until > android.os.SystemClock.elapsedRealtime()) {
                                         publisher.finish(response.bytes, response.metadataFreshness,
-                                            fragmentNetworkScope(), switchRead?.foregroundReceipt(cacheTicket,response.bytes.size))
+                                            fragmentNetworkScope(), switchRead?.foregroundReceipt(cacheTicket,response.bytes.size), until)
                                     }
                                 },
                                 discard = { response ->
@@ -4997,7 +4997,7 @@ internal class HevcArchiveVodSession(
                         productionEpoch == fetchEpoch && transfers === finiteReuse?.activeTransfers() &&
                         (cacheTicket == null || cacheTicket == finiteReuse?.fragmentTicket()) &&
                         until > android.os.SystemClock.elapsedRealtime())
-                        publisher.finish(bytes, response.metadataFreshness, fragmentNetworkScope(), transfer)
+                        publisher.finish(bytes, response.metadataFreshness, fragmentNetworkScope(), transfer, until)
                 }
                 if(prepareReference&&lane===fetchers){
                     proof=sourceInitialization.read{inits->
@@ -5170,6 +5170,55 @@ $segments
             return "hvc1.$space${c.profileIdc}.$compatibility.${if (c.tierFlag) "H" else "L"}${c.levelIdc}" +
                 constraints.joinToString("") { ".%02X".format(it) }
         } finally { bytes.fill(0) }
+    }
+
+    // One diagnostic candidate per owned clear session. Keep offsets and
+    // dependency decisions only. The two immutable leases and the virtual
+    // moof must still be the same objects. Never pin a media allocation.
+    private class PriorInspection(
+        val epoch: Long, val delivery: Long, body: Any, init: Any, part: ArchiveGop,
+        val words: IntArray
+    ) {
+        private val storage = java.lang.ref.WeakReference(body)
+        private val header = java.lang.ref.WeakReference(init)
+        private val piece = java.lang.ref.WeakReference(part)
+        fun matches(body: Any, init: Any, part: ArchiveGop) =
+            storage.get() === body && header.get() === init && piece.get() === part
+    }
+    private var priorInspection: PriorInspection? = null
+
+    internal fun inspectPrevious(epoch: Long, part: ArchiveGop, lease: ArchiveFragmentLease,
+                                 fragment: ByteArray, request: app.grandvisor.CatchUpRequest): Pair<ByteArray,HevcCatchUpProof.Proof> {
+        val enabled = actionTrace != null && CameraCoordinator.enabled(actionTrace,Candidate.REUSE)
+        val body = lease.storageIdentity
+        val initIdentity: Any
+        val delivery: Long
+        val init: ByteArray
+        val hit = synchronized(cacheLock) {
+            checkOpen()
+            check(epoch == productionEpoch && committedSeek.get() == null && fragment.size == part.size)
+            val source = requireNotNull(initialization)
+            initIdentity = source.storageIdentity
+            delivery = localDeliveryEpoch
+            init = source.copyBytes()
+            priorInspection?.takeIf { enabled && it.epoch == epoch && it.delivery == delivery &&
+                it.matches(body,initIdentity,part) }
+        }
+        val start = System.nanoTime()
+        // Recheck the word vector and reapply any verified IDR edits to a
+        // private copy. Do not cache a reveal choice, queue or clock verdict.
+        val reused = hit?.let { HevcCatchUpProof.decodePlan(fragment,95,it.words) }?.takeIf { it.samples != null }
+        val proof = reused ?: HevcCatchUpProof.inspect(fragment,95,init) { words ->
+            if (enabled && words.size <= 2500) synchronized(cacheLock) {
+                if (!closed && epoch == productionEpoch && committedSeek.get() == null &&
+                    delivery == localDeliveryEpoch && initialization?.storageIdentity === initIdentity)
+                    priorInspection = PriorInspection(epoch,delivery,body,initIdentity,part,words)
+            }
+        }
+        if (app.grandvisor.DiagnosticLogs.recording) request.diagnostic("DEPENDENCY_INDEX",
+            "enabled=$enabled reused=${reused != null} inputBytes=${fragment.size} " +
+            "nativeInspectionRequested=${if (reused == null) 1 else 0} inspectionNs=${System.nanoTime()-start}")
+        return init to proof
     }
 
     fun initialization(): ByteArray = synchronized(cacheLock) { checkOpen(); requireNotNull(initialization).copyBytes() }
