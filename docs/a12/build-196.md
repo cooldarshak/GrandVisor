@@ -29,3 +29,16 @@ All 14 cold records report one video decoder at both boundaries, the same player
 - Use the active video scene for E6. Keep a bounded timing index independent of compressed data lifetime. Sample one clock while settled. Reprobe missing indexes without repeating a full timeout on every unavailable arm.
 
 The fixes require a new device run. A full Qualification run on 196 would multiply the missing setups. It cannot recover this evidence. Protected, TV and receiver playback were absent from this phone trace.
+
+## Matching the decoder trace to the cold edits
+
+Match selection intent to the armed cut timestamp and that cut's terminal swap. Ten of the fourteen cold edits showed an earlier picture, seven replaced queued pictures and four used the ordinary boundary. Thirteen had no composed camera group ready within 700 ms. No amount of downstream queue tuning alone would have brought those thirteen groups under target.
+
+| Intent | Choice to requested video byte | Group ready | Queue armed | Codec submission | Motion | Outcome |
+|---|---:|---:|---:|---:|---:|---|
+| 77 | 511 ms | 660 ms | 684 ms | 889 ms | 945 ms | Six replaced pictures and a 1,360 ms advance in presentation timestamp |
+| 88 | 597 ms | 818 ms | 834 ms | 2,421 ms | 2,473 ms | Group 397 was absent at the probe. Group 398 used the ordinary boundary. |
+
+Intent 88 logged a miss without waiting while a transfer for group 397 on the incoming lane finished at 1,104 ms. A matching lane number alone cannot establish eligibility. Observe only a matching, advancing publisher while the fallback is pinned and sufficient renderer, programme buffer and thermal headroom remain. A producer that disappears or changes owner cannot be replaced for this wait. The regular cache-only proof and the renderer's unread boundary remain mandatory. Compare the observedPublisher field on the next clear archive replay. This has no authority over protected or receiver-owned buffers.
+
+The first E5 free overlap attempt followed a successful reorder. The probe changed Snap while the runner compared controls with the user's original Snap preference. Scope the expected value to the owned drag, restore the saved value and reject external changes. E3 now distinguishes owner availability, first video and audio readiness in its export. Source selection reuses URL protocol hints on an individual immutable offer and discards the hint with that offer. These changes do not establish startup or UI performance.

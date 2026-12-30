@@ -10248,11 +10248,12 @@ class AppState(
         private var expectedSeek=benchmarkSeekDispatch
         private var ownSeek: Long?=null
         private val originalDirectorViews=settings.directorViews
+        private var geometryOperation:String?=null
         private fun userChangedControls() = settings.configuredDirectorMode!=savedMode ||
             settings.directorViews!=originalDirectorViews || settings.planA22QualitySignature()!=savedQuality ||
             settings.videoQuality!=savedDefaultQuality || settings.commentary!=savedCommentary ||
             settings.subtitles!=savedCaptions.first || settings.captionLanguage!=savedCaptions.second ||
-            mapMode!=expectedMap || towerOpen!=expectedTower || snapMode!=savedSnap ||
+            mapMode!=expectedMap || towerOpen!=expectedTower || snapMode!=A12Campaign.expectedSnap(savedSnap,geometryOperation) ||
             layoutMode!=savedLayout || (benchmarkSeekDispatch!=expectedSeek && benchmarkSeekTargetMs!=ownSeek)
         private val savedFocus = focusTileId
         private val savedCommentary = settings.commentary
@@ -10932,7 +10933,8 @@ class AppState(
                     }
                     else -> {
                         arranging=true
-                        snapMode=c.operation=="SNAP"
+                        geometryOperation=c.operation
+                        snapMode=A12Campaign.expectedSnap(previousSnap,geometryOperation)
                         beginArrange(second)
                         arrangeBy(second,first.x-second.x+first.w/3,first.y-second.y,0f)
                     }
@@ -10948,7 +10950,9 @@ class AppState(
                     arrangeOthers=emptyList(); arrangeResizedVideo=false
                 }
                 arranging=false
-                snapMode=previousSnap
+                if (geometryOperation!=null && snapMode==A12Campaign.expectedSnap(previousSnap,geometryOperation))
+                    snapMode=previousSnap
+                geometryOperation=null
                 if (sameOwner() && slots.keys==tiles.toSet()) {
                     slots.forEach { (tile,saved) ->
                         tile.layoutMotion?.cancel()
@@ -11007,13 +11011,25 @@ class AppState(
             row.put("initiated",true).put("intentNs",System.nanoTime()).put("process","WARM")
             openPicker(content,title,start=true,live=output.live)
             val ready=kotlinx.coroutines.withTimeoutOrNull(30000L) {
-                while (tiles.isEmpty() || busy || picker!=null) kotlinx.coroutines.delay(50)
+                while (tiles.isEmpty() || busy || picker!=null) {
+                    if (picker?.error!=null) return@withTimeoutOrNull false
+                    kotlinx.coroutines.delay(16)
+                }
                 val replacement=tiles.singleOrNull() ?: return@withTimeoutOrNull false
                 if (replacement.contentId!=content || replacement.channel!=original) return@withTimeoutOrNull false
                 main=replacement
-                while (main in tiles && (!main.feed.hasRenderedFirstFrame || !main.feed.programmeAudioReady(mutedAll)))
-                    kotlinx.coroutines.delay(50)
-                sameOwner()
+                val start=row.getLong("intentNs")
+                row.put("startupOwnerNs",System.nanoTime()-start)
+                while (main in tiles) {
+                    val video=main.feed.hasRenderedFirstFrame
+                    val audio=main.feed.programmeAudioReady(mutedAll)
+                    val elapsed=System.nanoTime()-start
+                    if (video && !row.has("startupPictureNs")) row.put("startupPictureNs",elapsed)
+                    if (audio && !row.has("startupAudioReadyNs")) row.put("startupAudioReadyNs",elapsed)
+                    if (video && audio) return@withTimeoutOrNull sameOwner()
+                    kotlinx.coroutines.delay(16)
+                }
+                false
             }==true
             if (!ready) { reason="REOPEN_UNCONFIRMED"; return reason }
             val readyNs=System.nanoTime()

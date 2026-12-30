@@ -41,13 +41,16 @@ internal object A12Report {
             .put("a7",a7.select("intent category coldCamera bodyHistory continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("events",trace?.optJSONArray("events"))
+            .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
+                "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
+            .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports worstNs"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs predecodeAtApply"))
             .put("reads",JSONArray(timing.rows("reads").map {
                 it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs completed source bytes discardedBodyBytes beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
             }))
         for (key in listOf("groups","arms","missedCuts","boundaries","forecasts","abandonedParents")) {
             evidence.put(key,JSONArray(timing.rows(key).map {
-                it.select("group stage reason fetchWallMs composeMs verifyMs readyMs atMs cutUs rendererReadUs positionUs selectedUs forecastMs usableMs workers")
+                it.select("group stage reason fetchWallMs composeMs verifyMs readyMs atMs cutUs rendererReadUs positionUs selectedUs forecastMs usableMs workers expectedWaitMs internal queuedCutCount earlierQueuedCandidates queueLeadUs")
             }))
         }
         val windows = report.optJSONObject("firstMovingFrameByFeed")
@@ -295,7 +298,7 @@ internal object A12Report {
                         val name = "events-$index.jsonl"
                         logs.put(name)
                         write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
                                 .put("report",row.optJSONObject("report")).put("run",serial).toString()
                         })
                     }

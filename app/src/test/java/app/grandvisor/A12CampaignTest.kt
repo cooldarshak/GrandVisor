@@ -7,6 +7,15 @@ import org.junit.Test
 import java.util.UUID
 
 class A12CampaignTest {
+    @Test fun overlapAndSnapUseProbeStateOnlyDuringTheOwnedDrag() {
+        for (saved in listOf(true,false)) {
+            assertEquals(saved,A12Campaign.expectedSnap(saved,null))
+            assertFalse(A12Campaign.expectedSnap(saved,"FREE_OVERLAP"))
+            assertTrue(A12Campaign.expectedSnap(saved,"SNAP"))
+            assertEquals(saved,A12Campaign.expectedSnap(saved,"REORDER"))
+        }
+    }
+
     @Test fun phaseRequiresCurrentInspectedIntervalAndSettledEdit() {
         val window=Triple(2_499_840_000L,2_501_760_000L,96)
         assertEquals(0,A12Campaign.phaseAt(window.first+10_000,window,96,true))

@@ -19,6 +19,14 @@ internal data class A12Case(val experiment: String, val arm: String, val operati
 }
 
 internal object A12Campaign {
+    // A scripted drag temporarily changes the live snap flag. A different
+    // value during the drag still belongs to the viewer and must win.
+    fun expectedSnap(saved:Boolean, operation:String?) = when (operation) {
+        "FREE_OVERLAP" -> false
+        "SNAP" -> true
+        else -> saved
+    }
+
     fun phaseAt(positionUs:Long, entry:Triple<Long,Long,Int>?, frames:Int, settled:Boolean):Int? {
         if (!settled || entry==null || entry.third!=frames || frames !in 2..512) return null
         val (start,end)=entry

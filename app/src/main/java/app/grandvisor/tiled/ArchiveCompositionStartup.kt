@@ -200,6 +200,11 @@ internal class CameraPriorIndex(
  * Leave the full normal queue lead plus 115 ms dispatch margin and 85 ms
  * for local proof. The renderer watermark and programme reserve can veto
  * the wait independently of playhead time. */
+internal fun priorPublisherBudgetMs(base:Long, observed:Boolean, runwayMs:Long,
+                                    unreadUs:Long, reserveMs:Long):Long =
+    if (observed && base==205L && runwayMs>=1600L && unreadUs>=1_300_000L && reserveMs>=18_000L)
+        325L else base
+
 internal fun priorCompletionBudgetMs(clock: ArchiveStartupClock, cutUs: Long, heatOk: Boolean,
                                      programmeReads: Int, pinnedLocalOnly: Boolean = false,
                                      deferredByProgramme: Boolean = false): Long {

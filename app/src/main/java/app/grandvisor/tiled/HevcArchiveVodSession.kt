@@ -1562,7 +1562,7 @@ internal class HevcArchiveVodSession(
         var progressiveProbe = -1
         var lookbackGroup = -1
         var priorRead: kotlinx.coroutines.Job? = null
-        var priorProgress: (() -> Boolean)? = null
+        var priorProgress: (() -> ArchiveFragmentFlights.Publisher?)? = null
         var deferredByProgramme = false
         // Propagate a brief programme read deferral to the existing probe
         // watcher. It already receives a fresh owner clock every 50 ms, and
@@ -1583,9 +1583,12 @@ internal class HevcArchiveVodSession(
                     choice.second.programmeStartUs)
                 val limit = app.grandvisor.PickerWarmSelectionPolicy.videoLimit(
                     sourceInputs[choice.first].format?.height ?: 0).toLong()
-                fun advancing(): Boolean = !closed && committedSeek.get() == null && epoch == productionEpoch &&
-                    network == fragmentNetworkScope() && scope.fragmentTicket() == ticket &&
-                    scope.activeTransfers() === transfer && transfer.advancingPrior(key, limit, System.nanoTime())
+                fun advancing(): ArchiveFragmentFlights.Publisher? {
+                    if (closed || committedSeek.get()!=null || epoch!=productionEpoch ||
+                        network!=fragmentNetworkScope() || scope.fragmentTicket()!=ticket ||
+                        scope.activeTransfers()!==transfer) return null
+                    return transfer.progressingPublisher(key,limit,System.nanoTime())
+                }
                 ::advancing
             }
             priorRead = overlapPrior(choice.first, choice.second)
@@ -1862,24 +1865,40 @@ internal class HevcArchiveVodSession(
             fun remaining(clock: ArchiveStartupClock, local: Boolean) = priorCompletionBudgetMs(clock, prepared.startUs,
                 recoveryThermalRoom, app.grandvisor.MediaOriginRecovery.programmeReads.get(),
                 pinnedLocalOnly = local, deferredByProgramme = deferredByProgramme)
-            val budget = remaining(currentClock, resident)
+            val baseBudget = remaining(currentClock, resident)
             val pending = priorRead
-            val waitMs = (budget - 85L).coerceAtLeast(0L)
-            val waited = waitMs > 0L && pending?.isActive == true && !resident
+            // #196 edit 88. The optional job returned immediately while a
+            // different read of the exact same previous segment was running.
+            // Only observe a progressing owner, inside the original budget.
+            val observed = if (baseBudget>85L && !resident && pending?.isActive!=true)
+                priorProgress?.invoke() else null
+            val budget=priorPublisherBudgetMs(baseBudget,observed!=null,slackMs,
+                prepared.startUs-currentClock.rendererReadUs,currentClock.programmeBufferMs ?: 0L)
+            val waitMs=(budget-85L).coerceAtLeast(0L)
+            fun stillReading() = if (observed!=null) priorProgress?.invoke()===observed else pending?.isActive==true
+            suspend fun awaitPrior(ms:Long) {
+                kotlinx.coroutines.withTimeoutOrNull(ms) {
+                    if (observed==null) pending?.join()
+                    else while (stillReading() && recoveryThermalRoom &&
+                        app.grandvisor.MediaOriginRecovery.programmeReads.get()==0 &&
+                        !localCameraInputs(lookbackGroup)) kotlinx.coroutines.delay(8L)
+                }
+            }
+            val waited = waitMs > 0L && !resident && (observed!=null || pending?.isActive==true)
             if (waited) {
-                kotlinx.coroutines.withTimeoutOrNull(waitMs) { pending?.join() }
+                awaitPrior(waitMs)
                 currentClock = observeClock()
             }
             // Build 178: the exact prior had delivered 243,988 bytes at the
             // soft timeout. Allow that body to finish once. Never issue a
             // second request or extend a stalled, retired or header-only read.
-            val grace = if (waited && pending?.isActive == true &&
+            val grace = if (waited && stillReading() &&
                 hasRetainedHandoffAt((prepared.startUs + 999L) / 1000L))
                 priorBodyGraceMs(budget, (System.nanoTime() - started) / 1_000_000L,
-                    remaining(currentClock, false), priorProgress?.invoke() == true)
+                    remaining(currentClock, false), priorProgress?.invoke() != null)
             else 0L
             if (grace > 0L) {
-                kotlinx.coroutines.withTimeoutOrNull(grace) { pending?.join() }
+                awaitPrior(grace)
                 currentClock = observeClock()
             }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
@@ -1892,7 +1911,7 @@ internal class HevcArchiveVodSession(
             val result = when {
                 proofMs <= 0L || committedSeek.get() != null ||
                     !hasRetainedHandoffAt((prepared.startUs + 999L) / 1_000L) -> "DEADLINE"
-                !localCameraInputs(lookbackGroup) -> if (waited && pending?.isActive == true) "READ_TIMEOUT" else "MISS"
+                !localCameraInputs(lookbackGroup) -> if (waited && stillReading()) "READ_TIMEOUT" else "MISS"
                 else -> try {
                     kotlinx.coroutines.withTimeoutOrNull(proofMs) {
                         runInterruptible(Dispatchers.IO) {
@@ -1904,7 +1923,7 @@ internal class HevcArchiveVodSession(
                 catch (failed: Exception) { "DECLINED_${failed.javaClass.simpleName}" }
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs waited=$waited " +
+                "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs waited=$waited observedPublisher=${observed!=null} " +
                     "budgetMs=$budget graceMs=$grace beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000} " +
                     "programmeReads=${app.grandvisor.MediaOriginRecovery.programmeReads.get()} localInputs=$resident " +
                     "reserveMs=${currentClock.programmeBufferMs} rendererLeadUs=${prepared.startUs-currentClock.rendererReadUs} " +

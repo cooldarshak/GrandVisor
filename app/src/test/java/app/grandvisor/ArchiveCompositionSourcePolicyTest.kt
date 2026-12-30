@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCompositionSourcePolicyTest {
+    @Test fun copiedOfferCannotCarryAnEarlierManifestHintOrSignedCandidate() {
+        val hls="https://f1.test/alt.m3u8?ticket=first"
+        val original=stream("main","mpd",hls)
+        assertEquals(hls,ArchiveCompositionSourcePolicy.select(listOf(original)).feeds.single().manifestUrl)
+        assertEquals(ManifestProtocol.DASH,original.protocolHint)
+        val changed=original.copy(authorizedHlsCandidateUrl=null)
+        assertFalse(ArchiveCompositionSourcePolicy.mayContainClearArchive(listOf(changed)))
+        val fresh=changed.copy(url="https://f1.test/main.m3u8?ticket=fresh")
+        assertEquals(ManifestProtocol.HLS,fresh.protocolHint)
+        assertEquals(fresh.url,ArchiveCompositionSourcePolicy.select(listOf(fresh)).feeds.single().manifestUrl)
+        assertFalse(fresh.toString().contains("ticket"))
+    }
+
     private fun stream(name: String, protocol: String, hls: String? = null, group: String = "content-2026") =
         PlayInfo("https://f1.test/${name}.${protocol}", "https://f1.test/license", "DASH_WV",
             profileLabel = name, profileGroup = group, authorizedHlsCandidateUrl = hls)

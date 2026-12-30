@@ -27,7 +27,7 @@ internal object ArchiveCompositionSourcePolicy {
      * selected ordinary HLS offer. A separate trial URL or a protected feed
      * cannot put an entire replay into the compatibility route. */
     fun matchesOrdinaryAvcOffer(sources: List<PlayInfo>, inspected: F1DashFeedCapture.Feed): Boolean =
-        sources.all { it.licenseUrl == null && ManifestProtocol.fromUrl(it.url) == ManifestProtocol.HLS } &&
+        sources.all { it.licenseUrl == null && it.protocolHint == ManifestProtocol.HLS } &&
             sources.any { source ->
                 source.profileLabel == inspected.label && source.url == inspected.manifestUrl &&
                     source.hlsAlternatives?.forSource(source, source.url).orEmpty() == inspected.alternativeManifestUrls
@@ -42,8 +42,7 @@ internal object ArchiveCompositionSourcePolicy {
             select(sources).mayContainClearArchive
 
     private fun authorizedArchiveCandidate(source: PlayInfo): String? =
-        source.authorizedHlsCandidateUrl?.takeIf { ManifestProtocol.fromUrl(it) == ManifestProtocol.HLS }
-            ?: source.url.takeIf { ManifestProtocol.fromUrl(it) != ManifestProtocol.DASH }
+        source.archiveCandidate
 
     /** Offer-level check only. Playback must still inspect and admit the media. */
     fun mayContainClearArchive(sources: List<PlayInfo>): Boolean =

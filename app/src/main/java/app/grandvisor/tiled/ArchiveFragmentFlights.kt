@@ -320,6 +320,11 @@ internal class ArchiveFragmentFlights {
         return Publisher(key).also { active[key] = it }
     }
 
+    // A duplicate prefetch job can exit before the original publisher.
+    // Observe that exact owner without taking a receiver slot or media copy.
+    @Synchronized fun progressingPublisher(key: Key, limit: Long, nowNs: Long): Publisher? =
+        active[key]?.takeIf { !retired && it.advancingBody(limit,nowNs) }
+
     @Synchronized fun advancingPrior(key: Key, limit: Long, nowNs: Long): Boolean =
         !retired && active[key]?.advancingBody(limit, nowNs) == true
 

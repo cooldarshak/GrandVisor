@@ -146,6 +146,16 @@ data class PlayInfo(
     val authorizedHlsCandidateUrl: String? = null,
     val hlsAlternatives: HlsAlternatives? = null,
 ) {
+    // Offer-local URL hints. Never keep a signed URL in a global cache.
+    // A copied offer starts with fresh hints even if its label is unchanged.
+    internal val protocolHint by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ManifestProtocol.fromUrl(url)
+    }
+    internal val archiveCandidate by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        authorizedHlsCandidateUrl?.takeIf {
+            (if (it==url) protocolHint else ManifestProtocol.fromUrl(it))==ManifestProtocol.HLS
+        } ?: url.takeIf { protocolHint!=ManifestProtocol.DASH }
+    }
     override fun toString() = "PlayInfo(channel=${PlaybackOffers.safeLabel(profileLabel)}, licensed=${licenseUrl != null})"
 }
 

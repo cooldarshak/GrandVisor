@@ -16,6 +16,23 @@ class ArchiveFragmentFlightsTest {
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
 
+    @Test fun retiredPriorCannotBorrowProgressFromAnIdenticalNewFlight() {
+        val first=checkNotNull(flights.publish(key()))
+        first.declared(4,10L)
+        assertNull(flights.progressingPublisher(key(),4,10L))
+        first.prefix(bytes,3,20L)
+        assertSame(first,flights.progressingPublisher(key(),4,20L))
+        assertNull(flights.progressingPublisher(key(network="other"),4,20L))
+        assertNull(flights.progressingPublisher(key(),4,50_000_021L))
+        first.close()
+        val second=checkNotNull(flights.publish(key()))
+        second.declared(4,30L)
+        second.prefix(bytes,3,40L)
+        assertSame(second,flights.progressingPublisher(key(),4,40L))
+        assertNotSame(first,flights.progressingPublisher(key(),4,40L))
+        second.close()
+    }
+
     @Test fun priorGraceRequiresTheSameLiveBodyWithRecentRealProgress() {
         val owner = checkNotNull(flights.publish(key()))
         val tick = 500_000_000L

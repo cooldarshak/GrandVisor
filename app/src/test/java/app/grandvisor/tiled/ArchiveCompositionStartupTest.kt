@@ -8,6 +8,15 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun edit88NeedsExactPublisherAndIndependentProgrammeMargins() {
+        assertEquals(325L,priorPublisherBudgetMs(205,true,1645,1320000,24684))
+        assertEquals(205L,priorPublisherBudgetMs(205,false,1645,1320000,24684))
+        assertEquals(205L,priorPublisherBudgetMs(205,true,1599,1320000,24684))
+        assertEquals(205L,priorPublisherBudgetMs(205,true,1645,1299999,24684))
+        assertEquals(205L,priorPublisherBudgetMs(205,true,1645,1320000,17999))
+        assertEquals(0L,priorPublisherBudgetMs(0,true,1645,1320000,24684))
+    }
+
     @Test fun edit32OnlyExtendsTheAdvancingTransferInsideARevalidatedTimeBudget() {
         assertEquals(71L, priorBodyGraceMs(205, 129, 205, true))
         assertEquals(80L, priorBodyGraceMs(205, 120, 205, true))
