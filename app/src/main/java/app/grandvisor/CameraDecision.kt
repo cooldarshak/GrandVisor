@@ -93,13 +93,21 @@ internal class CameraDecision(
         }
         // Remote PTS and local elapsed time have different origins. End the
         // request without supplying fabricated local frame or hardware evidence.
-        fun finishReceiverObservation() = synchronized(this@CameraDecision) {
-            if (current() && state[46] == 3L && transition(6,id,epoch,body=longArrayOf(0,0,requiredMask,0,0)) == 0) {
-                freeze(this@Request)
-                armed = null
-                active = null
+        fun observeRevision(revision:Long, remote:Boolean, finished:Boolean):Boolean =
+            synchronized(this@CameraDecision) {
+                if (!current() || revision<=0L) return@synchronized false
+                if (!nativeActive) return@synchronized true
+                val route=state[46]
+                if (if (remote) route!=3L else route !in 1L..2L) return@synchronized false
+                if (transition(if (finished) 10L else 9L,id,epoch,
+                        body=longArrayOf(route,revision,content,requiredMask))!=0) return@synchronized false
+                if (finished) {
+                    freeze(this@Request)
+                    armed=null
+                    active=null
+                }
+                true
             }
-        }
         fun current() = active === this
         fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
             Snapshot(this,epoch,authorised,decoders,heat,pressure)

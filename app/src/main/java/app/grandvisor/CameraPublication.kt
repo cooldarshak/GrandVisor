@@ -31,6 +31,7 @@ internal class CameraPublication(
     fun dispatch(load: String, version: Long, nowNs: Long): Boolean {
         if (complete || !request.current() || load.isBlank() || version <= revision || nowNs < request.signal) return false
         if (revision > 0 && load != loadId) return false
+        if (!request.observeRevision(version, remote=true, finished=false)) return false
         revision = version
         loadId = load
         sentNs = nowNs
@@ -43,8 +44,8 @@ internal class CameraPublication(
     fun receive(load: String, version: Long, nowNs: Long): Long? {
         if (complete || !request.current() || revision <= 0 || load != loadId ||
             version != revision || nowNs <= sentNs) return null
+        if (!request.observeRevision(version, remote=true, finished=true)) return null
         complete = true
-        request.finishReceiverObservation()
         return nowNs - request.signal
     }
 }

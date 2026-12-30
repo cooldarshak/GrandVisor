@@ -407,6 +407,30 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             s[PUBLISHED] = e[7];
             s[PHASE] = COMMITTED;
         }
+        // A rolling source or remote receiver owns its own timebase. A
+        // staged revision is not a decoded picture. Never turn a receipt
+        // into a local hardware presentation or invent an archive group.
+        9 if s[PHASE] == REQUESTED || s[PHASE] == STAGED => {
+            let [route, revision, session, required] = <[i64; 4]>::try_from(&e[5..9]).unwrap();
+            if !(1..=3).contains(&route) || route != s[ROUTE] || session != s[SESSION]
+                || required != s[REQUIRED] || revision <= s[PLAN] || s[GROUP] != -1
+            {
+                return 2;
+            }
+            s[PLAN] = revision;
+            s[PHASE] = STAGED;
+        }
+        10 if s[PHASE] == STAGED => {
+            if e[5] != s[ROUTE] || e[6] != s[PLAN] || e[7] != s[SESSION]
+                || e[8] != s[REQUIRED] || s[GROUP] != -1 || s[PLAN] <= 0
+            {
+                return 2;
+            }
+            // These observations can establish submission only. The return
+            // transport is included in lateness, never in presentation time.
+            s[VERDICT] = if now >= s[DEADLINE] { -1 } else { 0 };
+            s[PHASE] = FINISHED;
+        }
         _ => return 3,
     }
     0

@@ -565,6 +565,8 @@ class AppState(
         // Retain submitted geometry only, never capture secure surface pixels.
         var submitted: app.grandvisor.scene.VideoScene? = null
         var crop: RollingCrop? = null
+        var publication: CameraPublication? = null
+        var firstSwap: app.grandvisor.scene.SceneCodecTimestampCorrelation.FrameIdentity? = null
         val publishedLayout get() = crop?.layout ?: layout
         val sourceLabels: List<String> get() = descriptor.sourceLabels
     }
@@ -638,6 +640,26 @@ class AppState(
             }
         } else if (scene.sourceRevision != rolling.descriptor.sourceRevision) return
         rolling.submitted = scene
+        rolling.publication?.let { binding ->
+            val revision = rolling.descriptor.sourceRevision
+            if (!binding.request.current() || revision != scene.sourceRevision ||
+                binding.request.epoch != hudClockEpoch) {
+                rolling.publication = null
+            } else if (observedActiveVideoDecoders == 1 && matchesPublishedLanes(scene, rolling.sourceLabels) &&
+                binding.matches(binding.request.content, hudClockEpoch, tiles.map { it.channel }, null)) {
+                val frame = host.sceneCodecCorrelation.latestSubmittedFrame()
+                val first = rolling.firstSwap
+                if (frame != null && frame.latchNs >= binding.request.signal &&
+                    frame.formatId == rolling.descriptor.codecFormatId) {
+                    if (first == null || first.generation != frame.generation || frame.ptsUs < first.ptsUs) {
+                        rolling.firstSwap = frame
+                    } else if (frame.ptsUs > first.ptsUs && frame.latchNs > first.latchNs) {
+                        binding.request.observeRevision(revision, remote=false, finished=true)
+                        rolling.publication = null
+                    }
+                }
+            } else rolling.firstSwap = null
+        }
         if (directorCoverageFeeds.isNotEmpty() || directorPitFeeds.isNotEmpty())
             recordDirectorShotPicture { directorProtectedWindowSubmitted(it) }
         protectedDirectorSubmission?.let { (atlas, expected) ->
@@ -685,7 +707,13 @@ class AppState(
         ).also(host::commitRollingAtlas)
         val binding=InstalledSceneBinding(descriptor,mapping,presentation)
         protectedDirectorSubmission = null
-        protectedRollingScene=ProtectedRollingScene(descriptor,layout,binding,sourceQualities.toList())
+        protectedRollingScene=ProtectedRollingScene(descriptor,layout,binding,sourceQualities.toList()).also { rolling ->
+            rolling.publication = cameraBinding?.takeIf { edit ->
+                selected.isNotEmpty() && selected.all { it.contentId == edit.request.content } &&
+                    edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null) &&
+                    edit.request.observeRevision(descriptor.sourceRevision, remote=false, finished=false)
+            }
+        }
         selectionTransitions.publishInstalled(binding)
         return descriptor
     }
