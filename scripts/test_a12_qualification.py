@@ -120,6 +120,20 @@ class Qualification(unittest.TestCase):
             self.assertEqual(6, len(summary["strata"]))
             self.assertTrue(all(group["confirmed"] == 1 for group in summary["strata"]))
 
+    def test_build_195_textureview_cannot_prove_early_display(self):
+        for elapsed in (699_999_999, 700_000_000, 3_505_817_968):
+            row = attempt(elapsed)
+            row["report"]["frameEvidenceScope"] = "TEXTURE_VIEW_SWAP_SUBMISSION"
+            row.pop("elapsedNs")
+            r = assess(row)
+            self.assertEqual(elapsed, r["submissionNs"])
+            self.assertIsNone(r["elapsedNs"])
+            self.assertIn("SUBMISSION_ONLY", r["gaps"])
+            self.assertEqual(elapsed >= 700_000_000, "DEADLINE" in r["failures"])
+            row["continuity"] = "Fail"
+            self.assertIn("CONTINUITY", assess(row)["failures"])
+            self.assertIsNone(assess(row, remote=True)["submissionNs"])
+
     def test_parallel_spans(self):
         spans = timeline(10, 90, [dict(beginNs=15, endNs=40), dict(beginNs=25, endNs=50)])
         self.assertEqual([[], [0], [0, 1], [1], []], [s["activeReads"] for s in spans])

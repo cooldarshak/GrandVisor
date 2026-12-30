@@ -10258,7 +10258,7 @@ class AppState(
         private fun sameOwner() = main in tiles && main.channel==original && main.audible &&
             run.optString("receiverKey")==a12ReceiverKey(run.getString("id")) &&
             cameraOutput()==output && a12OwnerMode()==owner && tiles.all { it.contentId==content }
-        private fun valid(): Boolean {
+        private fun safe(): Boolean {
             if (reason.isNotEmpty()) return false
             reason = when {
                 !sameOwner() -> "OUTPUT_CHANGED"
@@ -10266,12 +10266,91 @@ class AppState(
                 DefaultNetworkEpoch.snapshot()!=network -> "NETWORK_CHANGED"
                 !playing || mutedAll || inPip || playbackSpeed!=1f || picker!=null || userChangedControls() -> "USER_CONTROL"
                 !output.remote && observedActiveVideoDecoders>1 -> "EXTRA_DECODER"
-                cameraEvidence.interruptionsObserved!=baselineFaults -> "CONTINUITY_BREAK"
                 PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running -> "OTHER_TEST"
                 else -> ""
             }
             return reason.isEmpty()
         }
+        private val alarm get() = cameraEvidence.interruptionsObserved!=baselineFaults
+        private fun valid() = safe() && !alarm
+
+        /** A setup transition is outside the timed operation. A single first
+         * frame or a frozen player position cannot arm a new interval. */
+        private suspend fun stabilize(tag:String, seek:Long?=null):Boolean {
+            val begin=android.os.SystemClock.elapsedRealtime()
+            val window=A12StableWindow(begin)
+            var scope="SAMPLED_VIDEO_AUDIO"
+            val ok=kotlinx.coroutines.withTimeoutOrNull(12000L) {
+                var fallbackAt=begin
+                while (safe()) {
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    val aligned=seek==null || (benchmarkSeekDispatch>expectedSeek && planRSeekClockMatches(seek))
+                    val ready=aligned && settled()
+                    val sample=cameraEvidence.lastSample
+                    val localSample=!output.remote && (protectedRollingScenePlayer!=null || singleDecoderScenePlayer!=null)
+                    if (localSample && sample!=null) {
+                        val active=sample.output==output && sample.clock==hudClockEpoch &&
+                            sample.video===(protectedRollingScenePlayer ?: singleDecoderScenePlayer) &&
+                            sample.playing && !sample.buffering && !sample.editing && sample.audible &&
+                            sample.decoders==1 && observedActiveVideoDecoders==1 && now-sample.now in 0L..900L
+                        val pts=sample.videoPtsUs
+                        val sound=sample.sink
+                        // A secure owner may expose no frame clock. Observe
+                        // ordinary playback progress for setup only in that case.
+                        if (pts!=null && sound!=null) {
+                            scope="SAMPLED_VIDEO_AUDIO"
+                            if (window.sample(sample.now,sample.clock,pts,sound.positionUs,
+                                    cameraEvidence.faults,ready && active)) return@withTimeoutOrNull true
+                        } else if (output.protected && now-begin>=2500L) {
+                            scope="SECURE_PROGRESS_ONLY"
+                            if (window.sample(sample.now,sample.clock,a12Position(),null,
+                                    cameraEvidence.interruptionsObserved,ready && active)) return@withTimeoutOrNull true
+                        }
+                    } else if (!localSample && now-fallbackAt>=450L) {
+                        fallbackAt=now
+                        scope=if (output.remote) "RECEIVER_PROGRESS_ONLY" else "PLAYER_PROGRESS_ONLY"
+                        val active=if (output.remote) !castRemoteBuffering
+                            else observedActiveVideoDecoders==1 && main.feed.programmeAudioReady(mutedAll) &&
+                                main.feed.playerOrNull?.isPlaying==true && !main.feed.buffering
+                        if (window.sample(now,hudClockEpoch,a12Position(),null,
+                                cameraEvidence.interruptionsObserved,ready && active)) return@withTimeoutOrNull true
+                    }
+                    kotlinx.coroutines.delay(50L)
+                }
+                false
+            }==true
+            val faults=cameraEvidence.interruptionsObserved
+            logCameraSpan("A12_CONTROL run=${run.getString("id")} stage=$tag scope=$scope stable=$ok " +
+                "durationMs=${android.os.SystemClock.elapsedRealtime()-begin} interruptions=${faults-baselineFaults}")
+            if (!ok || !safe()) {
+                if (reason.isEmpty()) reason="UNSTABLE_$tag"
+                return false
+            }
+            baselineFaults=faults
+            expectedSeek=benchmarkSeekDispatch
+            ownSeek=null
+            return true
+        }
+
+        private suspend fun setupSeek(position:Long):Boolean {
+            if (!valid()) return false
+            changedPosition=true
+            expectedSeek=benchmarkSeekDispatch
+            ownSeek=position
+            seekTo(position)
+            return stabilize("SEEK",position)
+        }
+
+        private suspend fun recoverControl():Boolean {
+            if (!safe()) return false
+            cameraSuiteStatus="Checking programme motion and sound"
+            if (!clean(recovering=true)) {
+                if (reason.isEmpty()) reason="RESET_PENDING"
+                return false
+            }
+            return stabilize("RECOVERY")
+        }
+
         private fun settled() = planA22SelectionSettled && !archiveCompositionStarting && cameraPublication==null &&
             !busy && picker==null && !sourceQualityPreparing && !benchmarkSeekPending
         private suspend fun waitFor(limit: Long=15000L, condition: ()->Boolean): Boolean =
@@ -10284,17 +10363,17 @@ class AppState(
             settings.a12DirectorMode=mode
             resetDirector(settings.directorMode)
         }
-        private suspend fun clean(): Boolean {
+        private suspend fun clean(recovering:Boolean=false): Boolean {
             overrideLabel?.let { clearA12Quality(it,sameOwner()); overrideLabel=null }
             if (!sameOwner() || picker!=null || reason=="USER_CONTROL") return false
             mode(DirectorMode.OFF)
             return kotlinx.coroutines.withTimeoutOrNull(15000L) {
-                while (sameOwner() && !settled()) kotlinx.coroutines.delay(50)
+                while (sameOwner() && (!recovering || safe()) && !settled()) kotlinx.coroutines.delay(50)
                 for (tile in tiles.filter { it!==main }.asReversed()) {
-                    if (!sameOwner() || !settled() || tile.audible || tile.channel !in used ||
+                    if (!sameOwner() || recovering && !safe() || !settled() || tile.audible || tile.channel !in used ||
                         tile.id==bigTileId || tile.pinned || tile !in tiles) return@withTimeoutOrNull false
                     removeTileAction(tile,true)
-                    while (sameOwner() && (!settled() || tile in tiles)) kotlinx.coroutines.delay(50)
+                    while (sameOwner() && (!recovering || safe()) && (!settled() || tile in tiles)) kotlinx.coroutines.delay(50)
                 }
                 sameOwner() && tiles.size==1
             }==true
@@ -10364,14 +10443,16 @@ class AppState(
             retryOnly=retry
             run.put("state","RUNNING").put("restored",false)
             persist()
-            if (!valid()) { a12Status=reason; return }
+            if (!safe()) { a12Status=reason; return }
             layoutSheetOpen=false
             mode(DirectorMode.OFF)
             var finished=false
             try {
                 if (!observingCameraChanges) observeCameraChanges()
+                if (!stabilize("INITIAL")) return
+                val retried=mutableSetOf<Int>()
                 while (todo.isNotEmpty()) {
-                    if (!valid()) break
+                    if (!safe()) break
                     val index=todo.removeFirst()
                     var trial=A12Case.from(plan.getJSONObject(index))
                     // Startup may be the first time an index becomes available.
@@ -10425,6 +10506,8 @@ class AppState(
                             CameraCoordinator.rollback(cameraGate)
                         }
                     }
+                    val continuity=alarm || row.optString("continuity")=="Fail"
+                    if (continuity) A12StableWindow.fail(row)
                     row.put("setupNs",(row.optLong("intentNs",System.nanoTime())-started).coerceAtLeast(0L))
                     if (row.optString("state")=="RUNNING") row.put("state",when {
                         row.optBoolean("missed") || reason=="CONTINUITY_BREAK" || reason=="EXTRA_DECODER" ||
@@ -10437,6 +10520,12 @@ class AppState(
                     if (row.optBoolean("initiated")) run.put("initiatedCount",run.optInt("initiatedCount")+1)
                     DiagnosticLogs.appendMediaEvidence(recording,"A12_ATTEMPT "+row.put("run",run.getString("id")))
                     persist()
+                    if (continuity) {
+                        if (!recoverControl()) break
+                        // A failure during setup remains visible. Retry the
+                        // undispatched action only once on a fresh baseline.
+                        if (!row.optBoolean("initiated") && retried.add(index)) todo.addFirst(index)
+                    }
                 }
                 finished=reason.isEmpty()
             } finally {
@@ -10451,6 +10540,7 @@ class AppState(
                         }
                         val cleared=clean()
                         if (cleared && changedPosition && !output.live && savedClock>=0 && reason!="USER_CONTROL") {
+                            expectedSeek=benchmarkSeekDispatch
                             ownSeek=savedClock
                             seekTo(savedClock)
                             kotlinx.coroutines.withTimeoutOrNull(10000L) {
@@ -10505,7 +10595,9 @@ class AppState(
             if (c.operation=="STARTUP") return startup(row)
             if (c.operation in setOf("REORDER","FREE_OVERLAP","SNAP")) return geometry(c,row)
             if (c.feedCount>feedSelectionLimit || c.feedCount>drivers.size+1) return "OFFER_OR_DEVICE_LIMIT"
-            if (c.experiment!="E5" && c.operation!="REPLACE" && !clean()) return "RESET_PENDING"
+            val comparison=c.experiment=="E5" && c.arm=="COMPARISON"
+            if ((c.experiment!="E5" && c.operation!="REPLACE" || comparison && c.operation=="BATCH") &&
+                !clean()) return "RESET_PENDING"
             if (c.experiment=="E5" && c.feedCount==2 && previous.isEmpty()) {
                 val hud=c.round%4
                 if (run.optBoolean("qualification")) {
@@ -10539,14 +10631,24 @@ class AppState(
                 if (position==null) matchedPosition=a12Position()
                 else if (position>=0L) {
                     changedPosition=true
-                    ownSeek=position
-                    seekTo(position)
-                    if (!waitFor { settled() && planRSeekClockMatches(position) }) return "UNPAIRED_POSITION"
+                    if (!setupSeek(position)) return "UNPAIRED_POSITION"
                 }
             }
-            val random=kotlin.random.Random(run.getLong("seed")+row.getInt("index")+c.round*4096L)
-            val candidates=drivers.filter { it !in current && (c.arm!="COLD" || it !in used) }
-                .shuffled(random).sortedBy { it in used }
+            val seed=run.getLong("seed")+c.round*4096L
+            // Rotate the camera set by round, never by comparison path. If a prior
+            // operation failed or a retry lost its setup, do not time a different edit.
+            val candidates=if (comparison) {
+                val deck=drivers.sortedBy { it.racingNumber }.shuffled(kotlin.random.Random(seed))
+                val prior=when (c.operation) {
+                    "ADD" -> 3
+                    "REPLACE" -> 4
+                    else -> 0
+                }
+                if (prior>0 && (current.size!=prior || current.toSet()!=deck.take(prior).toSet()))
+                    return "COMPARISON_SETUP_MISSING"
+                deck.filterNot { it in current }
+            } else drivers.filter { it !in current && (c.arm!="COLD" || it !in used) }
+                .shuffled(kotlin.random.Random(seed+row.getInt("index"))).sortedBy { it in used }
             if (c.operation=="RAPID_APPLY") return rapid(row,title,candidates)
             val needed=if(c.operation=="REPLACE") 1 else (c.feedCount-1-current.size).coerceAtLeast(0)
             val requested=when (c.operation) {
@@ -10568,9 +10670,7 @@ class AppState(
                     // eligible request. Compare the actual bin after setup.
                     changedPosition=true
                     val position=(anchor-1200L).coerceAtLeast(0L)
-                    ownSeek=position
-                    seekTo(position)
-                    if (!waitFor { settled() && planRSeekClockMatches(position) }) return "UNPAIRED_POSITION"
+                    if (!setupSeek(position)) return "UNPAIRED_POSITION"
                 }
                 listOf(driver)
             } else if (requested.isNotEmpty()) {
@@ -10814,7 +10914,6 @@ class AppState(
                 sameOwner()
             }==true
             if (!ready) { reason="REOPEN_UNCONFIRMED"; return reason }
-            baselineFaults=cameraEvidence.interruptionsObserved
             val readyNs=System.nanoTime()
             row.put("readyNs",readyNs).put("startupReadyMs",(readyNs-row.getLong("intentNs"))/1_000_000L)
             // Local reopen uses the existing signed-in process. Sample the
@@ -10824,7 +10923,7 @@ class AppState(
             var first=feed.sceneCodecCorrelation.latestSubmittedFrame()
             var audio=feed.programmeTrace.currentClock(readyNs)
             val paired=kotlinx.coroutines.withTimeoutOrNull(2500L) {
-                while (valid() && main.feed===feed) {
+                while (safe() && main.feed===feed) {
                     kotlinx.coroutines.delay(16)
                     val at=System.nanoTime()
                     val next=feed.sceneCodecCorrelation.latestSubmittedFrame()
@@ -10845,6 +10944,7 @@ class AppState(
                 }
                 false
             }==true
+            if (!stabilize("STARTUP")) return "STARTUP_UNSTABLE"
             return if (paired) "WARM_PROCESS_SUBMISSION_AND_SINK_ONLY" else "WARM_PROCESS_FIRST_FRAME_AND_AUDIO_ONLY"
         }
 
@@ -10926,7 +11026,11 @@ class AppState(
             row.put("intent",id)
             val start=row.optLong("intentNs",-1)
             val report=kotlinx.coroutines.withTimeoutOrNull(30000L) {
-                while (valid() && completedSelection(id)==null) {
+                while (safe() && completedSelection(id)==null) {
+                    if (alarm && row.optString("continuity")!="Fail") {
+                        A12StableWindow.fail(row)
+                        persist()
+                    }
                     // Finalization may happen well after both frames were submitted.
                     // Classify only from the original frame timestamps in observe().
                     val latency=if (start>0) (System.nanoTime()-start)/1000000 else 0L
@@ -10956,6 +11060,7 @@ class AppState(
                 }
             }
             A12Report.observe(row,report)
+            if (alarm) A12StableWindow.fail(row)
             if (row.optString("state")=="FAIL" && row.optString("reason")=="DEADLINE") row.put("missed",true)
             if (row.optString("state")=="OBSERVED") {
                 val proof=when(row.optString("arm")) {
@@ -14795,13 +14900,17 @@ class AppState(
                                         validateSelection()
                                         val player = programmeClockFeed.player
                                         if (!player.isPlaying || !playing || playbackSpeed != 1f || host.feed.recoveringProgramme ||
-                                            player.totalBufferedDuration < 12_000L || host.feed.archiveVideoGraph !== previousVideoGraph)
+                                            player.totalBufferedDuration < (if ((selectionAddition || directorEdit) && !isTv &&
+                                                !pickerLowRam && !qualityChange && archiveWorkThermalStatus in 0..2 &&
+                                                MediaOriginRecovery.programmeReads.get()==0) 8_000L else 12_000L) ||
+                                            host.feed.archiveVideoGraph !== previousVideoGraph)
                                             null
                                         else {
                                             val at=player.currentPosition
                                             pickerWindow(host.feed,previousVideoGraph,at,playbackSpeed,
                                                 PickerWarmSelectionPolicy.forecastMs(at, playbackSpeed, true,
                                                     previousScene?.recentCameraReadMs() ?: 0L))
+                                                ?.withSelectedOnly(player.totalBufferedDuration < 12_000L)
                                         }
                                     }
                                 }),
@@ -21488,9 +21597,15 @@ class AppState(
             for (visit in visits) add(visit.driver)
             for (shot in shots.directorAdmissionOrder(assigned)) addAll(shot.drivers)
         }.distinct().filterNot(assigned::contains)
+        // A newly assigned tile can still be waiting for the video read it
+        // joined. Keep only the exact current transfer through first submission.
+        fun keepInput(key:CameraRequest, demanded:List<Channel>):Boolean =
+            !key.director || key.content==programme.contentId && key.epoch==hudClockEpoch &&
+                (key.channel in demanded || directorCoverageRequests.publishing(
+                    key.channel.racingNumber.toString(),key.copy(director=false)))
         if (wanted.isEmpty()) {
             priorCameraDemand = emptyList()
-            selectedInputs.retain { !it.director }
+            selectedInputs.retain { keepInput(it,emptyList()) }
             return
         }
         val byDriver = channelsFor(programme).groupBy { it.racingNumber?.toString() }
@@ -21510,7 +21625,7 @@ class AppState(
         }
         if (isLive || replayManifestOwner()) preparePublishedWindows(programme, channels, hudClockEpoch, urgent=true, eventDemand=true)
         else {
-            selectedInputs.retain { !it.director || it.content == programme.contentId && it.channel in demanded }
+            selectedInputs.retain { keepInput(it,demanded) }
             val covered = if (settings.cameraLevel >= CameraLevel.COMPRESSED &&
                 cameraRecovery.level >= CameraLevel.METADATA && a7Job?.isActive != true) {
                 requestCameraInputs(programme.contentId,channels,null,true,"DETECTION")

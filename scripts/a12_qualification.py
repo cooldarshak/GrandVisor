@@ -143,13 +143,25 @@ def assess(row, remote=False):
         reasons.append(row.get("reason") or row.get("state") or "DEADLINE")
     if same and report.get("outcome") in ("TIMEOUT", "FAILED", "PLAYBACK_ERROR"):
         reasons.append(report["outcome"])
-    proof = (same and not remote and "receiver" not in report and row.get("evidence") != "INTENT_MISMATCH" and a7.get("senderOnly") is False and report.get("clock") == "MONOTONIC" and
-             report.get("frameEvidenceScope") == "EGL_COMPOSITOR_TIMESTAMP" and
+    pair = (same and not remote and "receiver" not in report and row.get("evidence") != "INTENT_MISMATCH" and
+             a7.get("senderOnly") is False and report.get("clock") == "MONOTONIC" and
              report.get("outcome") == "MOVING_REQUESTED_ATLAS" and all(map(ns, (start, tap, first, end, pts, last))) and
              0 < start <= tap <= first < end and pts < last)
+    proof = pair and report.get("frameEvidenceScope") == "EGL_COMPOSITOR_TIMESTAMP"
+    submitted = pair and report.get("frameEvidenceScope") == "TEXTURE_VIEW_SWAP_SUBMISSION"
+    submission = end-start if submitted else None
+    if submitted:
+        if submission >= limit or (category != "MOVING" and ns(prep) and submission+prep >= CEILING):
+            reasons.append("DEADLINE")
+        if "submissionNs" in row and submission != row["submissionNs"]:
+            gaps.append("SUBMISSION_MISMATCH")
+    if row.get("continuity") == "Fail":
+        reasons.append("CONTINUITY")
     elapsed = end - start if proof else None
     inclusive = elapsed + prep if proof and ns(prep) and category != "MOVING" else None
-    if not proof:
+    if submitted:
+        gaps.append("SUBMISSION_ONLY")
+    elif not proof:
         gaps.append("RECEIVER_PROOF" if remote else "DISPLAY_PAIR_OR_CLOCK")
     else:
         if elapsed >= limit:
@@ -190,10 +202,12 @@ def assess(row, remote=False):
     if row.get("experiment") == "E6" and (not ns(row.get("actualPhase")) or row.get("actualPhase") != row.get("phase")):
         gaps.append("PHASE")
     return dict(index=row.get("index"), intent=intent, state=row.get("state"), initiated=row.get("initiated") is True,
-                failures=sorted(set(reasons)), gaps=gaps, elapsedNs=elapsed, inclusiveNs=inclusive,
-                history=history, videoStages=video_stages(row, reads, start, end) if proof else {},
+                failures=sorted(set(reasons)), gaps=sorted(set(gaps)), elapsedNs=elapsed, inclusiveNs=inclusive,
+                history=history, submissionNs=submission,
+                submissionStages=video_stages(row, reads, start, end) if submitted else {},
+                videoStages=video_stages(row, reads, start, end) if proof else {},
                 receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None,
-                timeline=timeline(start, end, reads) if proof else [], reads=reads, feeds=report.get("feeds", []),
+                timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
                 observations={k: row[k] for k in ("driver", "actualDriver", "requestedHeight", "actualHeight",
                               "positionMs", "phase", "offsetUs", "entryUs", "map", "tower", "thermal", "pssKb",
@@ -308,6 +322,7 @@ def summarize(paths):
             gaps=Counter(reason for r in rows for reason in r["gaps"]),
             videoStages={k: distribution([r["videoStages"][k] for r in started if k in r["videoStages"]])
                          for k in ("intentToReadNs", "readToDispatchNs", "dispatchToBodyNs", "bodyToMotionNs")},
+            submissionNs=distribution([r["submissionNs"] for r in started if r["submissionNs"] is not None]),
             senderUpperNs=distribution([r["upperBoundNs"] for r in started if r["upperBoundNs"] is not None]),
             states=Counter(r["state"] for r in rows), failed=sum(bool(r["failures"]) for r in rows),
             firstFailure=next((r["index"] for r in rows if r["failures"]), None),

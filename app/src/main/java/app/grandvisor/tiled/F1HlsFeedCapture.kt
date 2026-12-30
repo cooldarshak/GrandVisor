@@ -263,7 +263,15 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         private set
 
     data class PickerMediaWindow(val positionMs: Long, val programmeStartUs: Long, val durationUs: Long,
-                                 val queueBoundaryMs: Long = positionMs)
+                                 val queueBoundaryMs: Long = positionMs) {
+        // Admission evidence is separate from media identity. Never mutate
+        // a window retained by another subscriber, or widen a restricted one.
+        var selectedOnly: Boolean = false
+            private set
+
+        fun withSelectedOnly(limited: Boolean): PickerMediaWindow =
+            if (!limited || selectedOnly) this else copy().also { it.selectedOnly=true }
+    }
 
     class WarmProgress {
         var averageBitrate:Int?=null
@@ -738,7 +746,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         remaining(), app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
                     // Queued prerequisites cannot consume more than the
                     // active worker limit. Keep a lane for programme refill.
-                    val slots = if (idle == 0 && spare()) 1 else idle
+                    fun selected(lane:LoadedVod) = !speculativeMetadata && currentReserve!=null &&
+                        ArchiveCameraInit.selectedOverlap(minOf(workers,workerLimit),active.get(),
+                            app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                            app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get(),
+                            remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height)
+                    val ordinarySlots = if (idle == 0 && spare()) 1 else idle
+                    val selectedOnly = ordinarySlots==0 && selected(waiting.values.first().first)
+                    val slots = if (selectedOnly) 1 else ordinarySlots
                     // Completed reads retain their cancellation handles but no
                     // longer consume a lane in a multi-camera edit.
                     while (earlyReads.count { !it.isCompleted } < slots && waiting.isNotEmpty()) {
@@ -746,7 +761,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         val (lane, pending) = waiting.remove(index)!!
                         earlyReads.add(overlapOwner.launch {
                             val target = window() ?: return@launch
-                            if (earlyPrior != null && incoming.size == 1 && target.queueBoundaryMs == target.positionMs &&
+                            // The window callback validates owner, playback, speed
+                            // and fresh reserve. Recheck worker availability after
+                            // that main-thread sample, before any transport opens.
+                            val limited = target.selectedOnly || selectedOnly || remaining()<12_000L
+                            if (limited && !selected(lane)) return@launch
+                            if (!limited && earlyPrior != null && incoming.size == 1 && target.queueBoundaryMs == target.positionMs &&
                                 runningFrameRate == 50.0 && app.grandvisor.CameraDemand.smallCameraRung(lane.offer.format?.height)) {
                                 fun decline(reason: String) {
                                     if (app.grandvisor.DiagnosticLogs.recording)
@@ -796,8 +816,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     // Recheck after the Main clock sample. Only the
                                     // selected camera, never an optional prior, can
                                     // borrow measured spare capacity.
+                                    if (limited) {
+                                        if (!selected(lane)) return@runInterruptible
+                                        if (app.grandvisor.DiagnosticLogs.recording)
+                                            android.util.Log.i("PitwallPlanT",
+                                                "A12_SELECTED_OVERLAP lane=$index workers=$workers active=${active.get()} reserveMs=${remaining()}")
+                                    }
                                     readEarlyCamera(lane, target, index, null, pending = pending,
-                                        spareRead = { slots == 1 && spare() }) {
+                                        spareRead = { !limited && slots == 1 && spare() }) {
                                         task?.isActive == true && editNetwork == metadataScope()
                                     }
                                 }

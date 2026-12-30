@@ -76,6 +76,25 @@ internal object A12Campaign {
                     for (path in if (reverse) paths.reversed() else paths)
                         ordered.addAll(group.map { it.copy(path=path) })
                 }
+                "E4" -> {
+                    // Keep the same chosen driver and replay anchor for both controllers.
+                    val pair=group.filter { it.arm=="MATCHED" }
+                    val paths=listOf("BASELINE","ACQUISITION")
+                    for (path in if (reverse) paths.reversed() else paths)
+                        ordered.addAll(pair.map { it.copy(path=path) })
+                    ordered.addAll(group.filterNot { it.arm=="MATCHED" })
+                }
+                "E5" -> {
+                    // Multiple incoming lanes exercise admission. The follow-on add and
+                    // replacement keep lanes in place so reuse sees an incumbent graph.
+                    val paths=listOf("BASELINE","ADMISSION","REUSE")
+                    val offset=Math.floorMod(seed+round,paths.size.toLong()).toInt()
+                    for (path in paths.drop(offset)+paths.take(offset)) {
+                        for ((op,n) in listOf("BATCH" to 4,"ADD" to 5,"REPLACE" to 5,"RESET" to 1))
+                            ordered.add(A12Case("E5","COMPARISON",op,n,round=round,path=path))
+                    }
+                    ordered.addAll(group)
+                }
                 "E6" -> for ((i,trial) in group.withIndex()) {
                     if (trial.phase<0) { ordered.add(trial); continue }
                     val paths=listOf("BASELINE","ENTRY","QUEUE","PROGRESSIVE","ACQUISITION")
@@ -183,4 +202,47 @@ internal class A12Journal(private val folder: File) {
         atomicWrite(copy,previous.toString().toByteArray())
     }
     companion object { private const val LIMIT = 4L*1024*1024 }
+}
+
+/** Require three distinct post-transition samples spanning at least two
+ * normal 500 ms ticks. Repeated polling of one receipt is not evidence.
+ * Progress-only owners are separate from video+sink observations. */
+internal class A12StableWindow(private val afterMs:Long) {
+    private var first=-1L
+    private var last=-1L
+    private var previousVideo=-1L
+    private var previousAudio:Long?=null
+    private var epoch=Long.MIN_VALUE
+    private var counter=Long.MIN_VALUE
+    private var count=0
+
+    fun sample(at:Long, clock:Long, video:Long, audio:Long?, faults:Long, ready:Boolean):Boolean {
+        if (!ready || at<=afterMs || video<0 || audio!=null && audio<0) {
+            count=0
+            return false
+        }
+        if (at==last && faults==counter && clock==epoch) return false
+        val oldAudio=previousAudio
+        if (count==0 || at-last !in 1..1500 || faults!=counter || clock!=epoch ||
+            video<=previousVideo || (audio==null)!=(oldAudio==null) ||
+            audio!=null && oldAudio!=null && audio<=oldAudio) {
+            first=at
+            count=0
+        }
+        last=at
+        previousVideo=video
+        previousAudio=audio
+        counter=faults
+        epoch=clock
+        count++
+        return count>=3 && last-first>=900
+    }
+
+    companion object {
+        fun fail(row:JSONObject) {
+            row.put("continuity","Fail")
+            if (row.optString("state")!="FAIL") row.put("reason","CONTINUITY_BREAK")
+            row.put("state","FAIL")
+        }
+    }
 }

@@ -38,7 +38,7 @@ internal object A12Report {
         val same = id > 0 && report.optLong("intent",-1) == id && report.optLong("id",-1) == id &&
             timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
-            .put("a7",a7.select("intent category coldCamera bodyHistory continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToFirstByteMs"))
+            .put("a7",a7.select("intent category coldCamera bodyHistory continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("events",trace?.optJSONArray("events"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs predecodeAtApply"))
@@ -66,11 +66,15 @@ internal object A12Report {
         val returned = receiver?.optLong("senderReceiptNs",-1) ?: -1L
         val upper = if (id > 0 && id == report.optLong("id",-1) && start > 0 && returned >= start) returned-start else null
         row.put("upperBoundNs",upper)
-        val moving = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
-            report.optString("frameEvidenceScope") == "EGL_COMPOSITOR_TIMESTAMP" &&
+        val pair = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
             report.optLong("tapMonotonicNs") in start..first && end > first && pts >= 0 &&
             report.optLong("confirmedMovingCodecPtsUs",-1) > pts
+        val moving = pair && report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP"
+        val submitted = pair && report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION"
+        // TextureView gives a lower bound only. A late submission proves a miss.
+        // A fast submission cannot prove presentation.
+        if (submitted) row.put("submissionNs",end-start)
         val category = a7.optString("category")
         val limit = when (category) {
             "MOVING" -> 100_000_000L
@@ -79,9 +83,10 @@ internal object A12Report {
         }
         val prep = row.optLong("prepNs",-1)
         val elapsed = end - start
-        val late = moving && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
+        val late = (moving || submitted) && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
             upper != null && receiver != null && receiver.optLong("receiverMotionNs",-1) >= limit
-        val interrupted = receiver != null && upper != null && (receiver.optInt("videoDecoders") > 1 ||
+        val interrupted = row.optString("continuity") == "Fail" ||
+            receiver != null && upper != null && (receiver.optInt("videoDecoders") > 1 ||
             receiver.optInt("underruns") > 0 || receiver.optInt("drops") > 0 || receiver.opt("sameDecoder")==false) ||
             receiver == null && same && (listOf("audioUnderruns","audioErrors","videoDecoderEvents","audioTrackEvents")
             .any { a7.optLong(it) > 0 } || listOf("decoderCountAtStart","decoderCountAtEnd").any { a7.optInt(it) > 1 })
@@ -97,6 +102,7 @@ internal object A12Report {
         val gap = when {
             receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
             !same -> "INTENT_MISMATCH"
+            submitted -> "SUBMISSION_ONLY"
             !moving -> "MISSING_DISPLAY_PAIR"
             evidence.optInt("dropped") > 0 -> "TRUNCATED"
             a7.opt("continuityObserved") != true -> "CONTINUITY_UNVERIFIED"
@@ -186,10 +192,15 @@ internal object A12Report {
             "$verdict " + rows.count { (if (it.optBoolean("missed")) "Fail" else it.optString("timing","Open")) == verdict }
         })
         appendLine("Intent " + distribution(times))
+        val submissions=rows.mapNotNull { (it.opt("submissionNs") as? Number)?.toLong() }
+        if (submissions.isNotEmpty()) {
+            appendLine("TextureView submissions only · display unverified · "+distribution(submissions))
+            appendLine("Already late at submission · "+submissions.count { it>=CEILING })
+        }
         appendLine("With preparation " + distribution(rows.mapNotNull {
             if (it.has("elapsedNs") && it.optLong("prepNs",-1) >= 0) it.optLong("elapsedNs")+it.optLong("prepNs") else null
         }))
-        val remote = rows.mapNotNull { (it.opt("upperBoundNs") as? Number)?.toLong() }
+        val remote = rows.filter { it.optJSONObject("report")?.has("receiver")==true }.mapNotNull { (it.opt("upperBoundNs") as? Number)?.toLong() }
         if (remote.isNotEmpty()) {
             appendLine("Sender receipt upper bound · " + distribution(remote))
             appendLine("Includes return transport · receiver presentation unverified · ${remote.count { it >= CEILING }} late receipts")
@@ -201,7 +212,7 @@ internal object A12Report {
         for ((title,row) in listOf("First failure" to first,"Worst" to worst,"First gap" to all.firstOrNull { it.optString("state")=="OPEN" })) {
             if (row == null) continue
             val receipt = row.optJSONObject("report")
-            val elapsed = row.optLong("elapsedNs",row.optLong("upperBoundNs"))
+            val elapsed = row.optLong("elapsedNs",row.optLong("submissionNs",row.optLong("upperBoundNs")))
             val over = maxOf(0L,elapsed-row.optLong("limitNs",CEILING),elapsed+row.optLong("prepNs")-CEILING)
             appendLine("$title · ${row.optString("experiment")} #${row.optInt("index")} ${row.optString("reason")} · over $over ns")
             appendLine("${row.optString("driver","?")} → ${row.optString("actualDriver","?")} · ${row.optInt("feedCount")} feeds · ${row.optString("requestedHeight","?")} → ${row.optString("actualHeight","?")}p")
@@ -266,7 +277,7 @@ internal object A12Report {
                         val name = "events-$index.jsonl"
                         logs.put(name)
                         write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity actualPhase offsetUs entryUs readyNs startupReadyMs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity actualPhase offsetUs entryUs readyNs startupReadyMs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
                                 .put("report",row.optJSONObject("report")).put("run",serial).toString()
                         })
                     }

@@ -35,3 +35,11 @@ Run `python3 scripts/a11_qualification.py --a12 first.zip second.zip` to check m
 The `history` field separates a refetch, a prepared camera, a moving camera, preparation before intent and a network request with unknown history. `UNSEEN_IN_EPOCH` requires an A7 cold camera receipt, unseen body history and zero recorded preparation. It still leaves the offer, licence, connection and final adoption chain open. A network request alone cannot establish that a camera was genuinely cold.
 
 For eligible single additions, `videoStages` reports intent to read, read to dispatch, dispatch to first body byte and first body byte to confirmed motion. All four intervals use one request, selected by earliest body arrival among completed incoming video reads with usable timestamps. The read index refers to the original zero-based attempt array of reads. Transport offsets have millisecond precision. The last interval can overlap other transfers, reconstruction and rendering. These are diagnostic intervals, not proof that the decoder consumed that request. Missing stages are excluded from the corresponding distribution. Receiver round trips remain separate.
+
+## Automatic comparisons after build 195
+
+E4 runs the matched picker and injected Director pair under both baseline and acquisition. Both use the same selected driver and, on a local replay, the same seek anchor. Natural Director observation remains separate. Check realised position, media history and quality before comparing times.
+
+E5 now rotates baseline, admission and reuse over a four-step sequence. Each block starts on the main programme, adds three cameras, adds a fourth, replaces one and returns to main only. The driver ordering is seeded per round across paths. A missing setup leaves the dependent step open. The original 1–10 feed network and resident sweeps still run. A single explicitly selected path still runs by itself.
+
+The acquisition path requires local or sender-owned delivery. Admission and reuse require a local clear archive with control over the video graph. A remote or protected owner that cannot support a comparison reports that limitation. No arm forces a second decoder or changes ordinary playback policy. Having a scheduled case proves neither that its optimisation was used nor that the result met the deadline.

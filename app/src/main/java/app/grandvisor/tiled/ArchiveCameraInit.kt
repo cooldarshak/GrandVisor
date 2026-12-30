@@ -34,6 +34,18 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
             else -> null
         }
 
+        /** The selected body can overlap its own init when two worker
+         * slots remain. Keep one free for programme refill. This narrower
+         * case never authorizes prior reads, batches or a second body. */
+        fun selectedOverlap(workers:Int, unfinished:Int, programme:Int, preparations:Int, owned:Int,
+                            reserveMs:Long, thermal:Int, incoming:Int, height:Int?):Boolean {
+            if (incoming!=1 || !app.grandvisor.CameraDemand.smallCameraRung(height) ||
+                workers !in 3..8 || unfinished !in 0..workers-2 ||
+                programme!=0 || preparations<0 || owned !in 0..workers-2 || preparations>owned ||
+                reserveMs<ArchiveCameraChange.METADATA_OVERLAP_MS || thermal !in 0..2) return false
+            return true
+        }
+
         /** One selected camera may use a spare transport while its own map loads.
          * Count outstanding metadata, competing batches and actual programme
          * transfers. Keep a lane for audio/refill even with healthy reserve. */

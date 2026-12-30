@@ -114,6 +114,32 @@ class A12CampaignTest {
         assertTrue(single.all { it.path=="ENTRY" && it.arm=="PHASE" })
     }
 
+    @Test fun automaticScheduleCoversEveryCandidateEvenWithoutIndexedPhasesExceptEntry() {
+        val full=A12Campaign.plan(null,false,96,3L)
+        assertEquals(CameraCoordinator.Candidate.entries.map { it.name }.toSet(),full.map { it.path }.toSet())
+        val noIndex=A12Campaign.plan(null,false,0,3L)
+        assertEquals(full.map { it.path }.toSet()-"ENTRY",noIndex.map { it.path }.toSet())
+        for (round in 0..2) {
+            val matched=A12Campaign.plan("E4",false,0,0L,round).filter { it.arm=="MATCHED" }
+            assertEquals(4,matched.size)
+            assertEquals(setOf("BASELINE","ACQUISITION"),matched.map { it.path }.toSet())
+            assertEquals(matched.take(2).map { it.operation },matched.takeLast(2).map { it.operation })
+            assertEquals(setOf(true,false),matched.take(2).map { it.director }.toSet())
+            val blocks=A12Campaign.plan("E5",false,96,0L,round).filter { it.arm=="COMPARISON" }.chunked(4)
+            assertEquals(3,blocks.size)
+            assertEquals(listOf("BASELINE","ADMISSION","REUSE")[round],blocks.first().first().path)
+            for (block in blocks) {
+                assertEquals(1,block.map { it.path }.distinct().size)
+                assertEquals(listOf("BATCH","ADD","REPLACE","RESET"),block.map { it.operation })
+                assertEquals(listOf(4,5,5,1),block.map { it.feedCount })
+                assertTrue(block.all { it.round==round && it==A12Case.from(it.json()) })
+            }
+        }
+        assertTrue(A12Campaign.plan("E5",false,96,0L,selected="REUSE").all {
+            it.path=="REUSE" && it.arm!="COMPARISON"
+        })
+    }
+
     @Test fun rapidSelectionRetainsSupersessionAndRetriesOnlyMissingFinalAction() {
         val cases=A12Campaign.plan("E5",false,96,2L)
         val rapid=cases.indexOfFirst { it.operation=="RAPID_APPLY" }
@@ -127,5 +153,53 @@ class A12CampaignTest {
         rows.put(JSONObject().put("index",rapid).put("state","OBSERVED"))
         assertFalse(rapid in A12Campaign.pending(run,true))
         assertEquals("SUPERSEDED",rows.getJSONObject(0).getString("reason"))
+    }
+
+    @Test fun startupBreakAtThirdSampleCannotContaminateNextCamera() {
+        val baseline=A12StableWindow(0L)
+        assertFalse(baseline.sample(1,0,100,110,0,false))
+        assertFalse(baseline.sample(502,0,600,610,0,true))
+        // #195 delivered a video/audio lifecycle change at +1010ms.
+        assertFalse(baseline.sample(1010,0,1100,1090,1,true))
+        repeat(20) { assertFalse(baseline.sample(1010,0,1100,1090,1,true)) }
+        assertFalse(baseline.sample(1511,0,1600,1590,1,true))
+        assertTrue(baseline.sample(2011,0,2100,2090,1,true))
+    }
+
+    @Test fun seekRecoveryRequiresFreshAdvancingVideoAndSoundInOneEpoch() {
+        val window=A12StableWindow(500)
+        assertFalse(window.sample(450,7,100,110,0,true))
+        assertFalse(window.sample(900,7,600,590,0,true))
+        assertFalse(window.sample(1400,8,1100,1090,0,true))
+        assertFalse(window.sample(1900,8,1600,1590,0,true))
+        assertFalse(window.sample(2400,8,2100,1590,0,true))
+        assertFalse(window.sample(2900,8,2100,2590,0,true))
+        assertFalse(window.sample(5000,8,4200,4690,0,true))
+        assertFalse(window.sample(5500,8,4700,5190,0,true))
+        assertTrue(window.sample(6000,8,5200,5690,0,true))
+    }
+
+    @Test fun receiverProgressCannotBeCombinedWithSubmissionEvidence() {
+        val window=A12StableWindow(0)
+        assertFalse(window.sample(500,1,50,40,1,true))
+        assertFalse(window.sample(1000,1,550,540,1,true))
+        assertFalse(window.sample(1500,1,950,null,1,true))
+        assertFalse(window.sample(2000,1,1450,null,1,true))
+        assertFalse(window.sample(2500,1,1950,null,1,false))
+        assertFalse(window.sample(3000,1,2450,null,1,true))
+        assertFalse(window.sample(3500,1,2950,null,1,true))
+        assertTrue(window.sample(4000,1,3450,null,1,true))
+    }
+
+    @Test fun lateMotionCannotEraseAContinuityAlarmOrTheDeadlineMiss() {
+        val row=JSONObject().put("state","RUNNING").put("intent",2)
+        A12StableWindow.fail(row)
+        assertEquals("CONTINUITY_BREAK",row.getString("reason"))
+        row.put("elapsedNs",3505817968L).put("reason","DEADLINE").put("missed",true)
+        A12StableWindow.fail(row)
+        assertEquals("FAIL",row.getString("state"))
+        assertEquals("Fail",row.getString("continuity"))
+        assertEquals("DEADLINE",row.getString("reason"))
+        assertEquals(3505817968L,row.getLong("elapsedNs"))
     }
 }

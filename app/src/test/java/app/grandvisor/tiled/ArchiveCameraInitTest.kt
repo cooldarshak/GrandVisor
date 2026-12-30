@@ -10,6 +10,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraInitTest {
+    @Test fun limitedWindowDoesNotChangeMediaIdentityOrModifyAnotherRequest() {
+        val shared = F1HlsFeedCapture.PickerMediaWindow(2500L, 0L, 1920000L)
+        val limited = shared.withSelectedOnly(true)
+        assertEquals(shared, limited)
+        assertFalse(shared.selectedOnly)
+        assertTrue(limited.selectedOnly)
+        assertSame(shared, shared.withSelectedOnly(false))
+        assertSame(limited, limited.withSelectedOnly(false))
+    }
+
+
     @Test fun onePriorCanStartAfterTheMapReleasesItsWorker() {
         fun gate(remaining: Int, workers: Int = 3, reserve: Long = 12_000L, busy: Int = 0, heat: Int = 0) =
             ArchiveCameraInit.priorBlock(workers, remaining, reserve, busy, heat)
@@ -78,6 +89,28 @@ class ArchiveCameraInitTest {
                 }
             }
         }
+    }
+
+    @Test fun singleSelectedCameraMayUseIdleWorkerDuringInitWithEightSecondsOfReserve() {
+        fun allowed(workers:Int=4,unfinished:Int=1,programme:Int=0,preparations:Int=1,owned:Int=1,
+                    reserve:Long=8_000,thermal:Int=0,incoming:Int=1,height:Int?=540) =
+            ArchiveCameraInit.selectedOverlap(workers,unfinished,programme,preparations,owned,
+                reserve,thermal,incoming,height)
+        assertTrue(allowed())
+        assertTrue(allowed(workers=3))
+        assertTrue(allowed(unfinished=2,reserve=9_242))
+        assertTrue(allowed(unfinished=2,reserve=10_941))
+        assertFalse(allowed(workers=2))
+        assertFalse(allowed(unfinished=3))
+        assertFalse(allowed(owned=3))
+        assertFalse(allowed(programme=1))
+        assertFalse(allowed(preparations=2))
+        assertFalse(allowed(reserve=7_999))
+        assertFalse(allowed(thermal=3))
+        assertFalse(allowed(thermal=-1))
+        assertFalse(allowed(incoming=2))
+        assertFalse(allowed(height=1080))
+        assertFalse(allowed(height=null))
     }
 
     @Test fun parallelInitAndVideoRespectActiveTransportBudgetAndProgrammeReserve() {

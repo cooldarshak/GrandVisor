@@ -46,6 +46,17 @@ class A12ReportTest {
         }
     }
 
+    @Test fun textureSubmissionIsOnlyALowerBoundAndNeverPassesDisplay() {
+        for (duration in listOf(699_999_999L,700_000_000L,3_505_818_000L)) {
+            val a=attempt()
+            A12Report.observe(a,receipt(duration).put("frameEvidenceScope","TEXTURE_VIEW_SWAP_SUBMISSION"))
+            assertEquals(duration,a.getLong("submissionNs"))
+            assertTrue(!a.has("elapsedNs"))
+            assertEquals("SUBMISSION_ONLY",a.getString("evidence"))
+            assertEquals(if(duration<700_000_000L) "OPEN" else "FAIL",a.getString("state"))
+        }
+    }
+
     @Test fun preparationAndEarlierMissesStayInsideDeadline() {
         val a = attempt().put("prepNs",500_000_000)
         A12Report.observe(a,receipt(200_000_000))
@@ -99,5 +110,13 @@ class A12ReportTest {
         assertEquals(4,groups.getJSONObject(0).getInt("initiated"))
         assertEquals(96,groups.getJSONObject(0).getInt("remainingAttempts"))
         assertEquals(1,coverage.duplicateCallbacks)
+    }
+
+    @Test fun lateReceiptCannotEraseAnEarlierContinuityFault() {
+        val row = attempt().put("state","FAIL").put("continuity","Fail").put("reason","CONTINUITY_BREAK")
+        A12Report.observe(row,receipt(700_000_000L))
+        assertEquals("Fail",row.getString("continuity"))
+        assertEquals("Fail",row.getString("timing"))
+        assertEquals("DEADLINE",row.getString("reason"))
     }
 }

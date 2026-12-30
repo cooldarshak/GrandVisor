@@ -22,6 +22,7 @@ internal class A7SessionEvidence {
     private var firstBreakMs: Long? = null
 
     private var last: Sample? = null
+    internal val lastSample: Sample? get() = last
     private var started = 0L
     private var logged = 0L
     private var samples = 0

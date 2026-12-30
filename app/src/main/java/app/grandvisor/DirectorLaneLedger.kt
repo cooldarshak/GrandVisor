@@ -6,7 +6,8 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
     private data class Lane(val event: DirectorEventCoverage.Key, val driver: String)
     private class State(val first: Long, var attempt: Int = 0, var sent: Long? = null,
                         var submitted: Boolean = false, var trace: Long? = null,
-                        var transfer: Any? = null, var phase: String = "DETECTED")
+                        var transfer: Any? = null, var phase: String = "DETECTED",
+                        var transferStart: Long = -1L)
     private val active = linkedMapOf<Lane, State>()
     private var owner: CameraOutput? = null
     private var epoch = Long.MIN_VALUE
@@ -38,6 +39,7 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
             val visible = driver in submitted
             if (visible != state.submitted) {
                 state.submitted = visible
+                if (visible) state.transfer = null
                 state.sent = null
                 emit(key,state,now,if (visible) "SUBMITTED" else "LOST")
             }
@@ -56,13 +58,25 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
             if (lane.driver != driver || state.submitted) continue
             if (phase == "WAITING" || phase == "JOINED" || phase == "RESIDENT") {
                 if (key == state.transfer && phase == "JOINED") continue
+                if (phase == "WAITING" || key != state.transfer) state.transferStart = now
                 state.transfer = key
             }
-            if (key != state.transfer || phase == state.phase) continue
+            if (key != state.transfer) continue
+            if (phase == "FAILED" || phase == "CANCELLED" || phase == "TIMEOUT" ||
+                phase == "RETURNED" || phase == "RESIDENT") state.transfer = null
+            if (phase == state.phase) continue
             state.phase = phase
             emit(lane,state,now,phase)
-            if (phase in setOf("FAILED","CANCELLED","TIMEOUT")) state.transfer = null
         }
+    }
+
+    // Assigning a draft tile removes it from the next acquisition shortlist.
+    // Keep its exact in-flight resource until submission or departure. Repeated
+    // Apply joins never refresh the original worker budget. The broker still
+    // enforces its independent timeout and all owner/authorization checks.
+    fun publishing(driver: String, resource: Any): Boolean = active.any { (lane,state) ->
+        lane.driver == driver && !state.submitted && state.transfer == resource &&
+            state.transferStart >= 0 && last - state.transferStart < PickerWarmSelectionPolicy.PICKER_BUDGET_MS
     }
 
     fun bind(current: Long, drivers: Set<String>, trace: Long, now: Long) {
