@@ -42,8 +42,8 @@ internal class A12Coverage(private val current: JSONObject) {
             val a7 = report.optJSONObject("a7") ?: return false
             if (a7.optLong("intent",-1) != id) return false
             if (!local || report.has("receiver")) {
-                val receipt = report.optJSONObject("receiver")?.optLong("senderReceiptNs",-1) ?: -1L
-                if (!local && start > 0 && receipt >= start && row.optLong("upperBoundNs",-1) == receipt-start)
+                val bound = A12Report.receiverBound(report.optJSONObject("receiver"),id,start)
+                if (!local && bound != null && row.optLong("upperBoundNs",-1) == bound)
                     receiverBounds++
                 return false
             }

@@ -415,6 +415,50 @@ class PlaybackTimingWorkCoordinatorTest {
         work.cancelCapture()
     }
 
+    @Test fun retainedInstallPublishesBeforeRetirementButBlocksAnotherOverlap() = runBlocking {
+        val work = PlaybackWorkCoordinator(this)
+        val ready = CompletableDeferred<Unit>()
+        val allowDrain = CompletableDeferred<Unit>()
+        val published = CompletableDeferred<Unit>()
+        val refreshable = CompletableDeferred<Unit>()
+        fun source() = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() = Unit
+        }
+        val incumbent = source()
+        val first = work.prepareCapture(incumbent)
+        work.launchCapture(this,first) {
+            work.allowRollingRefresh(first)
+            ready.complete(Unit)
+            try { awaitCancellation() }
+            finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { allowDrain.await() } }
+        }
+        try {
+            withTimeout(2000L) { ready.await() }
+            val next = work.prepareCapture(source(),refreshInstalled=true)
+            work.launchCapture(this,next) {
+                assertTrue(work.refreshing(incumbent))
+                work.claimCameraHandoff(next)
+                assertFalse(work.restoreRollingRefresh(next))
+                val retiring = requireNotNull(work.beginRollingRefreshRetirement(next))
+                assertFalse(retiring.isCompleted)
+                published.complete(Unit)
+                assertTrue(retiring.await())
+                work.allowRollingRefresh(next)
+                refreshable.complete(Unit)
+                awaitCancellation()
+            }
+            withTimeout(2000L) { published.await() }
+            assertTrue(work.ownsCapture(next))
+            assertFalse(work.canRefreshInstalled())
+            allowDrain.complete(Unit)
+            withTimeout(2000L) { refreshable.await() }
+            assertTrue(work.canRefreshInstalled())
+        } finally {
+            allowDrain.complete(Unit)
+            work.cancelCapture()
+        }
+    }
+
     @Test fun rejectedRollingCandidateRestoresTheRunningProducerAndReleasesItsOwnStorage() = runBlocking {
         val work = PlaybackWorkCoordinator(this)
         val ready = CompletableDeferred<Unit>()

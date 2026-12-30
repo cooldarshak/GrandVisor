@@ -219,36 +219,65 @@ internal object A12Campaign {
 /** App-private, atomic and bounded. Never silently evict an earlier failure. */
 internal class A12Journal(private val folder: File) {
     private val head = File(folder,"latest.json")
-    fun load(): JSONObject? {
+    private fun digest(bytes:ByteArray) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+
+    @Synchronized fun load(): JSONObject? {
         if (!head.exists()) return null
         if (head.length() !in 1..LIMIT) throw IOException("Invalid A12 checkpoint")
-        return JSONObject(head.readText()).also(A12Campaign::recover)
+        val text=head.readText()
+        val run=JSONObject(text)
+        if (run.has("pendingPartHash")) {
+            val expected=run.remove("pendingPartHash") as? String ?: throw IOException("Invalid A12 seal")
+            // The head still contains all rows. Recover either side of the
+            // part rename without re-running the attempts or losing failures.
+            val suffix=",\"pendingPartHash\":\"$expected\"}"
+            if (!text.endsWith(suffix)) throw IOException("Invalid A12 rotation suffix")
+            val bytes=(text.dropLast(suffix.length)+"}").toByteArray()
+            if (digest(bytes)!=expected) throw IOException("A12 checkpoint changed during rotation")
+            rotate(run,bytes,expected)
+        }
+        return run.also(A12Campaign::recover)
     }
-    fun save(run: JSONObject) {
+
+    @Synchronized fun save(run: JSONObject) {
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Cannot create A12 folder")
-        var bytes = run.toString().toByteArray()
-        // The last row can still be collecting late evidence. Only seal
-        // completed rows, preserving a compact resume index across parts.
+        val bytes = run.toString().toByteArray()
         val rows=run.optJSONArray("attempts")
         if (bytes.size>3*1024*1024 && rows!=null && rows.length()>1 &&
-            rows.getJSONObject(rows.length()-1).getString("state")!="RUNNING") {
-            val part=run.optInt("part")
-            val id=java.util.UUID.fromString(run.getString("id"))
-            val target=File(folder,"$id-$part.json")
+            (0 until rows.length()).none { rows.getJSONObject(it).getString("state")=="RUNNING" }) {
             checkSpace()
-            atomicWrite(target,bytes)
-            val done=run.optJSONObject("done") ?: JSONObject()
-            val used=run.optString("used").split(",").filter { it.isNotBlank() }.toMutableSet()
-            for(i in 0 until rows.length()) {
-                val row=rows.getJSONObject(i)
-                done.put(row.getInt("index").toString(),if (A12Campaign.failure(row)!=null) "FAIL" else row.getString("state"))
-                used.addAll(row.optString("driver").split(",").filter { it.isNotBlank() })
-            }
-            run.put("done",done).put("part",part+1).put("used",used.joinToString(","))
-                .put("ordinal",run.optInt("ordinal")+rows.length()).put("attempts",JSONArray())
-            bytes=run.toString().toByteArray()
+            val hash=digest(bytes)
+            val pending=bytes.toString(Charsets.UTF_8).dropLast(1)+",\"pendingPartHash\":\"$hash\"}"
+            atomicWrite(head,pending.toByteArray())
+            rotate(run,bytes,hash)
+        } else atomicWrite(head,bytes)
+    }
+
+    private fun rotate(run:JSONObject,bytes:ByteArray,hash:String) {
+        val part=run.optInt("part")
+        val id=java.util.UUID.fromString(run.getString("id"))
+        val target=File(folder,"$id-$part.json")
+        if (target.exists()) {
+            if (target.length()!=bytes.size.toLong() || digest(target.readBytes())!=hash)
+                throw IOException("Conflicting A12 part $part")
+        } else atomicWrite(target,bytes)
+        val rows=run.getJSONArray("attempts")
+        val done=JSONObject(run.optJSONObject("done")?.toString() ?: "{}")
+        val used=run.optString("used").split(",").filter { it.isNotBlank() }.toMutableSet()
+        for(i in 0 until rows.length()) {
+            val row=rows.getJSONObject(i)
+            done.put(row.getInt("index").toString(),if (A12Campaign.failure(row)!=null) "FAIL" else row.getString("state"))
+            used.addAll(row.optString("driver").split(",").filter { it.isNotBlank() })
         }
-        atomicWrite(head,bytes)
+        val hashes=JSONObject(run.optJSONObject("partHashes")?.toString() ?: "{}").put(part.toString(),hash)
+        val index=JSONObject().put("done",done).put("part",part+1).put("used",used.joinToString(","))
+            .put("partHashes",hashes).put("ordinal",run.optInt("ordinal")+rows.length()).put("attempts",JSONArray())
+        val next=JSONObject()
+        for (key in run.keys()) if (!index.has(key)) next.put(key,run.get(key))
+        for (key in index.keys()) next.put(key,index.get(key))
+        atomicWrite(head,next.toString().toByteArray())
+        for (key in index.keys()) run.put(key,index.get(key))
     }
     private fun atomicWrite(target:File,bytes:ByteArray) {
         if (bytes.size > LIMIT) throw IOException("Export A12 before continuing")
@@ -262,19 +291,40 @@ internal class A12Journal(private val folder: File) {
     }
     fun history(run:JSONObject):Sequence<JSONObject> = sequence {
         val id=java.util.UUID.fromString(run.getString("id"))
-        val files=folder.listFiles().orEmpty().filter { it.extension=="json" && it!=head && it.name!="$id.json" }
-        for (file in files.sortedBy { it.lastModified() }) {
+        // Only a committed head can name parts. Orphans and numbered
+        // copies never become separate campaigns in the qualification matrix.
+        val archived=folder.listFiles().orEmpty().filter { file ->
+            file.extension=="json" && file.name!="$id.json" &&
+                runCatching { java.util.UUID.fromString(file.nameWithoutExtension).toString()==file.nameWithoutExtension }.getOrDefault(false)
+        }
+        for (file in archived.sortedBy { it.lastModified() }) {
             if (file.length() !in 1..LIMIT) throw IOException("Invalid archived A12 checkpoint")
             val prior=JSONObject(file.readText())
+            if (prior.optString("id")!=file.nameWithoutExtension) throw IOException("A12 campaign identity mismatch")
             if (prior.optInt("build")!=run.optInt("build")) continue
-            // A crash between publishing a part and advancing latest.json
-            // leaves the head authoritative for that part.
-            if (prior.optString("id")==id.toString() && prior.optInt("part")>=run.optInt("part")) continue
+            yieldAll(parts(prior))
             yield(prior)
         }
+        yieldAll(parts(run))
         yield(run)
     }
-    fun archive() {
+    private fun parts(run:JSONObject) = sequence {
+        val id=java.util.UUID.fromString(run.getString("id"))
+        val count=run.optInt("part")
+        if (count !in 0..1024) throw IOException("Invalid A12 part count")
+        for (part in 0 until count) {
+            val file=File(folder,"$id-$part.json")
+            if (file.length() !in 1..LIMIT) throw IOException("Missing A12 part $part")
+            val bytes=file.readBytes()
+            val wanted=run.optJSONObject("partHashes")?.optString(part.toString()).orEmpty()
+            if (wanted.isNotEmpty() && digest(bytes)!=wanted) throw IOException("Damaged A12 part $part")
+            val prior=JSONObject(bytes.toString(Charsets.UTF_8))
+            if (prior.optString("id")!=id.toString() || prior.optInt("part")!=part ||
+                prior.optInt("build")!=run.optInt("build")) throw IOException("Wrong A12 part $part")
+            yield(prior)
+        }
+    }
+    @Synchronized fun archive() {
         val previous=load() ?: return
         checkSpace()
         val id = java.util.UUID.fromString(previous.getString("id"))

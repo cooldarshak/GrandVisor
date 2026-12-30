@@ -143,7 +143,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
 
     private fun incomingReads(timing: JSONObject?): List<JSONObject> {
         val intent = timing?.optJSONObject("atIntent") ?: return emptyList()
-        val lane = intent.optInt("visibleCount",-1)
+        val lane = intent.singleIncomingLane()
         val reads = timing.optJSONArray("reads") ?: return emptyList()
         if (lane <= 0 || intent.optInt("incomingCount",-1) != 1 || timing.optInt("dropped",0) != 0)
             return emptyList()

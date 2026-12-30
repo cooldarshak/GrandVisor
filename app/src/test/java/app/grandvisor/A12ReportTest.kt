@@ -40,6 +40,46 @@ class A12ReportTest {
                 .put("reads",reads)
         }
 
+    @Test fun mixedLanesKeepTransferOriginsAndReportMissingFinalMotion() {
+        for (complete in listOf(true,false)) {
+            val report=receipt(600L)
+            report.getJSONArray("requestedSources").put("ant").put("had")
+            val windows=report.getJSONObject("firstMovingFrameByFeed")
+            windows.put("ant",JSONObject(windows.getJSONObject("main").toString()).put("secondNs",start+200))
+            if (complete) windows.put("had",windows.getJSONObject("main"))
+            fun body(i:Int)=JSONObject().put("role","VIDEO").put("lane",i).put("bytes",100).put("completed",true)
+            report.getJSONObject("switchTiming")
+                .put("atIntent",JSONObject().put("visibleCount",1).put("incomingCount",2).put("incomingMask",6))
+                .put("reads",JSONArray().put(body(2).put("requestId",31)).put(body(1).put("source","JOINED")))
+            val row=attempt().put("feedCount",3)
+            A12Report.observe(row,report)
+            val evidence=row.getJSONObject("report")
+            assertEquals(200L,evidence.getLong("firstIncomingMotionNs"))
+            assertEquals(if (complete) 600L else -1L,evidence.optLong("lastIncomingMotionNs",-1))
+            val feeds=evidence.getJSONArray("feeds")
+            assertEquals("JOINED",feeds.getJSONObject(1).getJSONArray("videoOrigins").getString(0))
+            assertEquals("NETWORK",feeds.getJSONObject(2).getJSONArray("videoOrigins").getString(0))
+            assertEquals("MULTIPLE_OR_REMOVAL",row.getString("origin"))
+        }
+    }
+
+    @Test fun replacementUsesExactProducerLaneAndRejectsAmbiguousOrder() {
+        val timing=A4SwitchTiming(1L,2L)
+        timing.installed(linkedSetOf("main","new","kept"),setOf("main","old","kept"),listOf("main","old","kept"))
+        timing.verifyLaneOrder(listOf("main","new","kept"))
+        val signal=transfer()
+        val reads=signal.getJSONObject("switchTiming")
+        reads.put("atIntent",timing.snapshot().getJSONObject("atIntent"))
+        val first=attempt().put("prepNs",0L)
+        A12Report.observe(first,signal)
+        assertEquals("COLD",first.getString("origin"))
+        timing.verifyLaneOrder(listOf("main","kept","new"))
+        reads.put("atIntent",timing.snapshot().getJSONObject("atIntent"))
+        val second=attempt().put("prepNs",0L)
+        A12Report.observe(second,signal)
+        assertEquals("UNKNOWN",second.getString("origin"))
+    }
+
     @Test fun preparationOriginsAreIndependentOfRequestedArmAndPreservedInCoverage() {
         val rows = JSONArray()
         val origins = listOf("COLD","METADATA_AT_APPLY","REFETCH","JOINED","PREWORK","BODY_RESIDENT")
@@ -199,9 +239,31 @@ class A12ReportTest {
         }
     }
 
+    @Test fun journalEvictionAndLateCallbackCannotAppearComplete() {
+        val base=10000L
+        repeat(33) { A12Trace.event(base+it,"acquire") }
+        assertTrue(requireNotNull(A12Trace.snapshot(base)).getInt("dropped")>0)
+        A12Trace.event(base,"late")
+        assertTrue(requireNotNull(A12Trace.snapshot(base)).getInt("dropped")>0)
+    }
+
+    @Test fun mismatchedOrUnorderedReceiverCannotFailCurrentEdit() {
+        for ((key,value) in listOf("intent" to 2L,"layoutRevision" to 0L,"senderDispatchNs" to start-1,
+            "senderDispatchNs" to start+2_000_000_001L)) {
+            val row=attempt()
+            val pair=JSONObject().put("intent",1).put("layoutRevision",3).put("senderDispatchNs",start+100)
+                .put("senderReceiptNs",start+2_000_000_000L).put("receiverMotionNs",900_000_000L)
+                .put("videoDecoders",2).put(key,value)
+            A12Report.observe(row,receipt(50_000_000).put("receiver",pair))
+            assertTrue(!row.has("upperBoundNs"))
+            assertEquals("OPEN",row.getString("state"))
+            assertEquals("RECEIVER_IDENTITY_OR_CLOCK",row.getString("evidence"))
+        }
+    }
+
     @Test fun upperBoundIncludesTransportWithoutClaimingReceiverPresentation() {
         val row = attempt()
-        val pair = JSONObject().put("senderReceiptNs",start+2_000_000_000L)
+        val pair = JSONObject().put("intent",1).put("layoutRevision",3).put("senderDispatchNs",start+100).put("senderReceiptNs",start+2_000_000_000L)
             .put("receiverMotionNs",200_000_000L)
         val report = receipt(50_000_000).put("receiver",pair)
         A12Report.observe(row,report)

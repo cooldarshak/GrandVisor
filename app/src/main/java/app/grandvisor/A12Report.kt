@@ -36,7 +36,7 @@ internal object A12Report {
         if (category == "MOVING" || category == "INSTALLED") return category
         val intent = evidence.optJSONObject("atIntent") ?: return "UNKNOWN"
         if (intent.optInt("incomingCount",-1) != 1) return "MULTIPLE_OR_REMOVAL"
-        val lane = intent.optInt("visibleCount",-1)
+        val lane = intent.singleIncomingLane()
         if (lane <= 0) return "UNKNOWN"
         val incoming = evidence.rows("reads").filter { it.optInt("lane",-1) == lane }
         val video = incoming.filter { it.optString("role") == "VIDEO" }
@@ -63,6 +63,21 @@ internal object A12Report {
         }
     }
 
+    // Sender times alone form the upper bound. A receipt for a different
+    // revision or edit cannot fail (or qualify) the current camera.
+    fun receiverBound(receiver:JSONObject?,id:Long,start:Long):Long? {
+        if (receiver==null || id<=0 || start<=0) return null
+        fun integer(key:String):Long = when(val value=receiver.opt(key)) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> -1L
+        }
+        if (integer("intent")!=id || integer("layoutRevision")<=0) return null
+        val dispatched=integer("senderDispatchNs")
+        val received=integer("senderReceiptNs")
+        return if (dispatched>=start && received>=dispatched) received-start else null
+    }
+
     fun observe(row: JSONObject, report: JSONObject) {
         if (row.has("report")) return // Duplicate terminal callbacks cannot rewrite evidence.
         val start = row.optLong("intentNs",-1)
@@ -82,7 +97,7 @@ internal object A12Report {
             .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
                 "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
             .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports worstNs layoutNs drawNs syncNs commandNs swapNs textureUpdates firstUpdateFromTraceNs maxUpdateGapNs windowCommitCallbackFromTraceNs physicalPresentation"))
-            .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingAlreadyInstalled pendingPreviouslySelected"))
+            .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingLane incomingMask laneOrderMismatch incomingAlreadyInstalled pendingPreviouslySelected"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs choiceToApplyMs applyToTraceMs predecodeAtApply"))
             .put("reads",JSONArray(timing.rows("reads").map {
                 it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs beginMs endMs storedFromTraceMs waitMs completed source bodyHistory bytes discardedBodyBytes beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
@@ -95,18 +110,53 @@ internal object A12Report {
         val windows = report.optJSONObject("firstMovingFrameByFeed")
         val feeds = JSONArray()
         val requested = report.optJSONArray("requestedSources")
+        val intent = evidence.optJSONObject("atIntent")
+        val mask = intent?.optInt("incomingMask",-1) ?: -1
+        val count = requested?.length() ?: 0
+        val mapped = same && count in 1..10 && mask in 1 until (1 shl count) &&
+            intent != null && !intent.optBoolean("laneOrderMismatch") &&
+            mask.countOneBits()==intent.optInt("incomingCount",-1) &&
+            evidence.optInt("dropped")==0 && a7.opt("senderOnly")==false && !report.has("receiver")
+        val byLane = if (mapped) evidence.rows("reads").groupBy { it.optInt("lane",-1) } else emptyMap()
+        val movingTimes = mutableListOf<Long>()
         for (i in 0 until (requested?.length() ?: 0)) {
             val label = requested?.optString(i).orEmpty()
             val frame = windows?.optJSONObject(label)
-            feeds.put((frame?.select("firstNs secondNs programmePtsUs atlasGeneration codecEpoch") ?: JSONObject())
-                .put("source",label.safe()))
+            val feed=(frame?.select("firstNs secondNs programmePtsUs atlasGeneration codecEpoch") ?: JSONObject())
+                .put("source",label.safe()).put("lane",i)
+            feeds.put(feed)
+            if (!mapped || (mask and (1 shl i))==0) continue
+            val video=byLane[i].orEmpty().filter { it.optString("role")=="VIDEO" }
+            // A transfer describes observed work, never a claim about which
+            // body reached the display. Keep mixed origins and failed reads.
+            val origins=video.map { read ->
+                when {
+                    read.optBoolean("completed") && read.optLong("bytes")>0 -> when {
+                        read.optString("source")=="CACHE" -> "CACHE"
+                        read.optString("source")=="JOINED" -> "JOINED"
+                        !read.has("source") && read.optLong("requestId")>0 -> "NETWORK"
+                        else -> "UNKNOWN"
+                    }
+                    else -> "INCOMPLETE"
+                }
+            }.distinct()
+            feed.put("incoming",true).put("videoOrigins",JSONArray(origins))
+            val moved=feed.optLong("secondNs",-1)
+            if (start>0 && feed.optLong("firstNs",-1) in start until moved && moved<=end &&
+                feed.optLong("codecEpoch",-1)>=0 && feed.optLong("codecEpoch")==report.optLong("firstMovingCodecEpoch",-1) &&
+                feed.optLong("atlasGeneration",-1)>=0 && feed.optLong("atlasGeneration")==report.optLong("firstMovingAtlasGeneration",-1)) {
+                movingTimes.add(moved-start)
+            }
+        }
+        if (mapped && movingTimes.isNotEmpty()) {
+            evidence.put("firstIncomingMotionNs",movingTimes.minOrNull())
+            if (movingTimes.size==mask.countOneBits()) evidence.put("lastIncomingMotionNs",movingTimes.maxOrNull())
         }
         row.put("report",evidence.put("feeds",feeds))
         val receiver = report.optJSONObject("receiver")?.select(
-            "senderReceiptNs senderElapsedMs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
+            "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
         evidence.put("receiver",receiver)
-        val returned = receiver?.optLong("senderReceiptNs",-1) ?: -1L
-        val upper = if (same && start > 0 && returned >= start) returned-start else null
+        val upper = if (same) receiverBound(receiver,id,start) else null
         row.put("upperBoundNs",upper)
         val pair = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
@@ -147,6 +197,7 @@ internal object A12Report {
         }
         val gap = when {
             !same -> "INTENT_MISMATCH"
+            receiver != null && upper == null -> "RECEIVER_IDENTITY_OR_CLOCK"
             receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
             submitted -> "SUBMISSION_ONLY"
             displayed && !moving -> "INCOMPLETE_FEEDS"

@@ -130,9 +130,9 @@ class A12CoverageTest {
     @Test fun neitherCastRouteInheritsSenderContinuityOrDisplayProof() {
         for (route in listOf("GRANDVISOR","GOOGLE")) {
             val receiver = attempt(1).put("upperBoundNs",200L)
-            receiver.getJSONObject("report").put("receiver",JSONObject().put("senderReceiptNs",300L))
+            receiver.getJSONObject("report").put("receiver",JSONObject().put("intent",1).put("layoutRevision",2).put("senderDispatchNs",110L).put("senderReceiptNs",300L))
             val badClock = attempt(3).put("upperBoundNs",199L)
-            badClock.getJSONObject("report").put("receiver",JSONObject().put("senderReceiptNs",300L))
+            badClock.getJSONObject("report").put("receiver",JSONObject().put("intent",3).put("layoutRevision",3).put("senderDispatchNs",110L).put("senderReceiptNs",300L))
             val counts = coverage(route,receiver,attempt(2),badClock).detail().getJSONObject(0)
             assertEquals(1,counts.getInt("receiverBounds"))
             assertEquals(3,counts.getInt("gaps"))

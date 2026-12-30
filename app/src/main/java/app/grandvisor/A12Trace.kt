@@ -11,12 +11,21 @@ internal object A12Trace {
         var dropped = 0
     }
     private val journals = linkedMapOf<Long, Journal>()
+    // IDs from AppState increase for the lifetime of this process. Late
+    // callbacks cannot recreate a complete-looking history after eviction.
+    private var evictedThrough=0L
 
     @Synchronized fun event(intent: Long, step: String, atNs: Long = System.nanoTime(),
                             vararg fields: Pair<String, Long>) {
         if (intent <= 0) return
-        val journal = journals.getOrPut(intent) { Journal() }
-        if (journals.size > 32) journals.remove(journals.keys.first())
+        val journal = journals.getOrPut(intent) {
+            Journal().also { if (intent<=evictedThrough) it.dropped++ }
+        }
+        if (journals.size > 32) {
+            val oldest=journals.keys.first()
+            journals.remove(oldest)
+            evictedThrough=maxOf(evictedThrough,oldest)
+        }
         if (journal.events.size >= 128 || !step.matches(label) || fields.size > 16 ||
             fields.any { !it.first.matches(label) }) {
             journal.dropped++
@@ -29,5 +38,5 @@ internal object A12Trace {
 
     @Synchronized fun snapshot(intent: Long): JSONObject? = journals[intent]?.let {
         JSONObject().put("events",JSONArray(it.events)).put("dropped",it.dropped)
-    }
+    } ?: if (intent in 1..evictedThrough) JSONObject().put("events",JSONArray()).put("dropped",1) else null
 }

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from a12_qualification import assess, summarize, timeline
+from a12_qualification import assess, load, summarize, timeline
 
 
 def attempt(duration, index=1, category="FRESH_NETWORK"):
@@ -68,7 +68,8 @@ class Qualification(unittest.TestCase):
 
     def test_receiver_interruption_needs_matched_receipt(self):
         row = attempt(300_000_000)
-        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+400_000_000,
+        row["report"]["receiver"] = dict(intent=row["intent"], layoutRevision=2, senderDispatchNs=row["intentNs"]+100,
+                                         senderReceiptNs=row["intentNs"]+400_000_000,
                                            receiverMotionNs=200_000_000)
         for item in (dict(videoDecoders=2), dict(sameDecoder=False), dict(drops=3), dict(underruns=1)):
             row["report"]["receiver"].update(item)
@@ -101,6 +102,11 @@ class Qualification(unittest.TestCase):
         report["reads"] = reads
         reads.append(dict(lane=0, role="VIDEO", source="CACHE"))
         self.assertEqual("COLD", assess(row)["history"])
+        report["atIntent"].update(visibleCount=3, incomingLane=2, incomingMask=4)
+        self.assertEqual("COLD", assess(row)["history"])
+        report["atIntent"]["laneOrderMismatch"] = True
+        self.assertEqual("UNKNOWN", assess(row)["history"])
+        report["atIntent"].pop("laneOrderMismatch")
         reads.append(dict(lane=2, role="VIDEO", source="JOINED"))
         self.assertEqual("JOINED", assess(row)["history"])
         self.assertIn("COLD_CONTAMINATION", assess(row)["gaps"])
@@ -114,7 +120,8 @@ class Qualification(unittest.TestCase):
 
     def test_receiver_does_not_inherit_the_senders_moving_deadline(self):
         row = attempt(90_000_000, category="MOVING")
-        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+600_000_000,
+        row["report"]["receiver"] = dict(intent=row["intent"], layoutRevision=2, senderDispatchNs=row["intentNs"]+100,
+                                         senderReceiptNs=row["intentNs"]+600_000_000,
                                          receiverMotionNs=450_000_000)
         self.assertNotIn("RECEIVER_DEADLINE", assess(row, remote=True)["failures"])
 
@@ -198,6 +205,8 @@ class Qualification(unittest.TestCase):
             self.assertTrue(output["incompleteOrInvalid"])
             group, = output["strata"]
             self.assertEqual(100, group["confirmed"])
+            self.assertEqual(0, group["intactDisplaySamples"])
+            self.assertEqual(100, group["gaps"]["INCOMPLETE_OR_CONFLICTING_EXPORT"])
             self.assertEqual(1, group["sessions"])
             self.assertEqual(5, group["firstFailure"])
             self.assertEqual(99, group["intentNs"]["below700"])
@@ -210,9 +219,10 @@ class Qualification(unittest.TestCase):
             with ZipFile(path, "w", compression=8) as archive:
                 for i in range(4):
                     session = f"s{i % 3}"
-                    prefix = f"runs/{session}-{i}/"
+                    part = i // 3
+                    prefix = f"runs/{session}-{part}/"
                     prefixes.append(prefix)
-                    run = dict(schema=1, id=session, session=session, part=i, surface="MOBILE", route="PHONE",
+                    run = dict(schema=1, id=session, session=session, part=part, surface="MOBILE", route="PHONE",
                                remote=False, secure=False, live=False, logs=["events-0.jsonl"], attemptCount=25,
                                truncated=False, candidate="BASELINE", build=193)
                     archive.writestr(prefix+"manifest.json", json.dumps(run))
@@ -226,6 +236,7 @@ class Qualification(unittest.TestCase):
             self.assertEqual([], output["incompleteOrInvalid"])
             group, = output["strata"]
             self.assertEqual(100, group["initiated"])
+            self.assertEqual(0, group["intactDisplaySamples"])
             self.assertEqual(3, group["sessions"])
             self.assertEqual(0, group["remainingAttempts"])
             self.assertEqual(0, group["remainingSessions"])
@@ -234,7 +245,8 @@ class Qualification(unittest.TestCase):
     def test_stale_receiver_mismatch_is_neither_a_bound_nor_a_failure(self):
         row = attempt(100_000_000)
         row.update(evidence="INTENT_MISMATCH", state="OPEN")
-        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+900_000_000,
+        row["report"]["receiver"] = dict(intent=row["intent"], layoutRevision=2, senderDispatchNs=row["intentNs"]+100,
+                                         senderReceiptNs=row["intentNs"]+900_000_000,
                                           receiverMotionNs=800_000_000, videoDecoders=2)
         result = assess(row, remote=True)
         self.assertIsNone(result["upperBoundNs"])
@@ -256,7 +268,7 @@ class Qualification(unittest.TestCase):
             first = checkpoint("first.zip",0,False)
             final = checkpoint("final.zip",1,True)
             conflict = checkpoint("conflict.zip",1,False)
-            cast = checkpoint("cast.zip",2,False,"GOOGLE")
+            cast = checkpoint("cast.zip",0,False,"GOOGLE")
             for paths in ([first,final,cast],[cast,final,first]):
                 result = summarize(paths)
                 self.assertFalse(result["incompleteOrInvalid"])
@@ -265,9 +277,104 @@ class Qualification(unittest.TestCase):
             for paths in ([final,conflict],[conflict,final]):
                 self.assertFalse(summarize(paths)["strata"][0]["restorationVerified"])
 
+    def test_true_is_not_a_decoder_epoch_or_count(self):
+        row = attempt(699_999_999)
+        a7 = row["report"]["a7"]
+        a7.update(decoderCountAtStart=1, decoderCountAtEnd=1, audioUnderruns=0,
+                  audioErrors=0, audioTrackEvents=0, videoDecoderEvents=0)
+        self.assertNotIn("CONTINUITY", assess(row)["gaps"])
+        for key in ("decoderCountAtStart", "decoderCountAtEnd", "audioUnderruns",
+                    "audioErrors", "audioTrackEvents", "videoDecoderEvents"):
+            expected = a7[key]
+            for value in (None, bool(expected), float(expected), -1):
+                a7[key] = value
+                self.assertIn("CONTINUITY", assess(row)["gaps"])
+            a7[key] = expected
+        row["report"]["feeds"][0]["codecEpoch"] = True
+        self.assertIsNone(assess(row)["elapsedNs"])
+        row["report"]["dropped"] = False
+        self.assertIn("TRUNCATED", assess(row)["gaps"])
+
+    def test_stale_nested_receiver_does_not_fail_new_edit(self):
+        row = attempt(100_000_000)
+        start = row["intentNs"]
+        receipt = dict(intent=1, layoutRevision=2, senderDispatchNs=start+10, senderReceiptNs=start+900_000_000,
+                       receiverMotionNs=800_000_000, videoDecoders=2)
+        for mutation in (dict(intent=2), dict(intent=True), dict(layoutRevision=0), dict(layoutRevision=True),
+                         dict(senderDispatchNs=start-1), dict(senderDispatchNs=start+1_000_000_000),
+                         dict(senderDispatchNs=None), dict(senderReceiptNs=None)):
+            row["report"]["receiver"] = dict(receipt, **mutation)
+            result = assess(row, remote=True)
+            self.assertIsNone(result["upperBoundNs"])
+            self.assertEqual([], result["failures"])
+            self.assertIn("RECEIVER_IDENTITY_OR_CLOCK", result["gaps"])
+        row["report"]["receiver"] = receipt
+        self.assertIn("RECEIVER_DEADLINE", assess(row, remote=True)["failures"])
+        self.assertIn("CONTINUITY", assess(row, remote=True)["failures"])
+        self.assertIsNone(assess(row)["upperBoundNs"])
+
+    def test_archive_validation_precedes_first_row(self):
+        with TemporaryDirectory() as folder:
+            for invalid in (dict(remote=True), dict(attemptCount=True), dict(schema=True),
+                            dict(truncated=True), dict(qualification=1)):
+                path = Path(folder) / "invalid.zip"
+                prefixes = ["runs/run-0/", "runs/run-1/"]
+                with ZipFile(path, "w") as archive:
+                    for part, prefix in enumerate(prefixes):
+                        run = dict(schema=1, id="run", part=part, surface="MOBILE", route="PHONE", remote=False,
+                                   secure=False, live=False, logs=["events-0.jsonl"], attemptCount=1, truncated=False)
+                        if part:
+                            run.update(invalid)
+                        archive.writestr(prefix+"manifest.json", json.dumps(run))
+                        archive.writestr(prefix+"events-0.jsonl", json.dumps(dict(attempt(1000, part+1), run="run")))
+                    archive.writestr("manifest.json", json.dumps(dict(schema=2, runs=prefixes)))
+                    for name in ("matrix.json", "summary.txt", "strata.json"):
+                        archive.writestr(name, "{}")
+                with self.assertRaises(ValueError):
+                    next(load(path))
+                self.assertEqual([path.name], summarize([path])["incompleteOrInvalid"])
+
+    def test_conflicts_fail_closed_and_order_is_irrelevant(self):
+        with TemporaryDirectory() as folder:
+            def checkpoint(name, part, duration):
+                path = Path(folder) / name
+                run = dict(schema=1, id="run", session="s", surface="MOBILE", route="PHONE",
+                           remote=False, secure=False, live=False, part=part, restored=True,
+                           logs=["events-0.jsonl"], attemptCount=1, truncated=False)
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("manifest.json", json.dumps(run))
+                    archive.writestr("events-0.jsonl", json.dumps(dict(attempt(duration), run="run")))
+                    for filename in ("matrix.json", "summary.txt"):
+                        archive.writestr(filename, "{}")
+                return path
+            success = checkpoint("success.zip", 0, 699_999_999)
+            failed = checkpoint("failed.zip", 1, 700_000_000)
+            missing = summarize([failed])
+            self.assertFalse(missing["strata"][0]["restorationVerified"])
+            self.assertEqual(["failed.zip"], missing["incompleteOrInvalid"])
+            result = summarize([success, failed])
+            self.assertEqual(result, summarize([failed, success]))
+            group, = result["strata"]
+            self.assertEqual((1, 0, 1), (group["initiated"], group["confirmed"], group["failed"]))
+            self.assertIn("CONFLICTING_ATTEMPT", group["gaps"])
+            self.assertFalse(group["restorationVerified"])
+
+    def test_natural_requires_explicit_noninjection(self):
+        row = dict(attempt(1000), operation="DIRECTOR_NATURAL")
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=True))["gaps"])
+        self.assertNotIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=False))["gaps"])
+
+    def test_removal_does_not_claim_fresh_network(self):
+        row = dict(attempt(1000), arm="COLD", operation="REMOVE")
+        result = assess(row)
+        self.assertIn("REMOVAL_VISIBILITY", result["gaps"])
+        self.assertNotIn("COLD_OWNER_CHAIN", result["gaps"])
+
     def test_late_receiver_ack_is_not_a_presentation_measurement(self):
         row = attempt(150_000_000)
-        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+900_000_000,
+        row["report"]["receiver"] = dict(intent=row["intent"], layoutRevision=2, senderDispatchNs=row["intentNs"]+100,
+                                         senderReceiptNs=row["intentNs"]+900_000_000,
                                            receiverMotionNs=100_000_000)
         result = assess(row, remote=True)
         self.assertIsNone(result["elapsedNs"])

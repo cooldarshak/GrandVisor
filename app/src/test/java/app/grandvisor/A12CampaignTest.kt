@@ -96,6 +96,33 @@ class A12CampaignTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun crashOnEitherSideOfPartRenameRecoversExactlyOnceAndRejectsDamage() {
+        for (renamed in listOf(false,true)) {
+            val dir=java.nio.file.Files.createTempDirectory("rotate").toFile()
+            try {
+                val id=UUID.randomUUID().toString()
+                val text=JSONObject().put("id",id).put("part",0).put("build",205)
+                    .put("state","RUNNING").put("attempts",JSONArray().put(
+                        JSONObject().put("index",0).put("state","FAIL"))).toString()
+                val hash=java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+                    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+                val part=java.io.File(dir,"$id-0.json")
+                if (renamed) part.writeText(text)
+                java.io.File(dir,"latest.json").writeText(text.dropLast(1)+",\"pendingPartHash\":\"$hash\"}")
+                val journal=A12Journal(dir)
+                repeat(2) {
+                    val run=requireNotNull(journal.load())
+                    assertEquals(1,run.getInt("part"))
+                    assertEquals("FAIL",run.getJSONObject("done").getString("0"))
+                    assertEquals(2,journal.history(run).count())
+                }
+                part.appendText(" ")
+                assertTrue(runCatching { journal.history(requireNotNull(journal.load())).count() }
+                    .exceptionOrNull() is java.io.IOException)
+            } finally { dir.deleteRecursively() }
+        }
+    }
+
     @Test fun rotationKeepsOldFailuresAndDoesNotReplayVerifiedRows() {
         val dir=java.nio.file.Files.createTempDirectory("a12parts").toFile()
         try {

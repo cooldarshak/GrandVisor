@@ -26,7 +26,7 @@ internal object A7PhoneEvidence {
         if (readiness.optBoolean("warmReady") || supply=="RESIDENT") return "PREPARED"
         if (supply !in setOf("MASTER","PLAYLIST","INIT","VIDEO") ||
             timing.optBoolean("pickerPromoted")) return "UNVERIFIED"
-        val lane = intent.optInt("visibleCount",-1)
+        val lane = intent.singleIncomingLane()
         val reads = timing.optJSONArray("reads") ?: return "UNVERIFIED"
         if (lane <= 0 || report.optJSONArray("addedSources")?.length()!=1) return "UNVERIFIED"
         val incoming = (0 until reads.length()).mapNotNull { reads.optJSONObject(it) }
@@ -50,7 +50,7 @@ internal object A7PhoneEvidence {
         val timing = report.optJSONObject("switchTiming") ?: return false
         if (timing.optJSONObject("verifiedReadinessAtActivation")?.optJSONArray("incomingSupply")
                 ?.optString(0) != "MASTER" || category(report) != "FRESH_NETWORK") return false
-        val lane = timing.optJSONObject("atIntent")?.optInt("visibleCount",-1) ?: return false
+        val lane = timing.optJSONObject("atIntent")?.singleIncomingLane() ?: return false
         val reads = timing.optJSONArray("reads") ?: return false
         val roles = setOf("MASTER","VIDEO_PLAYLIST","INIT")
         val seen = mutableSetOf<String>()
@@ -111,7 +111,7 @@ internal object A7PhoneEvidence {
         val start=lead?.takeIf { it.isFinite() && it>=0 } ?: return
         val motion=confirmed?.plus(start)
         result.put("choiceToMotionMs",motion ?: JSONObject.NULL)
-        val visible=timing.optJSONObject("atIntent")?.optInt("visibleCount",-1) ?: return
+        val visible=timing.optJSONObject("atIntent")?.singleIncomingLane() ?: return
         if (visible<=0 || timing.optJSONObject("atIntent")?.optInt("incomingCount")!=1) return
         val traceDelay=if (director) start else start+(pick?.optDouble("applyToTraceMs") ?: Double.NaN)
         if (!traceDelay.isFinite() || traceDelay<start) return

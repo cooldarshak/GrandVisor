@@ -4,6 +4,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply
 
+// Older traces only recorded the append position.
+internal fun JSONObject.singleIncomingLane():Int {
+    if (optBoolean("laneOrderMismatch") || optInt("incomingCount",-1)!=1) return -1
+    if (!has("incomingLane")) return optInt("visibleCount",-1)
+    val lane=optInt("incomingLane",-1)
+    return if (lane in 0..9 && optInt("incomingMask",-1)==(1 shl lane)) lane else -1
+}
+
 /** Bounded diagnostics for one selection. No URLs, headers, identifiers for the
  * account, response bodies or references to a player escape the read worker. */
 internal class A4SwitchTiming(private val startNs: Long, private val intent: Long? = null, private val now: () -> Long = System::nanoTime) {
@@ -171,6 +179,13 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
             .put("incumbent", lanes(incumbentBytes)).put("incoming", lanes(incomingBytes))
     }
     private var atIntent: JSONObject? = null
+    private var orderedLabels = emptyList<String>()
+
+    // Reads use producer order. Reject ambiguous evidence if any producer
+    // uses a different order during this edit, including after a retry.
+    @Synchronized fun verifyLaneOrder(labels:List<String>) {
+        if (labels != orderedLabels) atIntent?.put("laneOrderMismatch",true)
+    }
     private var retention: JSONObject? = null
     private var projection: JSONObject? = null
 
@@ -184,7 +199,12 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
     @Synchronized fun installed(requested: Set<String>, visible: Set<String>, installed: List<String>) {
         if (atIntent != null) return
         val incoming = requested - visible
+        orderedLabels=requested.toList()
+        val mask=orderedLabels.foldIndexed(0) { i,bits,label ->
+            if (i < 10 && label in incoming) bits or (1 shl i) else bits
+        }
         atIntent = JSONObject().put("installedCount",installed.size).put("visibleCount",visible.size)
+            .put("incomingMask",mask).put("incomingLane",incoming.singleOrNull()?.let { orderedLabels.indexOf(it) } ?: -1)
             .put("incomingCount",incoming.size).put("incomingAlreadyInstalled",incoming.count { it in installed })
             // A rapid close can still need sources left pending by the previous edit.
             .put("requestedMissingFromAtlas",requested.count { it !in installed })

@@ -1,5 +1,6 @@
 """Cross-check structured A12 ZIPs. Physical review and owner evidence remain separate."""
 import argparse
+from hashlib import sha256
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -58,6 +59,24 @@ def timeline(start, end, reads):
     return spans
 
 
+def exact(value, expected):
+    return ns(value) and value == expected
+
+
+def receiver_bound(row, report, same, remote):
+    """A receiver interval is not a sender clock. Only compare sender timestamps."""
+    receipt = report.get("receiver")
+    if remote is not True or not same or not isinstance(receipt, dict):
+        return None
+    start, dispatch, returned = row.get("intentNs"), receipt.get("senderDispatchNs"), receipt.get("senderReceiptNs")
+    if (not exact(receipt.get("intent"), row["intent"]) or not exceeds(receipt, "layoutRevision")
+            or not all(map(ns, (start, dispatch, returned))) or not 0 < start <= dispatch <= returned):
+        return None
+    if "upperBoundNs" in row and not exact(row["upperBoundNs"], returned-start):
+        return None
+    return returned-start
+
+
 def exceeds(obj, name, limit=0):
     value = obj.get(name)
     return ns(value) and value > limit
@@ -65,22 +84,27 @@ def exceeds(obj, name, limit=0):
 
 def acquisition(row, report, a7, same, remote):
     """Classify observed history independently of the requested experiment arm."""
-    if (not same or remote or report.get("dropped") != 0 or "receiver" in report or
+    if (not same or remote or not exact(report.get("dropped"), 0) or "receiver" in report or
             row.get("evidence") == "INTENT_MISMATCH" or a7.get("senderOnly") is not False):
         return "UNKNOWN"
     category = a7.get("category")
     if category in ("MOVING", "INSTALLED"):
         return category
     intent = report.get("atIntent") or {}
-    lane = intent.get("visibleCount")
+    lane = intent.get("incomingLane", intent.get("visibleCount"))
+    if intent.get("laneOrderMismatch") is True:
+        return "UNKNOWN"
+    if "incomingLane" in intent and exact(intent.get("incomingCount"), 1):
+        if not ns(lane) or lane >= 10 or not exact(intent.get("incomingMask"), 1 << lane):
+            return "UNKNOWN"
     reads = report.get("reads") or []
-    if intent and intent.get("incomingCount") != 1:
+    if intent and not exact(intent.get("incomingCount"), 1):
         return "MULTIPLE_OR_REMOVAL"
     if intent and (not ns(lane) or lane == 0):
         return "UNKNOWN"
     # Older exports did not contain the lane map. A join on an unknown
     # lane prevents proof of cold delivery, even if A7 found a new body.
-    incoming = [read for read in reads if lane is None or read.get("lane") == lane]
+    incoming = [read for read in reads if lane is None or exact(read.get("lane"), lane)]
     video = [read for read in incoming if read.get("role") == "VIDEO"]
     if any(read.get("source") == "JOINED" for read in incoming):
         return "JOINED" if intent else "JOINED_LANE_UNKNOWN"
@@ -132,7 +156,7 @@ def video_stages(row, reads, start, end):
         return {}
     arrivals = []
     for i, read in enumerate(reads):
-        if (read.get("role") != "VIDEO" or read.get("lane") != count - 1 or
+        if (read.get("role") != "VIDEO" or not exact(read.get("lane"), count - 1) or
                 read.get("completed") is not True or not exceeds(read, "requestId") or not exceeds(read, "bytes")):
             continue
         begin, finish = read.get("beginNs"), read.get("endNs")
@@ -165,7 +189,7 @@ def complete_feeds(row, report, start, end):
         key = feed.get("source")
         first, second = feed.get("firstNs"), feed.get("secondNs")
         if (not isinstance(key, str) or not key.strip() or key == "REDACTED" or key in seen or
-                feed.get("codecEpoch") != epoch or feed.get("atlasGeneration") != atlas or
+                not exact(feed.get("codecEpoch"), epoch) or not exact(feed.get("atlasGeneration"), atlas) or
                 not ns(first) or not ns(second) or not start <= first < second <= end):
             return False
         seen.add(key)
@@ -186,8 +210,20 @@ def assess(row, remote=False):
     prep = row.get("prepNs")
     reasons, gaps = [], []
     receiver = report.get("receiver") or {}
-    returned = receiver.get("senderReceiptNs")
-    upper = returned - start if remote and same and ns(returned) and ns(start) and returned >= start > 0 else None
+    upper = receiver_bound(row, report, same, remote)
+    if remote and upper is None:
+        gaps.append("RECEIVER_IDENTITY_OR_CLOCK")
+    if type(remote) is not bool or ("remote" in row and row["remote"] is not remote) or (
+            not remote and "receiver" in report):
+        gaps.append("OWNER_MISMATCH")
+        same = False
+        upper = None
+    if remote and upper is not None:
+        if not (ns(receiver.get("firstPtsUs")) and ns(receiver.get("nextPtsUs"))
+                and 0 < receiver["nextPtsUs"]-receiver["firstPtsUs"] <= 1_000_000
+                and ns(receiver.get("receiverFirstNs")) and ns(receiver.get("receiverMotionNs"))
+                and receiver["receiverFirstNs"] <= receiver["receiverMotionNs"]):
+            gaps.append("RECEIVER_MOTION_PAIR")
     local = receiver.get("receiverMotionNs")
     if upper is not None and ns(local) and local >= limit:
         reasons.append("RECEIVER_DEADLINE")
@@ -210,7 +246,7 @@ def assess(row, remote=False):
     if submitted:
         if submission >= limit or (category != "MOVING" and ns(prep) and submission+prep >= CEILING):
             reasons.append("DEADLINE")
-        if "submissionNs" in row and submission != row["submissionNs"]:
+        if "submissionNs" in row and not exact(row["submissionNs"], submission):
             gaps.append("SUBMISSION_MISMATCH")
     partial = (proof or submitted) and not complete_feeds(row, report, start, end)
     if partial:
@@ -228,11 +264,11 @@ def assess(row, remote=False):
             reasons.append("DEADLINE")
         if inclusive is not None and inclusive >= CEILING:
             reasons.append("INCLUSIVE_DEADLINE")
-        if row.get("elapsedNs") != elapsed:
+        if not exact(row.get("elapsedNs"), elapsed):
             gaps.append("DURATION_MISMATCH")
         if not ns(prep):
             gaps.append("PREPARATION")
-        if row.get("requestedHeight") and row.get("actualHeight"):
+        if exceeds(row, "requestedHeight") and exceeds(row, "actualHeight"):
             if row["requestedHeight"] != row["actualHeight"]:
                 reasons.append("QUALITY_MISMATCH")
         else:
@@ -242,24 +278,31 @@ def assess(row, remote=False):
             any(exceeds(a7, k, 1) for k in ("decoderCountAtStart", "decoderCountAtEnd"))):
         reasons.append("CONTINUITY")
     if (remote or not same or a7.get("continuityObserved") is not True or
-            any(a7.get(k) != 1 for k in ("decoderCountAtStart", "decoderCountAtEnd")) or
-            any(a7.get(k) != 0 for k in ("audioUnderruns", "audioErrors", "audioTrackEvents", "videoDecoderEvents"))):
+            any(not exact(a7.get(k), 1) for k in ("decoderCountAtStart", "decoderCountAtEnd")) or
+            any(not exact(a7.get(k), 0) for k in ("audioUnderruns", "audioErrors", "audioTrackEvents", "videoDecoderEvents"))):
         gaps.append("CONTINUITY")
-    if report.get("dropped", 1) != 0:
+    if not exact(report.get("dropped"), 0):
         gaps.append("TRUNCATED")
     reads = report.get("reads", [])
     history = acquisition(row, report, a7, same, remote)
-    if history in ("COLD", "UNSEEN_IN_EPOCH") or row.get("arm") == "COLD":
-        if (history != "COLD" or category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or prep != 0 or
+    # An edit removing a window has no new body to acquire. Disappearance
+    # is a distinct assertion and is not established by incumbent motion.
+    if row.get("operation") == "REMOVE":
+        history = "REMOVAL"
+        gaps.append("REMOVAL_VISIBILITY")
+    elif history in ("COLD", "UNSEEN_IN_EPOCH") or row.get("arm") == "COLD":
+        if (history != "COLD" or category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or not exact(prep, 0) or
                 a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):
             gaps.append("COLD_CONTAMINATION")
         # Network history alone does not prove licensing or final lane adoption.
         gaps.append("COLD_OWNER_CHAIN")
-    if row.get("arm") == "RESIDENT":
+    if row.get("operation") != "REMOVE" and row.get("arm") == "RESIDENT":
         gaps.append("RESIDENCY_AT_ADOPTION")
-    if row.get("arm") == "METADATA":
+    if row.get("operation") != "REMOVE" and row.get("arm") == "METADATA":
         gaps.append("METADATA_REUSE_AND_FRESH_BODY")
-    if row.get("experiment") == "E6" and (not ns(row.get("actualPhase")) or row.get("actualPhase") != row.get("phase")):
+    if row.get("operation") == "DIRECTOR_NATURAL" and row.get("injected") is not False:
+        gaps.append("NATURAL_EVENT_UNVERIFIED")
+    if row.get("experiment") == "E6" and (not ns(row.get("actualPhase")) or not exact(row.get("phase"), row["actualPhase"])):
         gaps.append("PHASE")
     overrun = max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None
     if partial:
@@ -277,107 +320,177 @@ def assess(row, remote=False):
                               "decoders", "bufferMs", "setupNs", "injected", "process", "readyNs") if k in row})
 
 
-def load(path):
+def unique_keys(pairs):
+    obj = dict(pairs)
+    if len(pairs) != len(obj):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def decode(raw):
+    return json.loads(raw, object_pairs_hook=unique_keys)
+
+
+def canonical(value):
+    # JSON equality must not collapse true, 1 and 1.0 into a single receipt.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def fingerprint(value):
+    return sha256(canonical(value).encode()).digest()
+
+
+def _scan(path):
+    """Buffer the whole export before reporting even its first checkpoint."""
+    parts = []
     with ZipFile(path) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)) or sum(f.file_size for f in archive.infolist()) > 256*1024*1024:
             raise ValueError("ambiguous or oversized")
-        root = json.loads(archive.read("manifest.json"))
+        root = decode(archive.read("manifest.json"))
         required = {"manifest.json", "summary.txt", "matrix.json"}
-        if root["schema"] == 2:
+        if exact(root["schema"], 2):
             required.add("strata.json")
             prefixes = root["runs"]
-            if not prefixes or len(set(prefixes)) != len(prefixes):
+            if not isinstance(prefixes, list) or not prefixes or len(set(prefixes)) != len(prefixes):
                 raise ValueError("empty or duplicated manifest list")
-        else:
+        elif exact(root["schema"], 1):
             prefixes = [""]
-        incomplete = not required.issubset(names)
+        else:
+            raise ValueError("schema")
+        partial = not required.issubset(names)
+        for name in required.intersection(names) - {"manifest.json"}:
+            raw = archive.read(name)
+            if name.endswith(".json"):
+                decode(raw)
         for prefix in prefixes:
-            try:
-                run = json.loads(archive.read(prefix + "manifest.json"))
-                logs = run["logs"]
-                if (run["schema"] != 1 or not run["id"] or
-                        logs != [f"events-{i}.jsonl" for i in range(len(logs))]):
-                    raise ValueError("manifest")
-                if prefix and prefix != f"runs/{run['id']}-{run.get('part', 0)}/":
-                    raise ValueError("checkpoint prefix")
-            except (KeyError, ValueError, TypeError, BadZipFile):
-                incomplete = True
-                continue
+            if not isinstance(prefix, str) or (root["schema"] == 2 and not prefix):
+                raise ValueError("prefix")
+            run = decode(archive.read(prefix + "manifest.json"))
+            logs = run["logs"]
+            part = run.get("part", 0)
+            if (not exact(run["schema"], 1) or not isinstance(run["id"], str) or not run["id"].strip()
+                    or not ns(part) or not ns(run["attemptCount"]) or not isinstance(logs, list)
+                    or logs != [f"events-{i}.jsonl" for i in range(len(logs))]):
+                raise ValueError("manifest")
+            if prefix and prefix != f"runs/{run['id']}-{part}/":
+                raise ValueError("checkpoint prefix")
+            required.add(prefix + "manifest.json")
+            cell = tuple(run[k] for k in ("surface", "route", "secure", "live"))
+            remote = cell[1] in ("GOOGLE", "GRANDVISOR")
+            if (cell not in CELLS or not all(type(v) is bool for v in cell[2:]) or run["remote"] is not remote
+                    or any(type(run[k]) is not bool for k in ("restored", "qualification", "truncated") if k in run)
+                    or any(not ns(run[k]) for k in ("build", "frames") if k in run)
+                    or any(not isinstance(run[k], str) for k in ("ownerMode", "device", "session") if k in run)):
+                raise ValueError("owner")
             rows = []
             for name in logs:
-                try:
-                    for line in archive.read(prefix + name).splitlines():
-                        try:
-                            row = json.loads(line)
-                            if row["run"] == run["id"] and row["experiment"] in EXPERIMENTS:
-                                rows.append(row)
-                            else:
-                                incomplete = True
-                        except (TypeError, ValueError, KeyError):
-                            incomplete = True
-                except (KeyError, BadZipFile):
-                    incomplete = True
-            yield run, rows, incomplete or run.get("truncated") is not False or len(rows) != run["attemptCount"]
-        if incomplete:
-            raise ValueError("partial archive")
+                required.add(prefix + name)
+                if prefix + name not in names:
+                    partial = True
+                    continue
+                for line in archive.read(prefix + name).splitlines():
+                    row = decode(line)
+                    if (row["run"] != run["id"] or row["experiment"] not in EXPERIMENTS
+                            or ("remote" in row and row["remote"] is not remote)
+                            or any(type(row[k]) is not bool for k in ("initiated", "injected", "missed") if k in row)
+                            or any(not ns(row[k]) for k in ("feedCount", "index", "ordinal", "intent") if k in row)
+                            or ("session" in row and not isinstance(row["session"], str))):
+                        raise ValueError("attempt")
+                    rows.append(row)
+            partial |= run.get("truncated") is not False or len(rows) != run["attemptCount"]
+            parts.append((run, rows))
+        if any(name not in required and (name.endswith(".jsonl") or name.endswith("manifest.json")) for name in names):
+            raise ValueError("unlisted checkpoint")
+    return parts, partial
+
+
+def load(path):
+    parts, partial = _scan(path)
+    if partial:
+        raise ValueError("partial archive")
+    return iter((run, rows, False) for run, rows in parts)
 
 
 def summarize(paths):
     matrix = {cell + (exp,): "Open" for cell in CELLS for exp in EXPERIMENTS}
-    strata, seen, restored = defaultdict(list), {}, {}
-    invalid, duplicate = [], 0
+    strata, attempts, checkpoints = defaultdict(list), defaultdict(list), defaultdict(dict)
+    invalid, duplicate = set(), 0
     for path in paths:
         try:
-            for run, rows, partial in load(path):
+            parts, partial = _scan(path)
+            # Validate every stratum and attempt before mutating shared totals.
+            prepared = []
+            for run, rows in parts:
                 cell = tuple(run[k] for k in ("surface", "route", "secure", "live"))
-                remote = cell[1] in ("GOOGLE", "GRANDVISOR")
-                if cell not in CELLS or not all(type(v) is bool for v in cell[2:]) or run["remote"] is not remote:
-                    raise ValueError("route")
-                scope = (cell, run.get("build"), run.get("device"))
+                scope = (cell, run.get("build"), run.get("device"), run.get("ownerMode"))
                 owner = scope + (run.get("session"), run["id"])
                 part = run.get("part", 0)
-                if not ns(part) or part < 0:
-                    raise ValueError("part")
-                # Only the latest checkpoint can confirm restoration. Conflicting
-                # copies of that checkpoint cannot attest it in either input order.
-                prior, verified = restored.get(owner, (-1, False))
-                if part >= prior:
-                    restored[owner] = (part, not partial and run.get("restored") is True and
-                                       (part > prior or verified))
+                entries = []
                 for row in rows:
                     key = cell + (row["experiment"],)
-                    entry = assess(row, remote)
-                    if entry["failures"]:
-                        matrix[key] = "Fail"
-                    elif matrix[key] == "Open" and entry["state"] == "RUNNING":
-                        matrix[key] = "Running"
+                    entry = assess(row, run["remote"])
                     session = row.get("session", run.get("session"))
-                    if session and ns(row.get("intent")) and row["intent"] > 0:
+                    if session and exceeds(row, "intent"):
                         identity = scope + (session, row["intent"])
                     else:
-                        identity = scope + (run["id"], row.get("ordinal", row.get("index")), row.get("intentNs"))
-                    if identity in seen:
-                        duplicate += 1
-                        if seen[identity] != row:
-                            partial = True
-                        continue
-                    seen[identity] = row
+                        identity = owner + (row.get("ordinal", row.get("index")), row.get("intentNs"))
+                    op = row.get("operation", "")
+                    injected = True if op.startswith("DIRECTOR_") and op != "DIRECTOR_NATURAL" else row.get("injected")
                     spec = key + tuple(run.get(k) for k in ("build", "ownerMode", "device", "qualification")) + (
-                        row.get("candidate", run.get("candidate")), row.get("injected") is True) + tuple(
+                        row.get("candidate", run.get("candidate")), injected) + tuple(
                         row.get(k) for k in ("arm", "operation", "controller", "feedCount")) + (
                         (row.get("report") or {}).get("a7", {}).get("category", "UNKNOWN"),
                         entry["history"], run.get("frames", 0) if row["experiment"] == "E6" else 0)
-                    entry.update(run=run["id"], session=row.get("session", run.get("session")), _owner=owner)
-                    strata[spec].append(entry)
-                if partial:
-                    invalid.append(path.name)
-        except (KeyError, ValueError, TypeError, AttributeError, OSError, BadZipFile, RuntimeError):
-            invalid.append(path.name)
+                    entry.update(run=run["id"], session=session, _owner=owner)
+                    hash((spec, identity, entry["state"]))
+                    entries.append((identity, spec, entry, fingerprint((spec, row))))
+                prepared.append((owner, part, run.get("restored") is True, fingerprint((run, rows)), entries))
+            if partial:
+                invalid.add(path.name)
+            for owner, part, restored, signature, entries in prepared:
+                copies = checkpoints[owner].setdefault(part, [])
+                copies.append((signature, restored, partial, path.name))
+                for identity, spec, entry, signature in entries:
+                    attempts[identity].append((spec, entry, signature, path.name))
+        except (KeyError, ValueError, TypeError, AttributeError, OSError, BadZipFile, RuntimeError, RecursionError):
+            invalid.add(path.name)
+
+    restored, quarantined = {}, set()
+    for owner, parts in checkpoints.items():
+        latest = max(parts)
+        complete = len(parts) == latest+1
+        for copies in parts.values():
+            complete &= len({c[0] for c in copies}) == 1 and not any(c[2] for c in copies)
+        if not complete:
+            quarantined.add(owner)
+            invalid.update(c[3] for copies in parts.values() for c in copies)
+        restored[owner] = complete and all(c[1] for c in parts[latest])
+    # Prefer observed failures to optimistic duplicates. A conflicting success
+    # does not enter the latency distribution or establish restoration.
+    for identity in sorted(attempts, key=canonical):
+        variants = attempts[identity]
+        duplicate += len(variants)-1
+        spec, entry, _, _ = min(variants, key=lambda v: (not v[1]["failures"], v[2]))
+        for key, other, _, _ in variants:
+            if other["failures"]:
+                matrix[key[:5]] = "Fail"
+            elif matrix[key[:5]] == "Open" and other["state"] == "RUNNING":
+                matrix[key[:5]] = "Running"
+        if len({v[2] for v in variants}) > 1:
+            for _, other, _, name in variants:
+                invalid.add(name)
+                restored[other["_owner"]] = False
+            entry["gaps"].append("CONFLICTING_ATTEMPT")
+            entry["elapsedNs"] = entry["inclusiveNs"] = entry["submissionNs"] = entry["upperBoundNs"] = None
+            entry["videoStages"] = entry["submissionStages"] = {}
+        if entry["_owner"] in quarantined:
+            entry["gaps"].append("INCOMPLETE_OR_CONFLICTING_EXPORT")
+        strata[spec].append(entry)
     results = []
     for spec, rows in strata.items():
         for row in rows:
-            row["restored"] = restored[row.pop("_owner")][1]
+            row["restored"] = restored[row.pop("_owner")]
         started = [r for r in rows if r["initiated"]]
         sessions = {r["session"] for r in started if r["session"]}
         timed = [r["elapsedNs"] for r in started if r["elapsedNs"] is not None]
@@ -388,6 +501,10 @@ def summarize(paths):
         results.append(dict(
             zip(("surface", "route", "secure", "live", "experiment", "build", "mode", "device", "qualification",
                  "candidate", "injected", "arm", "operation", "controller", "feedCount", "readiness", "history", "phaseCount"), spec),
+            # Keep observed timing and failures diagnostic even for damaged
+            # exports. Only intact measurements can contribute to qualification.
+            intactDisplaySamples=sum(not r["gaps"] and not r["failures"] and r["restored"] and
+                                     r["state"] == "OBSERVED" and r["elapsedNs"] is not None for r in started),
             initiated=len(started), confirmed=len(timed), missing=len(started)-len(timed), sessions=len(sessions),
             remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions)),
             missingPhases=sorted(set(range(spec[-1]))-set(phases)) if ns(spec[-1]) and spec[-1] <= 512 else None,
