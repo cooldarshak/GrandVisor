@@ -49,7 +49,18 @@ internal class FcastConnection(
     // Timing is optional. At most one complete timing batch can be queued
     // or in flight; a burst of chunks cannot consume every control slot.
     private data class Outbound(val packets: List<FcastProtocol.Packet>, val timing: Boolean = false,
-        val optionalClock: Boolean = false)
+        val optionalClock: Boolean = false, val snapshot: Boolean = false, val enqueueNs: Long = System.nanoTime())
+    private val admittedControls = java.util.concurrent.atomic.AtomicLong()
+    private val rejectedControls = java.util.concurrent.atomic.AtomicLong()
+    private val wireStarts = java.util.concurrent.atomic.AtomicLong()
+    private val peakControlWaitNs = java.util.concurrent.atomic.AtomicLong()
+    private val timingFlushed = java.util.concurrent.atomic.AtomicLong()
+
+    private fun enqueueControl(batch: Outbound): Boolean {
+        val accepted = outgoing.trySend(batch).isSuccess
+        if (accepted) admittedControls.incrementAndGet() else rejectedControls.incrementAndGet()
+        return accepted
+    }
     private val outgoing = Channel<Outbound>(32)
     // A timing publication and a probe can each occupy one pending slot.
     // Health and initial draw are independent snapshots. Neither can crowd
@@ -81,28 +92,42 @@ internal class FcastConnection(
                         sent.incrementAndGet()
                         logMilestone("TX", packet)
                     }
+                    // One queue depth of priority at each complete packet
+                    // boundary. A continuous producer cannot starve a timing
+                    // refresh forever. PLAY and its PAUSE stay indivisible.
+                    var consecutive = 0
+                    fun control(batch: Outbound) {
+                        wireStarts.incrementAndGet()
+                        val wait = (System.nanoTime() - batch.enqueueNs).coerceAtLeast(0L)
+                        if (wait > peakControlWaitNs.get()) peakControlWaitNs.set(wait)
+                        for (command in batch.packets) transmit(command)
+                        consecutive++
+                    }
                     while (!closed.get()) {
-                        // select is biased towards the first ready clause.
-                        val batch = select<Outbound> {
+                        val pending = if (consecutive >= 32) telemetry.tryReceive().getOrNull() else null
+                        val batch = pending ?: select<Outbound> {
                             outgoing.onReceive { it }
                             telemetry.onReceive { it }
                             drawn.onReceive { it }
                             health.onReceive { it }
                         }
                         try {
+                            if (!batch.timing && !batch.optionalClock) {
+                                if (batch.snapshot) batch.packets.forEach(::transmit) else control(batch)
+                                continue
+                            }
                             for (packet in batch.packets) {
-                                // Only yield at complete wire packet boundaries.
-                                // Timing chunks stay ordered; PLAY + PAUSE are
-                                // never split by a probe or an incoming SCENE.
                                 if (batch.timing) {
-                                    while (!closed.get()) {
-                                        val control = outgoing.tryReceive().getOrNull() ?: break
-                                        for (command in control.packets) transmit(command)
+                                    while (consecutive < 32 && !closed.get()) {
+                                        val command = outgoing.tryReceive().getOrNull() ?: break
+                                        control(command)
                                     }
                                 }
                                 if (closed.get()) break
                                 transmit(packet)
+                                consecutive = 0
                             }
+                            if (batch.timing && !closed.get()) timingFlushed.incrementAndGet()
                         } finally {
                             if (batch.timing) timingPending.set(false)
                             if (batch.optionalClock) optionalClockPending.set(false)
@@ -147,24 +172,24 @@ internal class FcastConnection(
                 "drawn" -> drawn
                 else -> null
             }
-            if (snapshots != null) return snapshots.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, body)))).isSuccess
+            if (snapshots != null) return snapshots.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, body)),snapshot = true)).isSuccess
         }
         val outgoingBody = if (opcode == FcastProtocol.VERSION && body != null) JSONObject(body.toString()).put("pitwallTraceId", connectionId) else body
-        if (outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, outgoingBody)))).isSuccess) return true
+        if (enqueueControl(Outbound(listOf(FcastProtocol.Packet(opcode, outgoingBody))))) return true
         finish("CONTROL_QUEUE_FULL")
         return false
     }
 
     /** A scene publisher can retry the newest layout when the ordered queue is full. */
     fun sendScene(body: JSONObject): Boolean = !closed.get() &&
-        outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.SCENE, body)))).isSuccess
+        enqueueControl(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.SCENE, body))))
 
     /** A first-motion sample must not overtake a queued PLAY or status.
      * Skip it on backlog. Even if another writer wins the race, a failed
      * optional sample never disconnects the programme. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun tryPlaybackSample(body: JSONObject): Boolean = !closed.get() && outgoing.isEmpty &&
-        outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, body)))).isSuccess
+        enqueueControl(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, body))))
 
     fun observeReplayPreparationCapability(initialBody: JSONObject) {
         replayPreparationSupported = secureSession != null &&
@@ -176,13 +201,13 @@ internal class FcastConnection(
     /** Optional preparation never occupies a playback-control slot on failure. */
     fun sendReplayPreparation(playBody: JSONObject): Boolean = canPrepareReplay &&
         PairedPreparationKey.parse(playBody) != null &&
-        outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.REPLAY_PREPARE, playBody)))).isSuccess
+        enqueueControl(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.REPLAY_PREPARE, playBody))))
 
     fun cancelReplayPreparation(previousId: String, playbackId: String): Boolean {
         if (!canPrepareReplay) return false
         val body = JSONObject().put("action", "cancelReplacement")
             .put("retainedPlaybackId", previousId).put("playbackId", playbackId)
-        return outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.UI_CONTROL, body)))).isSuccess
+        return enqueueControl(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.UI_CONTROL, body))))
     }
 
     /** Admit LOAD and its initial paused intent together. This confirms only
@@ -193,7 +218,7 @@ internal class FcastConnection(
             add(FcastProtocol.Packet(FcastProtocol.PLAY, body))
             if (!playing) add(FcastProtocol.Packet(FcastProtocol.PAUSE, null))
         }
-        if (outgoing.trySend(Outbound(packets)).isSuccess) return true
+        if (enqueueControl(Outbound(packets))) return true
         finish("CONTROL_QUEUE_FULL")
         return false
     }
@@ -228,7 +253,9 @@ internal class FcastConnection(
         if (!closed.compareAndSet(false, true)) return
         runCatching { android.util.Log.i("PitwallCast", "CAST_CONTROL_CLOSE id=$connectionId peer=$peerConnectionId reason=$reason " +
             "handshake=$handshakeDone elapsedMs=${(System.nanoTime()-startedNs)/1_000_000} " +
-            "sent=${sent.get()} received=${received.get()} lastRead=$lastRead lastWrite=$lastWrite timingDropped=${timingDropped.get()}") }
+            "sent=${sent.get()} received=${received.get()} lastRead=$lastRead lastWrite=$lastWrite timingDropped=${timingDropped.get()} " +
+            "controlEnqueued=${admittedControls.get()} controlRejected=${rejectedControls.get()} " +
+            "wireStarts=${wireStarts.get()} maxControlWaitUs=${peakControlWaitNs.get()/1000} timingFlushed=${timingFlushed.get()}") }
         // Terminal connections must not retain queued JSON/control/timing payloads.
         // close() drains queued items; cancel() discards them when both I/O jobs retire.
         outgoing.cancel()
