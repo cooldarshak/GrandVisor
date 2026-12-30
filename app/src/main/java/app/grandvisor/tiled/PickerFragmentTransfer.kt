@@ -62,6 +62,7 @@ internal class PickerFragmentTransfer(
     }
 
     fun take(limit: Long, remainingMs: () -> Long): Delivery? {
+        val start = System.nanoTime()
         val budget = minOf(untilMs - nowMs(), remainingMs(), MAX_WAIT_MS)
         if (budget <= 0L || limit <= 0 || source.key.length > limit) return null
         synchronized(this) {
@@ -75,17 +76,17 @@ internal class PickerFragmentTransfer(
         try {
             // The clock watcher can shorten the budget as the renderer consumes
             // a cut or the programme loses reserve. Never extend the initial cap.
-            val start = System.nanoTime()
             while (done.count != 0L) {
                 if (!owner.mediaCurrent(ticket) || Thread.currentThread().isInterrupted) return null
                 val elapsed = (System.nanoTime() - start) / 1_000_000L
                 val left = minOf(budget - elapsed, untilMs - nowMs(), remainingMs())
-                if (left <= 0L) return null
+                if (left <= 0L) break
                 done.await(minOf(left, 50L), TimeUnit.MILLISECONDS)
             }
-            if (remainingMs() <= 0L || Thread.currentThread().isInterrupted ||
-                (System.nanoTime()-start)/1_000_000L >= budget) return null
+            // A clock deadline ends waiting. An already offered, still fresh
+            // body can serve a later cut after the caller checks its frontier.
             synchronized(this) {
+                if (Thread.currentThread().isInterrupted) return null
                 val data = pending ?: return null
                 if (!owner.mediaCurrent(ticket) || nowMs() >= minOf(expires, untilMs)) return null
                 val delivery = Delivery(data,owner.id,owner.epoch)

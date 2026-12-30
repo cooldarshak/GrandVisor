@@ -87,7 +87,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 current.getAdjustedSeekPositionUs(positionUs, seekParameters)
 
             private fun currentEntry(cut: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionUs: Long): Boolean {
-                if (cut.entryTransfer == null) return true
+                if (cut.entryTransfer == null) return cut.source.cameraEntryCurrent(cut)
                 val readUs = graph.rendererReadUs
                 return readUs >= 0L && positionUs in 0L until cut.startUs &&
                     ArchiveCameraChange.unread(cut.startUs, readUs) && cut.source.cameraEntryCurrent(cut)

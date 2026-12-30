@@ -53,6 +53,8 @@ internal class ArchiveMetadataFlights {
             if (synchronized(this) { retired }) throw java.io.IOException("Archive authorization ended")
             return load()
         }
+        val entered = android.os.SystemClock.elapsedRealtime()
+        val allowance = remainingJoinMs(pickerStart, entered)
         if (currentScope() != scope) throw java.io.IOException("Archive network changed")
         val key = Key(uri, scope, role, range)
         var leader = false
@@ -70,12 +72,15 @@ internal class ArchiveMetadataFlights {
                     pending[key] = mutableListOf()
                     null
                 }
-                else -> null // overflow bypasses coalescing
+                peers != null && pickerStart != null ->
+                    throw ArchiveVodMediaException("Archive metadata subscriptions full", true)
+                else -> null // unrelated reads keep the existing bounded registry
             }
         }
         if (waiter != null) {
             val start = android.os.SystemClock.elapsedRealtime()
-            val response = try { waiter.join(uri, scope, remainingJoinMs(pickerStart,start), range) }
+            val remaining = (allowance - (start - entered).coerceAtLeast(0L)).coerceAtLeast(0L)
+            val response = try { waiter.join(uri, scope, remaining, range, deferBusy = pickerStart != null) }
                 finally {
                     synchronized(this) {
                         pending[key]?.remove(waiter)

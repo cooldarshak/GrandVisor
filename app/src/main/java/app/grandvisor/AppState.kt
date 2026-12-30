@@ -19825,6 +19825,16 @@ class AppState(
                                 demandLane=lane
                                 // Recheck at the body reservation after playlist/init work.
                                 // Do not access the player from this IO worker.
+                                bodyAdmission={
+                                    val left=reserve-(android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(0L)
+                                    val heat=archiveWorkThermalStatus
+                                    val slots=if (accelerated) CameraDemand.measuredSlots(left,estimate,constrained,heat)
+                                        else CameraDemand.requestedSlots(left,constrained,0)
+                                    val remaining=CameraDemand.foregroundLimit(minOf(limit,slots),left,
+                                        MediaOriginRecovery.programmeReads.get(),constrained,heat)
+                                    remaining>0 && owns() && job.isActive && receipt.isCurrent() &&
+                                        MediaOriginRecovery.preparationReads.get()<=remaining
+                                }
                                 spareVideoRead={
                                     limit==1 && owns() && MediaOriginRecovery.preparationReads.get()<=1 &&
                                         CameraDemand.foregroundLimit(limit,

@@ -94,13 +94,17 @@ internal class PickerMasterRead(private val trackDelivery: Boolean = false) {
     private fun promoteActiveFor(uri:Uri,scope:Any,bytes:Pair<Long,Long>?) =
         network == scope && range == bytes && promote(uri.toString())
 
-    fun join(uri: Uri, scope: Any, timeoutMs: Long, bytes: Pair<Long,Long>? = null): CmafHttpReader.Response? {
+    fun join(uri: Uri, scope: Any, timeoutMs: Long, bytes: Pair<Long,Long>? = null,
+             deferBusy: Boolean = false): CmafHttpReader.Response? {
+        val started = System.nanoTime()
         synchronized(this) {
             if (retired || (!promoted && !promoteActiveFor(uri,scope,bytes)) || waiting || url != uri.toString() || network != scope || range != bytes) return null
             waiting = true
         }
         try {
-            done.await(timeoutMs,TimeUnit.MILLISECONDS)
+            val remaining = TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0L)) -
+                (System.nanoTime() - started).coerceAtLeast(0L)
+            if (remaining > 0L) done.await(remaining,TimeUnit.NANOSECONDS)
         } catch (interrupted: InterruptedException) {
             synchronized(this) { waiting = false; retire() }
             Thread.currentThread().interrupt()
@@ -111,8 +115,13 @@ internal class PickerMasterRead(private val trackDelivery: Boolean = false) {
         return synchronized(this) {
             waiting = false
             val result = delivery
+            val active = done.count != 0L
             delivery = null
             retire()
+            // This subscription timed out while its exact upstream was
+            // still active. Defer this candidate instead of opening a second
+            // socket behind it. A terminal decline may still fall back.
+            if (deferBusy && active) throw ArchiveVodMediaException("Archive metadata producer still active", true)
             result
         }
     }

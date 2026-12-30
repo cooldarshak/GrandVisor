@@ -270,7 +270,8 @@ internal class ArchiveFragmentFlights {
                 Triple(copy, committed, arrivedAt)
             }
         fun finish(bytes: ByteArray?, freshness: ArchiveResponseFreshness.Outcome, network: Any?,
-                   early: FiniteArchiveMetadataReuse.EarlyInput? = null) {
+                   early: FiniteArchiveMetadataReuse.EarlyInput? = null,
+                   expiresAtMs: Long? = null) {
             val completion = synchronized(this@ArchiveFragmentFlights) {
                 if (active[key] !== this) null else {
                     body = null
@@ -297,7 +298,7 @@ internal class ArchiveFragmentFlights {
                 // returns. Copies and even a racing retirement never run
                 // beneath the registry monitor.
                 subscribers.forEach {
-                    it.deliver(accepted, early, arrivedAt)
+                    it.deliver(accepted, early, arrivedAt, expiresAtMs)
                     it.signalComplete()
                 }
             } finally {
@@ -321,6 +322,8 @@ internal class ArchiveFragmentFlights {
             if (advanced.availablePermits() == 0) advanced.release()
         }
         private var pending: ByteArray? = null
+        private var validUntil: Long? = null
+        private fun fresh() = validUntil?.let { android.os.SystemClock.elapsedRealtime() < it } ?: true
 
         private var earlyInput: FiniteArchiveMetadataReuse.EarlyInput? = null
 
@@ -328,13 +331,15 @@ internal class ArchiveFragmentFlights {
 
         internal fun signalComplete() { ready.countDown(); signalPrefix() }
 
-        internal fun deliver(bytes: ByteArray?, early: FiniteArchiveMetadataReuse.EarlyInput?, arrivedAt: Long) {
+        internal fun deliver(bytes: ByteArray?, early: FiniteArchiveMetadataReuse.EarlyInput?, arrivedAt: Long,
+                             expiresAtMs: Long? = null) {
             if (bytes == null || bytes.isEmpty() || bytes.size > limit) return
             if (!synchronized(this@ArchiveFragmentFlights) { this in receivers }) return
             val copy = bytes.copyOf()
             val accepted = synchronized(this@ArchiveFragmentFlights) {
                 if (this !in receivers) false else {
                     pending = copy
+                    validUntil = expiresAtMs
                     lastReadNs = if (source.attempt == attempt) arrivedAt else 0L
                     earlyInput = early?.takeIf { it.size == bytes.size }
                     true
@@ -367,7 +372,9 @@ internal class ArchiveFragmentFlights {
             var boundarySent=false
             try {
                 if (runwayMs == null && observer == null) {
-                    if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
+                    // A private copy may be committed before signalComplete.
+                    // On timeout take the same locked final snapshot as on wake.
+                    ready.await(timeoutMs, TimeUnit.MILLISECONDS)
                 } else {
                     val startedNs = System.nanoTime()
                     var extendedAt = -1L
@@ -375,8 +382,8 @@ internal class ArchiveFragmentFlights {
                         val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
                         var budget = minOf(timeoutMs - elapsed, runwayMs?.invoke() ?: timeoutMs)
                         if (budget <= 0L || extendedAt >= 0L) {
-                            val remaining = completionMs?.invoke() ?: return null
-                            if (remaining <= 0L) return null
+                            val remaining = completionMs?.invoke() ?: break
+                            if (remaining <= 0L) break
                             // #175: a usable response finished just 25 ms after a
                             // timeout. Keep its private observer, owner and receipt
                             // while recent progress justifies staying with it.
@@ -385,7 +392,7 @@ internal class ArchiveFragmentFlights {
                             } ?: break
                             if (extendedAt < 0L) extendedAt = minOf(elapsed, timeoutMs)
                             budget = minOf(remaining, extendedAt + extension - elapsed)
-                            if (budget <= 0L) return null
+                            if (budget <= 0L) break
                         }
                         if (observer != null) {
                             val prefix = source.copyPrefix(limit, committed, scratch, advanced, attempt)
@@ -412,14 +419,11 @@ internal class ArchiveFragmentFlights {
                             if (ready.count != 0L) advanced.tryAcquire(tick, TimeUnit.MILLISECONDS)
                             ready.count == 0L
                         }
-                        if (complete) {
-                            if ((runwayMs?.invoke() ?: timeoutMs) <= 0L && (completionMs?.invoke() ?: 0L) <= 0L)
-                                return null
-                            break
-                        }
+                        if (complete) break
                     }
                 }
                 val (validated, early, arrivedAt) = synchronized(this@ArchiveFragmentFlights) {
+                    if (retired || Thread.currentThread().isInterrupted || !fresh()) return null
                     Triple(pending ?: return null, earlyInput, lastReadNs).also { pending = null }
                 }
                 try {
@@ -429,7 +433,7 @@ internal class ArchiveFragmentFlights {
                     validated.fill(0)
                     throw failure
                 }
-                if (synchronized(this@ArchiveFragmentFlights) { retired }) {
+                if (synchronized(this@ArchiveFragmentFlights) { retired || Thread.currentThread().isInterrupted || !fresh() }) {
                     validated.fill(0)
                     return null
                 }
@@ -443,7 +447,7 @@ internal class ArchiveFragmentFlights {
                 if (committed < target.size) checkNotNull(observer).read(target, committed, target.size - committed, arrivedAt)
                 // The observer may spend time reconstructing the tail as
                 // the session retires. Keep scratch private until it returns.
-                if (synchronized(this@ArchiveFragmentFlights) { retired }) return null
+                if (synchronized(this@ArchiveFragmentFlights) { retired || Thread.currentThread().isInterrupted || !fresh() }) return null
                 scratch = null
                 return target
             } finally {

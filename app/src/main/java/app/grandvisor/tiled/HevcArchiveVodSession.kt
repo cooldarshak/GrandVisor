@@ -1506,6 +1506,7 @@ internal class HevcArchiveVodSession(
     // The interrupted probe cannot wait on its own cancellation path. Its
     // successor runs on IO and must observe real network-worker retirement.
     private val retiringCameraBatch = java.util.concurrent.atomic.AtomicReference<ArchiveFetchBatch<*>?>()
+    private val watchingCameraBatch = java.util.concurrent.atomic.AtomicReference<ArchiveFetchBatch<*>?>()
     @Volatile private var activeShadow: CameraCoordinator.Plan? = null
     internal fun cameraShadowAtArm(group: Int) = activeShadow?.takeIf { it.group == group }
     private class ArmedCameraEntry(val epoch: Long, val parent: CameraParent,
@@ -1817,7 +1818,8 @@ internal class HevcArchiveVodSession(
                 // Reuse the existing deadline watcher's clock. Queued lanes
                 // can use a refill immediately or back off if audio is at risk.
                 cameraDemand.get()?.let { old ->
-                    cameraDemand.compareAndSet(old, currentClock to System.nanoTime())
+                    if (cameraDemand.compareAndSet(old, currentClock to System.nanoTime()))
+                        watchingCameraBatch.get()?.capacityChanged()
                 }
                 // This session is still the candidate. Only the incumbent renderer
                 // can issue a deadline. Never grant extra time to a new cold read.
@@ -5041,7 +5043,12 @@ internal class HevcArchiveVodSession(
         } }
             if (lane===fetchers && seek?.successor!=null) warmSeekSuccessor(seek)
             val result = try {
-                batch.awaitAll(refreshWorkers) { ArchiveFetchDeadline.remainingNs(fetchStartedNs,System.nanoTime()) }
+                val refresh = refreshWorkers
+                val remaining = { ArchiveFetchDeadline.remainingNs(fetchStartedNs,System.nanoTime()) }
+                if (refresh != null && acquisition != null && watchingCameraBatch.compareAndSet(null, batch)) {
+                    try { batch.awaitChanges(refresh, remaining) }
+                    finally { watchingCameraBatch.compareAndSet(batch, null) }
+                } else batch.awaitAll(refresh, remaining)
             } catch (timeout:java.util.concurrent.TimeoutException) {
                 android.util.Log.w("GrandVisorSingleDecoder","ARCHIVE_VOD_FETCH_TIMEOUT segment=$number " +
                     "groupTimeoutMs=${ArchiveFetchDeadline.GROUP_TIMEOUT_MS} worker=${if(lane===prefetchFetchers)"PREFETCH" else "PLAYBACK"}")

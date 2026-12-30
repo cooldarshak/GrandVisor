@@ -15,7 +15,17 @@ import java.util.concurrent.atomic.AtomicIntegerArray
  * FutureTask.done on cancellation is NOT proof the producer has exited. */
 internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, private val count:Int){
     init { require(count>0) }
-    private val finished=ArrayBlockingQueue<FutureTask<Pair<Int,T>>>(count)
+    // One terminal event per lane plus at most one pending clock refresh.
+    // Keep the queue independent of the retirement latch: cancelling a task
+    // wakes the consumer even if the socket has not unwound yet.
+    private val finished=ArrayBlockingQueue<() -> Pair<Int,T>?>(count + 1)
+    private val refreshQueued = java.util.concurrent.atomic.AtomicBoolean()
+    fun capacityChanged() {
+        if (refreshQueued.compareAndSet(false, true)) check(finished.offer {
+            refreshQueued.set(false)
+            null
+        })
+    }
     private val tasks=ArrayList<FutureTask<Pair<Int,T>>>(count)
     private val states=AtomicIntegerArray(count)
     private val exited=CountDownLatch(count)
@@ -37,7 +47,7 @@ internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, pri
         }){
             override fun done(){
                 if(isCancelled)retire(index,QUEUED)
-                check(finished.offer(this))
+                check(finished.offer { get() })
             }
         }
         tasks.add(task)
@@ -46,28 +56,36 @@ internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, pri
             throw error
         }
     }
-    // An initial limit can reflect unrelated programme reads that finish
-    // while this batch is queued. Recheck on the waiting thread, including
-    // when the only running camera worker is blocked in a socket read.
-    fun awaitAll(recheckWorkers:(()->Int)?=null,remainingNs:()->Long):List<T>{
+    fun awaitAll(recheckWorkers:(()->Int)?=null,remainingNs:()->Long):List<T> =
+        collect(recheckWorkers, false, remainingNs)
+
+    // A moving edit already samples the incumbent clock and reserve. Reuse
+    // those observations instead of running a second periodic worker poll.
+    fun awaitChanges(recheckWorkers:()->Int,remainingNs:()->Long):List<T> =
+        collect(recheckWorkers, true, remainingNs)
+
+    private fun collect(recheckWorkers:(()->Int)?, signalled:Boolean, remainingNs:()->Long):List<T>{
         check(tasks.size==count)
         val results=HashMap<Int,T>(count)
-        repeat(count){
-            var completed:FutureTask<Pair<Int,T>>?=null
-            while(completed==null){
+        while(results.size<count){
+            var completed=finished.poll()
+            if(completed==null){
                 val remaining=remainingNs()
-                if(remaining<=0L)throw TimeoutException("Archive group deadline expired")
-                val adjust=recheckWorkers!=null && lane.queue.isNotEmpty() && !lane.isShutdown
+                val adjust=remaining>0L && recheckWorkers!=null && lane.queue.isNotEmpty() && !lane.isShutdown
                 if(adjust){
                     val desired=checkNotNull(recheckWorkers).invoke().coerceIn(1,lane.maximumPoolSize)
                     if(desired!=lane.corePoolSize) lane.corePoolSize=desired
                 }
-                val wait=if(adjust) minOf(remaining,50_000_000L) else remaining
-                completed=finished.poll(wait,TimeUnit.NANOSECONDS)
-                if(completed==null && wait==remaining)
-                    throw TimeoutException("Archive parallel feed capture exceeded its shared deadline")
+                // Admission may itself take time. Never extend the deadline,
+                // and drain a result already enqueued on the final wake.
+                val left=if(adjust) minOf(remaining,remainingNs()) else remaining
+                val wait=if(adjust && !signalled) minOf(left,50_000_000L) else left
+                if(wait>0L) completed=finished.poll(wait,TimeUnit.NANOSECONDS)
+                if(completed==null && wait<left) continue
+                if(completed==null) completed=finished.poll()
+                    ?: throw TimeoutException("Archive group deadline expired")
             }
-            val (index,value)=completed.get()
+            val (index,value)=checkNotNull(completed).invoke() ?: continue
             check(results.put(index,value)==null)
         }
         return List(count){results.getValue(it)}
