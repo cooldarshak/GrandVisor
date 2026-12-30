@@ -1051,7 +1051,6 @@ class F1HlsFeedCaptureTest {
             (0 until 8).all { "https://media.test/f$it/s1.m4s" in net.files })
         val entered = java.util.concurrent.CountDownLatch(4)
         val release = java.util.concurrent.CountDownLatch(1)
-        val consumerThread = java.util.concurrent.atomic.AtomicReference<Thread>()
         val capture = F1HlsFeedCapture(net.factory)
         val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
         var session: HevcArchiveVodSession? = null
@@ -1068,18 +1067,10 @@ class F1HlsFeedCaptureTest {
             assertTrue("four bounded prefetch workers should reach their source opens",
                 entered.await(8, java.util.concurrent.TimeUnit.SECONDS))
             val demand = executor.submit<ByteArray> {
-                consumerThread.set(Thread.currentThread())
                 acquired.segment(1)
             }
             val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(4)
-            // A bounded condition wait may report TIMED_WAITING. A blocked second
-            // source open would also report that state, but would bypass the join.
-            fun joinedProduction(): Boolean {
-                val stack = consumerThread.get()?.stackTrace ?: return false
-                return stack.any { it.className == ArchiveSegmentSingleFlight::class.java.name && it.methodName == "runCurrent" } &&
-                    stack.any { it.className == java.util.concurrent.CompletableFuture::class.java.name && it.methodName == "get" }
-            }
-            while (!demand.isDone && !joinedProduction()) {
+            while (!demand.isDone && acquired.segmentSubscribers(1) < 2) {
                 assertTrue("foreground did not join production", System.nanoTime() < deadline)
                 Thread.sleep(5)
             }

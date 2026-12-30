@@ -213,15 +213,15 @@ public final class NativeStitchingEngine implements AutoCloseable {
             notifyAll();
         }
         synchronized void recheckOwners() { notifyAll(); }
-        synchronized boolean awaitChange(long seen, long nanos, java.util.function.BooleanSupplier current)
+        synchronized boolean awaitChange(long seen, long nanos, boolean allowEarly, java.util.function.BooleanSupplier current)
                 throws InterruptedException {
             long start = System.nanoTime();
-            while (version == seen && current.getAsBoolean()) {
+            while ((!allowEarly || version == seen) && current.getAsBoolean()) {
                 long left = nanos - (System.nanoTime() - start);
                 if (left <= 0) return false;
                 java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, left);
             }
-            return version != seen;
+            return allowEarly && version != seen;
         }
     }
     static final Capacity capacity = new Capacity();
@@ -341,7 +341,7 @@ public final class NativeStitchingEngine implements AutoCloseable {
             :nativeOpen(budget.slots,budget.inputBytes,budget.outputBytes,budget.ceilingBytes);
         if(id<=0)throw new OpenException(id);
         try{return new NativeStitchingEngine(id,budget);}
-        catch(RuntimeException|Error failure){nativeClose(id);throw failure;}
+        catch(RuntimeException|Error failure){if(nativeClose(id)==1)capacity.returned();throw failure;}
     }
     public synchronized long allocatedPayloadBytes(){return handle==0?CLOSED:nativeAllocatedPayloadBytes(handle);}
     public synchronized long generation(){return handle==0?CLOSED:generation;}

@@ -175,6 +175,7 @@ internal class NativeClearArchiveBridge(
                                  retry: Boolean, deadlineNs: Long): NativeStitchingEngine {
         val signal = NativeStitchingEngine.capacity
         var retries = 0
+        var firstRejection = 0L
         while (true) {
             checkCurrent(epoch)
             val seen = signal.version()
@@ -185,9 +186,15 @@ internal class NativeClearArchiveBridge(
                         failure !is NativeClearArchiveJob.BackpressureException)) throw failure
                 val remaining = deadlineNs - System.nanoTime()
                 if (remaining <= 0) throw failure
-                val cap = minOf(remaining, 50_000_000L shl retries)
                 val before = System.nanoTime()
-                val returned = signal.awaitChange(seen, cap) {
+                if (retries == 0) firstRejection = before
+                // A burst of small fragment releases must not consume every attempt.
+                // Keep the last check at the original outer backoff boundary.
+                val finalCheck = retries == 2
+                val interval = if (finalCheck) 350_000_000L - (before - firstRejection)
+                    else 50_000_000L shl retries
+                val cap = minOf(remaining, interval.coerceAtLeast(0))
+                val returned = signal.awaitChange(seen, cap, !finalCheck) {
                     val snapshot = state
                     !snapshot.closed && snapshot.epoch == epoch
                 }

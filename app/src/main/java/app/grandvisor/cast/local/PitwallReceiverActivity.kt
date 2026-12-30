@@ -771,10 +771,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                             "directQuality" -> {
                                 if (!isDirectPlayback()) return
                                 val requested = DirectQualityProtocol.decode(requireNotNull(body), playbackId()) ?: return
-                                if (requested != directQuality) {
-                                    directQuality = requested
-                                    player?.let { applyDirectQuality(it, it.currentTracks) }
-                                }
+                                // The same preference can now match a newly advertised track.
+                                // applyDirectQuality compares actual selector parameters before writing.
+                                directQuality = requested
+                                player?.let { applyDirectQuality(it, it.currentTracks) }
                             }
                             "nativeAudio" -> {
                                 val index = NativeAudioControl.decode(requireNotNull(body), playbackId()) ?: return

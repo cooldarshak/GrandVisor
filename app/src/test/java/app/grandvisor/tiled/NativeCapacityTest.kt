@@ -12,8 +12,9 @@ class NativeCapacityTest {
         val signal = NativeStitchingEngine.Capacity()
         val seen = signal.version()
         signal.returned()
-        assertTrue(signal.awaitChange(seen, 0L) { true })
-        assertFalse(signal.awaitChange(signal.version(), 0L) { true })
+        assertTrue(signal.awaitChange(seen, 0L, true) { true })
+        assertFalse(signal.awaitChange(seen, 0L, false) { true })
+        assertFalse(signal.awaitChange(signal.version(), 0L, true) { true })
     }
 
     @Test fun seekAndCapacityWakeParkedOwnerIndependently() {
@@ -24,7 +25,7 @@ class NativeCapacityTest {
                 val parked = CountDownLatch(1)
                 val current = AtomicBoolean(true)
                 val result = executor.submit<Boolean> {
-                    signal.awaitChange(0L, TimeUnit.SECONDS.toNanos(30)) {
+                    signal.awaitChange(0L, TimeUnit.SECONDS.toNanos(30), true) {
                         parked.countDown()
                         current.get()
                     }

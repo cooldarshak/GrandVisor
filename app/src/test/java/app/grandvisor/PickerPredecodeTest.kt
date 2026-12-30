@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -21,6 +22,23 @@ class PickerPredecodeTest {
         assertFalse(lane.mayReveal(end))
         producer.complete(Unit)
         assertTrue(lane.awaitSettlement(producer, end))
+    }
+
+    @Test fun claimedCutRetainsTheOriginalApplyThroughLatePublication() = kotlinx.coroutines.runBlocking<Unit> {
+        val lane = lane()
+        val end = lane.choiceNs + PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L
+        lane.accept(lane.choiceNs, true)
+        lane.arm(40, lane.choiceNs)
+        val producer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        assertFalse(lane.awaitSettlement(producer, end))
+        launch {
+            lane.installed(40, end)
+            producer.complete(Unit)
+        }
+        assertTrue(lane.awaitClaimed(producer, end))
+        assertFalse(lane.mayReveal(end))
+        lane.observe(41, end + 1)
+        assertTrue(lane.mayReveal(end + 1))
     }
 
     private fun lane() = PickerPredecode(1_000_000, 9)

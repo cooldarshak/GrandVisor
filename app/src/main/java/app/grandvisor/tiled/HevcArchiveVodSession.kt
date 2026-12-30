@@ -823,6 +823,7 @@ internal class HevcArchiveVodSession(
     private var validatedStaticManifest: androidx.media3.exoplayer.dash.manifest.DashManifest? = null
     internal fun preparedStaticManifest() = synchronized(cacheLock) { checkOpen(); validatedStaticManifest }
     private val production = ArchiveSegmentSingleFlight()
+    internal fun segmentSubscribers(number: Int) = production.subscribers(number, productionEpoch)
     private val schedulerShadow=if(ArchiveSchedulerShadow.enabled)ArchiveSchedulerShadow() else null
     private val delivery = ArchiveSegmentDelivery(
         cache = cache, cacheLock = cacheLock, production = production,

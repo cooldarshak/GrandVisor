@@ -89,6 +89,20 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         } == true || done.isCompleted
     }
 
+    // A reader that has already taken a cut owns a separate output fence.
+    // Subscribe to that exact producer without renewing its output deadline.
+    suspend fun awaitClaimed(done: kotlinx.coroutines.Deferred<Unit>, nowNs: Long): Boolean {
+        if (done.isCompleted) return true
+        val start = armedNs ?: appliedNs ?: return false
+        if (abandoned || nowNs < start || phase == Phase.RETIRED) return false
+        val elapsed = (nowNs - start) / 1_000_000L
+        val left = app.grandvisor.tiled.ArchiveCameraChange.outputLimitMs(0L) - elapsed
+        return kotlinx.coroutines.withTimeoutOrNull(left) {
+            done.await()
+            true
+        } == true || done.isCompleted
+    }
+
     fun expired(nowNs: Long): Boolean {
         val installed = installedNs ?: return false
         val last = lastSubmissionNs ?: installed

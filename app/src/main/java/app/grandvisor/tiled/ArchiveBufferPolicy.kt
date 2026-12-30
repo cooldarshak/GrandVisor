@@ -19,6 +19,9 @@ internal class ArchiveSegmentSingleFlight(private val maxFlights:Int=32,
                          val finished: CompletableFuture<Unit> = CompletableFuture(), var users: Int = 0)
     private val lock = Any()
     private val flights = mutableMapOf<Key, Flight>()
+    fun subscribers(number: Int, generation: Long): Int = synchronized(lock) {
+        flights[Key(generation, number)]?.users ?: 0
+    }
     private var closed = false
 
     /**

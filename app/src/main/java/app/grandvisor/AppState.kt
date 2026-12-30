@@ -19218,17 +19218,23 @@ class AppState(
             // Never let a stalled optional producer own Apply indefinitely.
             if (pendingLane != null) {
                 val clock = pendingLane.clock
-                val joined = clock.awaitSettlement(pendingLane.settled, System.nanoTime())
+                var joined = clock.awaitSettlement(pendingLane.settled, System.nanoTime())
                 if (!currentAddition()) return@task
-                if (!joined && !pendingLane.installed) {
-                    clock.abandon()
-                    if (clock.phase == PickerPredecode.Phase.ARMED ||
-                        compositionHandoffOwner != null || cameraPublication != null) {
-                        // Media3 may already own this boundary. It must finish masked.
-                        finishSelectionTrace("PICKER_CUT_EXPIRED", actionTrace)
-                        message = "The camera was still preparing. The current selection is playing."
+                if (!joined && !pendingLane.installed && (clock.phase == PickerPredecode.Phase.ARMED ||
+                        compositionHandoffOwner != null || compositionReleaseGateOwner != null || cameraPublication != null)) {
+                    // A claimed reader must finish masked. Keep the user's original
+                    // transition through publication and revalidate before any reveal.
+                    joined = clock.awaitClaimed(pendingLane.settled, System.nanoTime())
+                    if (!currentAddition()) return@task
+                    if (!joined && !pendingLane.installed) {
+                        clock.abandon()
+                        finishSelectionTrace("PICKER_OUTPUT_TIMEOUT", actionTrace)
+                        message = "The camera did not become ready. The current selection is playing."
                         return@task
                     }
+                }
+                if (!joined && !pendingLane.installed) {
+                    clock.abandon()
                     // Reuse this selection's input flights before retiring its speculative capture.
                     if (streams.isNotEmpty()) requestCameraInputs(contentId, streams.map { it.first },
                         actionTrace, false, "APPLY")
