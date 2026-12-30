@@ -30,7 +30,7 @@ internal object ReceiverTimeline {
 /** Controls for one exact, not-yet-authorized receiver LOAD. No active
  * player or credential references; a later LOAD gets a different owner. */
 internal class PendingReceiverLoad(val id:String,positionMs:Long,
-    playing:Boolean,speed:Float,volume:Float){
+    playing:Boolean,speed:Float,volume:Float,val automatic:Boolean=false){
     private var position=positionMs.coerceIn(0L,604_800_000L)
     private var playCommand: Boolean? = null
     private var speedCommand: Float? = null

@@ -21,6 +21,18 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReceiverReplayWindowTest {
+    @Test fun explicitWorkWinsAndRetargetCannotRestartTheReceiverBudget() {
+        assertFalse(ReceiverReplayWindow.mayReplace(true,false))
+        assertTrue(ReceiverReplayWindow.mayReplace(true,null))
+        assertTrue(ReceiverReplayWindow.mayReplace(true,true))
+        assertTrue(ReceiverReplayWindow.mayReplace(false,false))
+        assertTrue(ReceiverReplayWindow.mayReplace(false,true))
+        assertEquals(350L,ReceiverReplayWindow.remainingOptionalMs(100,200,350))
+        assertEquals(1L,ReceiverReplayWindow.remainingOptionalMs(100,799,350))
+        assertEquals(0L,ReceiverReplayWindow.remainingOptionalMs(100,800,350))
+        assertEquals(0L,ReceiverReplayWindow.remainingOptionalMs(100,99,350))
+    }
+
     @Test fun pairedArchiveStagesClearPlaylistsAndOnlyExactLocalMaps() = runBlocking {
         val entry = Uri.parse("https://example.test/p/lease/master.m3u8")
         val audio = "a-0123456789abcdef01234567"

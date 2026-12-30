@@ -1,4 +1,4 @@
-//! A12 observation phase. The owner keeps the bounded state, never a native
+//! A12 owner decisions and shadow observations. The owner keeps the bounded state, never a native
 //! address. No access to media, credentials, playback clocks or platform APIs.
 //! Time is monotonic ns, except explicit estimate/buffer ms and media us.
 pub const WORDS: usize = 48;
@@ -59,6 +59,123 @@ const BUFFER_LOW: i64 = 16;
 const NO_ENTRY: i64 = 32;
 const LATE: i64 = 64;
 const OWNER_UNKNOWN: i64 = 128;
+
+pub const DECISION_MIN: usize = 24;
+pub const DECISION_MAX: usize = 52;
+pub const DECISION_OUT: usize = 8;
+
+/// One immutable owner snapshot. No native handle or second scheduler.
+/// The adapter supplies only authorised acquisition options for the exact
+/// resource, and verified entries with all platform margins included in
+/// the read fence and readiness estimate. Recheck identity at publication.
+/// Nonzero status leaves output untouched. A successful hold writes mode 0.
+/// A missing entry (-1) allows acquisition without permission to publish.
+pub fn decision(input: &[i64], output: &mut [i64]) -> i32 {
+    if !(DECISION_MIN..=DECISION_MAX).contains(&input.len()) || output.len() != DECISION_OUT {
+        return 1;
+    }
+    let (header, cuts) = input.split_at(DECISION_MIN);
+    let [version, owner, epoch, intent, live_owner, live_epoch, live_intent, signal, deadline, now, priority, incumbent, authorised, decoders, reserve, floor, heat, memory, workers, options, position, frontier, estimate, speed] =
+        <[i64; DECISION_MIN]>::try_from(header).unwrap();
+    if version != 1
+        || owner <= 0
+        || epoch < 0
+        || intent <= 0
+        || signal <= 0
+        || signal.checked_add(LIMIT) != Some(deadline)
+        || now < signal
+        || !(1..=3).contains(&priority)
+        || !(0..=3).contains(&incumbent)
+        || !(-1..=64).contains(&decoders)
+        || reserve < -1
+        || floor <= 0
+        || !(-1..=6).contains(&heat)
+        || !(-1..=1).contains(&memory)
+        || !(0..=64).contains(&workers)
+        || !(0..=7).contains(&options)
+        || position < -1
+        || frontier < -1
+        || !(-1..=120_000).contains(&estimate)
+        || !(1..=8_000).contains(&speed)
+        || cuts.iter().any(|&cut| cut < -1)
+    {
+        return 1;
+    }
+    if (owner, epoch, intent) != (live_owner, live_epoch, live_intent) {
+        return 2;
+    }
+    // Includes actual playback ownership, protection, permission and event
+    // validity. No sender assumption can authorise a receiver publication.
+    if authorised != 1 {
+        return 3;
+    }
+    if priority < incumbent {
+        return 4;
+    }
+
+    let mut flags = 0;
+    if decoders != 1 {
+        flags |= OWNER_UNKNOWN;
+    }
+    if heat < 0 || memory < 0 || reserve < 0 {
+        flags |= UNKNOWN;
+    }
+    if heat >= 3 {
+        flags |= THERMAL;
+    }
+    if memory == 0 {
+        flags |= MEMORY_PRESSURE;
+    }
+    // estimate is elapsed ms, speed is in thousandths. Charge the
+    // programme in media ms, rounding consumption up, including at 2x.
+    let consumed_us = estimate.max(0) * speed;
+    if reserve - (consumed_us + 999) / 1000 < floor {
+        flags |= BUFFER_LOW;
+    }
+    // Exact resident data wins, followed by joining a matching producer.
+    // Neither allocates a transport slot. Never silently open a duplicate.
+    let mode = if options & 1 != 0 {
+        1
+    } else if options & 2 != 0 {
+        2
+    } else if options & 4 != 0 && workers > 0 {
+        4
+    } else {
+        flags |= BUSY;
+        0
+    };
+    let admitted = if flags == 0 { mode } else { 0 };
+    let cut = if estimate < 0 || frontier < 0 || position < 0 {
+        flags |= UNKNOWN;
+        -1
+    } else if admitted == 0 {
+        -1
+    } else {
+        let fence = position.saturating_add(consumed_us).max(frontier);
+        cuts.iter()
+            .copied()
+            .filter(|&us| us > fence)
+            .min()
+            .unwrap_or(-1)
+    };
+    if cut < 0 {
+        flags |= NO_ENTRY;
+    }
+    // Recovery may finish late under the original deadline. Never reset
+    // that deadline or infer a presentation from this planned entry.
+    let due = if cut >= 0 {
+        i128::from(now) + i128::from(cut - position) * i128::from(NS) / i128::from(speed)
+    } else {
+        i128::from(now) + i128::from(estimate.max(0)) * i128::from(NS)
+    };
+    if due >= i128::from(deadline) {
+        flags |= LATE;
+    }
+    output.copy_from_slice(&[
+        owner, epoch, intent, deadline, priority, admitted, cut, flags,
+    ]);
+    0
+}
 
 // Existing transfer upper bound includes competing reads. Never add a
 // concurrent reference check twice, never infer availability from an IDR
@@ -290,6 +407,125 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn snapshot() -> [i64; 28] {
+        [
+            1,
+            12,
+            2,
+            3,
+            12,
+            2,
+            3,
+            NS,
+            NS + LIMIT,
+            NS,
+            3,
+            2,
+            1,
+            1,
+            10_000,
+            2_000,
+            0,
+            1,
+            2,
+            4,
+            1_000_000,
+            1_100_000,
+            150,
+            1_000,
+            1_650_000,
+            1_150_000,
+            1_300_000,
+            -1,
+        ]
+    }
+    fn choose(input: &[i64]) -> [i64; DECISION_OUT] {
+        let mut result = [-9; DECISION_OUT];
+        assert_eq!(decision(input, &mut result), 0);
+        result
+    }
+    #[test]
+    fn immutable_deadline_and_earliest_usable_cut() {
+        let mut row = snapshot();
+        let first = choose(&row);
+        assert_eq!(first, [12, 2, 3, NS + LIMIT, 3, 4, 1_300_000, 0]);
+        row[24..].reverse();
+        assert_eq!(choose(&row), first);
+        row[9] += 400 * NS;
+        let late = choose(&row);
+        assert_eq!(late[3], first[3]);
+        assert_eq!(late[7], LATE);
+        row[21] = 1_300_000;
+        assert_eq!(choose(&row)[6], 1_650_000);
+        row[20] = i64::MAX - 1;
+        assert_eq!(choose(&row)[6], -1);
+    }
+    #[test]
+    fn invalid_stale_and_unauthorised_decisions_never_write() {
+        let mut out = [-7; DECISION_OUT];
+        for (index, value, status) in [
+            (0, 2, 1),
+            (4, 23, 2),
+            (5, 3, 2),
+            (6, 9, 2),
+            (7, i64::MAX, 1),
+            (8, LIMIT + NS + 1, 1),
+            (9, NS - 1, 1),
+            (10, 1, 4),
+            (12, 0, 3),
+            (19, 8, 1),
+            (23, 0, 1),
+            (24, -2, 1),
+        ] {
+            let mut row = snapshot();
+            row[index] = value;
+            assert_eq!(decision(&row, &mut out), status);
+        }
+        let row = snapshot();
+        assert_eq!(decision(&row[..DECISION_MIN - 1], &mut out), 1);
+        assert_eq!(decision(&[0; DECISION_MAX + 1], &mut out), 1);
+        assert_eq!(decision(&row, &mut out[..DECISION_OUT - 1]), 1);
+        assert_eq!(out, [-7; DECISION_OUT]);
+    }
+    #[test]
+    fn bounded_acquisition_before_entry_and_no_duplicate_transport() {
+        let mut row = snapshot();
+        assert_eq!(&choose(&row[..DECISION_MIN])[5..], &[4, -1, NO_ENTRY]);
+        for index in [20, 21, 22] {
+            let mut unknown = row;
+            unknown[index] = -1;
+            assert_eq!(&choose(&unknown)[5..], &[4, -1, UNKNOWN | NO_ENTRY]);
+        }
+        row[18] = 0;
+        for (options, mode) in [(7, 1), (3, 1), (6, 2), (2, 2), (4, 0), (0, 0)] {
+            row[19] = options;
+            let selected = choose(&row);
+            assert_eq!(selected[5], mode);
+            assert_eq!(selected[6], if mode == 0 { -1 } else { 1_300_000 });
+        }
+    }
+    #[test]
+    fn protect_decoder_and_main_reserve_under_speed_and_pressure() {
+        let mut row = snapshot();
+        row[23] = 1_500;
+        row[22] = 151;
+        row[14] = 2_227;
+        assert_eq!(choose(&row)[5], 4);
+        for (index, value, flag) in [
+            (13, 2, OWNER_UNKNOWN),
+            (14, 2_226, BUFFER_LOW),
+            (16, 3, THERMAL),
+            (16, -1, UNKNOWN),
+            (17, 0, MEMORY_PRESSURE),
+            (17, -1, UNKNOWN),
+            (18, 0, BUSY),
+        ] {
+            let mut bad = row;
+            bad[index] = value;
+            assert_eq!(&choose(&bad)[5..], &[0, -1, flag | NO_ENTRY]);
+        }
+    }
+
     fn event(op: i64, data: &[i64]) -> Row {
         let mut row = [0; WORDS];
         row[..5].copy_from_slice(&[op, 1, 10, 3, NS]);
@@ -400,5 +636,215 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+// The caller supplies only independently verified entries, in arbitrary order.
+// Rank both boundaries in one pass so an advancing renderer has a successor.
+pub fn entries(times: &[i64], fence: i64, end: i64) -> [i64; 2] {
+    let mut first = end;
+    let mut next = end;
+    for &time in times {
+        if time <= fence || time >= next || time == first {
+            continue;
+        }
+        if time < first {
+            next = first;
+            first = time;
+        } else {
+            next = time;
+        }
+    }
+    [first, next].map(|t| if t == end { -1 } else { t })
+}
+
+// Slot budget for requested reads. Programme reads never acquire these slots.
+pub fn slots(reserve: i64, floor: i64, constrained: bool, preparing: i32) -> i32 {
+    if preparing < 0 || floor <= 0 || reserve < floor.saturating_add(2000) {
+        return 0;
+    }
+    let capacity = match (constrained, reserve) {
+        (true, ..6000) => 0,
+        (true, _) | (_, ..9000) => 1,
+        (_, ..12000) => 2,
+        _ => 3,
+    };
+    (capacity - preparing).max(0)
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    #[test]
+    fn excludes_claimed_and_duplicate_entries() {
+        assert_eq!(entries(&[10, 8, 6, 6, 2, 4, 9], 4, 10), [6, 8]);
+        assert_eq!(entries(&[8, 8], 6, 10), [8, -1]);
+        assert_eq!(entries(&[6, 8, 10], 8, 10), [-1, -1]);
+    }
+
+    #[test]
+    fn admission_preserves_programme_floor_and_tv_cap() {
+        assert_eq!(slots(3999, 2000, false, 0), 0);
+        assert_eq!(slots(4000, 2000, false, 0), 1);
+        assert_eq!(slots(5999, 2000, true, 0), 0);
+        assert_eq!(slots(12000, 2000, true, 0), 1);
+        assert_eq!(slots(12000, 2000, false, 1), 2);
+        assert_eq!(slots(9000, 2000, false, 3), 0);
+    }
+}
+
+// Scalar policy calls also cover rolling, secure and receiver paths where
+// the platform, not this module, owns access to bytes and codec callbacks.
+// -1 is an unsupported snapshot. Zero is an authoritative negative answer.
+pub fn policy(op: i32, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    match op {
+        // Programme plus the two latest incoming lanes in the first wave.
+        1 if (0..=32).contains(&a) => {
+            if a <= 4 {
+                0
+            } else {
+                1 | (3 << (a - 2))
+            }
+        }
+        // Preserve the original deadline across retries. A matching download
+        // is joined even when no worker remains. No new lower priority read
+        // when a manual edit owns the last slot.
+        2 if (0..=1).contains(&a)
+            && (0..=1).contains(&b)
+            && (1..=3).contains(&d)
+            && (0..=3).contains(&e) =>
+        {
+            if a == 1 {
+                1
+            } else if b == 1 {
+                2
+            } else if c > 0 && d >= e {
+                4
+            } else {
+                0
+            }
+        }
+        // Upper bound for the missing waves, with no charge for a hit.
+        3 if (1..=32).contains(&a) && (0..=a).contains(&b) => {
+            let missing = a - b;
+            if missing == 0 {
+                return 0;
+            }
+            let waves = 1 + (missing - 1) / c.max(1);
+            let read = if d > 0 {
+                d.min(4000)
+            } else if missing >= 4 {
+                1400
+            } else if a == 4 {
+                1200
+            } else {
+                return 0;
+            };
+            (waves * read + 100).min(6000)
+        }
+        // A predecessor is useful when there is time to read and reconstruct it.
+        4 if a >= 0 && (0..=1).contains(&d) => {
+            let runway = if (1..=5000).contains(&b) {
+                b * 5 / 4 + 350 + (c.clamp(1, 10) - 1) * 20
+            } else {
+                700
+            };
+            i64::from(a > 0 && (a >= runway || d == 0))
+        }
+        // Platform load replacement priority, including paired receiver.
+        5 if (1..=3).contains(&a) && (0..=3).contains(&b) => i64::from(a >= b),
+        // Media workers. b is remaining wall time, adjusted for speed and age.
+        6 if (1..=64).contains(&a) && b >= 0 && (0..=64).contains(&c) && (1..=32).contains(&d) => {
+            let ceiling = if d >= 4 && b >= 7000 && c <= 1 {
+                4
+            } else if b < 4000 {
+                1
+            } else if b < 8000 {
+                2
+            } else {
+                4
+            };
+            let base = a.min(ceiling).min((4 - c).max(1));
+            if e <= 0 || d <= base || a <= 4 || c >= a || b <= 8000 {
+                return base;
+            }
+            let extra = ((b - 8000) / e).min(4);
+            base.max(d.min(4).min(a - c - 1).min(base + extra))
+        }
+        // Splice observations stay under the platform reader lock. The
+        // platform checks object identity and applies the single decision.
+        // a = observed phase (idle, armed, claimed, opened, submitted).
+        7 => i64::from(a == 0 && b > c && b < d && e > 0), // arm
+        8 => i64::from(a == 1 && b == c && d == e),        // exact group and continuation
+        9 => i64::from(a == 3 && b > d && b >= 0 && b < c && e == 0), // earlier reveal
+        10 => i64::from(a == 3 && b >= c && b < d && e == 1), // submitted in range
+        11 => i64::from(a == 4 && b >= 0 && b < c),        // publish
+        12 => i64::from(a == 1),                           // cancellable only before claim
+        13 => i64::from((2..=4).contains(&a)),             // retire on irreversible failure
+        // Receiver time is monotonic and local. Never mix sender and sink clocks.
+        14 if a >= 0 && b >= a && c > 0 => c.min((700 - (b - a)).max(0)),
+        15 if (0..=604_800_000).contains(&a)
+            && (0..=604_800_000).contains(&b)
+            && c > 0
+            && d >= 0
+            && e > 0 =>
+        {
+            let runway = (a - b).saturating_sub(c);
+            if runway <= 0 || d >= runway * 1000 {
+                0
+            } else {
+                e.min(runway - (d + 999) / 1000)
+            }
+        }
+        16 if (1..=60_000).contains(&d) => {
+            i64::from(a >= 2 * d && c > 0 && b > c && b <= (a.saturating_sub(d)).min(1920))
+        }
+        _ => -1,
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::policy;
+    #[test]
+    fn receiver_pcm_and_local_deadline() {
+        assert_eq!(policy(14, 500, 1199, 80, 0, 0), 1);
+        assert_eq!(policy(14, 500, 1200, 80, 0, 0), 0);
+        assert_eq!(policy(15, 1400, 1100, 100, 199_001, 90), 0);
+        assert_eq!(policy(15, 1400, 1100, 100, 195_500, 90), 4);
+        assert_eq!(policy(16, 4000, 500, 100, 2000, 0), 1);
+        assert_eq!(policy(16, 4000, 100, 100, 2000, 0), 0);
+    }
+    #[test]
+    fn irreversible_reader_transition() {
+        assert_eq!(policy(7, 0, 100, 100, 300, 1), 0);
+        assert_eq!(policy(7, 0, 101, 100, 300, 1), 1);
+        assert_eq!(policy(8, 1, 2, 2, 101, 102), 0);
+        assert_eq!(policy(8, 1, 2, 2, 101, 101), 1);
+        for phase in 2..=4 {
+            assert_eq!(policy(12, phase, 0, 0, 0, 0), 0);
+            assert_eq!(policy(13, phase, 0, 0, 0, 0), 1);
+        }
+        assert_eq!(policy(9, 3, 90, 101, 80, 0), 1);
+        assert_eq!(policy(9, 3, 90, 101, 90, 0), 0);
+        assert_eq!(policy(10, 3, 90, 90, 300, 0), 0);
+        assert_eq!(policy(10, 3, 90, 90, 300, 1), 1);
+        assert_eq!(policy(11, 3, 90, 300, 0, 0), 0);
+        assert_eq!(policy(11, 4, 90, 300, 0, 0), 1);
+    }
+    #[test]
+    fn platform_priorities_and_deadlines() {
+        assert_eq!(policy(1, 10, 0, 0, 0, 0), 769);
+        assert_eq!(policy(2, 0, 1, 0, 2, 3), 2);
+        assert_eq!(policy(2, 0, 0, 1, 2, 3), 0);
+        assert_eq!(policy(2, 0, 0, 1, 3, 2), 4);
+        assert_eq!(policy(3, 5, 1, 2, 500, 0), 1100);
+        assert_eq!(policy(4, 699, 0, 1, 1, 0), 0);
+        assert_eq!(policy(4, 700, 0, 1, 1, 0), 1);
+        assert_eq!(policy(5, 2, 3, 0, 0, 0), 0);
+        assert_eq!(policy(6, 8, 10000, 1, 6, 500), 4);
+        assert_eq!(policy(6, 8, 3999, 1, 6, 500), 1);
+        assert_eq!(policy(6, 8, 10000, 5, 6, 500), 2);
     }
 }

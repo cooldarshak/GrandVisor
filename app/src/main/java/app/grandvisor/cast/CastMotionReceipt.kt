@@ -7,14 +7,18 @@ import org.json.JSONObject
 internal class CastMotionReceipt {
     private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long, val lanes:String?)
     private var current: Request? = null
-    fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null) {
-        current = Request(owner,load,revision,windows,nowMs,lanes).takeIf {
-            load.isNotBlank() && load.length <= 80 && revision > 0 && windows in 1..24
-        }
+    // AppState allocates one monotonically increasing retainedLayoutSerial
+    // for the lifetime of both gates, even across load and owner changes.
+    // A replay must never re-arm a consumed receipt or reset its start.
+    private var highWater=0L
+    @Synchronized fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null) {
+        if (revision<=highWater || load.isBlank() || load.length>80 || windows !in 1..24 || nowMs<0) return
+        highWater=revision
+        current=Request(owner,load,revision,windows,nowMs,lanes)
     }
 
-    fun cancel() { current = null }
-    fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
+    @Synchronized fun cancel() { current = null }
+    @Synchronized fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
         val wanted = current ?: return null
         fun number(key: String) = when (val value = packet.opt(key)) {
             is Long -> value
@@ -23,10 +27,12 @@ internal class CastMotionReceipt {
         }
         val first = number("firstPtsUs")
         val last = number("nextPtsUs")
+        if (nowMs<wanted.sentMs) return null
+        if (nowMs-wanted.sentMs>15_000L) { current=null; return null }
         if (wanted.lanes!=null && packet.opt("lanes")!=wanted.lanes) return null
         if (owner !== wanted.owner || wanted.load != load || packet.opt("playbackId") != load ||
             number("layoutRevision") != wanted.revision || number("visibleWindows") != wanted.windows.toLong() ||
-            first < 0 || last <= first || last-first > 1_000_000L || nowMs-wanted.sentMs !in 0..15_000L)
+            first < 0 || last <= first || last-first > 1_000_000L)
             return null
         current = null
         return nowMs-wanted.sentMs

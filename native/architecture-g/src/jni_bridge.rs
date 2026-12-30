@@ -2953,3 +2953,68 @@ pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeCameraStep(
         Some(result)
     })).ok().flatten().unwrap_or(-1)
 }
+
+// A12: caller owns the immutable decision input and separate output.
+// Copy only the supplied words. A rejected decision cannot publish a result.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeCameraDecision(
+    env: JNIEnv<'_>, _class: JClass<'_>, version: jint, input: JLongArray<'_>, output: JLongArray<'_>,
+) -> jint {
+    use crate::camera_coordinator::{decision, DECISION_MAX, DECISION_MIN, DECISION_OUT};
+    catch_unwind(AssertUnwindSafe(|| -> Option<jint> {
+        if version != 1 || input.is_null() || output.is_null() {
+            return None;
+        }
+        let len = usize::try_from(env.get_array_length(&input).ok()?).ok()?;
+        if !(DECISION_MIN..=DECISION_MAX).contains(&len)
+            || env.get_array_length(&output).ok()? != DECISION_OUT as jint
+        {
+            return None;
+        }
+        let mut snapshot = [0; DECISION_MAX];
+        let mut result = [0; DECISION_OUT];
+        env.get_long_array_region(&input, 0, &mut snapshot[..len]).ok()?;
+        let status = decision(&snapshot[..len], &mut result);
+        if status == 0 {
+            env.set_long_array_region(&output, 0, &result).ok()?;
+        }
+        Some(status)
+    })).ok().flatten().unwrap_or(-1)
+}
+
+// A12: caller owns the bounded proof list.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeCameraEntries(
+    env: JNIEnv<'_>, _class: JClass<'_>, version: jint, fence: jlong, end: jlong, times: JLongArray<'_>,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| -> Option<jint> {
+        if version != 1 || times.is_null() || fence < 0 || end <= 0 { return None; }
+        let len = usize::try_from(env.get_array_length(&times).ok()?).ok()?;
+        if !(2..=64).contains(&len) { return None; }
+        let mut entries = [0; 64];
+        env.get_long_array_region(&times, 0, &mut entries[..len]).ok()?;
+        let ranked = crate::camera_coordinator::entries(&entries[..len], fence, end);
+        env.set_long_array_region(&times, 0, &ranked).ok()?;
+        Some(0)
+    })).ok().flatten().unwrap_or(-1)
+}
+
+// A12: caller owns the programme resource snapshot.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeCameraSlots(
+    _env: JNIEnv<'_>, _class: JClass<'_>, version: jint, reserve: jlong, floor: jlong,
+    constrained: jint, preparing: jint,
+) -> jint {
+    if version != 1 || !(0..=1).contains(&constrained) { return -1; }
+    crate::camera_coordinator::slots(reserve, floor, constrained == 1, preparing)
+}
+
+// A12: caller owns platform observations, no buffer references cross this boundary.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeCameraPolicy(
+    _env: JNIEnv<'_>, _class: JClass<'_>, version: jint, op: jint,
+    a: jlong, b: jlong, c: jlong, d: jlong, e: jlong,
+) -> jlong {
+    if version != 1 { return -1; }
+    crate::camera_coordinator::policy(op,a,b,c,d,e)
+}

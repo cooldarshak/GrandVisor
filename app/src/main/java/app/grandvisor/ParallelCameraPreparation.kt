@@ -46,7 +46,16 @@ internal class ParallelCameraPreparation<K : Any>(
 
     // Cancelled IO can outlive clear(). Every permit is returned only when
     // the corresponding worker has finished publishing or discarding its data.
-    fun drained() = jobs.isEmpty() && permits.availablePermits == workers
+    private fun reap() {
+        // A lazy child cancelled before dispatch never executes its finally.
+        // Reap on the owner looper only. A cancelling reader keeps its permit.
+        jobs.entries.removeAll { it.value.isCompleted }
+    }
+
+    fun drained(): Boolean {
+        reap()
+        return jobs.isEmpty() && permits.availablePermits == workers
+    }
 
     fun active(key: K): Boolean = jobs[key]?.isActive == true
 
@@ -61,6 +70,7 @@ internal class ParallelCameraPreparation<K : Any>(
     }
 
     fun hasRoom(limit: Int, now: Long): Boolean {
+        reap()
         if (jobs.size >= minOf(workers, limit)) return false
         attempted.entries.removeAll { now - it.value !in 0 until PickerWarmSelectionPolicy.PICKER_BUDGET_MS }
         started.entries.removeAll { now - it.value !in 0 until PickerWarmSelectionPolicy.PICKER_BUDGET_MS }
@@ -71,8 +81,18 @@ internal class ParallelCameraPreparation<K : Any>(
     fun submit(scope: CoroutineScope, key: K, now: Long, limit: Int,
                failed: (Exception) -> Unit, run: suspend () -> Unit): Boolean {
         val budget = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+        if (scope.coroutineContext[Job]?.isActive==false) {
+            observe(key,"CANCELLED",0L)
+            return false
+        }
         if (!hasRoom(limit,now) || key in jobs || key in attempted || (retries[key] ?: 0L) > now) {
             observe(key, if (key in attempted) "DUPLICATE" else "DEFERRED", 0L)
+            return false
+        }
+        // A transient failure can refund one attempt for that exact key.
+        // It must not allow unlimited distinct resources into the window.
+        if (key !in started && started.size >= (if (foreground) 20 else workers*2)) {
+            observe(key,"DEFERRED",0L)
             return false
         }
         val first = started.getOrPut(key) { now }
@@ -108,7 +128,13 @@ internal class ParallelCameraPreparation<K : Any>(
             }
         }
         jobs[key] = job
-        job.start()
+        if (!job.start()) {
+            jobs.remove(key,job)
+            attempted.remove(key)
+            if (key !in retries) started.remove(key)
+            observe(key,"CANCELLED",0L)
+            return false
+        }
         return true
     }
 }

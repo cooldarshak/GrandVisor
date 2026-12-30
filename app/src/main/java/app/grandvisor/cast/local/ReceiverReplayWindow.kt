@@ -14,6 +14,20 @@ internal object ReceiverReplayWindow {
     private const val MAX_CUT_PROBES = 16
     private const val REPLAY_LIMIT_MS = 604_800_000L
 
+    /** A validated new manual load may supersede an automatic one. An
+     * automatic continuation may never take over a pending manual load. */
+    fun mayReplace(automatic:Boolean,existingAutomatic:Boolean?) =
+        app.grandvisor.CameraDecision.replace(automatic,existingAutomatic)
+
+    /** The receiver never subtracts the phone's monotonic clock. Optional
+     * work shares one local budget from receipt, including validation and
+     * setup. Expiry cannot invalidate a safe cut already present in cache. */
+    fun remainingOptionalMs(receivedMs:Long,nowMs:Long,maximumMs:Long):Long {
+        if (receivedMs<0 || nowMs<receivedMs || maximumMs<=0) return 0L
+        app.grandvisor.CameraDecision.receiverBudget(receivedMs,nowMs,maximumMs)?.let { return it }
+        return minOf(maximumMs,(700L-(nowMs-receivedMs)).coerceAtLeast(0L))
+    }
+
     // Search no more than one observed F1 group. The actual boundary always
     // comes from both explicit manifests and the selected programme audio.
     fun automaticCutWindowMs(bufferedMs: Long): Long =
@@ -28,6 +42,7 @@ internal object ReceiverReplayWindow {
                     pcmUs: Long?, capMs: Long): Long {
         if (stagedMs != desiredMs || positionMs !in 0..REPLAY_LIMIT_MS ||
             desiredMs !in 0..REPLAY_LIMIT_MS || capMs <= 0 || schedulingMs <= 0) return 0L
+        app.grandvisor.CameraDecision.receiverWait(desiredMs,positionMs,schedulingMs,pcmUs ?: 0L,capMs)?.let { return it }
         val delta = desiredMs - positionMs
         if (delta <= schedulingMs) return 0L
         val runway = delta - schedulingMs
@@ -41,9 +56,10 @@ internal object ReceiverReplayWindow {
      * receiver still checks both manifests and the live PCM frontier again. */
     fun manualMotionReady(sameProgramme: Boolean, authorized: Boolean, bufferedMs: Long,
                           cutInMs: Long, schedulingMs: Long): Boolean =
-        sameProgramme && authorized && schedulingMs > 0 && cutInMs > schedulingMs &&
+        sameProgramme && authorized && (app.grandvisor.CameraDecision.receiverReady(bufferedMs,cutInMs,schedulingMs)
+            ?: (schedulingMs > 0 && cutInMs > schedulingMs &&
             bufferedMs >= 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
-            cutInMs <= automaticCutWindowMs(bufferedMs)
+            cutInMs <= automaticCutWindowMs(bufferedMs)))
 
     data class AlignedCut(val programmeTimeUs: Long, val oldWindowEndUs: Long,
                           val oldPeriodEndUs: Long, val newWindowStartUs: Long) {

@@ -8,6 +8,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ParallelCameraPreparationTest {
+    @Test fun cancelledParentCannotOccupyAWorkerOrSpendANewAttempt() = runBlocking<Unit> {
+        val pool=ParallelCameraPreparation<String>(1)
+        val parent=kotlinx.coroutines.Job().also { it.cancel() }
+        val cancelled=kotlinx.coroutines.CoroutineScope(coroutineContext + parent)
+        assertFalse(pool.submit(cancelled,"manual",100,1,{ throw it }) { fail() })
+        assertTrue(pool.drained())
+        assertTrue(pool.submit(this,"manual",101,1,{ throw it }) { })
+        kotlinx.coroutines.yield()
+        assertTrue(pool.drained())
+    }
+
+    @Test fun cancellationBeforeFirstDispatchIsReapedOnTheOwner() = runBlocking<Unit> {
+        val pool=ParallelCameraPreparation<String>(1)
+        val parent=kotlinx.coroutines.Job()
+        val scope=kotlinx.coroutines.CoroutineScope(coroutineContext + parent)
+        assertTrue(pool.submit(scope,"automatic",100,1,{ throw it }) { fail() })
+        parent.cancel()
+        parent.join()
+        assertTrue(pool.drained())
+        assertTrue(pool.submit(this,"manual",101,1,{ throw it }) { })
+    }
+
     @Test fun cancellationDoesNotMeanTheLastHeaderWorkerHasDrained() = runBlocking<Unit> {
         val pool = ParallelCameraPreparation<String>(1)
         val entered = CompletableDeferred<Unit>()

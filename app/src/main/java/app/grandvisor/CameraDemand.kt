@@ -15,12 +15,16 @@ internal object CameraDemand {
 
     // Prefer both incoming sides of the event in the first four lanes.
     // The stable programme slot stays first, even on a two-worker device.
-    fun rollingBatch(count:Int):Set<Int> =
-        if (count>4) setOf(0,count-2,count-1) else emptySet()
+    fun rollingBatch(count:Int):Set<Int> {
+        val mask=CameraDecision.batch(count)
+        if (mask!=null) return (0 until count).filterTo(linkedSetOf()) { mask and (1L shl it)!=0L }
+        return if (count>4) setOf(0,count-2,count-1) else emptySet()
+    }
 
     // Foreground requests can use one slot during replenishment. Keep
     // two seconds beyond the player floor and never borrow at low memory.
     fun requestedSlots(reserve: Long, constrained: Boolean, preparing: Int): Int {
+        CameraDecision.slots(reserve,constrained,preparing)?.let { return it }
         if (preparing < 0 || reserve < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS + 2000L) return 0
         if (constrained) return deliverySlots(reserve,true,preparing)
         return when {
@@ -68,6 +72,7 @@ internal object CameraDemand {
         if (remaining<=0) return next
         // Include reference reconstruction and submission margin. Stale or
         // absent observations keep the original conservative boundary.
+        CameraDecision.predecessor(remaining,readMs,lanes,next!=null)?.let { return if (it) current else next }
         val runway = deliveryRunway(readMs,lanes)
         return if (remaining>=runway || next==null) current else next
     }

@@ -18,7 +18,7 @@ No physical qualification is recorded by this change.
 - Live and protected owners use a bounded manifest handoff with exact request and authority checks. Static replay accepts a finite HLS playlist or a single-period static DASH index. Unsupported manifests use normal capture. A live window must still be published. Neither a playlist nor an initialization segment proves resident video. Secure samples and licence handling stay with the existing owner.
 - The acquisition comparison uses measured transfer time and playback headroom. The TV limit remains one speculative worker. A diagnostic jitter arm delays only candidate work. No network type selects a policy.
 - Android TV and mobile share the controller. A paired receiver retains authenticated owner and load checks. Google Cast requires the matching receiver package. Receipts include elapsed intervals on the receiver clock. Sender round trips include message scheduling and transport. A late reply alone cannot establish a late picture. Receiver submission, local texture submission, sink advance and physical display or audible output remain distinct.
-- The Rust coordinator receives immutable numeric snapshots, forecasts and outcomes through a versioned JNI call on a bounded worker. It runs in shadow. One production publisher retains authority. The experiment selector captures the owner and generation, checks eligibility and rolls back on termination. A12 requires physical comparisons before transferring production scheduling authority.
+- The Android playback owner uses the production Rust policy described below. A separate diagnostic queue compares observations. Neither that queue nor the experiment selector can publish a replacement.
 
 ## Review against A11
 
@@ -104,3 +104,19 @@ The changes below are candidates for comparison. The last column describes the e
 | Natural Director | Separate injected, natural, unknown and picker receipts in the Android report. | Observe live and replay independently. Absence of a natural event stays open. |
 
 The media optimizations require exact local ownership. They do not modify F1 encoding, authorize extra PLAY sessions, expose secure buffers or change a remote receiver's output policy. Paired and standalone receivers need their own evidence. Test programme-first startup with primary audio, position-zero replay and seek, and correlate controller, selection, output owner and protection type across each test.
+
+## Production coordinator after build 201
+
+The Android playback owner holds the current intent in `CameraDecision`. Registration precedes the recording check. A Rust reducer accepts the request and returns its identity, epoch, original signal and fixed deadline. Replacement and timeline invalidation retire the prior generation. A late return is invalid even if the new request selects the same camera. A missing Director detection timestamp falls back to the selection handler for scheduling and does not establish detection latency.
+
+| Operation | Production policy | Platform observations and effects |
+| --- | --- | --- |
+| Acquisition | Rust sets the slot limit and selects resident, join, read or defer. Rolling HLS and DASH use a shared first-wave mask. | Android validates the media key, offer, cache, resource pressure and grants. No speculative work owns the programme reader. |
+| Planning | Rust estimates missing transfer waves and selects the previous or following parent. The deadline forecast can keep an earlier opportunity on an eligible advancing archive. | Android samples the actual player, verifies the queues and can still attempt progressive or previous-picture recovery when the normal forecast has no entry. |
+| Replacement | Rust ranks independent entries and their successor. It gates arm, claim, earlier reveal, submission, publication, cancellation and retirement. | Media3 supplies its unread boundary. The reader lock protects object identity, exact leases and the irreversible claim. Only an actual matching callback can publish. |
+| GrandVisor Cast | Rust decides replacement priority, remaining preparation time, audio runway and manual readiness. | The receiver uses its own clock and both manifests. A sender acknowledgement cannot prove receiver motion. |
+| Google Cast | The sender applies the Android input policy where it owns the media. The web receiver fences stale requests and validates advancing draw receipts. | CAF retains its own buffer and decoder. Deploy the matching receiver separately. The APK cannot replace CAF internals. |
+
+`CameraCoordinator` still collects shadow observations on a bounded worker. Its SHADOW messages describe comparisons only. `CAMERA_DECISION` records the production forecast. A forecast, cached object, publication or first submission alone cannot certify physical motion. The admission, ordering and splice adapters retain a reference path for absent native support or an out-of-contract snapshot. A valid native splice rejection never enters the reference path.
+
+The local archive splice applies only to eligible media. Protected playback retains platform security and entitlement checks. Independent playback, secure owners and remote receivers cannot inherit an Android archive proof. No additional player, decoder or feed is created by these policy calls. Retain cold, resident, joined and injected classifications separately. Confirm delivery using the new APK and receiver against the same F1 programme before closing the physical matrix.

@@ -95,6 +95,7 @@ internal data class ArchiveStartupClock(
     val previousKeyframeTrial: Boolean = false,
     val reservedThroughUs: Long = -1L,
     val ordinaryRecovery: Boolean = false,
+    val decision: app.grandvisor.CameraDecision.Snapshot? = null,
 )
 
 /** A streamed parent is indivisible. If its first timestamp is likely

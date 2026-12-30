@@ -103,6 +103,22 @@ class CameraTrialTest {
         assertFalse(trial.picks().getJSONObject(3).getBoolean("verified"))
     }
 
+    @Test fun missingAndTruncatedReportsCannotDisappearFromCoverage() {
+        val trial = CameraTrial(CameraTrial.Mode.OBSERVE, phone, 1)
+        val row = metadataOnly(400.0)
+        val evidence = row.remove("a7")
+        trial.record(row, "44", 0, true, null)
+        assertTrue(trial.hasAttempts("PICKER"))
+        assertFalse(trial.complete("PICKER"))
+        trial.record(row.put("a7", evidence), "44", 0, true, null)
+        assertEquals(1, trial.count)
+        assertTrue(trial.complete("PICKER"))
+        row.getJSONObject("switchTiming").put("dropped", 1)
+        trial.record(row.put("id", 2), "55", 0, true, null)
+        assertFalse(trial.complete("PICKER"))
+        assertEquals("TRACE_INCOMPLETE", trial.picks().getJSONObject(1).getString("qualification"))
+    }
+
     @Test fun pendingDirectorSelectionCanBeReplacedByItsTerminalReceipt() {
         val trial = CameraTrial(CameraTrial.Mode.OBSERVE,phone,1)
         trial.failed("44","INTERRUPTED",0L,1L,"DIRECTOR")

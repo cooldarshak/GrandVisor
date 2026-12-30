@@ -1,0 +1,157 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.ArchiveCameraChange
+import app.grandvisor.tiled.ArchiveStartupClock
+import app.grandvisor.tiled.ArchiveTimelineSearch
+import java.util.concurrent.atomic.AtomicLong
+
+/** Per playback owner. Selection is serialized by AppState. Media workers
+ * can never revive a superseded edit or refresh its deadline on retry. */
+internal class CameraDecision {
+    // The Rust reducer owns the production record. These two arrays belong
+    // exclusively to the playback looper and are never shared with telemetry.
+    private val state=LongArray(48)
+    private val event=LongArray(48)
+    private fun transition(op:Long,id:Long,epoch:Long,signal:Long=0,priority:Int=0,
+                           content:Long=0,mask:Long=0,route:Long=0):Int {
+        event.fill(0)
+        val now=System.nanoTime()
+        event[0]=op; event[1]=id; event[2]=epoch; event[3]=id; event[4]=now
+        if (op==1L) {
+            event[5]=signal; event[6]=now; event[7]=now
+            event[8]=if (priority==3) 1 else 2
+            event[9]=mask; event[10]=route; event[11]=content
+        }
+        return try { NativeSessionShadow.nativeCameraStep(1,state,event) }
+            catch (_:LinkageError) { -1 }
+    }
+    @Volatile private var active:Request? = null
+
+    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long) {
+        fun current() = active === this
+        fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
+            Snapshot(this,epoch,authorised,decoders,heat,pressure)
+    }
+    fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0) {
+        invalidate()
+        val id=serial.incrementAndGet()
+        val status=transition(1,id,epoch,signal,priority,content,mask,route)
+        if (status==0) active=Request(content,state[1],state[3],priority,state[2],state[4])
+        else if (status<0) active=Request(content,epoch,signal,priority,id,signal+700_000_000L)
+    }
+    fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }
+    fun invalidate() {
+        val previous=active ?: return
+        active=null
+        if (transition(7,previous.id,previous.epoch)!=0) state.fill(0)
+    }
+
+    data class Result(val acquisition:Long,val entryUs:Long,val flags:Long)
+    inner class Snapshot(private val request:Request, private val epoch:Long, private val authorised:Boolean,
+                         private val decoders:Int, private val heat:Int, private val pressure:Boolean) {
+        fun plan(clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,resident:Boolean,estimate:Long,
+                 invoke:(LongArray,LongArray)->Int = native):Result? {
+            val live=active ?: return null
+            if (live!==request || epoch!=request.epoch || !authorised || !clock.advancing ||
+                clock.rendererReadUs<0 || clock.positionMs<0 || !clock.upcomingCameraChange) return null
+            // Merge the two queue snapshots into a fixed-size, ordered
+            // prefix. Do not allocate and sort an unbounded boxed union.
+            val cuts=LongArray(28)
+            var count=0
+            fun include(times:List<Long>) {
+                for (time in times) {
+                    if (time<start || time>=end || time<=clock.reservedThroughUs ||
+                        !ArchiveCameraChange.unread(time,clock.rendererReadUs)) continue
+                    val index=cuts.binarySearch(time,0,count)
+                    if (index>=0) continue
+                    val slot=index.inv()
+                    if (slot>=cuts.size) continue
+                    val last=minOf(count,cuts.lastIndex)
+                    if (slot<last) cuts.copyInto(cuts,slot+1,slot,last)
+                    cuts[slot]=time
+                    if (count<cuts.size) count++
+                }
+            }
+            include(clock.queuedParentsUs)
+            include(clock.queuedCutsUs)
+            val owner=request.id
+            val mode=if (resident) 1L else 4L
+            val input=longArrayOf(1,owner,request.epoch,request.id,owner,epoch,live.id,
+                request.signal,request.deadline,System.nanoTime(),request.priority.toLong(),live.priority.toLong(),
+                1,decoders.toLong(),clock.programmeBufferMs ?: -1L,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),
+                heat.toLong(),if (pressure) 0 else 1,workers.toLong(),mode,
+                ArchiveTimelineSearch.msToUs(clock.positionMs),clock.rendererReadUs,
+                if (estimate in 1..119650 || resident && estimate==0L) estimate+ArchiveCameraChange.QUEUE_LEAD_MS else -1,
+                kotlin.math.ceil(clock.speed.toDouble()*1000).toLong(),*cuts.copyOf(count))
+            val out=LongArray(8)
+            val status=try { invoke(input,out) } catch (_:LinkageError) { return null }
+            if (status!=0 || !request.current() || out[0]!=owner || out[1]!=epoch || out[2]!=request.id ||
+                out[3]!=request.deadline || out[4]!=request.priority.toLong() ||
+                out[5]!=0L && out[5]!=mode || out[6]!=-1L && (out[5]==0L || cuts.binarySearch(out[6],0,count)<0)) return null
+            return Result(out[5],out[6],out[7])
+        }
+    }
+    companion object {
+        private val serial=AtomicLong()
+        private fun policy(op:Int,a:Long,b:Long=0,c:Long=0,d:Long=0,e:Long=0):Long? = try {
+            NativeSessionShadow.nativeCameraPolicy(1,op,a,b,c,d,e).takeIf { it>=0 }
+        } catch (_:LinkageError) { null }
+
+        // Keep the reference implementation for host JVMs and unsupported
+        // ABIs. Never apply it after a valid native refusal.
+        enum class Splice(val code:Int) {
+            ARM(7), CLAIM(8), REVEAL(9), SUBMIT(10), PUBLISH(11), CANCEL(12), RETIRE(13)
+        }
+        fun permits(op:Splice,phase:Long,b:Long=0,c:Long=0,d:Long=0,e:Long=0):Boolean {
+            policy(op.code,phase,b,c,d,e)?.let { return it==1L }
+            return when (op) {
+                Splice.ARM -> phase==0L && b>c && b<d && e>0
+                Splice.CLAIM -> phase==1L && b==c && d==e
+                Splice.REVEAL -> phase==3L && b>d && b>=0 && b<c && e==0L
+                Splice.SUBMIT -> phase==3L && b>=c && b<d && e==1L
+                Splice.PUBLISH -> phase==4L && b>=0 && b<c
+                Splice.CANCEL -> phase==1L
+                Splice.RETIRE -> phase in 2L..4L
+            }
+        }
+
+        fun receiverBudget(received:Long,now:Long,cap:Long)=policy(14,received,now,cap)
+        fun receiverWait(target:Long,position:Long,dispatch:Long,pcmUs:Long,cap:Long)=
+            policy(15,target,position,dispatch,pcmUs,cap)
+        fun receiverReady(buffer:Long,cut:Long,dispatch:Long)=
+            policy(16,buffer,cut,dispatch,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong())?.let { it==1L }
+        fun batch(count:Int)=policy(1,count.toLong())
+        fun acquisition(hit:Boolean,joined:Boolean,room:Int,automatic:Boolean,manualPending:Boolean):Int {
+            val mode=policy(2,if(hit) 1 else 0,if(joined) 1 else 0,room.toLong(),
+                if(automatic) 2 else 3,if(manualPending) 3 else 0)
+            return mode?.toInt() ?: when {
+                hit -> 1
+                joined -> 2
+                room<=0 || automatic && manualPending -> 0
+                else -> 4
+            }
+        }
+        fun forecast(feeds:Int,hits:Int,workers:Int,read:Long)=
+            policy(3,feeds.toLong(),hits.toLong(),workers.toLong(),read)
+        fun predecessor(remaining:Long,read:Long,lanes:Int,hasNext:Boolean)=
+            policy(4,remaining,read,lanes.toLong(),if(hasNext) 1 else 0)?.let { it==1L }
+        fun replace(automatic:Boolean,previous:Boolean?)=
+            policy(5,if(automatic) 2 else 3,when(previous) { true->2; false->3; null->0 })
+                ?.let { it==1L } ?: (!automatic || previous!=false)
+        fun workers(capacity:Int,left:Long,competing:Int,feeds:Int,read:Long)=
+            policy(6,capacity.toLong(),left,competing.toLong(),feeds.toLong(),read)?.toInt()
+        private val native:(LongArray,LongArray)->Int = { input,out ->
+            NativeSessionShadow.nativeCameraDecision(1,input,out)
+        }
+        fun slots(reserve:Long,constrained:Boolean,preparing:Int):Int? = try {
+            NativeSessionShadow.nativeCameraSlots(1,reserve,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),
+                if (constrained) 1 else 0,preparing).takeIf { it in 0..3 }
+        } catch (_:LinkageError) { null }
+
+        // Null means no native ABI or a proof set outside the bounded ABI.
+        // A successful empty ranking is final and never triggers a second plan.
+        fun rank(times:LongArray,fence:Long,end:Long):Boolean = try {
+            NativeSessionShadow.nativeCameraEntries(1,fence,end,times)==0
+        } catch (_:LinkageError) { false }
+    }
+}

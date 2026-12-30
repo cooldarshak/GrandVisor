@@ -116,6 +116,43 @@ assert.ok(Number.isSafeInteger(receiverFirstNs)&&receiverFirstNs>=0);
 assert.ok(Number.isSafeInteger(receiverMotionNs)&&receiverMotionNs>=receiverFirstNs);
 assert.deepEqual(motion,{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
   lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000,drops:1,audioEnabled:true});
+// A single picture from a previous revision, pause or replaced load can't
+// complete the pair. Duplicate messages don't clear the first good frame.
+const oldCount=messages.length;
+const edit=layoutRevision=>custom({senderId:'controller',data:{...changedLayout,layoutRevision}});
+edit(6);channel.drawnFrame(2.0);
+edit(7);channel.drawnFrame(2.04);edit(7);
+assert.equal(messages.length,oldCount);
+channel.drawnFrame(2.08);
+assert.equal(messages.length,oldCount+1);
+assert.equal(messages.at(-1).layoutRevision,7);
+assert.equal(messages.at(-1).firstPtsUs,2040000);
+edit(8);channel.drawnFrame(3.0);
+video.paused=true;channel.drawnFrame(3.04);video.paused=false;channel.drawnFrame(3.08);
+assert.equal(messages.length,oldCount+1);
+channel.drawnFrame(3.12);
+assert.equal(messages.at(-1).firstPtsUs,3080000);
+edit(9);channel.drawnFrame(4.0);
+mediaInfo.customData.playbackId='stale';channel.drawnFrame(4.04);
+mediaInfo.customData.playbackId='load2';channel.drawnFrame(4.08);channel.drawnFrame(4.12);
+assert.equal(messages.length,oldCount+2);
+// A duplicate cannot reset the observation horizon, even at a deadline.
+const nowDescriptor=Object.getOwnPropertyDescriptor(performance,'now');
+let clock=0;
+Object.defineProperty(performance,'now',{configurable:true,value:()=>clock});
+try{
+  edit(10);
+  clock=699;channel.drawnFrame(5.0);edit(10);
+  clock=700;channel.drawnFrame(5.04);
+  assert.equal(messages.at(-1).receiverMotionNs,700000000);
+  const count=messages.length;
+  edit(11);clock=15699;channel.drawnFrame(6.0);edit(11);
+  clock=15701;channel.drawnFrame(6.04);
+  assert.equal(messages.length,count);
+}finally{
+  if(nowDescriptor)Object.defineProperty(performance,'now',nowDescriptor);
+  else delete performance.now;
+}
 delete video.getVideoPlaybackQuality;delete video.volume;delete video.muted;
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};

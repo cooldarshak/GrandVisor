@@ -9,6 +9,7 @@ internal object A7PhoneEvidence {
      * transfer on the new lane. An unrelated programme read cannot qualify. */
     fun category(report: JSONObject): String {
         val timing = report.optJSONObject("switchTiming") ?: return "UNVERIFIED"
+        if (timing.optInt("dropped", 0) != 0) return "UNVERIFIED"
         val intent = timing.optJSONObject("atIntent") ?: return "UNVERIFIED"
         val director = report.optJSONObject("input")?.optString("source")?.startsWith("DIRECTOR_") == true
         val picker = timing.optJSONObject("pickerActivation")

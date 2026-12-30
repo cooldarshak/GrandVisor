@@ -93,6 +93,7 @@ class FeedPicker(val contentId: Long, val title: String, val live: Boolean = fal
     internal val avcStoredCandidates = java.util.concurrent.ConcurrentHashMap<Int, AvcPickerStored>()
     internal var viewport: List<Channel> = emptyList()
     internal var viewportDueMs = 0L
+    internal val choiceHistory = PickerChoiceHistory<Channel>()
     internal var choiceNs: Long? = null
     internal var freshOnboardAtChoice: Boolean? = null
     internal var undoReservation: RetainedArchiveProjection.PickerReservation? = null
@@ -7002,7 +7003,10 @@ class AppState(
     private val replayPreviewGeneration = java.util.concurrent.atomic.AtomicLong()
     internal var hudClockEpoch by mutableLongStateOf(0L)
         private set
-    private fun advanceHudClockEpoch(){hudClockEpoch=replayPreviewGeneration.incrementAndGet()}
+    private fun advanceHudClockEpoch(){
+        cameraDecisions.invalidate()
+        hudClockEpoch=replayPreviewGeneration.incrementAndGet()
+    }
     private fun invalidateReplayPreviewWork() {
         advanceHudClockEpoch()
         replayPreviewWrite?.cancel()
@@ -8573,6 +8577,7 @@ class AppState(
     }
 
     private fun notePickerChoice(sheet: FeedPicker, choice: Long) {
+        sheet.choiceHistory.record(sheet.selected,sheet.removing,choice)
         sheet.choiceNs = choice
         sheet.freshOnboardAtChoice = null
         val channel = sheet.selected.singleOrNull()?.takeIf { it.racingNumber != null } ?: return
@@ -12432,8 +12437,29 @@ class AppState(
         }
     }
 
+    private val cameraDecisions = CameraDecision()
+
     private fun traceSelection(contentId: Long, channels: List<Channel>, origin: String,
-                               input: PlanA31InputReceipt? = null): SelectionPresentationTrace? {
+                               input: PlanA31InputReceipt? = null, firstChoiceNs:Long? = null): SelectionPresentationTrace? {
+        val handler = input?.handlerNs ?: System.nanoTime()
+        val signal = firstChoiceNs?.takeIf { it in 1..handler } ?: handler
+        val automatic = origin.startsWith("DIRECTOR_")
+        val wait = if (automatic) directorEventCoverage.waitMillis(hudClockEpoch,cameraOutput(),
+            if (origin=="DIRECTOR_PIT_OPEN") "PIT_STOPS" else origin.removePrefix("DIRECTOR_VIEW_"),
+            channels.filter { c -> tiles.none { it.channel==c && it.contentId==contentId } }
+                .mapNotNullTo(mutableSetOf()) { it.racingNumber?.toString() },signal) else null
+        val start = wait?.takeIf { it.isFinite() && it>=0 }?.let { signal-Math.round(it*1e6) }
+            ?.takeIf { it in 1..signal } ?: signal
+        val required=channels.take(10).foldIndexed(0L) { index,mask,c ->
+            if (tiles.any { it.channel==c && it.contentId==contentId }) mask else mask or (1L shl index)
+        }
+        val outputRoute=when {
+            castPlaybackHandedOff || castingActive || externalDisplayActive -> 3L
+            controllerSecurity.secure() || protectedRollingSceneActive -> 2L
+            singleDecoderSceneActive -> 1L
+            else -> 0L
+        }
+        cameraDecisions.begin(contentId,hudClockEpoch,start,if (automatic) 2 else 3,required,outputRoute)
         singleDecoderScenePlayer?.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
         // A new tap can beat the 200 ms trace finalizer after frames already
         // arrived. Preserve that evidence instead of classifying a completed edit as cancelled.
@@ -12842,9 +12868,10 @@ class AppState(
         val freed = tiles.filter { it.contentId == sheet.contentId && it.channel in sheet.removing }
             .sortedBy { it.audible }
         val adds = sheet.selected.toList()
+        val firstChoice = sheet.choiceHistory.first(adds,sheet.removing) ?: sheet.choiceNs
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
-            "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
-        sheet.choiceNs?.let {
+            "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt, firstChoice)
+        firstChoice?.let {
             actionTrace?.switchTiming?.pickerChoice(it, handler, early?.clock, sheet.freshOnboardAtChoice)
         }
         if (directCandidate != null) actionTrace?.directPreloadAtApply(directCandidate.prepared)
@@ -14276,6 +14303,8 @@ class AppState(
         upgradeHeight: Int = 0,
         qualityChange: Boolean = false,
     ) {
+        val cameraEdit = if (standby==null && !qualityChange && !bakedQualityReplacement)
+            cameraDecisions.current(contentId,hudClockEpoch) else null
         cancelQualityRestart()
         if (castPlaybackHandedOff) {
             pickerArchive?.close()
@@ -15145,6 +15174,10 @@ class AppState(
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = queue?.cuts.orEmpty(),
                                             queuedParentsUs = queue?.parents.orEmpty(),
+                                            decision = cameraEdit?.takeIf { it.current() }?.snapshot(hudClockEpoch,
+                                                auth==AuthState.SIGNED_IN && preserveProgramme && !castPlaybackHandedOff &&
+                                                    !host.feed.recoveringProgramme && !host.feed.buffering,
+                                                observedActiveVideoDecoders,archiveWorkThermalStatus,avcRetentionUnderPressure),
                                             reservedThroughUs = previousVideoGraph?.localVideoSplice?.reservedThroughUs ?: -1L,
                                             previousKeyframeTrial = host.feed.previousKeyframeTrial && DiagnosticLogs.recording,
                                             ordinaryRecovery = ordinaryAddition && observedActiveVideoDecoders == 1 &&
@@ -18641,7 +18674,15 @@ class AppState(
             val channel=channels[lane-base]
             val key=CameraRequest(content,channel,director,epoch,display,cast,permission.generation,
                 network,mediaScope,feed.manifestUrl,height,target.programmeStartUs,target.durationUs)
-            if (selectedInputs.active(key)) {
+            val joined=selectedInputs.active(key)
+            val resident=!joined && cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
+                target.programmeStartUs,target.durationUs,System.nanoTime())?.state==
+                    app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT
+            val manualPending=director && cameraDecisions.current(content,epoch)?.let {
+                it.priority==3 && System.nanoTime()<it.deadline
+            }==true
+            val acquisition=CameraDecision.acquisition(resident,joined,openSlots,director,manualPending)
+            if (acquisition==2) {
                 trace?.let { A12Trace.event(it.id,"joined",System.nanoTime(),"lane" to lane.toLong()) }
                 if (director) directorCoverageRequests.transfer(epoch, channel.racingNumber.toString(),
                     key.copy(director=false), "JOINED", start)
@@ -18650,16 +18691,14 @@ class AppState(
                 covered += channel
                 continue
             }
-            val supply=cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
-                target.programmeStartUs,target.durationUs,System.nanoTime())?.state
-            if (supply==app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT) {
+            if (acquisition==1) {
                 trace?.let { A12Trace.event(it.id,"resident",System.nanoTime(),"lane" to lane.toLong()) }
                 if (director) directorCoverageRequests.transfer(epoch, channel.racingNumber.toString(),
                     key.copy(director=false), "RESIDENT", start)
                 covered += channel
                 continue
             }
-            if (openSlots<=0) {
+            if (acquisition!=4) {
                 trace?.let { A12Trace.event(it.id,"deferred",System.nanoTime(),"reserveMs" to reserve,"lane" to lane.toLong()) }
                 if (DiagnosticLogs.recording) logCameraSpan("A11_WORKER driver=${channel.racingNumber} epoch=$epoch state=DEFERRED reason=RESERVE reserveMs=$reserve competing=$preparing")
                 continue
@@ -23535,7 +23574,6 @@ class AppState(
     private fun cameraInput(contentId: Long, channels: List<Channel>, origin: String): SelectionPresentationTrace? {
         if (origin.startsWith("DIRECTOR_") && channels.size > tiles.size)
             benchmarkPlaybackOwner?.let { it.anticipateArchiveEdit(pendingCamera = protectPhoneEntry(it)) }
-        if (!DiagnosticLogs.recording) return null
         val input = PlanA31InputReceipt(null,System.nanoTime(),origin)
         return traceSelection(contentId,channels,origin,input)?.also { trace ->
             selectionFeedbackTrace = trace

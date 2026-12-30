@@ -165,6 +165,16 @@ class PlanA2NativeSessionShadowAndroidTest {
     }
     @Test fun nativeControlPreEffectsMatchKotlinAndRejectUnknownWire() {
         val version=NativeSessionShadow.VERSION
+        val input = longArrayOf(1,12,2,3,12,2,3,1_000_000,701_000_000,1_000_000,3,2,
+            1,1,10_000,2_000,0,1,2,4,1_000_000,1_100_000,150,1_000,1_300_000)
+        val output = LongArray(8)
+        val expected = longArrayOf(12,2,3,701_000_000,3,4,1_300_000,0)
+        assertEquals(0,NativeSessionShadow.nativeCameraDecision(version,input,output))
+        assertArrayEquals(expected,output)
+        input[5]++
+        assertEquals(2,NativeSessionShadow.nativeCameraDecision(version,input,output))
+        assertEquals(-1,NativeSessionShadow.nativeCameraDecision(version,input.copyOf(53),output))
+        assertArrayEquals(expected,output)
         fun check(op:Int,a:Int,b:Int,flags:Int,d:PlaybackControlEffectPolicy.Decision){
             assertEquals(d.ordinal+1,NativeSessionShadow.nativeControlDecision(version,op,a,b,flags))
         }

@@ -97,7 +97,7 @@ internal class PlanA31PickerInput(private val onUnaccepted: (Touch) -> Unit = {}
     }
 }
 
-internal class PlanA31InputReceipt(private val touch:PlanA31PickerInput.Touch?,private val handlerNs:Long,
+internal class PlanA31InputReceipt(private val touch:PlanA31PickerInput.Touch?,internal val handlerNs:Long,
                                    private val source:String, private val remoteKey: PlanA31PickerInput.RemoteKey? = null) {
     @Volatile private var committedNs:Long? = null
     fun frameCommitted(nowNs:Long) {

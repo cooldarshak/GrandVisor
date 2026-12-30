@@ -262,12 +262,40 @@ internal object ArchiveCameraChange {
     fun indexedCut(queued:List<Long>, starts:List<ArchiveGop>?, positionUs:Long, startUs:Long,
                    endUs:Long, speed:Float, pinned:Boolean, readUs:Long = -1L):Long? {
         val margin = indexedLeadUs(speed,pinned && starts != null)
-        var first=endUs
-        for (time in queued) {
-            if (time<=startUs || time>=first || time-positionUs<=margin || !unread(time, readUs)) continue
-            if (starts==null || starts.any { it.startUs==time }) first=time
+        val fence=maxOf(startUs,positionUs.coerceAtMost(Long.MAX_VALUE-margin)+margin,
+            if (readUs<0) -1L else readUs.coerceAtMost(Long.MAX_VALUE-UNREAD_MARGIN_US)+UNREAD_MARGIN_US)
+        if (queued.isEmpty() || fence>=endUs) return null
+        val ranked=rankEntries(queued,fence,endUs,null) { time ->
+            starts==null || starts.any { it.startUs==time }
         }
-        return first.takeIf { it<endUs }
+        return ranked[0].takeIf { it>=0 }
+    }
+
+    private inline fun rankEntries(queued:List<Long>,fence:Long,end:Long,parent:Long?,
+                                   proved:(Long)->Boolean):LongArray {
+        // One bounded JNI round trip per parent. Large indexes and builds
+        // without the native library keep a constant-space reference path.
+        if (queued.size<=63 && fence>=0) {
+            val times=LongArray(maxOf(2,queued.size+1)) { -1L }
+            times[0]=parent ?: -1L
+            queued.forEachIndexed { index,time ->
+                if (time>fence && time<end && proved(time)) times[index+1]=time
+            }
+            if (app.grandvisor.CameraDecision.rank(times,fence,end)) return times
+            return referenceRank(times.asList(),fence,end,null) { true }
+        }
+        return referenceRank(queued,fence,end,parent,proved)
+    }
+
+    private inline fun referenceRank(queued:List<Long>,fence:Long,end:Long,parent:Long?,
+                                     proved:(Long)->Boolean):LongArray {
+        var first=parent ?: end
+        var next=end
+        for (time in queued) {
+            if (time<=fence || time>=next || time==first || !proved(time)) continue
+            if (time<first) { next=first; first=time } else next=time
+        }
+        return longArrayOf(if (first<end) first else -1,if (next<end) next else -1)
     }
 
     /** A completed first GOP can prove the second just as a middle GOP
@@ -297,21 +325,14 @@ internal object ArchiveCameraChange {
         if (readUs < 0 || positionUs < 0 || startUs < 0 || endUs <= startUs || !indexedCutsAllowed(speed)) return null
         val standard = queueLeadUs(speed)
         val lead = indexedLeadUs(speed, pinned = true)
-        var first = endUs
-        var following = endUs
-        if (startUs in queuedParents && startUs - positionUs > lead && unread(startUs, readUs))
-            first = startUs
-        for (cut in queuedCuts) {
-            if (cut <= startUs || cut >= following || cut == first || cut - positionUs <= lead ||
-                !unread(cut, readUs) || !proved(cut)) continue
-            if (cut < first) {
-                following = first
-                first = cut
-            } else following = cut
-        }
-        if (first == endUs) return null
+        val fence=maxOf(positionUs.coerceAtMost(Long.MAX_VALUE-lead)+lead,
+            readUs.coerceAtMost(Long.MAX_VALUE-UNREAD_MARGIN_US)+UNREAD_MARGIN_US)
+        if (fence>=endUs) return null
+        val parent=startUs.takeIf { it>fence && it in queuedParents }
+        val (first,following)=rankEntries(queuedCuts,fence,endUs,parent) { it>startUs && proved(it) }
+        if (first<0) return null
         fun entry(time: Long) = RetainedCut(time, internal = time > startUs, shortLead = time - positionUs <= standard)
-        return RetainedPlan(entry(first), following.takeIf { it < endUs }?.let(::entry))
+        return RetainedPlan(entry(first), following.takeIf { it >= 0 && it < endUs }?.let(::entry))
     }
     /** Leave four seconds of wall-clock programme in reserve. This affects
      * only future speculative reads. Active reads and player demand continue. */
@@ -423,6 +444,7 @@ internal object ArchiveCameraChange {
     // Wall time to complete the *missing* lanes, including one proof per
     // parent. A mixed hit/miss costs a transfer even when most inputs hit.
     fun forecastMs(feeds: Int, hits: Int, workers: Int, recentMs: Long): Long {
+        app.grandvisor.CameraDecision.forecast(feeds,hits,workers,recentMs)?.let { return it }
         val missing = (feeds - hits).coerceAtLeast(0)
         if (missing == 0) return 0
         val waves = 1 + (missing - 1) / workers.coerceAtLeast(1)
@@ -540,6 +562,8 @@ internal object ArchiveCameraChange {
         val left = ((reserve / maxOf(1.0, clock.speed.toDouble())).toLong() -
             elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
         val capacity = candidateWorkers(normal, clock)
+        app.grandvisor.CameraDecision.workers(capacity,left,competing,feeds,
+            if (clock.incumbentLabels.isEmpty()) 0L else clock.recentReadMs)?.let { return it }
         val baseline = editingWorkers(capacity, left, competing, feeds)
         // Only active edits with a measured transfer and spare capacity may
         // borrow lanes. Keep at least one lane for audio/refill. Re-evaluate

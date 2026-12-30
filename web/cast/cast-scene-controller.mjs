@@ -40,10 +40,13 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
   let preparedLayout=null;
   let revision=0, pendingMotion=null;
-  const beginMotion=(id,count,targetUtcMs=null,lanes=null)=>{
+  // The receiver budget starts at message ingress. Sender intent time
+  // stays on the sender's clock and includes transit in both directions.
+  const beginMotion=(accepted,id,count,targetUtcMs=null,lanes=null)=>{
     revision=id;
-    pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted:performance.now()};
+    pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted};
   };
+  const invalidateMedia=()=>{pendingMotion=null;preparedLayout=null;};
   const timing=new ReceiverTimingState(), capabilities=new Map();
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
   let clockProbeEpoch=-1,clockProbeSequence=0;
@@ -118,6 +121,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   });
   context.addCustomMessageListener(NAMESPACE,event=>{
     try {
+      const received=performance.now();
       const data=typeof event.data==='string'?JSON.parse(event.data):event.data;
       if(data?.type==='timingHello'&&data.version===1&&typeof data.nonce==='string'&&data.nonce.length<=64){
         if(!capabilities.has(event.senderId)&&capabilities.size>=4)capabilities.delete(capabilities.keys().next().value);
@@ -127,19 +131,23 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       }else if(data?.type==='prepareArchiveLayout'){
         if(!baked&&playbackId&&adopted()&&event.senderId===sceneSender&&data.previousId===playbackId&&
           typeof data.playbackId==='string'&&data.playbackId.length>0&&data.playbackId.length<=80&&data.playbackId!==playbackId){
+          // Optional geometry work yields to an explicit edit. A replayed
+          // preparation must not refresh its ticket or repeat validation.
+          if(pendingMotion&&received-pendingMotion.accepted<700)return;
+          if(preparedLayout?.id===data.playbackId&&received<preparedLayout.deadline)return;
           // Only geometry is prepared. CAF keeps the current media element
           // and independently chooses when to adopt a subsequent LOAD.
           try{
             const layout=validate(data.scene,false);
             preparedLayout={id:data.playbackId,previous:playbackId,sender:event.senderId,
-              signature:JSON.stringify(data.scene),layout,deadline:performance.now()+3000};
+              signature:JSON.stringify(data.scene),layout,deadline:received+3000};
           }catch{/* Optional preparation cannot fail the incumbent. */}
         }
       }else if(data?.type==='bakedMotionProbe'){
         if(bakedClockId&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&Number.isSafeInteger(data.layoutRevision)&&data.layoutRevision>revision&&
           Number.isSafeInteger(data.targetUtcMs)&&data.targetUtcMs>=946684800000&&data.targetUtcMs<=4102444800000)
-          beginMotion(data.layoutRevision,1,data.targetUtcMs);
+          beginMotion(received,data.layoutRevision,1,data.targetUtcMs);
       }else if(data?.type==='bakedClockProbe'){
         if(bakedClockId&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&typeof data.ticket==='string'&&data.ticket.length>0&&data.ticket.length<=80&&
@@ -178,14 +186,16 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);
-        if(data.layoutRevision!==undefined)beginMotion(data.layoutRevision,next.windows.length,null,
+        if(data.layoutRevision!==undefined)beginMotion(received,data.layoutRevision,next.windows.length,null,
           [...next.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(','));
       }
     } catch(error){report(error.message,event.senderId,playbackId,sourceByWindow.size>0);}
   });
-  manager.addEventListener(framework.events.EventType.ERROR,()=>{timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
+  manager.addEventListener(framework.events.EventType.ERROR,()=>{invalidateMedia();timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
+  for(const name of ['emptied','ended'])video.addEventListener?.(name,invalidateMedia);
+  video.addEventListener?.('pause',()=>{if(pendingMotion)pendingMotion.first=null;});
   video.addEventListener?.('seeking',()=>{
-    pendingMotion=null;
+    invalidateMedia();
     if(!timing.id||!adopted())return;
     timing.seek();timingAck='';onTiming();
     const now=performance.now();
@@ -221,8 +231,14 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     // CAF status, sender ACK, polling and layout-only redraws cannot advance this.
     drawnFrame:time=>{
       const proof=pendingMotion;
-      if(!proof||!Number.isFinite(time)||time<0||time>604800||video.paused||video.seeking||
-        video.readyState<2||!adopted())return;
+      if(!proof)return;
+      const observed=performance.now();
+      if(observed<proof.accepted||observed-proof.accepted>15000||!adopted()||video.seeking||video.ended){
+        pendingMotion=null;return;
+      }
+      if(!Number.isFinite(time)||time<0||time>604800||video.paused||video.readyState<2){
+        proof.first=null;return;
+      }
       if(proof.targetUtcMs!==null){
         let absolute;
         try{absolute=manager.getAbsoluteTimeForMediaTime(time);}catch{return;}
@@ -232,13 +248,13 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       let dropped;
       try { dropped=video.getVideoPlaybackQuality?.()?.droppedVideoFrames; } catch { /* optional metric */ }
       if(proof.first===null||pts<proof.first||pts-proof.first>1e6){
-        proof.first=pts;proof.dropped=dropped;proof.firstAt=performance.now();return;
+        proof.first=pts;proof.dropped=dropped;proof.firstAt=observed;return;
       }
       if(pts===proof.first)return;
       pendingMotion=null;
       try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutMoving',playbackId,layoutRevision:proof.id,
         receiverFirstNs:Math.round((proof.firstAt-proof.accepted)*1e6),
-        receiverMotionNs:Math.round((performance.now()-proof.accepted)*1e6),
+        receiverMotionNs:Math.round((observed-proof.accepted)*1e6),
         ...(Number.isSafeInteger(dropped)&&Number.isSafeInteger(proof.dropped)&&dropped>=proof.dropped?
           {drops:dropped-proof.dropped}:{}),
         ...(typeof video.muted==='boolean'&&Number.isFinite(video.volume)?
@@ -308,6 +324,6 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         return true;
       }catch{return false;}
     },
-    failed:message=>report(message),
+    failed:message=>{invalidateMedia();report(message);},
   };
 }

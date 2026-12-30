@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.CameraDecision
+import app.grandvisor.CameraDecision.Companion.Splice
 import java.io.IOException
 import kotlinx.coroutines.flow.first
 
@@ -96,9 +98,21 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun nextAfter(group: Int): Int? =
         if (retired || pending != null) null else maxOf(group, highestOpened) + 1
 
+    // Called only under this splice's reader lock. No second mutable phase
+    // exists in Rust, so resets and late callbacks cannot desynchronise it.
+    private fun phase():Long = when {
+        retired -> -1
+        pending==null -> 0
+        !claimed -> 1
+        firstSubmittedUs>=0 -> 4
+        openedAtNs>0 -> 3
+        else -> 2
+    }
+
     @Synchronized fun arm(spec: Spec<T>): Boolean {
-        if (retired || pending != null || spec.source === published?.source || (!spec.adaptive && spec.group <= highestOpened) ||
-            spec.startUs <= publishedSeekFloorUs || spec.startUs >= spec.endUs || spec.retainedSlots.isEmpty()) return false
+        if (spec.source === published?.source || (!spec.adaptive && spec.group <= highestOpened) ||
+            !CameraDecision.permits(Splice.ARM,phase(),spec.startUs,publishedSeekFloorUs,
+                spec.endUs,spec.retainedSlots.size.toLong())) return false
         yieldedLaterLoad = false
         armNs = nowNs()
         pending = spec
@@ -132,8 +146,9 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null,
                                     indexedHeadUs: Long? = null, current: (Spec<T>) -> Boolean = { true }): T? {
         val change = pending ?: return null
-        if (retired || !change.adaptive || claimed || change.group != group) return null
-        if (continuationUs != change.startUs.takeIf { change.internalCut }) return null
+        if (!change.adaptive || (continuationUs!=null)!=change.internalCut ||
+            !CameraDecision.permits(Splice.CLAIM,phase(),change.group.toLong(),group.toLong(),
+                continuationUs ?: -1L,if (change.internalCut) change.startUs else -1L)) return null
         if (!current(change)) return null
         claimNs = nowNs()
         claimed = true
@@ -170,17 +185,17 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     private var catchUpFloorUs: Long? = null
     @Synchronized fun allowCatchUp(source:T, cutUs:Long, revealUs:Long):Boolean {
         val route = pending ?: return false
-        if (retired || route.source !== source || !route.adaptive || !claimed || openedAtNs <= 0 ||
-            route.startUs != cutUs || firstSubmittedUs >= 0 || catchUpFloorUs != null ||
-            revealUs <= publishedSeekFloorUs || revealUs !in 0 until cutUs) return false
+        if (route.source !== source || !route.adaptive || route.startUs != cutUs ||
+            !CameraDecision.permits(Splice.REVEAL,phase(),revealUs,cutUs,publishedSeekFloorUs,
+                if (catchUpFloorUs==null) 0 else 1)) return false
         catchUpFloorUs = revealUs
         return true
     }
 
     @Synchronized fun submitted(ptsUs: Long, codecCallbackNs: Long): Boolean {
         val route = pending ?: return false
-        if (retired || firstSubmittedUs >= 0 || openedAtNs <= 0 || codecCallbackNs < openedAtNs ||
-            ptsUs < (catchUpFloorUs ?: route.startUs) || ptsUs >= route.endUs) return false
+        if (firstSubmittedUs>=0 || !CameraDecision.permits(Splice.SUBMIT,phase(),ptsUs,
+                catchUpFloorUs ?: route.startUs,route.endUs,if (codecCallbackNs>=openedAtNs) 1 else 0)) return false
         submissionNs = codecCallbackNs
         swapNs = nowNs()
         firstSubmittedUs = ptsUs
@@ -209,6 +224,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
 
     @Synchronized fun publish(source: T): Publication<T>? {
         val first = firstSubmission(source) ?: return null
+        if (!CameraDecision.permits(Splice.PUBLISH,phase(),first,requireNotNull(pending).endUs)) return null
         val old = published?.source
         cleanQueue = null
         published = pending
@@ -225,7 +241,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         if (retired) null else pending?.takeIf { claimed }?.source ?: published?.source?.takeIf { targetUs <= publishedSeekFloorUs }
 
     @Synchronized fun cancelBeforeRead(source: T): Boolean {
-        if (pending?.source !== source || claimed) return false
+        if (pending?.source !== source || !CameraDecision.permits(Splice.CANCEL,phase())) return false
         resetPending()
         return true
     }
@@ -234,7 +250,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     // this graph would allow new compressed bytes under old coordinates.
     // Keep both leases for closeExcept, and reject all subsequent work.
     @Synchronized fun rejectClaim(source: T): Boolean {
-        if (retired || !claimed || pending?.source !== source) return false
+        if (pending?.source !== source || !CameraDecision.permits(Splice.RETIRE,phase())) return false
         retired = true
         return true
     }

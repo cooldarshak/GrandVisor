@@ -96,9 +96,9 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
 
     fun record(report: JSONObject, driver: String, prepMs: Long, steady: Boolean, early: Boolean?) {
         val timing = report.optJSONObject("switchTiming")
-        val evidence = report.optJSONObject("a7") ?: return
         val controller = report.optJSONObject("a6")?.optString("controller") ?: "OTHER"
         val id = report.optLong("id",-1)
+        val evidence = report.optJSONObject("a7") ?: return failed(driver, "UNCONFIRMED", prepMs, id, controller)
         val pending = rows.indexOfFirst {
             id >= 0 && it.id == id && (it.status == "INTERRUPTED" || it.status == "UNCONFIRMED")
         }
@@ -120,6 +120,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         val prerequisites = prerequisiteEvidence(timing, incoming, clockLead, controller)
         val reason = when {
             !localOutput || evidence.optBoolean("senderOnly") -> "RECEIVER_UNVERIFIED"
+            (timing?.optInt("dropped", 0) ?: 0) != 0 -> "TRACE_INCOMPLETE"
             elapsed == null -> "NO_MOTION_CLOCK"
             !steady || !evidence.optBoolean("continuityObserved") -> "CONTINUITY_UNVERIFIED"
             mode == Mode.PREPARED && (category != "PREPARED" || !exactCacheHit(incoming)) -> "PREPARED_BODY_UNVERIFIED"

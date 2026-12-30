@@ -7,6 +7,11 @@ public final class NativeSessionShadow {
     static { System.loadLibrary("pitwall_g0"); }
     private NativeSessionShadow() {}
     public static native int nativeCameraStep(int version, long[] state, long[] event);
+    /** Bounded camera snapshot. Only status zero replaces the eight output words. */
+    public static native int nativeCameraDecision(int version, long[] input, long[] output);
+    public static native int nativeCameraEntries(int version, long fence, long end, long[] times);
+    public static native int nativeCameraSlots(int version, long reserve, long floor, int constrained, int preparing);
+    public static native long nativeCameraPolicy(int version,int op,long a,long b,long c,long d,long e);
     public static native long nativeOpen(int version);
     public static native int nativeCommand(int version, long handle, int opcode,
         long argument, long request, long[] snapshot);

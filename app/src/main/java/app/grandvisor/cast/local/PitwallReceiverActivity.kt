@@ -1028,7 +1028,11 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
         }
         val network = DefaultNetworkEpoch.snapshot()
-        if (earlyReplayPreparation?.let { it.key == key && ownsEarlyReplay(it) } == true) return
+        earlyReplayPreparation?.takeIf { ownsEarlyReplay(it) }?.let { prior ->
+            if (prior.key==key || !ReceiverReplayWindow.mayReplace(
+                    (key as? PairedReplayPreparationKey)?.automatic==true,
+                    (prior.key as? PairedReplayPreparationKey)?.automatic==true)) return
+        }
         retireEarlyReplay()
         val factory = relayDataFactory(body, preflight = true)
         val early = EarlyReplayPreparation(key, owner, current, grant, loadEpoch, timingState.clockEpoch,
@@ -1109,6 +1113,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun play(body: JSONObject) {
+        val receivedMs=SystemClock.elapsedRealtime()
         check(!receiverRetirementUnverified) { "Previous video decoder release was not confirmed; restart the TV receiver." }
         val retainPrevious=active&&player!=null&&renderingReported
         val prepared = try {
@@ -1125,6 +1130,12 @@ class PitwallReceiverActivity : ComponentActivity() {
             PreparedPlay(metadata, authorization, if (relayPreflight) relayDataFactory(body, preflight = true) else null)
         } catch (error: Exception) {
             if (!rejectUnvalidatedPlay(body)) throw error
+            return
+        }
+        val automatic=prepared.metadata.optBoolean("pitwallAutomaticCamera")
+        if (!ReceiverReplayWindow.mayReplace(automatic,(queuedReplayCut?.request ?: pendingAuthorization)?.automatic)) {
+            FcastProtocol.retainedLoadError(playbackId(),prepared.metadata.optString("playbackId"),
+                "Manual camera change in progress")?.let { connection?.send(FcastProtocol.ERROR,it) }
             return
         }
         queuedReplayCut?.let { abortQueuedReplay(it, "Previous camera change superseded") }
@@ -1154,7 +1165,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val candidateMetadata = prepared.metadata
         val candidate=PendingReceiverLoad(candidateMetadata.optString("playbackId"),
             (body.optDouble("time",0.0)*1000).toLong(),
-            true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
+            true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat(),automatic)
         pendingAuthorization=candidate
         early?.worker?.let { optionalReplayWarmup = it }
         val continuingNative = retainPrevious && receiverProgrammeSource != null &&
@@ -1177,8 +1188,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             var ownedEpoch=epoch
             var authorizationStarted=false
             try {
-                val preparationStartedMs = android.os.SystemClock.elapsedRealtime()
-                val automaticCamera = candidateMetadata.optBoolean("pitwallAutomaticCamera")
+                val preparationStartedMs = receivedMs
+                val automaticCamera = candidate.automatic
                 val liveContinuationId = candidateMetadata.optString("pitwallLiveContinuation")
                 val liveContinuation = liveContinuationId.isNotBlank()
                 val continuationId = liveContinuationId.ifEmpty { candidateMetadata.optString("pitwallReplayContinuation") }
@@ -1540,9 +1551,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                             (automaticCamera || ReceiverReplayWindow.manualMotionReady(true, true, priorPlayer.totalBufferedDuration,
                                 refreshed.programmePositionMs - requested.positionMs, leadMs))) {
                             val spentMs = android.os.SystemClock.elapsedRealtime() - waitStartedMs
-                            val availableMs = waitForEdge(refreshed.programmePositionMs,
-                                refreshed.programmePositionMs, REPLACEMENT_NEAR_CUT_MS - spentMs)
-                            if (availableMs > 0L) {
+                            // Retarget is optional, unlike the first authorized acquisition.
+                            val availableMs = ReceiverReplayWindow.remainingOptionalMs(receivedMs,SystemClock.elapsedRealtime(),
+                                waitForEdge(refreshed.programmePositionMs,refreshed.programmePositionMs,
+                                    REPLACEMENT_NEAR_CUT_MS - spentMs))
+                            if (cache.coversCut(reusableTimeline.manifest,replayOrigin,refreshed.programmePositionMs,programme)) {
+                                // No optional work needed. Keep a verified resident
+                                // successor eligible even if the fast budget expired.
+                                queuedCut=refreshed
+                            } else if (availableMs > 0L) {
                                 try {
                                     val factory = relayDataFactory(nextBody, preflight = true, startupMedia = true)
                                     withTimeoutOrNull(availableMs) {
@@ -2848,16 +2865,19 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (correlation != null && current.isPlaying) lifecycleScope.launch {
             var first: Long? = null
             var firstNs = 0L
+            var lastLatch = baseline
             repeat(90) {
                 kotlinx.coroutines.delay(16L)
-                if (generation != viewGeneration || model !== scene || player !== current ||
+                if (System.nanoTime()-acceptedNs !in 0L..15_000_000_000L ||
+                    generation != viewGeneration || model !== scene || player !== current ||
                     receipt.revision != retainedLayoutRevision || receipt.playbackId != playbackId() ||
                     connection !== owner || !active || !current.isPlaying || decoderCount != 1 ||
                     pendingAuthorization != null || sceneCodecCorrelation !== correlation ||
                     timingState.clockEpoch != epoch || correlation.presentationGeneration != generationAtDraw) return@launch
                 val frame = correlation.latestSubmittedFrame()?.takeIf {
-                    it.generation == generationAtDraw && it.latchNs > baseline && it.ptsUs >= 0
+                    it.generation == generationAtDraw && it.latchNs > lastLatch && it.ptsUs >= 0
                 } ?: return@repeat
+                lastLatch = frame.latchNs
                 val before = first
                 if (before == null || frame.ptsUs < before || frame.ptsUs-before > 1_000_000L) {
                     first = frame.ptsUs

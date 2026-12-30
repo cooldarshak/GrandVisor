@@ -1793,7 +1793,14 @@ internal class HevcArchiveVodSession(
                 val entry = actionTrace!=null && CameraCoordinator.enabled(actionTrace,Candidate.ENTRY) &&
                     CameraExperimentPolicy.tryCurrent(currentClock,observedEarlierCut,available,reserve,
                         sourceInputs.size-(hits ?: 0),programmeReads,recoveryThermalRoom)
-                val probe = prefixCandidate || entry || predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
+                val decision = currentClock.decision?.plan(currentClock,spec.startUs,spec.endUs,
+                    workers,hits==sourceInputs.size,minOf(estimate,projected))
+                if (decision!=null && app.grandvisor.DiagnosticLogs.recording)
+                    android.util.Log.i("PitwallPlanT","CAMERA_DECISION trace=${actionTrace?.id} group=${spec.group} " +
+                        "mode=${decision.acquisition} entryUs=${decision.entryUs} flags=${decision.flags}")
+                // A forecast commits only the choice of parent to read. The
+                // replacement index must still prove the exact entry later.
+                val probe = decision!=null && decision.entryUs>=0 || prefixCandidate || entry || predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
                     available, currentClock.recentReadMs, reserve, clock.speed,
                     observedEarlierCut, frameTimeMs) ||
                     (hits != null && ArchiveCameraChange.canProbeSingleMissingInput(

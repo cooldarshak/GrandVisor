@@ -36,6 +36,27 @@ class CastMotionReceiptTest {
         assertNull(gate.receive(owner,"load",reply,155))
     }
 
+    @Test fun retransmitCannotRefreshTheStartReplaceANewerEditOrReopenConsumption() {
+        val gate=CastMotionReceipt()
+        val owner=Any()
+        val reply=JSONObject().put("playbackId","load").put("layoutRevision",5)
+            .put("visibleWindows",2).put("firstPtsUs",100L).put("nextPtsUs",20100L)
+        gate.request(owner,"load",5,2,100)
+        gate.request(owner,"load",5,2,700)
+        gate.request(Any(),"retired",4,1,750)
+        assertEquals(701L,gate.receive(owner,"load",reply,801))
+        gate.request(owner,"load",5,2,805)
+        assertNull(gate.receive(owner,"load",reply,806))
+        gate.request(owner,"load",6,2,900)
+        gate.cancel()
+        gate.request(owner,"load",6,2,901)
+        assertNull(gate.receive(owner,"load",reply.put("layoutRevision",6),902))
+        gate.request(owner,"load",7,2,1000)
+        assertNull(gate.receive(owner,"load",reply.put("layoutRevision",7),16001))
+        gate.request(owner,"load",7,2,16002)
+        assertNull(gate.receive(owner,"load",reply,16003))
+    }
+
     @Test fun receiverDurationsDoNotAssumeSharedClocks() {
         val body=JSONObject().put("receiverFirstNs",90_000_000L).put("receiverMotionNs",120_000_000L)
         assertEquals(30_000_000L,ReceiverSpan.parse(body,150)?.residualNs)

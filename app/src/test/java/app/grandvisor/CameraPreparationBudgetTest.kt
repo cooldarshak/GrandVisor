@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraPreparationBudgetTest {
+    @Test fun withdrawnOrExpiredPairDoesNotBuyAnotherSlot() {
+        val owner=Any()
+        val budget=CameraPreparationBudget()
+        fun grant()=budget.viewport(owner,1,100,false,false,true,false,1,4,9,true)
+        assertEquals(2,grant())
+        assertEquals(0,budget.viewport(owner,1,101,false,false,false,false,1,4,9,true))
+        budget.observed(owner,1,2,102)
+        assertEquals(1,budget.limit(owner,1,103,false,false,true,false,1,4,9))
+        assertEquals(2,grant())
+        val late=101L+PickerWarmSelectionPolicy.PICKER_BUDGET_MS*1_000_000L
+        budget.observed(owner,1,2,late)
+        assertEquals(1,budget.limit(owner,1,late,false,false,true,false,1,4,9))
+    }
+
     @Test fun workloadProofGrowsOneAtATimeAndRevokesOnPressureOrOutputChange() {
         val budget = CameraPreparationBudget()
         val owner = Any()
