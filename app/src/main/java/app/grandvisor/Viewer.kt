@@ -3603,7 +3603,7 @@ private fun LayoutSheet(app: AppState) {
                         PlayerSecondaryButton(if (app.cameraSuiteRunning) "Stop camera tests" else "Run all camera tests") {
                             if (app.cameraSuiteRunning) app.stopCameraSuite() else app.startCameraSuite()
                         }
-                        Text("Start with the main feed and sound at 1×. This checks cold, prepared and ordinary additions, keyframes, the shared grid and byte ranges where supported. It runs Smart Director for 90 seconds and restores your settings. Leave the race playing.",style=UiType.footnote)
+                        Text("Start with the main feed and sound at 1×. The full test runs A12 first and starts A–F once playback is restored. This checks cold, prepared and ordinary additions, keyframes, the shared grid and byte ranges where supported. It runs Smart Director for 90 seconds and restores your settings. Leave the race playing.",style=UiType.footnote)
                         if (app.cameraSuiteStatus.isNotBlank()) Text(app.cameraSuiteStatus,style=UiType.subhead,
                             modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         Text(app.a7Status,style=UiType.footnote,modifier=Modifier.semantics { liveRegion = LiveRegionMode.Polite })

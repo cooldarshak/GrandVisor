@@ -7,6 +7,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class A12ReportTest {
+    @Test fun combinedManifestSeparatesLegacyPhasesAndRejectsUnstructuredDetails() {
+        val suite=CameraSuite(CameraOutput(CameraOutput.Route.PHONE,false,false,false),42)
+        suite.record(CameraSuite.Phase.COLD,"OBSERVED","https://private.example/test")
+        val raw=suite.manifest("STOPPED",1,2).put("attempts",JSONArray().put("E3"))
+        val exported=A12Report.cameraManifest(raw)
+        assertEquals("STOPPED",exported.getString("state"))
+        assertEquals(2L,exported.getLong("interruptions"))
+        assertEquals("INCOMPLETE",exported.getString("coverage"))
+        assertEquals("OBSERVED",exported.getJSONArray("steps").getJSONObject(0).getString("status"))
+        assertEquals("NO_EVIDENCE",exported.getJSONObject("coldByController").getJSONObject("DIRECTOR").getString("verdict"))
+        assertTrue(!exported.has("attempts") && !exported.toString().contains("private.example"))
+        assertEquals(exported.toString(),A12Report.cameraManifest(exported).toString())
+    }
+
     private val start = 9_010_000_000_000_000L
     private fun attempt() = JSONObject().put("intent",1).put("intentNs",start).put("prepNs",0)
         .put("feedCount",1).put("initiated",true).put("experiment","E3").put("index",0)

@@ -60,7 +60,10 @@ internal class CameraSuite(val output: CameraOutput, val id: Long, private val t
             intents.addAll(trial.intents)
         }
     }
-    fun checkpoint(state:String, sampleWarnings:Long=0, interruptions:Long=0) = "A7_SUITE " + JSONObject()
+    fun checkpoint(state:String, sampleWarnings:Long=0, interruptions:Long=0) =
+        "A7_SUITE " + manifest(state,sampleWarnings,interruptions)
+
+    fun manifest(state:String, sampleWarnings:Long, interruptions:Long) = JSONObject()
         .put("intents",JSONArray(intents.toList()))
         .put("surface", if (tv) "TV" else "MOBILE").put("coverage",coverage)
         .put("coldByController",JSONObject().apply {

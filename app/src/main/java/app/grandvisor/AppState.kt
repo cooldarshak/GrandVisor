@@ -10265,7 +10265,8 @@ class AppState(
     }
 
     internal fun startA12(single: String?=null, qualification: Boolean=false, resume: Boolean=false, retry: Boolean=false,
-                          candidate:CameraCoordinator.Candidate=CameraCoordinator.Candidate.BASELINE) {
+                          candidate:CameraCoordinator.Candidate=CameraCoordinator.Candidate.BASELINE,
+                          includeCameraSuite:Boolean=false) {
         if (a12Busy || cameraSuiteRunning) return
         val main = tiles.singleOrNull()?.takeIf { it.audible && it.channel.hasBroadcastGraphics }
         if (main==null || !playing || mutedAll || playbackSpeed!=1f || inPip || !api.hasMultiview ||
@@ -10293,6 +10294,8 @@ class AppState(
                 if (tiles.singleOrNull()!==main) return@launch
                 val playback=A12Playback(main,drivers,publication)
                 playback.execute(single,qualification,resume,retry,candidate)
+                if (includeCameraSuite && single == null && !qualification && !resume && !retry)
+                    playback.followWithCameraSuite()
                 while (playback.nextRound()) {
                     kotlinx.coroutines.delay(250)
                     playback.continueQualification()
@@ -10494,6 +10497,48 @@ class AppState(
         private suspend fun persist() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             a12Journal.save(run)
             publication.committed(run)
+        }
+
+        // Run cold controls before the legacy tests can warm any of their bodies.
+        // Preserve the original A12 verdict. A separate section owns the follow-up.
+        suspend fun followWithCameraSuite() {
+            if (!::run.isInitialized) return
+            if (run.optString("state")!="FINISHED" || !run.optBoolean("restored") ||
+                !valid() || !settled() || tiles.singleOrNull()!==main) {
+                run.put("a11",JSONObject().put("state","SKIPPED_OWNER_OR_RESTORATION"))
+                persist()
+                a12Status+=" · A–F skipped because playback changed"
+                return
+            }
+            val suite=CameraSuite(output,System.nanoTime(),isTv)
+            a12Status="A12 finished · Running A–F and Smart Director"
+            run.put("a11",JSONObject().put("state","PENDING").put("id",suite.id))
+            persist()
+            try {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (!valid() || !settled() || tiles.singleOrNull()!==main) {
+                    run.getJSONObject("a11").put("state","SKIPPED_OWNER_OR_RESTORATION")
+                    return
+                }
+                runCameraSuite(main,suite) { state,warnings,interruptions ->
+                    run.put("a11",A12Report.cameraManifest(suite.manifest(state,warnings,interruptions)))
+                }
+                a12Status="A12 finished · $cameraSuiteStatus"
+            } finally {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    val result=run.getJSONObject("a11")
+                    if (result.optString("state")=="PENDING") result.put("state","INTERRUPTED")
+                    if (result.optString("state")!="FINISHED")
+                        a12Status="A12 finished · A–F " + result.optString("state").lowercase().replace('_',' ')
+                    result.put("restored",sameOwner() && settled() && tiles.singleOrNull()===main &&
+                        settings.cameraTestMode==null && settings.directorMode==savedMode &&
+                        settings.planA22QualitySignature()==savedQuality && playing && !mutedAll && playbackSpeed==1f)
+                    persist()
+                    a12Results=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        A12Report.summary(run,a12Journal.history(run))
+                    }
+                }
+            }
         }
 
         private var retryOnly=false
@@ -11389,36 +11434,10 @@ class AppState(
         cameraSuiteJob?.cancel()
     }
 
-    internal fun startCameraSuite() {
-        if (cameraSuiteRunning) return
-        val main = tiles.singleOrNull()?.takeIf { it.audible && it.channel.hasBroadcastGraphics }
-        if (main == null || !playing || mutedAll || playbackSpeed != 1f || inPip || !api.hasMultiview ||
-            settings.decoderMode != DecoderMode.SINGLE || layoutMode == LayoutMode.TILE_TEST ||
-            picker != null || a7Job?.isActive == true || observingCameraChanges ||
-            PlanRBenchmarkRequest.running || PlanJBenchmarkRequest.running) {
-            cameraSuiteStatus = "Play one main feed with sound at 1× in single decoder mode. Close other tests."
-            return
-        }
-        if (!DiagnosticLogs.recording) DiagnosticLogs.startIfEnabled(context)
-        val suite = CameraSuite(cameraOutput(),System.nanoTime(),isTv)
-        cameraSuiteStatus = "Starting camera diagnostics"
-        cameraSuiteRunning = true
-        cameraSuiteJob = scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
-            try {
-                val ready = kotlinx.coroutines.withTimeoutOrNull(5000L) {
-                    while (!DiagnosticLogs.recording) kotlinx.coroutines.delay(100L)
-                    true
-                } == true
-                if (!ready) cameraSuiteStatus = "Diagnostics could not start. Check log access."
-                else runCameraSuite(main,suite)
-            } finally {
-                cameraSuiteRunning = false
-                cameraSuiteJob = null
-            }
-        }.also { it.start() }
-    }
+    internal fun startCameraSuite() = startA12(includeCameraSuite = true)
 
-    private suspend fun runCameraSuite(main:Tile,suite:CameraSuite) {
+    private suspend fun runCameraSuite(main:Tile,suite:CameraSuite,
+                                       terminal:((String,Long,Long)->Unit)?=null) {
         val content=main.contentId
         val session=sessions[content]
         val epoch=hudClockEpoch
@@ -11714,6 +11733,8 @@ class AppState(
                     else -> "Camera checks stopped · ${reason.lowercase().replace('_',' ')}"
                 }
                 a7Status=suite.summary()
+                terminal?.invoke(state,cameraEvidence.faults-sampleFaults,
+                    cameraEvidence.interruptionsObserved-initialFaults)
                 checkpoint(state)
                 message="$cameraSuiteStatus. See Camera timing for results."
             }

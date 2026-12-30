@@ -25,6 +25,19 @@ internal object A12Report {
         }
     }
 
+    // A–F receipts keep their own controller counts and step identifiers.
+    // Never copy free-form detail, or include this phase in the A12 denominator.
+    internal fun cameraManifest(raw:JSONObject):JSONObject {
+        val result=raw.select("id state route secure live remote surface coverage sampleWarnings interruptions stopReason restored")
+        result.put("steps",JSONArray(raw.rows("steps").map { it.select("step status") }))
+        val counts=JSONObject()
+        for (controller in listOf("PICKER","DIRECTOR"))
+            raw.optJSONObject("coldByController")?.optJSONObject(controller)?.let {
+                counts.put(controller,it.select("verified under700 verdict"))
+            }
+        return result.put("coldByController",counts)
+    }
+
     // The requested arm is a plan, not evidence of where the bytes came from.
     // A7 verifies the network chain but may also see its own early video read
     // used via a cache or join. Preserve those paths separately from cold.
@@ -277,6 +290,11 @@ internal object A12Report {
         val rows = all.filter { it.optBoolean("initiated") }
         val times = rows.mapNotNull { (it.opt("elapsedNs") as? Number)?.toLong() }
         appendLine("A12 ${run.optString("id")} · ${run.cell()}")
+        run.optJSONObject("a11")?.let { follow ->
+            val separate = cameraManifest(follow)
+            appendLine("A–F · ${separate.optString("state")} · ${separate.optString("coverage","No coverage")} · restored ${separate.optString("restored","unknown")}")
+            separate.rows("steps").forEach { appendLine("${it.optString("step")} · ${it.optString("status")}") }
+        }
         appendLine("Current checkpoint · part ${run.optInt("part")}")
         appendLine("Initiated ${rows.size} · confirmed ${times.size} · missing ${rows.size-times.size}")
         appendLine("Failed ${all.count { it.optString("state")=="FAIL" || it.optBoolean("missed") }} · interrupted ${all.count { it.optString("state")=="INTERRUPTED" }}")
@@ -410,6 +428,7 @@ internal object A12Report {
                 val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
                     .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
                     .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
+                checkpoint.optJSONObject("a11")?.let { manifest.put("a11",cameraManifest(it)) }
                 val rows = checkpoint.rows("attempts")
                 val logs = JSONArray()
                 for ((index,part) in rows.chunked(50).withIndex()) {
