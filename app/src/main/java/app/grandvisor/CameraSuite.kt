@@ -52,11 +52,16 @@ internal class CameraSuite(val output: CameraOutput, val id: Long, private val t
         rows.values.any { it.first == "OFFER_ONLY" } -> "DISCOVERY_ONLY_GRID"
         else -> "COMPLETE"
     }
+    private val intents = linkedSetOf<Long>()
     private val cold = mutableMapOf<String,Pair<Int,Int>>()
     fun evidence(controller:String, trial:CameraTrial?) {
-        if (trial != null) cold[controller] = trial.coldCounts(controller)
+        if (trial != null) {
+            cold[controller] = trial.coldCounts(controller)
+            intents.addAll(trial.intents)
+        }
     }
     fun checkpoint(state:String, sampleWarnings:Long=0, interruptions:Long=0) = "A7_SUITE " + JSONObject()
+        .put("intents",JSONArray(intents.toList()))
         .put("surface", if (tv) "TV" else "MOBILE").put("coverage",coverage)
         .put("coldByController",JSONObject().apply {
             for (controller in listOf("PICKER","DIRECTOR")) {

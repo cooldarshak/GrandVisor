@@ -1698,8 +1698,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     Math.addExact(growingReference.startUs / 1000L, positionMs)
                 else -> null
             }
-            val adopted = if (published.isNotEmpty() && (live || allowGrowing && utc != null))
-                feeds.map { takePublished(it, utc, published) } else emptyList()
+            val adopted = if (published.isNotEmpty())
+                feeds.map { feed -> takePublished(feed, utc, published)?.takeIf { prepared ->
+                    if (live) !prepared.playlist.hasEndTag else prepared.playlist.hasEndTag || allowGrowing && utc != null
+                } } else emptyList()
             fun ladder(index: Int) = adopted.getOrNull(index)?.offers ?: authorizedOffers(feeds[index])
             fun playlist(index: Int, offer: Offer): HlsMediaPlaylist {
                 val prepared = adopted.getOrNull(index)
@@ -2682,7 +2684,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             ?: throw PermanentCaptureException("$label has no available HEVC rendition at or below ${requested}p")
     }
 
-    internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed): RollingFeedPreparation? =
+    internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed, replay:Boolean=false): RollingFeedPreparation? =
         runInterruptible(Dispatchers.IO) {
             val started = android.os.SystemClock.elapsedRealtime()
             val authority = rollingAuthority
@@ -2702,7 +2704,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val playlist = direct?.takeIf { selected.master == null && it.baseUri == selected.uri.toString() }
                 ?.also { mediaExpiry = masterExpiry }
                 ?: loadMedia(selected) { _, expires -> mediaExpiry = expires }
-            val window = PublishedMediaWindow.hls(playlist) ?: return@runInterruptible null
+            val window = if (replay) {
+                if (!playlist.hasEndTag || playlist.durationUs <= 0L || playlist.segments.isEmpty()) return@runInterruptible null
+                PublishedMediaWindow(playlist.startTimeUs/1000L, Math.addExact(playlist.startTimeUs,playlist.durationUs)/1000L)
+            } else PublishedMediaWindow.hls(playlist) ?: return@runInterruptible null
             val now = android.os.SystemClock.elapsedRealtime()
             val deadline = minOf(masterExpiry, mediaExpiry ?: 0L,
                 started + app.grandvisor.PickerWarmSelectionPolicy.PICKER_BUDGET_MS)

@@ -201,6 +201,12 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             var lastForecastUtc: Long? = null
             try{
                 snapshotFlow{OvertakeTick(app.timing,clock.value,app.hudClockEpoch,app.overtakePlaybackReady())}.collect{tick->
+                    // A transient stall is not a seek. Keep the same detector
+                    // history until the clock resumes or the epoch changes.
+                    if (!tick.ready && tick.timing != null && tick.utc > 0 && epoch == tick.epoch) {
+                        visible = emptyList()
+                        return@collect
+                    }
                     if(!tick.ready||tick.timing==null||tick.utc<=0||epoch!=tick.epoch){
                         engine.reset();directorEngine?.takeUnless { it === engine }?.reset()
                         sampler.reset();queue.reset();visible=emptyList();last=emptyList();epoch=tick.epoch
@@ -240,6 +246,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     val forecastDue = lastForecastUtc?.let { tick.utc - it !in 0L until 300L } ?: true
                     val ahead = if (pitDirector && director && forecastDue) app.predictionLeadMs(tick.utc) else 0L
                     if (ahead > 0L) lastForecastUtc = tick.utc
+                    val held = if (directorPredictor) app.heldPredictionDrivers() else emptySet()
                     val (batch, moments, shots, pits, yellow, preparation) = withContext(Dispatchers.Default) {
                         val result = if (alerts.enabled || directorEngine != null)
                             sampler.through(t, tick.utc, native, engine, directorEngine) else null
@@ -253,7 +260,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                             }
                         }
                         val shots = if (director && views.isNotEmpty())
-                            coverage.sample(t, tick.utc, result?.frame, events, views) else emptyList()
+                            coverage.sample(t, tick.utc, result?.frame, events, views, held) else emptyList()
                         val pits = if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null
                         val yellow = (pitDirector || observeOnly && director && DirectorView.INCIDENT in views) &&
                             t.flags.at(tick.utc, native).yellow.isNotEmpty()

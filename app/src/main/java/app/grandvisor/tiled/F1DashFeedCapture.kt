@@ -854,7 +854,7 @@ internal class F1DashFeedCapture(
     }
 
     /** Probe only authorized indexes. Never read a sample or create another CDM. */
-    internal suspend fun preparePublishedFeed(feed: Feed): RollingFeedPreparation? {
+    internal suspend fun preparePublishedFeed(feed: Feed, replay:Boolean=false): RollingFeedPreparation? {
         val started = android.os.SystemClock.elapsedRealtime()
         val network = rollingAuthority.network()
         var expiry = 0L
@@ -863,11 +863,15 @@ internal class F1DashFeedCapture(
         if (manual != null && manual > maximumVideoHeight) return null
         val size = chooseCommonHevcSize(listOf(loaded), manual) ?: return null
         val selected = loaded.representationFor(size.first, size.second)
-        val window = PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
+        val window = if (replay) {
+            if (loaded.manifest.dynamic || loaded.manifest.getPeriodCount()!=1 ||
+                loaded.period.startMs != 0L || loaded.manifest.durationMs <= 0L) return null
+            PublishedMediaWindow(0L,loaded.manifest.durationMs)
+        } else PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
             selected.index ?: return null,System.currentTimeMillis()) ?: return null
         val prepared = loaded.takeIf { expiry > android.os.SystemClock.elapsedRealtime() &&
             network.known && network == rollingAuthority.network() }
-        return PublishedInput(window, loaded.manifest.availabilityStartTimeMs,
+        return PublishedInput(window, if (replay) 0L else loaded.manifest.availabilityStartTimeMs,
             RollingFeedHandoff(feed, rollingAuthority, network, started, expiry, window, prepared))
     }
 

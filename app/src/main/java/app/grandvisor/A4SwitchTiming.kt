@@ -6,7 +6,7 @@ import app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply
 
 /** Bounded diagnostics for one selection. No URLs, headers, identifiers for the
  * account, response bodies or references to a player escape the read worker. */
-internal class A4SwitchTiming(private val startNs: Long, private val now: () -> Long = System::nanoTime) {
+internal class A4SwitchTiming(private val startNs: Long, private val intent: Long? = null, private val now: () -> Long = System::nanoTime) {
     enum class Role { MASTER, VIDEO_PLAYLIST, PROGRAMME, INIT, VIDEO }
     private val reads = ArrayList<JSONObject>()
     // One trace owns these opaque receipts. No media or source URLs.
@@ -89,6 +89,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         if (choiceNs <= 0L || handlerNs < choiceNs || pickerActivation != null) return
         fun before(ns: Long?) = ns?.takeIf { it in choiceNs..handlerNs }?.let { (handlerNs - it) / 1e6 }
         pickerActivation = JSONObject()
+            .put("choiceNs",choiceNs).put("applyNs",handlerNs)
             .put("choiceToApplyMs", (handlerNs - choiceNs) / 1e6)
             .put("applyToTraceMs", (startNs - handlerNs).takeIf { it >= 0 }?.div(1e6))
             .put("predecodeAtApply", lane?.phase?.name ?: "NONE")
@@ -211,7 +212,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     inner class Read(private val role: Role, private val group: Int? = null, private val lane: Int? = null,
                      private val queueMs: Long? = null, private val avcParentStartUs: Long? = null,
                      private val avcExpansion: Boolean? = null) {
-        private val begin = elapsedMs()
+        private val beginNs = now()
+        private val begin = (beginNs - startNs).coerceAtLeast(0L) / 1e6
         private var received = 0L
         var history: String? = null
         private var completedId = 0L
@@ -231,9 +233,11 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         fun received(count:Int) { if (count > 0) received += count }
         fun finish(bytes: Int?, requestId: Long = 0, admitted: Long = -1, invoked: Long = -1,
                    opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null) {
-            val end = elapsedMs()
+            val endNs = now()
+            val end = (endNs - startNs).coerceAtLeast(0L) / 1e6
             val item = JSONObject().put("role", role.name).put("group",group).put("lane",lane)
                 .put("avcParentStartUs", avcParentStartUs).put("avcExpansion", avcExpansion)
+                .put("beginNs",beginNs).put("endNs",endNs)
                 .put("bodyHistory",history).put("workerQueueMs",queueMs).put("beginMs",begin).put("endMs",end)
                 .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
                 .put("discardedBodyBytes",if (bytes == null) received else 0L)
@@ -364,7 +368,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("firstVerifiedGroupFromIntentMs", groups.minOfOrNull { it.getDouble("readyMs") } ?: JSONObject.NULL)
     }
 
-    @Synchronized fun snapshot() = JSONObject()
+    @Synchronized fun snapshot() = JSONObject().put("intent",intent)
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
         .put("forecastObservations",matchedForecasts())
         .put("abandonedParents",JSONArray(moved)).put("forecasts",JSONArray(estimates)).put("missedCuts",JSONArray(missed))

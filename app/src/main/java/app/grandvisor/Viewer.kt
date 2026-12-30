@@ -665,6 +665,7 @@ fun ViewerScreen(app: AppState) {
             Column(Modifier.align(Alignment.TopStart).padding(12.dp).zIndex(CHROME_Z+11f)
                 .background(Ink.background.copy(alpha=0.90f),RoundedCornerShape(8.dp)).padding(8.dp)) {
                 Text(app.cameraSuiteStatus,style=UiType.footnote)
+                if (app.a12Running) PlayerSecondaryButton("Stop") { app.stopCameraSuite() }
                 app.previewGridStrip?.let { strip ->
                     androidx.compose.runtime.key(strip) {
                         androidx.compose.ui.viewinterop.AndroidView(
@@ -3532,6 +3533,7 @@ private fun LayoutSheet(app: AppState) {
             if(tab=="Rendering")PlanJRenderingSettings(app,closeViewerOnApply=true)
             if (tab == "Diagnostics") {
             var showAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
+            A12Controls(app)
             CampaignDiagnosticsControls(app)
             if (app.settings.diagnosticLogging && app.tiles.isNotEmpty()) {
                 PlayerSecondaryButton(if (showAdvancedDiagnostics) "Hide advanced diagnostics" else "Show advanced diagnostics") {
@@ -3560,6 +3562,9 @@ private fun LayoutSheet(app: AppState) {
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!PlanRProductionBenchmark.running) {
                         Text("Camera timing", style=UiType.subhead)
+                        PlayerSecondaryButton(if (app.a12Running) "Stop A12" else "Run all A12 experiments") {
+                            if (app.a12Running) app.stopCameraSuite() else app.startA12()
+                        }
                         PlayerSecondaryButton(if (app.cameraSuiteRunning) "Stop camera tests" else "Run all camera tests") {
                             if (app.cameraSuiteRunning) app.stopCameraSuite() else app.startCameraSuite()
                         }

@@ -38,3 +38,23 @@ internal class CastMotionReceipt {
 // These are local numeric window/source IDs, never media or account tokens.
 internal fun motionLanes(scene: app.grandvisor.scene.VideoScene):String =
     scene.windows.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.source}" }
+
+/** Receiver durations are measured locally. The sender uses a millisecond
+ * clock, so allow one tick of quantisation, never a negative transit time. */
+internal data class ReceiverSpan(val firstNs:Long,val motionNs:Long,val residualNs:Long) {
+    companion object {
+        fun parse(packet:JSONObject,elapsedMs:Long):ReceiverSpan? {
+            if (elapsedMs !in 0..15_000L) return null
+            fun duration(key:String) = when(val value=packet.opt(key)) {
+                is Long -> value
+                is Int -> value.toLong()
+                else -> -1L
+            }
+            val first=duration("receiverFirstNs")
+            val motion=duration("receiverMotionNs")
+            val total=elapsedMs*1_000_000L
+            if (first !in 0..motion || motion>=total+1_000_000L) return null
+            return ReceiverSpan(first,motion,(total-motion).coerceAtLeast(0L))
+        }
+    }
+}

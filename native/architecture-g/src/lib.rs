@@ -58,6 +58,7 @@ pub mod session_core;
 pub mod control_policy;
 pub mod session_channel;
 pub mod demand_scheduler;
+pub mod camera_coordinator;
 pub mod metadata_index;
 pub mod lane_candidate;
 #[cfg(any(target_os = "android", test))]

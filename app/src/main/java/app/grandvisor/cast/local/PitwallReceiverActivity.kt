@@ -90,6 +90,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pending by mutableStateOf<JSONObject?>(null)
     private var scene by mutableStateOf<VideoScene?>(null)
     private var installedScene: VideoScene? = null
+    private var retainedLayoutReceivedNs = 0L
     private var retainedLayoutRevision = 0L
     private var pendingRetainedLayout: Pair<VideoScene, RetainedLayoutSubmission>? = null
     private var active by mutableStateOf(false)
@@ -811,6 +812,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             if (loadId.isNotEmpty() && loadId != playbackId()) return
                             val old = scene ?: return // The incoming PLAY already carries its first layout.
                             val direct = isDirectPlayback()
+                            val receiptNs = System.nanoTime()
                             val retained = body.optBoolean("retainedLayout")
                             val revision = if (retained && body.has("layoutRevision")) {
                                 RetainedLayoutSubmission.revision(body)?.takeIf { it > retainedLayoutRevision } ?: return
@@ -858,6 +860,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 }
                             }
                             pendingRetainedLayout = revision?.let {
+                                retainedLayoutReceivedNs = receiptNs
                                 retainedLayoutRevision = it
                                 next to RetainedLayoutSubmission(loadId, it, next.windows.size)
                             }
@@ -2830,6 +2833,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             !active || !renderingReported || pendingAuthorization != null || decoderCount != 1 ||
             receipt.playbackId != playbackId()) return
         val owner = connection?.takeIf { it.secureSession != null } ?: return
+        val acceptedNs = retainedLayoutReceivedNs
         pendingRetainedLayout = null
         owner.send(FcastProtocol.UI_CONTROL, receipt.packet()
             .put("bufferedMs", current.totalBufferedDuration.coerceIn(0L, 60_000L)))
@@ -2843,6 +2847,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val baseline = correlation?.latestSubmittedFrame()?.latchNs ?: 0L
         if (correlation != null && current.isPlaying) lifecycleScope.launch {
             var first: Long? = null
+            var firstNs = 0L
             repeat(90) {
                 kotlinx.coroutines.delay(16L)
                 if (generation != viewGeneration || model !== scene || player !== current ||
@@ -2856,8 +2861,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                 val before = first
                 if (before == null || frame.ptsUs < before || frame.ptsUs-before > 1_000_000L) {
                     first = frame.ptsUs
+                    firstNs = System.nanoTime()
                 } else if (frame.ptsUs > before) {
                     owner.send(FcastProtocol.UI_CONTROL, receipt.packet().put("action","retainedLayoutMoving")
+                        .put("receiverFirstNs",firstNs-acceptedNs)
+                        .put("receiverMotionNs",System.nanoTime()-acceptedNs)
                         .put("lanes",app.grandvisor.cast.motionLanes(model))
                         .put("videoDecoders",decoderCount)
                         .put("sameDecoder",serialAtDraw == videoDecoderSerial)

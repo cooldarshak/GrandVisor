@@ -111,7 +111,10 @@ droppedFrames++;
 assert.equal(messages.length,beforeLayout);
 channel.drawnFrame(1.04);channel.drawnFrame(1.08);
 assert.equal(messages.length,beforeLayout+1);
-assert.deepEqual(messages.at(-1),{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
+const {receiverFirstNs,receiverMotionNs,...motion}=messages.at(-1);
+assert.ok(Number.isSafeInteger(receiverFirstNs)&&receiverFirstNs>=0);
+assert.ok(Number.isSafeInteger(receiverMotionNs)&&receiverMotionNs>=receiverFirstNs);
+assert.deepEqual(motion,{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
   lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000,drops:1,audioEnabled:true});
 delete video.getVideoPlaybackQuality;delete video.volume;delete video.muted;
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{

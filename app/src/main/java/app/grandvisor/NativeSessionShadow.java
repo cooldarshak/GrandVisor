@@ -6,6 +6,7 @@ public final class NativeSessionShadow {
     public static final int SNAPSHOT_WORDS = 5;
     static { System.loadLibrary("pitwall_g0"); }
     private NativeSessionShadow() {}
+    public static native int nativeCameraStep(int version, long[] state, long[] event);
     public static native long nativeOpen(int version);
     public static native int nativeCommand(int version, long handle, int opcode,
         long argument, long request, long[] snapshot);

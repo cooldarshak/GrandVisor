@@ -1,0 +1,253 @@
+"""Cross-check structured A12 ZIPs. Physical review and owner evidence remain separate."""
+import argparse
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from statistics import median
+from zipfile import BadZipFile, ZipFile
+
+from a11_qualification import CELLS
+
+EXPERIMENTS = tuple(f"E{i}" for i in range(1, 7))
+CEILING = 700_000_000
+LIMITS = {"MOVING": 100_000_000, "PREPARED": 300_000_000}
+FAILURES = {"FAIL", "TIMEOUT", "TIMED_OUT", "WRONG_CAMERA", "ABANDONED", "PLAYBACK_ERROR", "MOTION_TIMEOUT"}
+INVESTIGATE = {
+    "E1": "Check residency, native work, queue ownership and presentation",
+    "E2": "Check first usable range, consumption before EOF and expiry",
+    "E3": "Verify fresh offer, licence, metadata dependencies and repeated opens",
+    "E4": "Compare matched eligibility, admission and publication waits",
+    "E5": "Compare retained reads, reconstruction and geometry by feed count",
+    "E6": "Compare realised phase, earliest feasible entry and renderer frontier",
+}
+
+
+def ns(n):
+    return type(n) is int and 0 <= n < 2**63
+
+
+def distribution(values):
+    t = sorted(values)
+    if not t:
+        return {"n": 0}
+    return dict(n=len(t), best=min(t), median=median(t), p95=t[(95*len(t)-1)//100],
+                p99=t[(99*len(t)-1)//100], maximum=max(t),
+                below100=sum(v < 100_000_000 for v in t), below300=sum(v < 300_000_000 for v in t),
+                below700=sum(v < CEILING for v in t), from700=sum(CEILING <= v < 10**9 for v in t),
+                atLeast1000=sum(v >= 10**9 for v in t))
+
+
+def timeline(start, end, reads):
+    """Sweep half-open intervals. Concurrency indicates activity, not causation."""
+    edges = defaultdict(list)
+    edges[start], edges[end] = [], []
+    for index, read in enumerate(reads):
+        a, b = read.get("beginNs"), read.get("endNs")
+        if not ns(a) or not ns(b) or max(a, start) >= min(b, end):
+            continue
+        edges[max(a, start)].append((index, True))
+        edges[min(b, end)].append((index, False))
+    spans, active, previous = [], set(), start
+    for edge in sorted(edges):
+        if previous < edge:
+            spans.append(dict(fromNs=previous-start, toNs=edge-start, activeReads=sorted(active),
+                              attribution="overlapping" if len(active) > 1 else "read" if active else "unattributed"))
+        for index, opening in edges[edge]:
+            (active.add if opening else active.discard)(index)
+        previous = edge
+    return spans
+
+
+def assess(row, remote=False):
+    report = row.get("report") or {}
+    a7 = report.get("a7") or {}
+    start, tap = row.get("intentNs"), report.get("tapMonotonicNs")
+    first, end = report.get("firstMovingNs"), report.get("confirmedMovingNs")
+    pts, last = report.get("firstMovingCodecPtsUs"), report.get("confirmedMovingCodecPtsUs")
+    intent = row.get("intent")
+    same = ns(intent) and intent > 0 and intent == report.get("intent") == a7.get("intent")
+    category = a7.get("category")
+    limit = LIMITS.get(category, CEILING)
+    prep = row.get("prepNs")
+    reasons, gaps = [], []
+    receiver = report.get("receiver") or {}
+    returned = receiver.get("senderReceiptNs")
+    upper = returned - start if remote and same and ns(returned) and ns(start) and returned >= start > 0 else None
+    local = receiver.get("receiverMotionNs")
+    if upper is not None and ns(local) and local >= limit:
+        reasons.append("RECEIVER_DEADLINE")
+    if row.get("state") in FAILURES or row.get("reason") in FAILURES or row.get("missed") is True:
+        reasons.append(row.get("reason") or row.get("state") or "DEADLINE")
+    proof = (same and not remote and a7.get("senderOnly") is False and report.get("clock") == "MONOTONIC" and
+             report.get("frameEvidenceScope") == "EGL_COMPOSITOR_TIMESTAMP" and
+             report.get("outcome") == "MOVING_REQUESTED_ATLAS" and all(map(ns, (start, tap, first, end, pts, last))) and
+             0 < start <= tap <= first < end and pts < last)
+    elapsed = end - start if proof else None
+    inclusive = elapsed + prep if proof and ns(prep) and category != "MOVING" else None
+    if not proof:
+        gaps.append("RECEIVER_PROOF" if remote else "DISPLAY_PAIR_OR_CLOCK")
+    else:
+        if elapsed >= limit:
+            reasons.append("DEADLINE")
+        if inclusive is not None and inclusive >= CEILING:
+            reasons.append("INCLUSIVE_DEADLINE")
+        if row.get("elapsedNs") != elapsed:
+            gaps.append("DURATION_MISMATCH")
+        if not ns(prep):
+            gaps.append("PREPARATION")
+        if row.get("requestedHeight") and row.get("actualHeight"):
+            if row["requestedHeight"] != row["actualHeight"]:
+                reasons.append("QUALITY_MISMATCH")
+        else:
+            gaps.append("QUALITY")
+    if same and not remote and (any(a7.get(k, 0) > 0 for k in (
+            "audioUnderruns", "audioErrors", "audioTrackEvents", "videoDecoderEvents")) or
+            any(a7.get(k, 0) > 1 for k in ("decoderCountAtStart", "decoderCountAtEnd"))):
+        reasons.append("CONTINUITY")
+    if a7.get("continuityObserved") is not True:
+        gaps.append("CONTINUITY")
+    if report.get("dropped", 1) != 0:
+        gaps.append("TRUNCATED")
+    reads = report.get("reads", [])
+    if row.get("arm") == "COLD":
+        if (category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or prep != 0 or
+                a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):
+            gaps.append("COLD_CONTAMINATION")
+        # The legacy A7 master chain omits offer, licensing and final lane adoption.
+        gaps.append("COLD_OWNER_CHAIN")
+    if row.get("arm") == "RESIDENT":
+        gaps.append("RESIDENCY_AT_ADOPTION")
+    if row.get("arm") == "METADATA":
+        gaps.append("METADATA_REUSE_AND_FRESH_BODY")
+    if row.get("experiment") == "E6" and (not ns(row.get("actualPhase")) or row.get("actualPhase") != row.get("phase")):
+        gaps.append("PHASE")
+    return dict(index=row.get("index"), intent=intent, state=row.get("state"), initiated=row.get("initiated") is True,
+                failures=sorted(set(reasons)), gaps=gaps, elapsedNs=elapsed, inclusiveNs=inclusive,
+                receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None,
+                timeline=timeline(start, end, reads) if proof else [], reads=reads, feeds=report.get("feeds", []),
+                actualPhase=row.get("actualPhase"), events=report.get("events", []),
+                observations={k: row[k] for k in ("driver", "actualDriver", "requestedHeight", "actualHeight",
+                              "positionMs", "phase", "offsetUs", "entryUs", "map", "tower", "thermal", "pssKb",
+                              "decoders", "bufferMs", "setupNs", "injected", "process", "readyNs") if k in row})
+
+
+def load(path):
+    with ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)) or sum(f.file_size for f in archive.infolist()) > 256*1024*1024:
+            raise ValueError("ambiguous or oversized")
+        root = json.loads(archive.read("manifest.json"))
+        required = {"manifest.json", "summary.txt", "matrix.json"}
+        if root["schema"] == 2:
+            required.add("strata.json")
+            prefixes = root["runs"]
+            if not prefixes or len(set(prefixes)) != len(prefixes):
+                raise ValueError("empty or duplicated manifest list")
+        else:
+            prefixes = [""]
+        incomplete = not required.issubset(names)
+        for prefix in prefixes:
+            try:
+                run = json.loads(archive.read(prefix + "manifest.json"))
+                logs = run["logs"]
+                if (run["schema"] != 1 or not run["id"] or
+                        logs != [f"events-{i}.jsonl" for i in range(len(logs))]):
+                    raise ValueError("manifest")
+                if prefix and prefix != f"runs/{run['id']}-{run.get('part', 0)}/":
+                    raise ValueError("checkpoint prefix")
+            except (KeyError, ValueError, TypeError, BadZipFile):
+                incomplete = True
+                continue
+            rows = []
+            for name in logs:
+                try:
+                    for line in archive.read(prefix + name).splitlines():
+                        try:
+                            row = json.loads(line)
+                            if row["run"] == run["id"] and row["experiment"] in EXPERIMENTS:
+                                rows.append(row)
+                            else:
+                                incomplete = True
+                        except (TypeError, ValueError, KeyError):
+                            incomplete = True
+                except (KeyError, BadZipFile):
+                    incomplete = True
+            yield run, rows, incomplete or run.get("truncated") is not False or len(rows) != run["attemptCount"]
+        if incomplete:
+            raise ValueError("partial archive")
+
+
+def summarize(paths):
+    matrix = {cell + (exp,): "Open" for cell in CELLS for exp in EXPERIMENTS}
+    strata, seen, restored = defaultdict(list), {}, {}
+    invalid, duplicate = [], 0
+    for path in paths:
+        try:
+            for run, rows, partial in load(path):
+                cell = tuple(run[k] for k in ("surface", "route", "secure", "live"))
+                remote = cell[1] in ("GOOGLE", "GRANDVISOR")
+                if cell not in CELLS or not all(type(v) is bool for v in cell[2:]) or run["remote"] is not remote:
+                    raise ValueError("route")
+                restored[run["id"]] = run.get("restored") is True
+                for row in rows:
+                    key = cell + (row["experiment"],)
+                    entry = assess(row, remote)
+                    if entry["failures"]:
+                        matrix[key] = "Fail"
+                    elif matrix[key] == "Open" and entry["state"] == "RUNNING":
+                        matrix[key] = "Running"
+                    session = row.get("session", run.get("session"))
+                    identity = ((session, row["intent"]) if session and ns(row.get("intent")) and row["intent"] > 0
+                                else (run["id"], row.get("ordinal", row.get("index")), row.get("intentNs")))
+                    if identity in seen:
+                        duplicate += 1
+                        if seen[identity] != row:
+                            partial = True
+                        continue
+                    seen[identity] = row
+                    spec = key + tuple(run.get(k) for k in ("build", "ownerMode", "device", "qualification")) + (
+                        row.get("candidate", run.get("candidate")),) + tuple(
+                        row.get(k) for k in ("arm", "operation", "controller", "feedCount")) + (
+                        (row.get("report") or {}).get("a7", {}).get("category", "UNKNOWN"),
+                        run.get("frames", 0) if row["experiment"] == "E6" else 0)
+                    entry.update(run=run["id"], session=row.get("session", run.get("session")), restored=run.get("restored") is True)
+                    strata[spec].append(entry)
+                if partial:
+                    invalid.append(path.name)
+        except (KeyError, ValueError, TypeError, AttributeError, OSError, BadZipFile, RuntimeError):
+            invalid.append(path.name)
+    results = []
+    for spec, rows in strata.items():
+        for row in rows:
+            row["restored"] = restored[row["run"]]
+        started = [r for r in rows if r["initiated"]]
+        sessions = {r["session"] for r in started if r["session"]}
+        timed = [r["elapsedNs"] for r in started if r["elapsedNs"] is not None]
+        phases = defaultdict(list)
+        for r in started:
+            if ns(r["actualPhase"]):
+                phases[r["actualPhase"]].append(r)
+        results.append(dict(
+            zip(("surface", "route", "secure", "live", "experiment", "build", "mode", "device", "qualification",
+                 "candidate", "arm", "operation", "controller", "feedCount", "readiness", "phaseCount"), spec),
+            initiated=len(started), confirmed=len(timed), missing=len(started)-len(timed), sessions=len(sessions),
+            remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions)),
+            missingPhases=sorted(set(range(spec[-1]))-set(phases)) if ns(spec[-1]) and spec[-1] <= 512 else None,
+            gaps=Counter(reason for r in rows for reason in r["gaps"]),
+            senderUpperNs=distribution([r["upperBoundNs"] for r in started if r["upperBoundNs"] is not None]),
+            states=Counter(r["state"] for r in rows), failed=sum(bool(r["failures"]) for r in rows),
+            firstFailure=next((r["index"] for r in rows if r["failures"]), None),
+            investigate=INVESTIGATE[spec[4]] if any(r["failures"] for r in rows) else None,
+            restorationVerified=all(r["restored"] for r in rows), intentNs=distribution(timed),
+            inclusiveNs=distribution([r["inclusiveNs"] for r in started if r["inclusiveNs"] is not None]),
+            phases={p: dict(worstNs=max((r["elapsedNs"] or 0 for r in group), default=0) or None,
+                            misses=sum(bool(r["failures"]) for r in group)) for p, group in phases.items()}, attempts=rows))
+    return dict(incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
+                matrix=[dict(surface=s, route=r, secure=p, live=l, experiment=e, status=status)
+                        for (s, r, p, l, e), status in sorted(matrix.items())])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exports", nargs="+", type=Path)
+    print(json.dumps(summarize(parser.parse_args().exports), indent=2))

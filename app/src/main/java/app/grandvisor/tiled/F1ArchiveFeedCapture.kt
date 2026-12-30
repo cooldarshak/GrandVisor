@@ -112,10 +112,10 @@ internal class F1ArchiveFeedCapture(
     }
 
     /** Timing hint and opaque single-use continuation within an authorized owner. */
-    internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed): RollingFeedPreparation? =
+    internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed, replay:Boolean=false): RollingFeedPreparation? =
         when (ManifestProtocol.fromUrl(feed.manifestUrl)) {
-            ManifestProtocol.HLS -> hls.preparePublishedFeed(feed)
-            ManifestProtocol.DASH -> dash.preparePublishedFeed(feed)
+            ManifestProtocol.HLS -> hls.preparePublishedFeed(feed,replay)
+            ManifestProtocol.DASH -> dash.preparePublishedFeed(feed,replay)
             else -> null
         }
 

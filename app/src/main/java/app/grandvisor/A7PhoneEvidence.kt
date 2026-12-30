@@ -165,7 +165,7 @@ internal object A7PhoneEvidence {
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" &&
             report.optBoolean("hasMovingRequestedEglEdge") && report.optString("eglMotionEvidence") == "MATCHED_ATLAS_MOTION" &&
             (handler == null || handler.isFinite() && handler >= 0)) confirmed + (handler ?: 0.0) else null
-        return JSONObject().put("confirmedMs", elapsed ?: JSONObject.NULL)
+        return JSONObject().put("intent",report.opt("id")).put("confirmedMs", elapsed ?: JSONObject.NULL)
             .put("clock", if (director || pick == null) "TRACE_TO_SECOND_EGL" else "APPLY_TO_SECOND_EGL")
             .put("under700", elapsed?.let { it < 700.0 } ?: JSONObject.NULL)
             .put("under1000", elapsed?.let { it < 1_000.0 } ?: JSONObject.NULL)

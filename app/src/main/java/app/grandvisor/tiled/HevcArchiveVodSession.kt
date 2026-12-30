@@ -1,6 +1,8 @@
 package app.grandvisor.tiled
 
 import android.net.Uri
+import app.grandvisor.CameraCoordinator
+import app.grandvisor.CameraCoordinator.Candidate
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UriUtil
@@ -1624,6 +1626,13 @@ internal class HevcArchiveVodSession(
                 if (actionTrace != null) probeStartedNs = System.nanoTime()
                 val sample = currentClock
                 val group = groups[spec.group]
+                if (actionTrace!=null && CameraCoordinator.plan(actionTrace,spec.group)==null) {
+                    val busy=app.grandvisor.MediaOriginRecovery.programmeReads.get()
+                    val workers=ArchiveCameraChange.cameraReadLimit(
+                        ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size),sample,0,busy,sourceInputs.size)
+                    CameraCoordinator.forecast(actionTrace,spec.group,sample,spec.startUs,spec.endUs,
+                        workers,busy,sample.recentReadMs.takeIf { it>0 } ?: -1L,false,false)
+                }
                 val considerPrior = (sample.previousKeyframeTrial || sample.ordinaryRecovery) &&
                     lookbackGroup < 0 && spec.startUs == group.startUs
                 val programmeBusy = considerPrior && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0
@@ -1637,6 +1646,11 @@ internal class HevcArchiveVodSession(
                     localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
                     protectInnerCameraCuts(sample, group.startUs, group.startUs + group.durationUs) ->
                         "PRESERVE_UNREAD_IDRS"
+                    // The experiment may prefer a prefix to a speculative prior
+                    // only when there is no queued inner opportunity to lose.
+                    actionTrace!=null && CameraCoordinator.enabled(actionTrace,Candidate.PROGRESSIVE) &&
+                        sample.queuedCutsUs.none { it>group.startUs && it<group.startUs+group.durationUs } &&
+                        sample.rendererReadUs>=0 && !programmeBusy && recoveryThermalRoom -> null
                     prior != null && sample.recentReadMs in 1L..1_200L &&
                         group.startUs / 1000L - sample.positionMs >=
                             maxOf(700L, sample.recentReadMs * 5 / 4) + 100L + ArchiveCameraChange.QUEUE_LEAD_MS ->
@@ -1740,7 +1754,12 @@ internal class HevcArchiveVodSession(
                 val group = groups[spec.group]
                 val prefixCandidate = progressiveAdaptiveDelivery && localProgressiveEnabled &&
                     progressiveMovingParentEligible(currentClock, group.startUs, group.startUs + group.durationUs)
-                val probe = prefixCandidate || predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
+                // This candidate may keep a current probe. All existing
+                // admission, reference, renderer and final arm checks remain.
+                val entry = actionTrace!=null && CameraCoordinator.enabled(actionTrace,Candidate.ENTRY) &&
+                    CameraExperimentPolicy.tryCurrent(currentClock,observedEarlierCut,available,reserve,
+                        sourceInputs.size-(hits ?: 0),programmeReads,recoveryThermalRoom)
+                val probe = prefixCandidate || entry || predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
                     available, currentClock.recentReadMs, reserve, clock.speed,
                     observedEarlierCut, frameTimeMs) ||
                     (hits != null && ArchiveCameraChange.canProbeSingleMissingInput(
@@ -1749,6 +1768,10 @@ internal class HevcArchiveVodSession(
                     ArchiveCameraChange.canProbePartlyCachedCut(available, estimate, reserve, clock.speed,
                         sourceInputs.size, hits ?: 0, workers, programmeReads, observedEarlierCut))
                 val skip = predictedMiss && !probe
+                actionTrace?.let { trace ->
+                    CameraCoordinator.forecast(trace,spec.group,currentClock,spec.startUs,spec.endUs,
+                        workers,programmeReads,estimate,observed!=null,skip)
+                }
                 actionTrace?.switchTiming?.forecast(spec.group,hits,sourceInputs.size,workers,estimate,available,skip,
                     currentClock.recentReadMs,probe)
                 when {
@@ -1787,6 +1810,7 @@ internal class HevcArchiveVodSession(
         }
         if (prepared == null) throw IOException("No independent camera group could be prepared in time")
         preparedMovingCameraGroup = prepared.group
+        CameraCoordinator.staged(actionTrace,prepared.group)
         val previous = groups.getOrNull(prepared.group - 1)
         val canUsePrior = (currentClock.previousKeyframeTrial || currentClock.ordinaryRecovery) &&
             prepared.startUs == groups[prepared.group].startUs && recoveryThermalRoom
@@ -2651,6 +2675,19 @@ internal class HevcArchiveVodSession(
         if (group.startUs + group.durationUs != missed.endUs || missed.startUs < group.startUs) return null
         // Search the missed parent explicitly, including when the clock still
         // points at its predecessor. Require both indexes and the exact lease.
+        if (missed.source.actionTrace!=null && CameraCoordinator.enabled(missed.source.actionTrace,Candidate.QUEUE) &&
+            readUs>=0 && speed==1f && missed.source.holdsIndexedParent(missed.group,group.startUs,missed.endUs)) {
+            val reserved=maxOf(missed.startUs,localVideoSplice.reservedThroughUs)
+            val cut=ArchiveCameraChange.indexedCut(queuedCutsUs,missed.source.pieces(missed.group),positionUs,
+                reserved,missed.endUs,speed,true,readUs)
+            // Recheck every ownership observation after locating the exact
+            // lease. A reservation can move while indexing the same parent.
+            if (cut!=null && missed.source.holdsIndexedCut(missed.group,cut,missed.endUs) &&
+                cut in queuedCutsUs && cut>localVideoSplice.reservedThroughUs &&
+                rendererReadUs.let { it>=0 && ArchiveCameraChange.unread(cut,it) })
+                return missed.copy(startUs=cut,internalCut=true,
+                    pinnedIdr=cut-positionUs<=ArchiveCameraChange.queueLeadUs(speed),pinnedParent=false)
+        }
         val starts = missed.source.pieces(missed.group)
         val queued = queuedCutsUs
         // The first arm and an unclaimed retry have identical ownership
@@ -2687,6 +2724,16 @@ internal class HevcArchiveVodSession(
             nextSplice(next, at, retainedSlots, speed, minimumGroup,
                 startupCuts = evidence.cuts, startupParents = evidence.parents)
         val position = positionMs()
+        if (next.actionTrace!=null && CameraCoordinator.enabled(next.actionTrace,Candidate.REUSE) &&
+            committedSeek.get()==null && next.committedSeek.get()==null && !closed && !next.closed) {
+            // Prefer an already composed and indexed parent to another
+            // cache lookup. Never assume that a cached fragment is pinned.
+            retainedSpliceInGroup(next,minimumGroup,position,speed,retainedSlots)?.let { existing ->
+                if (existing.startUs>localVideoSplice.reservedThroughUs &&
+                    ArchiveCameraChange.canArmAt(existing,positionMs(),speed) &&
+                    rendererReadUs.let { it>=0 && ArchiveCameraChange.unread(existing.startUs,it) }) return existing
+            }
+        }
         val earlierParent = groups.getOrNull(minimumGroup)?.takeIf { group ->
             group.partIndex == null && group.startUs in queue.parents &&
                 next.preparedMovingCameraGroup == minimumGroup + 1 &&
@@ -3317,6 +3364,8 @@ internal class HevcArchiveVodSession(
             if (productionEpoch != epoch) throw ArchiveWarmupCancelledException()
         }
         val started = System.nanoTime()
+        val shadowPlan = if (cameraGroupBeingPrepared==number && actionTrace!=null)
+            CameraCoordinator.plan(actionTrace,number) else null
         val cpuAtStart = android.os.Debug.threadCpuTimeNanos()
         // ART process-wide counters include concurrent player/UI allocation; this is a
         // diagnostic upper bound during production, not thread-exclusive compositor bytes.
@@ -3762,6 +3811,8 @@ internal class HevcArchiveVodSession(
                         outputSize,trackScale,groups[number].startUs,groups[number].durationUs,
                         config.nalLengthSize,{ verifiedParent=true },::readHeader)
                 } else emptyList()
+                if (shadowPlan!=null && (verifiedParent || pieces.isNotEmpty()))
+                    CameraCoordinator.usable(shadowPlan,compositionMs+verificationMs)
                 if (cameraGroupBeingPrepared == number) actionTrace?.switchTiming?.group(number,
                     fetchMs, compositionMs, verificationMs, pieces.map { it.startUs })
                 if (app.grandvisor.DiagnosticLogs.recording && cameraGroupBeingPrepared == number)
@@ -4049,6 +4100,8 @@ internal class HevcArchiveVodSession(
             warmPromoted?.let { it.first==number && it.second==fetchEpoch }==true
         fun speculativeOpen() = lane === prefetchFetchers && !promoted()
         val preparingCamera = cameraGroupBeingPrepared == number
+        val shadowPlan = if (preparingCamera && actionTrace!=null)
+            CameraCoordinator.plan(actionTrace,number) else null
         fun recoveryPriority() = if (preparingCamera && !programmeMediaOpened)
             app.grandvisor.OriginRecoveryPriority.PREPARATION
         else if (promoted() || (seek != null && productionEpoch == fetchEpoch) ||
@@ -4068,9 +4121,12 @@ internal class HevcArchiveVodSession(
             if(snapshot!=null && (snapshot.first.programmeBufferMs ?: -1L)>=0 && normal>1){
                 refreshWorkers={
                     val latest = cameraDemand.get() ?: snapshot
-                    ArchiveCameraChange.cameraReadLimit(normal,latest.first,
-                        (System.nanoTime()-latest.second)/1_000_000L,
-                        app.grandvisor.MediaOriginRecovery.programmeReads.get(),sourceInputs.size)
+                    val age=(System.nanoTime()-latest.second)/1_000_000L
+                    val busy=app.grandvisor.MediaOriginRecovery.programmeReads.get()
+                    val admitted=ArchiveCameraChange.cameraReadLimit(normal,latest.first,age,busy,sourceInputs.size)
+                    if (actionTrace!=null && CameraCoordinator.enabled(actionTrace,Candidate.ADMISSION))
+                        CameraExperimentPolicy.boundedWorkers(admitted,latest.first,age,busy)
+                    else admitted
                 }
             }
             lane.corePoolSize=refreshWorkers?.invoke() ?: normal
@@ -4475,6 +4531,8 @@ internal class HevcArchiveVodSession(
                 if (slowest > 0) lastColdRead = ObservedRead(System.nanoTime(), slowest)
             }
             // Future.get publishes each worker's scalar timings. No URLs or headers.
+            if (shadowPlan!=null && productionEpoch==fetchEpoch) for (i in readBytes.indices)
+                CameraCoordinator.received(shadowPlan,i,cacheHits[i],sharedReads[i],readBytes[i],queueMs[i],readMs[i])
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "ARCHIVE_VOD_FETCH_DETAIL segment=$number worker=${if (lane === prefetchFetchers) "PREFETCH" else "PLAYBACK"} " +
                     "feedQueueMs=${queueMs.joinToString(",")} feedReadMs=${readMs.joinToString(",")} " +

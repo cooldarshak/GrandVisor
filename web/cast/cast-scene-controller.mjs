@@ -42,7 +42,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let revision=0, pendingMotion=null;
   const beginMotion=(id,count,targetUtcMs=null,lanes=null)=>{
     revision=id;
-    pendingMotion={id,count,targetUtcMs,lanes,first:null};
+    pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted:performance.now()};
   };
   const timing=new ReceiverTimingState(), capabilities=new Map();
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
@@ -232,11 +232,13 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       let dropped;
       try { dropped=video.getVideoPlaybackQuality?.()?.droppedVideoFrames; } catch { /* optional metric */ }
       if(proof.first===null||pts<proof.first||pts-proof.first>1e6){
-        proof.first=pts;proof.dropped=dropped;return;
+        proof.first=pts;proof.dropped=dropped;proof.firstAt=performance.now();return;
       }
       if(pts===proof.first)return;
       pendingMotion=null;
       try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutMoving',playbackId,layoutRevision:proof.id,
+        receiverFirstNs:Math.round((proof.firstAt-proof.accepted)*1e6),
+        receiverMotionNs:Math.round((performance.now()-proof.accepted)*1e6),
         ...(Number.isSafeInteger(dropped)&&Number.isSafeInteger(proof.dropped)&&dropped>=proof.dropped?
           {drops:dropped-proof.dropped}:{}),
         ...(typeof video.muted==='boolean'&&Number.isFinite(video.volume)?

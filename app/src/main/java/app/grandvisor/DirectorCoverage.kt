@@ -215,8 +215,9 @@ internal class DirectorCoverage {
         restart = null; qualifying = null; part = null; lastUtc = null
     }
 
+    @JvmOverloads
     fun sample(t: SessionTiming, utc: Long, frame: OvertakeFrame?, events: List<DirectorMoment>,
-               enabled: Set<DirectorView>): List<DirectorShot> {
+               enabled: Set<DirectorView>, held: Set<String> = emptySet()): List<DirectorShot> {
         if (t.archivePartial || t.startedUtc?.let { utc < it } == true || t.finishedUtc?.let { utc >= it } == true) {
             reset()
             return emptyList()
@@ -259,7 +260,9 @@ internal class DirectorCoverage {
                 }
             }
         }
-        predictions.entries.removeAll { DirectorView.PREDICTOR !in enabled || utc - it.value !in 0L until 60_000L }
+        predictions.entries.removeAll { (pair,start) ->
+            DirectorView.PREDICTOR !in enabled || utc < start || utc - start >= 60_000L && pair.first !in held
+        }
         moments.entries.removeAll { (_, shot) ->
             val age = utc - shot.utc
             val contested = shot.drivers.size == 2 && shot.drivers.toSet() in lastContest
@@ -276,7 +279,9 @@ internal class DirectorCoverage {
             val opponent = event.opponent
             val predicting = event.reason == DirectorReason.BATTLE
             val followPass = event.reason == DirectorReason.OVERTAKE && opponent != null &&
-                predictions[event.driver to opponent]?.let { event.utc - it in 0L until 60_000L } == true
+                predictions[event.driver to opponent]?.let {
+                    event.utc >= it && (event.utc - it < 60_000L || event.driver in held)
+                } == true
             val view = if (followPass) DirectorView.PREDICTOR else DirectorView.from(event.reason)
             if (view !in enabled || view == DirectorView.PIT_STOPS || utc - event.utc !in 0..SmartDirector.MAX_AGE_MS) continue
             if (view == DirectorView.INCIDENT) {

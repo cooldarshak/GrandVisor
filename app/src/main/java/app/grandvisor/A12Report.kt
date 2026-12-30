@@ -1,0 +1,291 @@
+package app.grandvisor
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** The runner owns the immutable intent time. A delayed Apply, a retry or a new
+ * callback may add evidence, never move the start or clear a recorded miss. */
+internal object A12Report {
+    private const val CEILING = 700_000_000L
+    private val token = Regex("[a-zA-Z0-9_. +,-]{1,80}")
+    private fun String.safe() = takeIf { matches(token) } ?: "REDACTED"
+    private fun JSONObject.rows(key: String): List<JSONObject> {
+        val array = optJSONArray(key) ?: return emptyList()
+        return (0 until array.length()).mapNotNull(array::optJSONObject)
+    }
+    private fun JSONObject.select(keys: String) = JSONObject().also { result ->
+        for (key in keys.split(' ')) when (val value = opt(key)) {
+            is Number, is Boolean -> result.put(key,value)
+            is String -> result.put(key,value.safe())
+        }
+    }
+
+    fun observe(row: JSONObject, report: JSONObject) {
+        if (row.has("report")) return // Duplicate terminal callbacks cannot rewrite evidence.
+        val start = row.optLong("intentNs",-1)
+        val first = report.optLong("firstMovingNs",-1)
+        val end = report.optLong("confirmedMovingNs",-1)
+        val pts = report.optLong("firstMovingCodecPtsUs",-1)
+        val id = row.optLong("intent",-1)
+        val a7 = report.optJSONObject("a7") ?: JSONObject()
+        val timing = report.optJSONObject("switchTiming") ?: JSONObject()
+        val trace = report.optJSONObject("trace")
+        val same = id > 0 && report.optLong("intent",-1) == id && report.optLong("id",-1) == id &&
+            timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
+        val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
+            .put("a7",a7.select("intent category coldCamera bodyHistory continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToFirstByteMs"))
+            .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
+            .put("events",trace?.optJSONArray("events"))
+            .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs predecodeAtApply"))
+            .put("reads",JSONArray(timing.rows("reads").map {
+                it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs completed source bytes discardedBodyBytes beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
+            }))
+        for (key in listOf("groups","arms","missedCuts","boundaries","forecasts","abandonedParents")) {
+            evidence.put(key,JSONArray(timing.rows(key).map {
+                it.select("group stage reason fetchWallMs composeMs verifyMs readyMs atMs cutUs rendererReadUs positionUs selectedUs forecastMs usableMs workers")
+            }))
+        }
+        val windows = report.optJSONObject("firstMovingFrameByFeed")
+        val feeds = JSONArray()
+        val requested = report.optJSONArray("requestedSources")
+        for (i in 0 until (requested?.length() ?: 0)) {
+            val label = requested?.optString(i).orEmpty()
+            val frame = windows?.optJSONObject(label)
+            feeds.put((frame?.select("firstNs secondNs programmePtsUs atlasGeneration codecEpoch") ?: JSONObject())
+                .put("source",label.safe()))
+        }
+        row.put("report",evidence.put("feeds",feeds))
+        val receiver = report.optJSONObject("receiver")?.select(
+            "senderReceiptNs senderElapsedMs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
+        evidence.put("receiver",receiver)
+        val returned = receiver?.optLong("senderReceiptNs",-1) ?: -1L
+        val upper = if (id > 0 && id == report.optLong("id",-1) && start > 0 && returned >= start) returned-start else null
+        row.put("upperBoundNs",upper)
+        val moving = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
+            report.optString("frameEvidenceScope") == "EGL_COMPOSITOR_TIMESTAMP" &&
+            report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
+            report.optLong("tapMonotonicNs") in start..first && end > first && pts >= 0 &&
+            report.optLong("confirmedMovingCodecPtsUs",-1) > pts
+        val category = a7.optString("category")
+        val limit = when (category) {
+            "MOVING" -> 100_000_000L
+            "PREPARED" -> 300_000_000L
+            else -> CEILING
+        }
+        val prep = row.optLong("prepNs",-1)
+        val elapsed = end - start
+        val late = moving && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
+            upper != null && receiver != null && receiver.optLong("receiverMotionNs",-1) >= limit
+        val interrupted = receiver != null && upper != null && (receiver.optInt("videoDecoders") > 1 ||
+            receiver.optInt("underruns") > 0 || receiver.optInt("drops") > 0 || receiver.opt("sameDecoder")==false) ||
+            receiver == null && same && (listOf("audioUnderruns","audioErrors","videoDecoderEvents","audioTrackEvents")
+            .any { a7.optLong(it) > 0 } || listOf("decoderCountAtStart","decoderCountAtEnd").any { a7.optInt(it) > 1 })
+        val failed = when {
+            row.optBoolean("missed") || late -> "DEADLINE"
+            row.optString("state") == "FAIL" -> row.optString("reason","FAILED")
+            interrupted -> "CONTINUITY"
+            same && report.optString("outcome") in setOf("TIMEOUT","FAILED","PLAYBACK_ERROR") -> report.optString("outcome")
+            moving && row.optInt("requestedHeight") > 0 && row.optInt("actualHeight") > 0 &&
+                row.optInt("requestedHeight") != row.optInt("actualHeight") -> "QUALITY_MISMATCH"
+            else -> null
+        }
+        val gap = when {
+            receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
+            !same -> "INTENT_MISMATCH"
+            !moving -> "MISSING_DISPLAY_PAIR"
+            evidence.optInt("dropped") > 0 -> "TRUNCATED"
+            a7.opt("continuityObserved") != true -> "CONTINUITY_UNVERIFIED"
+            prep < 0 -> "PREPARATION_UNKNOWN"
+            row.optString("arm") == "COLD" && (!a7.optBoolean("coldCamera") ||
+                a7.optString("bodyHistory") != "UNSEEN_IN_EPOCH" || prep > 0) -> "COLD_UNVERIFIED"
+            row.optString("arm") == "RESIDENT" && category != "PREPARED" -> "RESIDENCY_UNVERIFIED"
+            else -> null
+        }
+        if (moving) {
+            row.put("elapsedNs",elapsed)
+            evidence.put("timeline",timeline(start,end,evidence.rows("reads")))
+        }
+        row.put("timing",when {
+            row.optBoolean("missed") || late -> "Fail"
+            !moving || prep < 0 -> "Open"
+            else -> "Pass"
+        }).put("evidence",gap ?: "DISPLAY_OBSERVED")
+        row.put("limitNs",limit).put("continuity",when {
+            interrupted -> "Fail"
+            moving && a7.optBoolean("continuityObserved") -> "Observed"
+            else -> "Open"
+        }).put("state",when {
+            failed != null -> "FAIL"
+            gap != null -> "OPEN"
+            else -> "OBSERVED"
+        }).put("reason",failed ?: gap ?: "DISPLAY_OBSERVED")
+    }
+
+    // Partition the original interval, counting overlapping reads only once.
+    // A read in flight is activity, not necessarily a dependency of publication.
+    private fun timeline(start: Long, end: Long, reads: List<JSONObject>): JSONArray {
+        val edges = sortedMapOf<Long,Int>(start to 0, end to 0)
+        for (read in reads) {
+            val begin = read.optLong("beginNs",-1)
+            val finish = read.optLong("endNs",-1)
+            val a = maxOf(start,begin)
+            val b = minOf(end,finish)
+            if (begin < 0 || b <= a) continue
+            edges[a] = (edges[a] ?: 0) + 1
+            edges[b] = (edges[b] ?: 0) - 1
+        }
+        val spans = JSONArray()
+        var last = start
+        var active = 0
+        for ((at,delta) in edges) {
+            if (at > last) spans.put(JSONObject().put("fromNs",last-start).put("toNs",at-start).put("reads",active))
+            last = at
+            active += delta
+        }
+        return spans
+    }
+
+    private fun JSONObject.cell() = listOf(optString("surface"),optString("route"),
+        if (optBoolean("secure")) "protected" else "clear",if (optBoolean("live")) "live" else "replay").joinToString(" ")
+
+    fun matrix(run: JSONObject) = A12Coverage(run).apply { include(run) }.matrix()
+
+    private fun distribution(times: List<Long>): String {
+        if (times.isEmpty()) return "No confirmed motion"
+        val t = times.sorted()
+        fun p(percent: Int) = t[(t.size*percent+99)/100-1]
+        val median = (t[(t.size-1)/2]/2.0 + t[t.size/2]/2.0)
+        return "ns best ${t.first()} · median $median · p95 ${p(95)} · p99 ${p(99)} · max ${t.last()}"
+    }
+
+    fun summary(run: JSONObject, history: Sequence<JSONObject> = sequenceOf(run)): String {
+        val coverage = A12Coverage(run)
+        for (part in history) coverage.include(part)
+        return summary(run,coverage)
+    }
+
+    private fun summary(run: JSONObject, coverage: A12Coverage): String = buildString {
+        val all = run.rows("attempts")
+        val rows = all.filter { it.optBoolean("initiated") }
+        val times = rows.mapNotNull { (it.opt("elapsedNs") as? Number)?.toLong() }
+        appendLine("A12 ${run.optString("id")} · ${run.cell()}")
+        appendLine("Current checkpoint · part ${run.optInt("part")}")
+        appendLine("Initiated ${rows.size} · confirmed ${times.size} · missing ${rows.size-times.size}")
+        appendLine("Failed ${all.count { it.optString("state")=="FAIL" || it.optBoolean("missed") }} · interrupted ${all.count { it.optString("state")=="INTERRUPTED" }}")
+        appendLine(listOf("REJECTED","SUPERSEDED","TIMEOUT").joinToString(" · ") { key ->
+            "$key ${all.count { it.optString("reason").endsWith(key) || it.optString("state")==key || it.optJSONObject("report")?.optString("outcome")==key }}"
+        })
+        appendLine("Below 100 / 300 / 700 ms · " + listOf(100,300,700).joinToString(" / ") { m -> times.count { it < m*1_000_000L }.toString() })
+        appendLine("700 to <1000 ms ${times.count { it in CEILING until 1_000_000_000L }} · ≥1000 ms ${times.count { it >= 1_000_000_000L }}")
+        appendLine("Timing · " + listOf("Pass","Fail","Open").joinToString(" · ") { verdict ->
+            "$verdict " + rows.count { (if (it.optBoolean("missed")) "Fail" else it.optString("timing","Open")) == verdict }
+        })
+        appendLine("Intent " + distribution(times))
+        appendLine("With preparation " + distribution(rows.mapNotNull {
+            if (it.has("elapsedNs") && it.optLong("prepNs",-1) >= 0) it.optLong("elapsedNs")+it.optLong("prepNs") else null
+        }))
+        val remote = rows.mapNotNull { (it.opt("upperBoundNs") as? Number)?.toLong() }
+        if (remote.isNotEmpty()) {
+            appendLine("Sender receipt upper bound · " + distribution(remote))
+            appendLine("Includes return transport · receiver presentation unverified · ${remote.count { it >= CEILING }} late receipts")
+            val local = rows.mapNotNull { (it.optJSONObject("report")?.optJSONObject("receiver")?.opt("receiverMotionNs") as? Number)?.toLong() }
+            appendLine("Receiver-local interval · " + distribution(local))
+        }
+        val first = all.firstOrNull { it.optString("state")=="FAIL" || it.optBoolean("missed") }
+        val worst = rows.filter { it.has("elapsedNs") }.maxByOrNull { it.optLong("elapsedNs") }
+        for ((title,row) in listOf("First failure" to first,"Worst" to worst,"First gap" to all.firstOrNull { it.optString("state")=="OPEN" })) {
+            if (row == null) continue
+            val receipt = row.optJSONObject("report")
+            val elapsed = row.optLong("elapsedNs",row.optLong("upperBoundNs"))
+            val over = maxOf(0L,elapsed-row.optLong("limitNs",CEILING),elapsed+row.optLong("prepNs")-CEILING)
+            appendLine("$title · ${row.optString("experiment")} #${row.optInt("index")} ${row.optString("reason")} · over $over ns")
+            appendLine("${row.optString("driver","?")} → ${row.optString("actualDriver","?")} · ${row.optInt("feedCount")} feeds · ${row.optString("requestedHeight","?")} → ${row.optString("actualHeight","?")}p")
+            appendLine("Intent → first → second ns · ${row.optString("intentNs","?")} → ${receipt?.optString("firstMovingNs","?")} → ${receipt?.optString("confirmedMovingNs","?")}")
+            val picker = receipt?.optJSONObject("picker")
+            if (picker != null && picker.has("choiceNs") && picker.has("applyNs"))
+                appendLine("Choice to Apply ${picker.optLong("applyNs")-picker.optLong("choiceNs")} ns")
+            val reads = receipt?.rows("reads").orEmpty()
+            appendLine("${reads.size} reads · ${reads.count { it.opt("completed")==false }} failed · continuity ${row.optString("continuity","Open")}")
+            val spans = receipt?.rows("timeline").orEmpty()
+            val idle = spans.filter { it.optInt("reads")==0 }.sumOf { it.optLong("toNs")-it.optLong("fromNs") }
+            if (spans.isNotEmpty()) appendLine("Reads active ${elapsed-idle} ns · unattributed $idle ns")
+            val investigate = when (row.optString("experiment")) {
+                "E1" -> "residency, assembly and queue"
+                "E2" -> "first usable range and adoption"
+                "E3" -> "offer and metadata dependencies"
+                "E4" -> "detection and publication waits"
+                "E5" -> "retained lane work and geometry"
+                else -> "entry phase and renderer lead"
+            }
+            appendLine("Check $investigate")
+            for (lane in receipt?.rows("feeds").orEmpty()) {
+                appendLine("${lane.optString("source")} · second frame ns ${lane.optString("secondNs","?")}")
+            }
+        }
+        val plan = run.rows("plan")
+        val observed = rows.filter { it.optString("state")=="OBSERVED" }.map { it.optInt("index") }
+            .filter { it in plan.indices }.toSet()
+        appendLine("Observed cases ${observed.size}/${plan.size} · remaining ${plan.size-observed.size}")
+        appendLine("Restored ${run.optBoolean("restored")} · coverage open · independent sessions and owner proof required")
+        appendLine("Structured A12 logs only · dropped events ${all.sumOf { it.optJSONObject("report")?.optInt("dropped") ?: 0 }}")
+        appendLine("Route · E1 / E2 / E3 / E4 / E5 / E6")
+        append(coverage.progress())
+        val grid = coverage.matrix()
+        for (key in grid.keys().asSequence().sorted()) appendLine(key + " · " +
+            (1..6).joinToString(" / ") { grid.getJSONObject(key).getString("E$it") })
+    }
+
+    // Export only structured A12 receipts. Raw system logs may contain secrets
+    // from outside the run. Rotate at row boundaries and verify every byte.
+    fun export(context: Context, run: JSONObject, history: Sequence<JSONObject> = sequenceOf(run)): Uri {
+        val id = java.util.UUID.fromString(run.getString("id")).toString()
+        val coverage = A12Coverage(run)
+        return BenchmarkPublication.writeA12(context,"GrandVisor-A12-$id.zip") { stream ->
+            ZipOutputStream(stream.buffered()).use { zip ->
+                fun write(name: String, text: String) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(text.toByteArray())
+                    zip.closeEntry()
+                }
+                val manifests = JSONArray()
+                for (checkpoint in history) {
+                    if (!coverage.include(checkpoint)) continue
+                    val serial = java.util.UUID.fromString(checkpoint.getString("id")).toString()
+                    val prefix = "runs/$serial-${checkpoint.optInt("part")}/"
+                    val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
+                        .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
+                        .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
+                    val rows = checkpoint.rows("attempts")
+                    val logs = JSONArray()
+                    for ((index,part) in rows.chunked(50).withIndex()) {
+                        val name = "events-$index.jsonl"
+                        logs.put(name)
+                        write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
+                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity actualPhase offsetUs entryUs readyNs startupReadyMs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                                .put("report",row.optJSONObject("report")).put("run",serial).toString()
+                        })
+                    }
+                    manifest.put("logs",logs).put("attemptCount",rows.size)
+                        .put("truncated",rows.any { (it.optJSONObject("report")?.optInt("dropped") ?: 0) > 0 })
+                    manifests.put(prefix)
+                    write(prefix+"manifest.json",manifest.toString())
+                }
+                write("summary.txt",summary(run,coverage))
+                write("matrix.json",coverage.matrix().toString())
+                write("strata.json",coverage.detail().toString())
+                write("manifest.json",JSONObject().put("schema",2).put("id",id).put("runs",manifests).toString())
+            }
+        }
+    }
+
+    fun share(context: Context, uri: Uri) {
+        val send = Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM,uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(send,"Share A12 evidence").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}

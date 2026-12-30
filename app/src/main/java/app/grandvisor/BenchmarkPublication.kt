@@ -14,12 +14,19 @@ import java.util.zip.ZipOutputStream
 
 /** Publish only after reading every byte back, including the ZIP central directory. */
 internal object BenchmarkPublication {
-    fun write(context:Context, name:String, type:String, emit:(OutputStream)->Unit):String {
+    fun write(context:Context, name:String, type:String, emit:(OutputStream)->Unit):String =
+        publish(context,name,type,"Download/Pitwall/Benchmark/PlanR/",emit).first
+
+    fun writeA12(context:Context, name:String, emit:(OutputStream)->Unit):android.net.Uri =
+        publish(context,name,"application/zip","Download/GrandVisor/A12/",emit).second
+
+    private fun publish(context:Context, name:String, type:String, folder:String,
+                        emit:(OutputStream)->Unit):Pair<String,android.net.Uri> {
         val resolver=context.contentResolver
         val uri=checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME,name)
             put(MediaStore.MediaColumns.MIME_TYPE,type)
-            put(MediaStore.MediaColumns.RELATIVE_PATH,"Download/Pitwall/Benchmark/PlanR/")
+            put(MediaStore.MediaColumns.RELATIVE_PATH,folder)
             put(MediaStore.MediaColumns.IS_PENDING,1)
         }))
         try {
@@ -30,7 +37,7 @@ internal object BenchmarkPublication {
                 check(PlanA22Zip.verifyArchive(it,digest)) { "Benchmark publication readback mismatch" }
             }
             check(resolver.update(uri,ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING,0) },null,null)==1)
-            return digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+            return digest.joinToString("") { "%02x".format(it.toInt() and 255) } to uri
         } catch (failure:Exception) {
             runCatching { resolver.delete(uri,null,null) }.exceptionOrNull()?.let(failure::addSuppressed)
             throw failure

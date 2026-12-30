@@ -441,4 +441,20 @@ class DirectorCoverageTest {
         assertTrue(hold.keepAfterEvent(63999,DirectorView.PREDICTOR))
         assertFalse(hold.keepAfterEvent(64000,DirectorView.PREDICTOR))
     }
+
+    @Test fun delayedPredictionFollowsOnlyItsOpponentDuringTheViewingHold() {
+        fun pass(held:Set<String>,opponent:String):List<String> {
+            val tracker=DirectorCoverage()
+            val source=timing(emptyMap())
+            val views=setOf(DirectorView.PREDICTOR)
+            tracker.sample(source,1000,null,listOf(DirectorMoment("16",1000,DirectorReason.BATTLE,"4")),views)
+            for (time in 3000L..61000L step 2000L)
+                tracker.sample(source,time,null,emptyList(),views,held)
+            return tracker.sample(source,62000,null,
+                listOf(DirectorMoment("16",62000,DirectorReason.OVERTAKE,opponent)),views,held).flatMap { it.drivers }
+        }
+        assertEquals(listOf("4"),pass(setOf("16"),"4"))
+        assertTrue(pass(emptySet(),"4").isEmpty())
+        assertTrue(pass(setOf("16"),"1").isEmpty())
+    }
 }

@@ -23,7 +23,7 @@ internal class SelectionPresentationTrace(
     var submittedStageId:Long? = null
     var submittedCutUs: Long? = null
     var submittedProgressiveEpoch: Long? = null
-    val switchTiming = A4SwitchTiming(startNs)
+    val switchTiming = A4SwitchTiming(startNs, intent = id)
     var directorWaitMs: Double? = null
     var controller: String = "OTHER"
     var route: String = "UNKNOWN"
@@ -126,6 +126,7 @@ internal class SelectionPresentationTrace(
     private var firstMovingNs: Long? = null
     private var confirmedMovingNs: Long? = null
     private var firstMovingEpoch: Long? = null
+    private var confirmedMovingPtsUs: Long? = null
     private var firstMovingPtsUs: Long? = null
     private var firstMovingAtlasGeneration: Long? = null
     private var directFrame:DirectSelectionFrameReceipt?=null
@@ -348,6 +349,7 @@ internal class SelectionPresentationTrace(
             firstMovingNs = candidateNs
             firstMovingFrame = candidateFrame
             confirmedMovingNs = nowNs
+            confirmedMovingPtsUs = identity.ptsUs
             firstMovingEpoch = candidateEpoch
             firstMovingPtsUs = candidatePtsUs
             firstMovingAtlasGeneration = atlas.generation
@@ -410,6 +412,9 @@ internal class SelectionPresentationTrace(
         val prepareEnd=direct?.let{frame->frame.prepareReturnNs?.takeIf{
             it<=frame.callbackNs&&prepareStart!=null&&it>=prepareStart}}
         return JSONObject().put("id", id).put("contentId", contentId).put("tapMonotonicNs", startNs)
+            .put("intent",id).put("clock","MONOTONIC").put("trace",A12Trace.snapshot(id))
+            .put("firstMovingNs",firstMovingNs).put("confirmedMovingNs",confirmedMovingNs)
+            .put("confirmedMovingCodecPtsUs",confirmedMovingPtsUs)
             .put("requestedSources", org.json.JSONArray(requested.toList())).put("outcome", outcome)
             .put("selectionPositionMs",selectionPositionMs ?: JSONObject.NULL)
             .put("input",inputReceipt?.json("ACCEPTED") ?: JSONObject.NULL)
@@ -481,6 +486,7 @@ internal class SelectionPresentationTrace(
                 firstAdvancingWindows.forEach { (label, frame) ->
                     receipt.put(label, JSONObject().put("tapToEglMs", fromTap(frame.elapsedNs))
                         .put("confirmationMs",fromTap(frame.confirmedNs))
+                        .put("firstNs",frame.elapsedNs).put("secondNs",frame.confirmedNs)
                         .put("handlerToAdvancingSubmissionMs",
                             inputReceipt?.handlerToFrameMs(frame.elapsedNs) ?: JSONObject.NULL)
                         .put("programmePtsUs", frame.ptsUs).put("atlasGeneration", frame.atlas.generation)

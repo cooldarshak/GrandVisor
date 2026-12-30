@@ -441,7 +441,10 @@ class Settings(context: Context) {
         prefs.edit().putStringSet("onboardMetrics", onboardMetrics.map { it.name }.toSet()).apply()
     }
 
-    internal val directorMode: DirectorMode get() = cameraTestMode ?: storedDirectorMode
+    // A12 preserves the configured preparation level and enabled event policy.
+    internal var a12DirectorMode by mutableStateOf<DirectorMode?>(null)
+    internal val directorMode: DirectorMode get() = a12DirectorMode ?: cameraTestMode ?: storedDirectorMode
+    internal val configuredDirectorMode get() = storedDirectorMode
     private var storedDirectorMode by mutableStateOf(
         when (prefs.getString("smartDirectorMode", null)) {
             "SUGGEST", "AUTO" -> DirectorMode.AUTO

@@ -34,6 +34,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
     fun complete(controller:String) = rows.any { it.controller==controller } &&
         rows.none { it.controller==controller && !it.qualified }
     fun hasAttempts(controller: String) = rows.any { it.controller == controller }
+    val intents get() = rows.map { it.id }.filter { it > 0 }
     private val rows = ArrayList<Row>()
     private val counts = mutableMapOf<Long,Int>()
     private val laneReceipts=mutableMapOf<Long,List<Double?>>()
@@ -225,7 +226,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         .put("secure",owner.protected).put("live",owner.live).put("summary",summary())
         .put("receiverLayouts",receiverCount).put("lastReceiverMs",lastReceiver ?: JSONObject.NULL)
         .put("picks",JSONArray().apply {
-            for (r in rows) put(JSONObject().put("id",r.id).put("driver",r.driver).put("controller",r.controller)
+            for (r in rows) put(JSONObject().put("id",r.id).put("intent",r.id.takeIf { it > 0 }).put("driver",r.driver).put("controller",r.controller)
                 .put("feedCount",counts[r.id] ?: JSONObject.NULL)
                 .put("laneConfirmationMs",laneReceipts[r.id]?.let { lanes ->
                     JSONArray().apply { lanes.forEach { value -> put(value ?: JSONObject.NULL) } }

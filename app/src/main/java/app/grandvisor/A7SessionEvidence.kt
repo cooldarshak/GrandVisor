@@ -10,7 +10,8 @@ internal class A7SessionEvidence {
                       val decoders: Int, val buffering: Boolean, val playing: Boolean,
                       val audible: Boolean, val editing: Boolean,
                       val videoPtsUs: Long? = null, val sink: ProgrammeSinkTrace.Clock? = null,
-                      val output: CameraOutput? = null, val submittedOnly: Boolean = false)
+                      val output: CameraOutput? = null, val submittedOnly: Boolean = false,
+                      val intent: Long? = null)
 
     private var missingVideo = 0
     private var missingSink = 0
@@ -122,7 +123,8 @@ internal class A7SessionEvidence {
             "missingVideo=$missingVideo missingSink=$missingSink submittedOnly=$submittedSamples " +
             "clockMissing=$clockMissing clockFaults=$clockFaults maxSampleGapMs=$maxSampleGap firstBreakMs=${firstBreakMs ?: -1} " +
             "route=${row.output?.route} secure=${row.output?.protected} live=${row.output?.live} " +
-            "bufferingSamples=$buffering decoderMismatchSamples=$mismatch notPlayingSamples=$interruptions inaudibleSamples=$missingAudio"
+            "bufferingSamples=$buffering decoderMismatchSamples=$mismatch notPlayingSamples=$interruptions inaudibleSamples=$missingAudio" +
+            (row.intent?.let { " intent=$it" } ?: "")
 
     fun finish(reason: String, emit: (String) -> Unit) {
         val row = last ?: return

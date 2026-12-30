@@ -118,4 +118,10 @@ def summarize(exports):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exports", nargs="+", type=Path, help="one same-build, same-model session per file")
-    print(json.dumps(summarize(parser.parse_args().exports), indent=2))
+    parser.add_argument("--a12", action="store_true", help="cross-check structured A12 ZIP exports")
+    args = parser.parse_args()
+    if args.a12:
+        from a12_qualification import summarize as summarize_a12
+        print(json.dumps(summarize_a12(args.exports), indent=2))
+    else:
+        print(json.dumps(summarize(args.exports), indent=2))

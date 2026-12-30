@@ -1,0 +1,29 @@
+# Camera delivery after build 194
+
+The comparison baseline is commit 0763566. The plan was added in 407f4cb.
+This is the measurement and candidate phase of [A12](../A12.md).
+No physical qualification is recorded by this change.
+
+## Running a sweep
+
+1. Sign in and play one entitled main programme at 1× with sound in single decoder mode. Connect the intended receiver before starting a Cast run.
+2. Open Layout → Diagnostics → Show advanced diagnostics → Camera timing. Select **Run all A12 experiments**. The default schedule includes comparison arms. E3 closes and reopens an eligible local default programme. A receiver stays connected. Quick check is a diagnostic run. Qualification can take many hours and consume substantial data.
+3. Stop from the player strip if needed. Resume on the original programme, build and output. The saved run retains earlier failures. Use **Run failed or missing cases** to revisit gaps.
+4. Open Results and Export. The verified ZIP in Downloads/GrandVisor/A12 contains structured records. Keep the ZIP for each build. For independent analysis use `python3 scripts/a11_qualification.py --a12 PATH.zip`.
+
+## Production paths
+
+- Manual choices and Director detections share the authorised preparation broker. Director event membership is separate from display ownership. The chaser keeps its pairing through its actual one-minute viewing hold. A matching pass can open the new chaser. A temporary playback stall does not reset the detector. Epoch changes still reset it.
+- On Android-owned clear replay, only an eligible archive can use the entry, queue, progressive, reuse and admission trial switches. Compatible compressed inputs and the previous group stay subject to the existing authorization, renderer frontier, memory and thermal checks. The staged layout remains private until bound. No test can withdraw codec-owned input.
+- Live and protected owners use a bounded manifest handoff with exact request and authority checks. Static replay accepts a finite HLS playlist or a single-period static DASH index. Unsupported manifests use normal capture. A live window must still be published. Neither a playlist nor an initialization segment proves resident video. Secure samples and licence handling stay with the existing owner.
+- The acquisition comparison uses measured transfer time and playback headroom. The TV limit remains one speculative worker. A diagnostic jitter arm delays only candidate work. No network type selects a policy.
+- Android TV and mobile share the controller. A paired receiver retains authenticated owner and load checks. Google Cast requires the matching receiver package. Receipts include elapsed intervals on the receiver clock. Sender round trips include message scheduling and transport. A late reply alone cannot establish a late picture. Receiver submission, local texture submission, sink advance and physical display or audible output remain distinct.
+- The Rust coordinator receives immutable numeric snapshots, forecasts and outcomes through a versioned JNI call on a bounded worker. It runs in shadow. One production publisher retains authority. The experiment selector captures the owner and generation, checks eligibility and rolls back on termination. A12 requires physical comparisons before transferring production scheduling authority.
+
+## Review against A11
+
+See [the thirteen build 193 actions](../a11/after-193.md). This revision extends actions 1 and 13 with per-owner clocks, per-lane receipts and an offline coverage ledger. Actions 2–5 now distinguish acquisition, event retention and publication. Actions 6–10 retain the prior archive machinery and expose independent comparison arms. Actions 11–12 add startup observations and allow a stable sender-owned clear output to use the existing quality recovery transaction. A remote decoder cannot be controlled through the sender's MediaCodec queue.
+
+## Outstanding evidence and decisions
+
+E1–E6 need authenticated programme runs. Open cells include unavailable offers, unknown media history, unsafe queue ownership, missing receiver clocks, missing display or audio evidence, unavailable controls and interruption. An in-app programme reopen leaves a warm app process. Cold launch, real network transitions, provider timing, physical TV performance, receiver firmware, protected display, prolonged playback and all mandatory strata require separate physical evidence. No signed build, fast sample, generated video or aggregate median proves the strict 700 ms limit. Treat experimental candidate choices as reversible until measurements support enabling them.

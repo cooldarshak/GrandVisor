@@ -2933,3 +2933,23 @@ pub extern "system" fn Java_app_grandvisor_tiled_HevcCatchUpProof_nativePlan(
         Some(out.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
+
+// A12: caller owns both fixed-size arrays. Do not hold JNI references
+// beyond this call, retain a player pointer, or wait for an edit lock.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeCameraStep(
+    env:JNIEnv<'_>, _class:JClass<'_>, version:jint, state:JLongArray<'_>, event:JLongArray<'_>
+)->jint{
+    use crate::camera_coordinator::{apply,WORDS,EVENT};
+    catch_unwind(AssertUnwindSafe(|| -> Option<jint> {
+        if version!=1 || env.get_array_length(&state).ok()? != WORDS as jint ||
+            env.get_array_length(&event).ok()? != EVENT as jint {return None;}
+        let mut snapshot=[0;WORDS];
+        let mut input=[0;EVENT];
+        env.get_long_array_region(&state,0,&mut snapshot).ok()?;
+        env.get_long_array_region(&event,0,&mut input).ok()?;
+        let result=apply(&mut snapshot,&input);
+        if result==0 {env.set_long_array_region(&state,0,&snapshot).ok()?;}
+        Some(result)
+    })).ok().flatten().unwrap_or(-1)
+}

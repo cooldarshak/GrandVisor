@@ -7,20 +7,28 @@ root="$PWD"; work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/src" "$work/classes"
 native="$root/native/architecture-g"
-for module in session_core session_channel control_policy demand_scheduler metadata_index lane_candidate; do cp "$native/src/$module.rs" "$work/src/"; done
+for module in session_core session_channel control_policy demand_scheduler camera_coordinator metadata_index lane_candidate; do cp "$native/src/$module.rs" "$work/src/"; done
 cp "$native/Cargo.lock" "$work/"
-sed 's/\[target\.\x27cfg(target_os = "android")\x27\.dependencies\]/[dependencies]/' "$native/Cargo.toml" > "$work/Cargo.toml"
+# Keep Android transport dependencies target-specific. Only the JNI
+# dependency is needed by this host library. Preserve the production lock.
+{
+    cat "$native/Cargo.toml"
+    printf '\n[dependencies]\n'
+    grep '^jni =' "$native/Cargo.toml"
+    printf '\n[profile.dev]\ndebug = 0\nincremental = false\n'
+} > "$work/Cargo.toml"
 cat > "$work/src/lib.rs" <<'RS'
 mod session_core;
 mod session_channel;
 mod control_policy;
 mod demand_scheduler;
+mod camera_coordinator;
 mod metadata_index;
 mod lane_candidate;
 use jni::{objects::{JClass,JLongArray},sys::{jlong,jint,jboolean},JNIEnv};
 use std::panic::{catch_unwind,AssertUnwindSafe};
 RS
-sed -n '/^fn a2_session_channel()/,$p' "$native/src/jni_bridge.rs" >> "$work/src/lib.rs"
+sed -n '/^fn a2_session_channel()/,/^\/\/ Keep the JNI export/p; /^\/\/ A12: caller owns/,/^}/p' "$native/src/jni_bridge.rs" >> "$work/src/lib.rs"
 java="$root/app/src/main/java/app/grandvisor"
 cat > "$work/Clock.java.tmp" <<'JAVA'
 package android.os;
@@ -41,7 +49,7 @@ KT
 # stops finding the class or its exception type.
 {
     printf '%s\n' 'package app.grandvisor.tiled' 'import java.io.IOException'
-    grep '^internal class ArchiveVodMediaException(' "$java/tiled/HevcArchiveVodSession.kt"
+    sed -n '/^internal data class ArchiveTimelineBarrier(/p; /^internal class ArchiveVodMediaException(/,/IOException(reason, cause)$/p' "$java/tiled/HevcArchiveVodSession.kt"
     awk '/^internal class ArchiveWorkAdmission\(/{capture=1} capture{print} capture && /^}/{exit}' "$java/tiled/ArchiveBufferPolicy.kt"
 } > "$work/ArchiveWorkAdmission.kt"
 grep -q '^internal class ArchiveWorkAdmission(' "$work/ArchiveWorkAdmission.kt"
@@ -61,10 +69,26 @@ javac -d "$work/classes" "$root"/experiments/android-host-stubs/android/os/*.jav
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 export RUSTFLAGS="--cfg reqwest_unstable"
 cargo +1.91.1 build --locked --lib --manifest-path "$work/Cargo.toml"
-kotlinc -cp "$work/classes" "$java/PlanA2ActivationEvidence.kt" "$java/PlanA31OwnerTrace.kt" "$java/NativeSelectionShadowObserver.kt" "$java/SelectionTransitionCoordinator.kt" "$java/OriginRecoveryGate.kt" "$java/ControlSeekBatch.kt" "$java/PlaybackControlEffectPolicy.kt" "$java/PlaybackControlRouter.kt" "$java/tiled/ArchiveModelTrace.kt" "$java/tiled/ArchiveSchedulerShadow.kt" "$java/tiled/ArchiveMetadataSchedulerShadow.kt" "$java/tiled/MetadataIndexShadow.kt" "$java/tiled/ArchiveLaneCandidate.kt" "$java/tiled/ArchiveForegroundWorkerPolicy.kt" "$work/ArchiveWorkAdmission.kt" "$work/ArchiveDemandPolicy.kt" "$work/DiagnosticLogs.kt" "$root/experiments/plan-a2-session-shadow/Probe.kt" -include-runtime -d "$work/probe.jar"
-java -Djava.library.path="$CARGO_TARGET_DIR/debug" -cp "$work/classes:$work/probe.jar" app.grandvisor.ProbeKt "$@"
+# The coordinator ABI can be verified without the unrelated legacy Kotlin
+# control harness. Exercise the same production Java declarations and exports.
+if [[ ${1:-} == --camera-only ]]; then
+    javac -cp "$work/classes" -d "$work/classes" "$root/experiments/plan-a2-session-shadow/CameraProbe.java"
+    java -Djava.library.path="$CARGO_TARGET_DIR/debug" -cp "$work/classes" app.grandvisor.CameraProbe
+    exit 0
+fi
+# Use the app's pinned JVM JSON dependency and the Kotlin distribution's
+# coroutine runtime. android.jar only supplies throwing org.json stubs.
+gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+json=( "$gradle_home"/caches/modules-2/files-2.1/org.json/json/20240303/*/json-20240303.jar )
+kotlin_lib="$(dirname "$(realpath "$(command -v kotlinc)")")/../lib"
+coroutines="$kotlin_lib/kotlinx-coroutines-core-jvm.jar"
+[[ -r "${json[0]}" ]] || { echo "Missing org.json:json:20240303 in Gradle cache. Resolve app unit test dependencies first." >&2; exit 1; }
+[[ -r "$coroutines" ]] || { echo "Missing kotlinx-coroutines-core-jvm.jar in Kotlin distribution." >&2; exit 1; }
+host_cp="$work/classes:${json[0]}:$coroutines"
+kotlinc -cp "$host_cp" "$java/PlanA2ActivationEvidence.kt" "$java/PlanA31OwnerTrace.kt" "$java/NativeSelectionShadowObserver.kt" "$java/SelectionTransitionCoordinator.kt" "$java/OriginRecoveryGate.kt" "$java/ControlSeekBatch.kt" "$java/PlaybackControlEffectPolicy.kt" "$java/PlaybackControlRouter.kt" "$java/tiled/ArchiveModelTrace.kt" "$java/tiled/ArchiveSchedulerShadow.kt" "$java/tiled/ArchiveMetadataSchedulerShadow.kt" "$java/tiled/MetadataIndexShadow.kt" "$java/tiled/ArchiveLaneCandidate.kt" "$java/tiled/ArchiveForegroundWorkerPolicy.kt" "$work/ArchiveWorkAdmission.kt" "$work/ArchiveDemandPolicy.kt" "$work/DiagnosticLogs.kt" "$root/experiments/plan-a2-session-shadow/Probe.kt" -include-runtime -d "$work/probe.jar"
+java -Djava.library.path="$CARGO_TARGET_DIR/debug" -cp "$host_cp:$work/probe.jar" app.grandvisor.ProbeKt "$@"
 
 # Start a new JVM and JNI registry. Never reuse the previous process' owners.
 if [[ $# == 0 ]]; then
-    java -Djava.library.path="$CARGO_TARGET_DIR/debug" -cp "$work/classes:$work/probe.jar" app.grandvisor.ProbeKt --control-restart
+    java -Djava.library.path="$CARGO_TARGET_DIR/debug" -cp "$host_cp:$work/probe.jar" app.grandvisor.ProbeKt --control-restart
 fi

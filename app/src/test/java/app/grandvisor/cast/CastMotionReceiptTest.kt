@@ -35,4 +35,13 @@ class CastMotionReceiptTest {
         gate.cancel()
         assertNull(gate.receive(owner,"load",reply,155))
     }
+
+    @Test fun receiverDurationsDoNotAssumeSharedClocks() {
+        val body=JSONObject().put("receiverFirstNs",90_000_000L).put("receiverMotionNs",120_000_000L)
+        assertEquals(30_000_000L,ReceiverSpan.parse(body,150)?.residualNs)
+        assertNull(ReceiverSpan.parse(body,100))
+        assertNull(ReceiverSpan.parse(body.put("receiverFirstNs",125_000_000),150))
+        assertNull(ReceiverSpan.parse(body.put("receiverFirstNs","5"),150))
+        assertNull(ReceiverSpan.parse(JSONObject(),150))
+    }
 }

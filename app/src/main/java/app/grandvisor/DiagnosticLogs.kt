@@ -157,6 +157,10 @@ object DiagnosticLogs {
         if (isEnabled(context)) requestControl(context.applicationContext, true)
     }
 
+    // A diagnostic run must never persist an opt-in after it exits or dies.
+    internal fun scopedRecording(context: Context, enabled: Boolean) =
+        requestControl(context.applicationContext, enabled || isEnabled(context))
+
     fun setEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ENABLED, enabled).apply()
         requestControl(context.applicationContext, enabled)

@@ -454,14 +454,14 @@ fun main(args:Array<String>) {
     val referenceBefore=candidateSelection.referenceDecisions
     val candidateSeek=ControlSeekBatch()
     candidateSeek.setAuthority(candidateSelection::reduceSeek,candidateSelection::disableNativeShadow)
-    check(candidateSelection.reduceControl(1,0,1,0)==NativeSessionShadow.nativeControlDecision(1,1,0,1,0))
+    check(candidateSelection.reduceControl(1,0,1,0)?.wire==NativeSessionShadow.nativeControlDecision(1,1,0,1,0))
     val firstSelection=candidateSelection.begin(old,"first")
     val nextSelection=candidateSelection.begin(old,"replacement")
     check(!candidateSelection.accept(firstSelection))
     check(candidateSelection.accept(nextSelection))
-    check(candidateSelection.reduceControl(2,0,0,1)==NativeSessionShadow.nativeControlDecision(1,2,0,0,1))
-    check(candidateSelection.reduceControl(6,1,1,0)==2)
-    check(candidateSelection.reduceControl(6,1,1,8)==1)
+    check(candidateSelection.reduceControl(2,0,0,1)?.wire==NativeSessionShadow.nativeControlDecision(1,2,0,0,1))
+    check(candidateSelection.reduceControl(6,1,1,0)?.wire==2)
+    check(candidateSelection.reduceControl(6,1,1,8)?.wire==1)
     val quality=SelectionTransitionCoordinator.DelayedEffect.QUALITY
     val commentary=SelectionTransitionCoordinator.DelayedEffect.COMMENTARY
     val prior=checkNotNull(candidateSelection.reserveEffect(quality))
@@ -824,6 +824,7 @@ private fun probeDemandPolicy(){
     val session=PlanA2ActivationEvidence.begin()
     try{
         app.grandvisor.tiled.ArchiveLaneCandidate.enabled=true
+        var expectedNative=0L
         repeat(2000){
             val speed=listOf(0.5f,1f,1.5f,0.75f,Float.NaN,2f).random(random)
             val demand=app.grandvisor.tiled.ArchiveBufferPolicy.NativeDemand(1000,random.nextLong(0,60_000),speed,
@@ -833,11 +834,19 @@ private fun probeDemandPolicy(){
             val p=app.grandvisor.tiled.ArchiveBufferPolicy
             check(p.demandWarmLimit(1,limit,demand,now,local)==p.localWarmLimit(limit,demand,now,local))
             check(p.demandWarmLimit(2,limit,demand,now,local,cache,forecast)==p.optionalWarmLimit(limit,demand,now,local,cache,forecast))
+            // Production now short-circuits nonlocal and zero-capacity
+            // requests, and op 1 cannot reduce a single-group limit.
+            if (local && limit>0) expectedNative+=if (limit==2) 2L else 1L
+            // Preserve the 4,000 eligible JNI comparisons in addition to
+            // every mixed vector, including cases expected to skip JNI.
+            check(p.demandWarmLimit(1,2,demand,now,true)==p.localWarmLimit(2,demand,now,true))
+            check(p.demandWarmLimit(2,2,demand,now,true,cache,forecast)==p.optionalWarmLimit(2,demand,now,true,cache,forecast))
+            expectedNative+=2
         }
         val rows=session.boundaryRows().filter{it.op==PlanA2ActivationEvidence.BoundaryOp.ARCHIVE_DEMAND_JNI}
-        check(rows.sumOf{it.calls}==4000L&&rows.sumOf{it.accepted}==4000L)
+        check(rows.sumOf{it.calls}==expectedNative && rows.sumOf{it.accepted}==expectedNative)
         check(session.counts.get(PlanA2ActivationEvidence.Event.LANE_FALLBACK.ordinal)==0L)
-        println("A3_ARCHIVE_DEMAND_HOST_JNI_PASS vectors=4000 native_accepted=4000 reference_policy=PARITY_ONLY_TEST scope=ELIGIBLE_OPTIONAL_WARM_LIMIT")
+        println("A3_ARCHIVE_DEMAND_HOST_JNI_PASS vectors=8000 native_accepted=$expectedNative reference_policy=PARITY_ONLY_TEST scope=ELIGIBLE_OPTIONAL_WARM_LIMIT")
     }finally{PlanA2ActivationEvidence.end(session);app.grandvisor.tiled.ArchiveLaneCandidate.enabled=prior}
 }
 
@@ -845,9 +854,13 @@ private fun probeOwnedMetadataMutation(){
     val start=android.util.Log.events.size
     app.grandvisor.tiled.MetadataIndexShadow().use{index->
         check(index.ownedMutations)
-        val a=checkNotNull(index.putOwned(1,"a","wifi",100,8000,true));check(a.retired.isEmpty()&&a.survivors==1&&a.nextExpiry==100L)
+        // The production playlist weight ceiling is now 16,384.
+        // Prove exact-fit retention, then exceed it by one unit.
+        val a=checkNotNull(index.putOwned(1,"a","wifi",100,8192,true));check(a.retired.isEmpty()&&a.survivors==1&&a.nextExpiry==100L)
         val b=checkNotNull(index.putOwned(2,"b",null,200,1,false));check(b.survivors==2&&b.nextExpiry==100L)
-        val c=checkNotNull(index.putOwned(1,"c","wifi",300,8000,false));check(c.retired==listOf("a")&&c.survivors==2&&c.nextExpiry==200L)
+        val fit=checkNotNull(index.putOwned(1,"c","wifi",300,8192,false))
+        check(fit.retired.isEmpty() && fit.survivors==3 && fit.nextExpiry==100L)
+        val c=checkNotNull(index.putOwned(1,"c","wifi",300,8193,false));check(c.retired==listOf("a")&&c.survivors==2&&c.nextExpiry==200L)
         check(index.lookup(1,"a","wifi",true,false,false,emptySet<String>(),emptySet<String>(),candidate=true,prunedAt=50)==false)
         check(index.lookup(1,"c","wifi",true,false,false,emptySet<String>(),emptySet<String>(),candidate=true,prunedAt=50)==true)
         val d=checkNotNull(index.pruneOwned(200));check(d.retired==listOf("b")&&d.nextExpiry==300L)

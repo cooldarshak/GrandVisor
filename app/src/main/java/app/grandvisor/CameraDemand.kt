@@ -30,6 +30,22 @@ internal object CameraDemand {
         }
     }
 
+    // Diagnostic arm only. Spend slack above the programme floor on
+    // concurrent transfers when the measured read can complete twice
+    // before replenishment. Never expand the broker or TV worker limit.
+    fun measuredSlots(reserve:Long,readMs:Long,constrained:Boolean,thermal:Int):Int {
+        val baseline=requestedSlots(reserve,constrained,0)
+        if (baseline==0 || constrained || readMs !in 1L..5_000L) return baseline
+        if (thermal>=3) return 1
+        val headroom=reserve-PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS-1_000L
+        return when {
+            headroom < readMs*2 -> 1
+            reserve>=8_000L && headroom>=readMs*4 -> 3
+            reserve>=6_000L && headroom>=readMs*3 -> 2
+            else -> 1
+        }
+    }
+
     fun deliverySlots(reserve:Long,constrained:Boolean,preparing:Int):Int {
         if (reserve<6000 || preparing<0) return 0
         val cap=if (constrained || reserve<9000) 1 else 2
