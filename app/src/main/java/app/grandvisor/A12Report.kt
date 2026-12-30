@@ -133,6 +133,7 @@ internal object A12Report {
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
             .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
+            .put("evicted",trace?.optBoolean("evicted") == true)
             .put("events",trace?.optJSONArray("events"))
             .put("progressiveReaders",JSONArray(trace?.rows("progressiveReaders").orEmpty().take(8).map {
                 it.select("reader intent atlas group epoch unitsOffered parentVerified status firstUnitStart firstUnitEndExclusive firstUnitReadyMs firstUnitConsumedMs lastSourceByteMs")
@@ -250,7 +251,9 @@ internal object A12Report {
             submitted -> "SUBMISSION_ONLY"
             displayed && !moving -> "INCOMPLETE_FEEDS"
             !moving -> "MISSING_DISPLAY_PAIR"
+            evidence.optBoolean("evicted") -> "TRACE_EVICTED"
             evidence.optInt("dropped") > 0 -> "TRUNCATED"
+            evidence.optBoolean("progressiveTruncated") -> "PROGRESSIVE_TRUNCATED"
             a7.opt("continuityObserved") != true -> "CONTINUITY_UNVERIFIED"
             prep < 0 -> "PREPARATION_UNKNOWN"
             row.optString("arm") == "COLD" && origin != "COLD" -> "COLD_UNVERIFIED"
@@ -331,6 +334,28 @@ internal object A12Report {
             separate.rows("steps").forEach { appendLine("${it.optString("step")} · ${it.optString("status")}") }
         }
         appendLine("Current checkpoint · part ${run.optInt("part")}")
+        for (control in run.rows("hudControls")) {
+            val hud = when (control.optInt("hud",-1)) {
+                0 -> "Main only"
+                1 -> "Map"
+                2 -> "Tower"
+                3 -> "Map and tower"
+                else -> "Unknown HUD"
+            }
+            appendLine("$hud · ${control.optString("scope")} · ${control.optString("frames","?")} frames · " +
+                "${control.optString("lostReports","?")} lost window reports")
+            if (run.optBoolean("remote")) {
+                val owner = control.optJSONObject("receiverControl")
+                appendLine("Receiver · ${owner?.optString("status") ?: "UNAVAILABLE"} · " +
+                    "${owner?.optString("frames","?") ?: "?"} frames · ${owner?.optString("drops","?") ?: "?"} dropped · " +
+                    "audio ${owner?.optString("audio") ?: "UNAVAILABLE"} · HUD drawing unverified")
+            }
+        }
+        for (loss in run.rows("traceLoss")) {
+            appendLine("Process counters · ${loss.optLong("terminal")} terminal callbacks · " +
+                "${loss.optLong("evictedIntents")} histories evicted · ${loss.optLong("evictedEvents")} events evicted · " +
+                "${loss.optLong("droppedEvents")} events lost · ${loss.optLong("droppedReaders")} reader records lost")
+        }
         val progressive = rows.filter { it.optString("experiment") in setOf("E2","E6") }
         if (progressive.isNotEmpty()) {
             appendLine("Progressive delivery · Media3 complete first unit against last source byte · elapsedRealtime ms")
@@ -381,7 +406,7 @@ internal object A12Report {
         if (remote.isNotEmpty()) {
             appendLine("Sender receipt upper bound · " + distribution(remote))
             appendLine("Includes return transport · receiver presentation unverified · ${remote.count { it >= CEILING }} late receipts")
-            val local = rows.mapNotNull { (it.optJSONObject("report")?.optJSONObject("receiver")?.opt("receiverMotionNs") as? Number)?.toLong() }
+            val local = rows.filter { it.has("upperBoundNs") }.mapNotNull { (it.optJSONObject("report")?.optJSONObject("receiver")?.opt("receiverMotionNs") as? Number)?.toLong() }
             appendLine("Receiver-local interval · " + distribution(local))
         }
         val first = all.firstOrNull { it.optString("state")=="FAIL" || it.optBoolean("missed") }
@@ -389,7 +414,7 @@ internal object A12Report {
         for ((title,row) in listOf("First failure" to first,"Worst" to worst,"First gap" to all.firstOrNull { it.optString("state")=="OPEN" })) {
             if (row == null) continue
             val receipt = row.optJSONObject("report")
-            val local = receipt?.optJSONObject("receiver")?.optLong("receiverMotionNs",-1) ?: -1L
+            val local = receipt?.takeIf { row.has("upperBoundNs") }?.optJSONObject("receiver")?.optLong("receiverMotionNs",-1) ?: -1L
             val elapsed = row.optLong("elapsedNs",row.optLong("submissionNs",local))
             val prep = if (row.optString("origin")=="MOVING" || local >= 0) 0L else row.optLong("prepNs")
             val over = when {
@@ -484,9 +509,14 @@ internal object A12Report {
                     .put("progressiveClock","ELAPSED_REALTIME_MS")
                     .put("progressiveEnd","LAST_SOURCE_BYTE_ALL_LANES")
                     .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
+                manifest.put("traceLoss",JSONArray(checkpoint.rows("traceLoss").map {
+                    it.select("scope process terminal evictedIntents evictedTerminal evictedEvents evictedThrough lateAfterEviction lateFinalizations droppedEvents droppedReaders")
+                }))
                 manifest.put("hudControlGap",checkpoint.optString("hudControlGap").safe())
                     .put("hudControls",JSONArray(checkpoint.rows("hudControls").map {
                         it.select("hud scope elapsedNs positionMs cpuMs thermal faults stable frames overDeadline lostReports p50Ms p95Ms p99Ms stalls100Ms over500Ms worstNs")
+                            .put("receiverControl",it.optJSONObject("receiverControl")?.select(
+                                "scope status samples audio hudDraw presentation observationMs firstReceiverMs lastReceiverMs firstArrivalMs lastArrivalMs firstFrames lastFrames firstDrops lastDrops decoders firstSequence lastSequence missingSequences frames drops underruns sinkErrors trackEvents"))
                     }))
                 checkpoint.optJSONObject("a11")?.let { manifest.put("a11",cameraManifest(it)) }
                 val rows = checkpoint.rows("attempts")
@@ -500,7 +530,10 @@ internal object A12Report {
                     })
                 }
                 manifest.put("logs",logs).put("attemptCount",rows.size)
-                    .put("truncated",rows.any { (it.optJSONObject("report")?.optInt("dropped") ?: 0) > 0 })
+                    .put("truncated",rows.any { row ->
+                        val receipt = row.optJSONObject("report")
+                        (receipt?.optInt("dropped") ?: 0) > 0 || receipt?.optBoolean("progressiveTruncated") == true
+                    })
                 manifests.put(prefix)
                 write(prefix+"manifest.json",manifest.toString())
             }

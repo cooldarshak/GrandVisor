@@ -241,6 +241,7 @@ internal class A12Journal(private val folder: File) {
     }
 
     @Synchronized fun save(run: JSONObject) {
+        A12Trace.checkpoint(run)
         A12ProgressiveDelivery.checkpoint(run)
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Cannot create A12 folder")
         val bytes = run.toString().toByteArray()

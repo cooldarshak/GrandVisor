@@ -283,6 +283,10 @@ def assess(row, remote=False):
         gaps.append("CONTINUITY")
     if not exact(report.get("dropped"), 0):
         gaps.append("TRUNCATED")
+    if report.get("evicted") is True:
+        gaps.append("TRACE_EVICTED")
+    if report.get("progressiveTruncated") is True:
+        gaps.append("PROGRESSIVE_TRUNCATED")
     reads = report.get("reads", [])
     history = acquisition(row, report, a7, same, remote)
     # An edit removing a window has no new body to acquire. Disappearance
@@ -312,6 +316,9 @@ def assess(row, remote=False):
                 history=history, submissionNs=submission,
                 submissionStages=video_stages(row, reads, start, end) if submitted else {},
                 videoStages=video_stages(row, reads, start, end) if proof else {},
+                traceLoss=dict(evicted=report.get("evicted") is True, dropped=report.get("dropped"),
+                               readersTruncated=report.get("progressiveTruncated") is True),
+                progressiveDelivery=row.get("progressiveDelivery"), progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
@@ -441,6 +448,65 @@ def collapse_prefixes(copies):
     return finished
 
 
+LOSS_COUNTERS = ("terminal", "evictedIntents", "evictedTerminal", "evictedEvents", "evictedThrough",
+                 "lateAfterEviction", "lateFinalizations", "droppedEvents", "droppedReaders")
+
+
+def receiver_interval(sample, route):
+    """Media counter evidence alone cannot establish HUD drawing or presentation."""
+    if not isinstance(sample, dict):
+        return "UNAVAILABLE"
+    if sample.get("status") != "FRAME_COUNTERS_ADVANCED":
+        return sample.get("status") or "UNAVAILABLE"
+    fields = ("samples", "firstReceiverMs", "lastReceiverMs", "firstArrivalMs", "lastArrivalMs",
+              "firstFrames", "lastFrames", "firstDrops", "lastDrops", "frames", "drops")
+    if not all(ns(sample.get(k)) for k in fields) or sample["samples"] < 2:
+        return "INCOMPLETE_COUNTERS"
+    duration = sample["lastReceiverMs"] - sample["firstReceiverMs"]
+    arrival = sample["lastArrivalMs"] - sample["firstArrivalMs"]
+    if (duration < 500 or arrival < 0 or not sample["frames"] or sample["drops"] or
+            sample["lastFrames"] - sample["firstFrames"] != sample["frames"] or
+            sample["lastDrops"] != sample["firstDrops"]):
+        return "INCONSISTENT_COUNTERS"
+    if route == "GOOGLE":
+        if (sample.get("scope") != "CAF_MEDIA" or not ns(sample.get("firstSequence")) or
+                not exact(sample.get("lastSequence"), sample["firstSequence"] + 1) or
+                not exact(sample.get("missingSequences"), 0)):
+            return "SEQUENCE_GAP"
+    elif (sample.get("scope") != "PAIRED_DECODER" or not exact(sample.get("decoders"), 1) or
+          duration > 1500 or arrival > 1500):
+        return "INVALID_DECODER_INTERVAL"
+    return "FRAME_COUNTERS_ADVANCED"
+
+
+def control_evidence(run):
+    samples, masks = [], set()
+    for control in run.get("hudControls", []):
+        hud = control.get("hud")
+        if ns(hud) and hud < 4:
+            masks.add(hud)
+        item = dict(control)
+        if run["remote"]:
+            receiver = control.get("receiverControl")
+            item["receiverInterval"] = receiver_interval(receiver, run["route"])
+            item["receiverAudio"] = "UNAVAILABLE"
+            if isinstance(receiver, dict) and run["route"] == "GRANDVISOR":
+                if receiver.get("audio") == "COUNTERS_CHANGED":
+                    item["receiverAudio"] = "COUNTERS_CHANGED"
+                elif (item["receiverInterval"] == "FRAME_COUNTERS_ADVANCED" and
+                      receiver.get("audio") == "AUDIBLE_COUNTERS_STABLE" and
+                      all(exact(receiver.get(k), 0) for k in ("underruns", "sinkErrors", "trackEvents"))):
+                    item["receiverAudio"] = "AUDIBLE_COUNTERS_STABLE"
+        samples.append(item)
+    loss = run.get("traceLoss", [])
+    for counters in loss:
+        if (counters.get("scope") != "PROCESS_CUMULATIVE" or not isinstance(counters.get("process"), str)
+                or not counters["process"] or not all(ns(counters.get(k)) for k in LOSS_COUNTERS)):
+            raise ValueError("invalid process counters")
+    return dict(hudControls=samples, missingHudMasks=sorted(set(range(4)) - masks),
+                hudControlGap=run.get("hudControlGap"), traceLoss=loss, a11=run.get("a11"))
+
+
 def summarize(paths):
     matrix = {cell + (exp,): "Open" for cell in CELLS for exp in EXPERIMENTS}
     strata, attempts, checkpoints = defaultdict(list), defaultdict(list), defaultdict(dict)
@@ -474,12 +540,12 @@ def summarize(paths):
                     entry.update(run=run["id"], session=session, _owner=owner)
                     hash((spec, identity, entry["state"]))
                     entries.append((identity, spec, entry, fingerprint((spec, row))))
-                prepared.append((owner, part, run.get("restored") is True, fingerprint((run, rows)), entries, legacy_snapshot(run, entries)))
+                prepared.append((owner, part, run.get("restored") is True, fingerprint((run, rows)), entries, legacy_snapshot(run, entries), control_evidence(run)))
             if partial:
                 invalid.add(path.name)
-            for owner, part, restored, signature, entries, snapshot in prepared:
+            for owner, part, restored, signature, entries, snapshot, evidence in prepared:
                 copies = checkpoints[owner].setdefault(part, [])
-                copies.append((signature, restored, partial, path.name, snapshot))
+                copies.append((signature, restored, partial, path.name, snapshot, evidence))
                 for identity, spec, entry, signature in entries:
                     attempts[identity].append((spec, entry, signature, path.name))
         except (KeyError, ValueError, TypeError, AttributeError, OSError, BadZipFile, RuntimeError, RecursionError):
@@ -557,8 +623,24 @@ def summarize(paths):
             inclusiveNs=distribution([r["inclusiveNs"] for r in started if r["inclusiveNs"] is not None]),
             phases={p: dict(worstNs=max((r["elapsedNs"] or 0 for r in group), default=0) or None,
                             misses=sum(bool(r["failures"]) for r in group)) for p, group in phases.items()}, attempts=rows))
+    controls, losses = [], defaultdict(Counter)
+    for owner in sorted(checkpoints, key=canonical):
+        parts = checkpoints[owner]
+        part = max(parts)
+        if owner in quarantined:
+            controls.append(dict(owner=owner, part=part, quarantined=True))
+            continue
+        evidence = parts[part][0][5]
+        controls.append(dict(owner=owner, part=part, **evidence))
+        # The same process snapshot can recur in several campaigns and parts.
+        for copies in parts.values():
+            for counters in copies[0][5]["traceLoss"]:
+                high = losses[counters["process"]]
+                for key in LOSS_COUNTERS:
+                    high[key] = max(high[key], counters[key])
     from a12_pairs import matched
-    return dict(pairedResources=matched(results), incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
+    return dict(controls=controls, processTraceLoss=dict(sorted(losses.items())),
+                pairedResources=matched(results), incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
                 matrix=[dict(surface=s, route=r, secure=p, live=l, experiment=e, status=status)
                         for (s, r, p, l, e), status in sorted(matrix.items())])
 

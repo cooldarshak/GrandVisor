@@ -22,25 +22,62 @@ internal object A12Trace {
     // IDs from AppState increase for the lifetime of this process. Late
     // callbacks cannot recreate a complete-looking history after eviction.
     private var evictedThrough=0L
+    private var evictions = 0L
+    private var evictedEvents = 0L
+    private var evictedTerminal = 0L
+    private var terminal = 0L
+    private var late = 0L
+    private var lateFinalizations = 0L
+    private var droppedEvents = 0L
+    private var droppedReaders = 0L
+    private val process by lazy { java.util.UUID.randomUUID().toString() }
+
+    // Checkpoint cumulative process counters. An eviction may concern an
+    // already saved intent and is distinct from a missing report in a run.
+    @Synchronized fun checkpoint(run: JSONObject) {
+        val history = run.optJSONArray("traceLoss") ?: JSONArray().also { run.put("traceLoss",it) }
+        val previous = history.optJSONObject(history.length()-1)
+        val snapshot = if (previous != null && previous.optString("process") == process) previous
+            else JSONObject().put("process",process).also { history.put(it) }
+        snapshot.put("scope","PROCESS_CUMULATIVE").put("terminal",terminal)
+            .put("evictedIntents",evictions).put("evictedTerminal",evictedTerminal)
+            .put("evictedEvents",evictedEvents).put("evictedThrough",evictedThrough)
+            .put("lateAfterEviction",late).put("lateFinalizations",lateFinalizations)
+            .put("droppedEvents",droppedEvents)
+            .put("droppedReaders",droppedReaders)
+    }
 
     @Synchronized fun event(intent: Long, step: String, atNs: Long = System.nanoTime(),
                             vararg fields: Pair<String, Long>) {
         if (intent <= 0) return
-        val journal = journals.getOrPut(intent) {
-            Journal().also { if (intent<=evictedThrough) it.dropped++ }
+        // Late callbacks must not evict another live reader or recreate
+        // an apparently complete history for a retired intent.
+        if (intent <= evictedThrough && intent !in journals) {
+            late++
+            // After eviction we can count callbacks but cannot deduplicate
+            // them against the discarded journal's terminal event.
+            if (step == "finalize") lateFinalizations++
+            droppedEvents++
+            return
         }
+        val journal = journals.getOrPut(intent) { Journal() }
         if (journals.size > 32) {
             val oldest=journals.keys.first()
-            journals.remove(oldest)
+            val retired = checkNotNull(journals.remove(oldest))
+            evictions++
+            evictedEvents += retired.events.size
+            if (retired.finalized) evictedTerminal++
             evictedThrough=maxOf(evictedThrough,oldest)
         }
         if (step == "finalize" && !journal.finalized) {
+            terminal++
             journal.finalized = true
             journal.stagesAtClose = stageCount.get()
         }
         if (journal.events.size >= 128 || !step.matches(label) || fields.size > 16 ||
             fields.any { !it.first.matches(label) }) {
             journal.dropped++
+            droppedEvents++
             return
         }
         val counters = JSONObject()
@@ -55,6 +92,7 @@ internal object A12Trace {
         if (journal.finalized || atlas <= 0L || group < 0 || epoch < 0L) return null
         if (journal.readers.size >= 8) {
             journal.truncated = true
+            droppedReaders++
             return null
         }
         return A12ProgressiveDelivery(intent,atlas,group,epoch).also { journal.readers.add(it) }
@@ -70,5 +108,5 @@ internal object A12Trace {
             .put("progressiveReaders",JSONArray(it.readers.map { reader -> reader.snapshot() }))
             .put("progressiveTruncated",it.truncated)
             .put("stagesCreatedProcessWide",(it.stagesAtClose ?: stageCount.get()) - it.stagesAtOpen)
-    } ?: if (intent in 1..evictedThrough) JSONObject().put("events",JSONArray()).put("dropped",1) else null
+    } ?: if (intent in 1..evictedThrough) JSONObject().put("events",JSONArray()).put("dropped",1).put("evicted",true) else null
 }
