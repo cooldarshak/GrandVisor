@@ -1,0 +1,81 @@
+package app.grandvisor
+
+import app.grandvisor.cast.CastMotionReceipt
+import app.grandvisor.cast.CastScenePulse
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.*
+import org.junit.Test
+
+class CameraPublicationTest {
+    @Test fun staleCallbacksCannotAttachToEquivalentManualOrDirectorSelection() {
+        for (priority in 2..3) {
+            val d = CameraDecision { _,_ -> -1 }
+            val channels = listOf(Channel("Main",1), Channel("Car",2))
+            val receiver = Any()
+            val now = System.nanoTime()
+            assertTrue(d.begin(11,7,now,priority))
+            val pub = CameraPublication(requireNotNull(d.current(11,7)),channels,receiver)
+            assertTrue(pub.matches(11,7,channels,receiver))
+            assertFalse(pub.matches(11,8,channels,receiver))
+            assertFalse(pub.matches(11,7,channels,Any()))
+            assertFalse(pub.matches(11,7,channels.reversed(),receiver))
+            assertTrue(pub.dispatch("load",3,now+500))
+            assertFalse(pub.dispatch("other",4,now+600))
+            assertTrue(pub.dispatch("load",4,now+700))
+            assertNull(pub.receive("load",3,now+800))
+            assertNull(pub.receive("load",4,now+600))
+            assertTrue(d.begin(11,7,System.nanoTime(),priority))
+            assertNull(pub.receive("load",4,now+900))
+            assertFalse(pub.matches(11,7,channels,receiver))
+        }
+    }
+
+    @Test fun originalSignalSurvivesRetryAndOnlyOneReceiverReceiptCounts() {
+        val d = CameraDecision { _,_ -> -1 }
+        val now = System.nanoTime()
+        assertTrue(d.begin(11,7,now,2))
+        val pub = CameraPublication(requireNotNull(d.current(11,7)),listOf(Channel("Car",2)),Any())
+        assertTrue(pub.dispatch("load",1,now+10))
+        assertTrue(pub.dispatch("load",2,now+25))
+        assertEquals(60L,pub.receive("load",2,now+60))
+        assertNull(pub.receive("load",2,now+61))
+        assertFalse(pub.dispatch("load",3,now+70))
+    }
+
+    @Test fun lateSendFailureCannotCancelNewRevision() {
+        val gate = CastMotionReceipt()
+        val receiver = Any()
+        gate.request(receiver,"a",1,2,100)
+        gate.request(receiver,"a",2,2,110)
+        assertEquals(2L,gate.retryRevision(receiver,"a",5000))
+        assertNull(gate.retryRevision(Any(),"a",5000))
+        assertNull(gate.retryRevision(receiver,"b",5000))
+        assertNull(gate.retryRevision(receiver,"a",15111))
+        assertFalse(gate.cancelPending(1))
+        assertTrue(gate.cancelPending(2))
+        assertFalse(gate.cancelPending(2))
+    }
+
+    @Test fun wakeBeforeOrDuringWaitNeverAdvancesWarningOrTelemetry() = runBlocking {
+        var now = 10L
+        val pulse = CastScenePulse { now }
+        val changes = MutableStateFlow(0L)
+        assertTrue(pulse.timingDue(500))
+        assertTrue(pulse.refreshDue())
+        val waiting = launch(start=CoroutineStart.UNDISPATCHED) { pulse.await(changes,0L) }
+        changes.value++
+        withTimeout(400) { waiting.join(); pulse.await(changes,0L) }
+        repeat(300) {
+            assertFalse(pulse.refreshDue())
+            assertFalse(pulse.timingDue(500))
+            assertFalse(pulse.warningDue())
+        }
+        now+=500
+        assertTrue(pulse.timingDue(500))
+        now+=14500
+        assertTrue(pulse.refreshDue())
+        assertTrue(pulse.warningDue())
+        assertFalse(pulse.warningDue())
+    }
+}

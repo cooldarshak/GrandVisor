@@ -5,6 +5,53 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun verifiedHandoffReplansEarlierParentWithoutLosingLaneOriginsOrRenewingIntent() {
+        for (priority in 2..3) {
+            val receipts=mutableListOf<List<Long>>()
+            val d=CameraDecision { state,event ->
+                when(event[0]) {
+                    1L -> {
+                        state[1]=event[2]; state[2]=event[3]; state[3]=event[5]
+                        state[4]=event[5]+700_000_000L
+                    }
+                    3L -> {
+                        if (state[14]!=event[5]) state.fill(0L,33,43)
+                        state[6]++; state[14]=event[5]; state[5]=2
+                    }
+                    4L -> {
+                        receipts.add(event.slice(7..9))
+                        state[33+event[7].toInt()]=event[8]
+                    }
+                    5L -> state[5]=event[7]+2
+                }
+                0
+            }
+            val start=System.nanoTime()
+            assertTrue(d.begin(77,8,start,priority,6,1))
+            val edit=requireNotNull(d.current(77,8))
+            val shot=edit.snapshot(8,true,1,0,false)
+            val original=requireNotNull(shot.acquire(11,clock,2_000_000,3_000_000,1,0,90,true))
+            val lanes=listOf(CameraDecision.LaneReceipt(true,false,256),
+                CameraDecision.LaneReceipt(false,true,512),CameraDecision.LaneReceipt(false,false,1024))
+            fun arm(proof:List<CameraDecision.LaneReceipt>?)=
+                shot.armVerified(10,1_800_000,2_000_000,clock,proof,original)
+            assertNull(arm(null))
+            assertNull(arm(lanes.dropLast(1)))
+            assertNull(arm(lanes+CameraDecision.LaneReceipt(true,false,0)))
+            val earlier=requireNotNull(arm(lanes))
+            assertFalse(original.submitted(2_000_000))
+            assertNull(arm(lanes.reversed()))
+            val retry=requireNotNull(arm(lanes))
+            assertFalse(earlier.submitted(1_800_000))
+            assertFalse(retry.submitted(1_900_000))
+            assertEquals(listOf(listOf(0L,2L,256L),listOf(1L,3L,512L),listOf(2L,1L,1024L)),receipts)
+            assertEquals(start+700_000_000L,edit.deadline)
+            assertTrue(retry.submitted(1_800_000))
+            d.invalidate()
+            assertNull(arm(lanes))
+        }
+    }
+
     @Test fun concurrentProgrammeReadNeverAdmitsASecondCameraWorker() {
         fun slots(reads:Int, reserve:Long=12000, constrained:Boolean=false, thermal:Int=2) =
             CameraDemand.foregroundLimit(3,reserve,reads,constrained,thermal)
