@@ -17728,14 +17728,11 @@ class AppState(
                             }
                             // Wait on actual Media3 timeline availability, not a fabricated
                             // manifest origin or a new video decoder. Previous scene plays.
-                            val originReady=kotlinx.coroutines.withTimeoutOrNull(8_000L){
-                                while(programme.windowStartMs()==null){
-                                    validateSelection()
-                                    programme.problem?.let{throw IOException("HLS programme timeline unavailable: $it")}
-                                    kotlinx.coroutines.delay(25L)
-                                }
-                                true
-                            }==true
+                            val originReady=PreparedTimelineAwaiter.awaitClock(programme.player,8_000L) {
+                                validateSelection()
+                                programme.problem?.let{throw IOException("HLS programme timeline unavailable: $it")}
+                                programme.windowStartMs()!=null
+                            }
                             if(!originReady)throw IOException("HLS programme timeline not ready; previous finite scene retained")
                             validateSelection()
                             validateGrowingClock()
@@ -17760,7 +17757,11 @@ class AppState(
                             if (captureClockMs == null) {
                                 if (android.os.SystemClock.elapsedRealtime() >= deadline)
                                     throw IOException("Seekable live programme clock unavailable during preflight")
-                                kotlinx.coroutines.delay(100L)
+                                PreparedTimelineAwaiter.awaitClock(preflightClock(),
+                                    minOf(100L, deadline-android.os.SystemClock.elapsedRealtime())) {
+                                    validateSelection()
+                                    clockPositionOrNull(preflightClock()) != null
+                                }
                                 continue
                             }
                             val captureStarted = android.os.SystemClock.elapsedRealtime()
@@ -17773,7 +17774,11 @@ class AppState(
                             if (observedClockMs == null) {
                                 if (android.os.SystemClock.elapsedRealtime() >= deadline)
                                     throw IOException("Seekable live programme clock unavailable after capture")
-                                kotlinx.coroutines.delay(100L)
+                                PreparedTimelineAwaiter.awaitClock(preflightClock(),
+                                    minOf(100L, deadline-android.os.SystemClock.elapsedRealtime())) {
+                                    validateSelection()
+                                    clockPositionOrNull(preflightClock()) != null
+                                }
                                 continue
                             }
                             if (ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs,
@@ -18384,7 +18389,9 @@ class AppState(
                     wake.checkReady()
                     val programmePosition = frozenFinitePosition ?: clockPositionOrNull(audioMaster.feed.player)
                     if (programmePosition == null) {
-                        kotlinx.coroutines.delay(100L)
+                        PreparedTimelineAwaiter.awaitClock(audioMaster.feed.player,100L) {
+                            clockPositionOrNull(audioMaster.feed.player) != null
+                        }
                         continue
                     }
                     host.feed.activeVideoDecoderName?.let { composedCodec = "$it (${host.feed.activeVideoDecoderHardware})" }

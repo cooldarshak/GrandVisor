@@ -17,6 +17,37 @@ import kotlinx.coroutines.withTimeoutOrNull
  * relying on Compose snapshot application or a display frame. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal object PreparedTimelineAwaiter {
+    /** A timeline may exist before its origin or live seek range is known.
+     * Readiness can also change as playback advances between timeline events.
+     * Keep the caller's bounded recheck for those changes. */
+    suspend fun awaitClock(player: Player, budgetMs: Long, ready: () -> Boolean): Boolean {
+        if (ready()) return true
+        if (budgetMs <= 0) return false
+        val wake = EventChannel<Unit>(EventChannel.CONFLATED)
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                    events.contains(Player.EVENT_PLAYER_ERROR) ||
+                    events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) ||
+                    events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) wake.trySend(Unit)
+            }
+        }
+        player.addListener(listener)
+        return try {
+            withTimeoutOrNull(budgetMs) {
+                while (!ready()) {
+                    player.playerError?.let { throw IOException("Programme clock unavailable", it) }
+                    wake.receive()
+                }
+                true
+            } ?: ready()
+        } finally {
+            player.removeListener(listener)
+            wake.close()
+        }
+    }
+
     suspend fun await(candidates:List<Player>,timeoutMs:Long,owns:()->Boolean,stage:String):Boolean {
         if(!owns())throw CancellationException("$stage superseded")
         if (candidates.isEmpty()) return false
