@@ -108,15 +108,15 @@ internal object PublishedProbeReuse {
  * existing owners drain and stops further admissions until they fit. Raising
  * it admits queued calls in order without restarting their deadlines.
  */
-internal class PublishedReadPermits(limit: Int) {
+internal class PublishedReadPermits(limit: Int, private val maximum: Int = 3) {
     private val waiting = ArrayDeque<CompletableDeferred<Unit>>()
     private var held = 0
-    var limit = limit.also { require(it in 1..3) }
+    var limit = limit.also { require(it in 1..maximum) }
         private set
     val availablePermits: Int get() = (limit - held).coerceAtLeast(0)
 
     fun resize(value: Int) {
-        require(value in 1..3)
+        require(value in 1..maximum)
         limit = value
         admit()
     }
@@ -167,6 +167,7 @@ internal class PublishedReadPool(limit: Int,
     private class Flight(var target: F1DashFeedCapture.Feed) {
         lateinit var job: Job
         var completed: RollingFeedPreparation? = null
+        var waiters = 0
     }
     // Labels can change across edits. Keep the same identity contract as
     // RollingFeedHandoff.take, within this authorized transport and epoch.
@@ -176,9 +177,15 @@ internal class PublishedReadPool(limit: Int,
     private val pending = mutableMapOf<F1DashFeedCapture.Feed, Flight>()
     val ready = mutableMapOf<F1DashFeedCapture.Feed,RollingFeedPreparation>()
     private var closed = false
+    // A retained handoff is a subscriber in its own right. It spans the
+    // gap between cancelling the previous picker and launching its successor.
+    // A standalone caller has no such claim. An explicitly empty handoff
+    // must also reject a stale child which has not entered acquire yet.
+    private var retained: Map<F1DashFeedCapture.Feed,F1DashFeedCapture.Feed>? = null
 
     fun retain(feeds: List<F1DashFeedCapture.Feed>, now: Long) {
-        val wanted = feeds.associateBy(::identity)
+        val wanted = if (closed) emptyMap() else feeds.associateBy(::identity)
+        retained = wanted
         for ((key,flight) in pending.toMap()) {
             val target = wanted[key]
             if (target == null) {
@@ -200,11 +207,16 @@ internal class PublishedReadPool(limit: Int,
 
     suspend fun acquire(owner: CoroutineScope, feed: F1DashFeedCapture.Feed,
                         budgetMs: Long, load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
-        if (closed || budgetMs <= 0) return null
+        if (closed || budgetMs <= 0 || owner.coroutineContext[Job]?.isActive == false) return null
         currentCoroutineContext().ensureActive()
-        ready[feed]?.let { if (it.reusable(nowMs())) return it.window }
         val key = identity(feed)
-        val flight = pending[key]?.takeUnless { it.job.isCompleted } ?: Flight(feed).also { fresh ->
+        val target = retained?.let { it[key] ?: return null } ?: feed
+        ready[target]?.let {
+            if (it.reusable(nowMs())) return it.window
+            ready.remove(target)
+            it.close()
+        }
+        val flight = pending[key]?.takeUnless { it.job.isCompleted } ?: Flight(target).also { fresh ->
             fresh.job = owner.launch(start = CoroutineStart.LAZY) {
                 var result: RollingFeedPreparation? = null
                 try {
@@ -216,6 +228,8 @@ internal class PublishedReadPool(limit: Int,
                         true
                     }
                     if (completed == true && !closed && pending[key] === fresh) result?.let {
+                        currentCoroutineContext().ensureActive()
+                        if (!it.reusable(nowMs())) return@let
                         val replaced = ready.put(fresh.target, it)
                         result = null
                         fresh.completed = it
@@ -234,10 +248,20 @@ internal class PublishedReadPool(limit: Int,
         }
         // A short subscriber deadline cannot cancel another owner's longer
         // read. A late subscriber cannot extend the producer's original TTL.
-        return withTimeoutOrNull(budgetMs) {
-            flight.job.join()
-            if (pending[key] === flight) pending.remove(key)
-            flight.completed?.takeIf { !closed && ready[flight.target] === it }?.window
+        flight.waiters++
+        try {
+            return withTimeoutOrNull(budgetMs) {
+                flight.job.join()
+                if (pending[key] === flight) pending.remove(key)
+                flight.completed?.takeIf { !closed && ready[flight.target] === it && it.reusable(nowMs()) }?.window
+            }
+        } finally {
+            flight.waiters--
+            if (pending[key] === flight && (flight.job.isCompleted ||
+                    flight.waiters == 0 && retained?.containsKey(key) != true)) {
+                pending.remove(key)
+                flight.job.cancel()
+            }
         }
     }
 

@@ -77,9 +77,23 @@ internal fun matchesManualQuality(requestedHeight: Int, offeredHeight: Int?,
 internal fun highestAvailableVideoHeightAtOrBelow(
     renditions: List<Pair<Int, Int>>,
     maxHeight: Int,
-): Int? = renditions.mapNotNull { (_, height) ->
-    height.takeIf { it > 0 && it <= maxHeight }
-}.maxOrNull()
+): Int? = highestEligibleVideoHeight(renditions, maxHeight) { false }
+
+/** Exclusion indexes are in AdaptiveTrackSelection order, not manifest order.
+ * Media3 owns the retry clock. Once a temporary exclusion expires, the next
+ * normal selection can promote the same player without reloading the source. */
+internal inline fun highestEligibleVideoHeight(
+    renditions: List<Pair<Int, Int>>,
+    maxHeight: Int,
+    excluded: (Int) -> Boolean,
+): Int? {
+    var best = 0
+    for (index in renditions.indices) {
+        val height = renditions[index].second
+        if (height > best && height <= maxHeight && !excluded(index)) best = height
+    }
+    return best.takeIf { it > 0 }
+}
 
 /**
  * The most pixels a tile of this size needs: the smallest rendition that fills it, or the largest
@@ -101,54 +115,66 @@ internal fun pixelCeiling(renditions: List<Pair<Int, Int>>, width: Int, height: 
  * than there is, so each sees only its share.
  */
 @OptIn(UnstableApi::class)
-class TileFitSelectionFactory(private val fit: TileFit) : AdaptiveTrackSelection.Factory() {
+class TileFitSelectionFactory(
+    private val fit: TileFit,
+    private val directReceiver: Boolean = false,
+) : AdaptiveTrackSelection.Factory() {
     override fun createAdaptiveTrackSelection(
         group: TrackGroup,
         tracks: IntArray,
         type: Int,
         bandwidthMeter: BandwidthMeter,
         adaptationCheckpoints: ImmutableList<AdaptiveTrackSelection.AdaptationCheckpoint>,
-    ): AdaptiveTrackSelection = object : AdaptiveTrackSelection(
-        group, tracks, type,
-        object : BandwidthMeter by bandwidthMeter {
-            override fun getBitrateEstimate() = (bandwidthMeter.bitrateEstimate * fit.share).toLong()
-            override fun getTimeToFirstByteEstimateUs() = bandwidthMeter.timeToFirstByteEstimateUs
-        },
-        QUALITY_UP_AFTER_MS,
-        // A shrunken tile steps down however much is buffered.
-        Long.MAX_VALUE / 1_000,
-        KEEP_BEFORE_UPGRADE_MS,
-        // A grown tile replaces what's buffered past that, at any size.
-        Int.MAX_VALUE, Int.MAX_VALUE,
-        DEFAULT_BANDWIDTH_FRACTION,
-        DEFAULT_BUFFERED_FRACTION_TO_LIVE_EDGE_FOR_QUALITY_INCREASE,
-        adaptationCheckpoints,
-        Clock.DEFAULT,
-    ) {
-        private val availableRenditions = (0 until length()).map {
-            getFormat(it).let { candidate -> candidate.width to candidate.height }
-        }
+    ): AdaptiveTrackSelection {
+        // A direct receiver has no tile-size budget. Retain the stock Auto
+        // and non-video algorithms, including audio selection and buffering.
+        if (directReceiver && (group.type != androidx.media3.common.C.TRACK_TYPE_VIDEO || fit.qualityHeight == 0))
+            return super.createAdaptiveTrackSelection(group, tracks, type, bandwidthMeter, adaptationCheckpoints)
+        return object : AdaptiveTrackSelection(
+            group, tracks, type,
+            object : BandwidthMeter by bandwidthMeter {
+                override fun getBitrateEstimate() = (bandwidthMeter.bitrateEstimate * fit.share).toLong()
+                override fun getTimeToFirstByteEstimateUs() = bandwidthMeter.timeToFirstByteEstimateUs
+            },
+            QUALITY_UP_AFTER_MS,
+            // A shrunken tile steps down however much is buffered.
+            Long.MAX_VALUE / 1_000,
+            KEEP_BEFORE_UPGRADE_MS,
+            // A grown tile replaces what's buffered past that, at any size.
+            Int.MAX_VALUE, Int.MAX_VALUE,
+            DEFAULT_BANDWIDTH_FRACTION,
+            DEFAULT_BUFFERED_FRACTION_TO_LIVE_EDGE_FOR_QUALITY_INCREASE,
+            adaptationCheckpoints,
+            Clock.DEFAULT,
+        ) {
+            private val availableRenditions = (0 until length()).map {
+                getFormat(it).let { candidate -> candidate.width to candidate.height }
+            }
 
-        override fun canSelectFormat(format: Format, trackBitrate: Int, effectiveBitrate: Long): Boolean {
-            val current = fit.snapshot()
-            val forcedHeight = current.qualityHeight.takeIf { it > 0 }?.let {
-                highestAvailableVideoHeightAtOrBelow(availableRenditions, it)
+            override fun canSelectFormat(format: Format, trackBitrate: Int, effectiveBitrate: Long): Boolean {
+                val current = fit.snapshot()
+                val forcedHeight = current.qualityHeight.takeIf { it > 0 }?.let { ceiling ->
+                    if (format.sampleMimeType == androidx.media3.common.MimeTypes.VIDEO_H265) {
+                        val now = Clock.DEFAULT.elapsedRealtime()
+                        highestEligibleVideoHeight(availableRenditions, ceiling) { isTrackExcluded(it, now) }
+                    } else highestAvailableVideoHeightAtOrBelow(availableRenditions, ceiling)
+                }
+                val fits = if (current.qualityHeight > 0) {
+                    // Fix the exact offered rung, or fail closed if no valid rung
+                    // exists beneath the user's cap. Do not use an Auto fallback.
+                    format.height > 0 && matchesManualQuality(
+                        current.qualityHeight, forcedHeight, format.height)
+                } else {
+                    val ceiling = pixelCeiling(availableRenditions, current.width, current.height)
+                    val fastStartCeiling = if (current.fastStart) availableRenditions
+                        .filter { (width, height) -> width > 0 && height in 1..540 }
+                        .maxOfOrNull { (width, height) -> width * height } else null
+                    format.width <= 0 || format.height <= 0 ||
+                        format.width * format.height <= minOf(ceiling, fastStartCeiling ?: ceiling)
+                }
+                return fits && (current.qualityHeight > 0 ||
+                    super.canSelectFormat(format, trackBitrate, effectiveBitrate))
             }
-            val fits = if (current.qualityHeight > 0) {
-                // Fix the exact offered rung, or fail closed if no valid rung
-                // exists beneath the user's cap. Do not use an Auto fallback.
-                format.height > 0 && matchesManualQuality(
-                    current.qualityHeight, forcedHeight, format.height)
-            } else {
-                val ceiling = pixelCeiling(availableRenditions, current.width, current.height)
-                val fastStartCeiling = if (current.fastStart) availableRenditions
-                    .filter { (width, height) -> width > 0 && height in 1..540 }
-                    .maxOfOrNull { (width, height) -> width * height } else null
-                format.width <= 0 || format.height <= 0 ||
-                    format.width * format.height <= minOf(ceiling, fastStartCeiling ?: ceiling)
-            }
-            return fits && (current.qualityHeight > 0 ||
-                super.canSelectFormat(format, trackBitrate, effectiveBitrate))
         }
     }
 

@@ -1,12 +1,11 @@
 package app.grandvisor
 
 import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
+import app.grandvisor.tiled.PublishedReadPermits
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -17,11 +16,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class ParallelCameraPreparation<K : Any>(
     private val workers: Int = 2,
     private val foreground: Boolean = false,
+    private val retired: (K) -> Unit = {},
     private val observe: (K, String, Long) -> Unit = { _, _, _ -> }
 ) {
     private val retries = mutableMapOf<K,Long>()
     private val started = mutableMapOf<K,Long>()
-    private val permits = Semaphore(workers)
+    private val permits = PublishedReadPermits(workers, workers)
     private val jobs = linkedMapOf<K, Job>()
     private val attempted = linkedMapOf<K, Long>()
 
@@ -37,11 +37,14 @@ internal class ParallelCameraPreparation<K : Any>(
     }
 
     fun clear() {
-        jobs.values.toList().forEach { it.cancel() }
+        // Cancellation handlers on Main.immediate can dispatch a new owner.
+        // Remove only the old generation before invoking those handlers.
+        val retiring = jobs.values.toList()
         jobs.clear()
         attempted.clear()
         retries.clear()
         started.clear()
+        retiring.forEach { it.cancel() }
     }
 
     // Cancelled IO can outlive clear(). Every permit is returned only when
@@ -54,19 +57,18 @@ internal class ParallelCameraPreparation<K : Any>(
 
     fun drained(): Boolean {
         reap()
-        return jobs.isEmpty() && permits.availablePermits == workers
+        return jobs.isEmpty() && permits.availablePermits == permits.limit
     }
 
     fun active(key: K): Boolean = jobs[key]?.isActive == true
 
     /** A press may displace guesses, but never another requested camera or
      * a playback reader. Keep the request history so scrolling cannot lift
-     * the per-window cap. The semaphore remains held until I/O has exited. */
+     * the per-window cap. The permit remains held until I/O has exited. */
     fun retain(keep: (K) -> Boolean) {
-        for ((key,job) in jobs.toMap()) if (!keep(key)) {
-            jobs.remove(key,job)
-            job.cancel()
-        }
+        val retiring = jobs.filterKeys { !keep(it) }
+        for ((key,job) in retiring) jobs.remove(key,job)
+        retiring.values.forEach { it.cancel() }
     }
 
     fun hasRoom(limit: Int, now: Long): Boolean {
@@ -95,6 +97,10 @@ internal class ParallelCameraPreparation<K : Any>(
             observe(key,"DEFERRED",0L)
             return false
         }
+        // A detached reader still occupies a physical slot. In particular
+        // a phone-to-TV transition can reduce three slots to one while all
+        // three retired IO calls are still unwinding.
+        permits.resize(minOf(limit, workers))
         val first = started.getOrPut(key) { now }
         val remaining = budget - (now-first)
         val enqueued = System.nanoTime()
@@ -106,12 +112,13 @@ internal class ParallelCameraPreparation<K : Any>(
                 // distinct keys and owns the original deadline across retries.
                 val queuedMs=(System.nanoTime()-enqueued).coerceAtLeast(0L)/1_000_000L
                 val done = withTimeoutOrNull(remaining-queuedMs) {
-                    permits.withPermit {
+                    permits.acquire()
+                    try {
                         attempted[key] = now
                         observe(key,"GRANTED",(System.nanoTime()-enqueued)/1_000_000L)
                         run()
                         true
-                    }
+                    } finally { permits.release() }
                 }
                 observe(key,if (done == true) "RETURNED" else "TIMEOUT",(System.nanoTime()-enqueued)/1_000_000L)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -128,7 +135,10 @@ internal class ParallelCameraPreparation<K : Any>(
                 }
                 failed(failure)
             } finally {
-                jobs.remove(key, coroutineContext[Job])
+                // A replacement may already own this key. Only the registered
+                // reader can retire the matching controller set, even on a
+                // permit timeout before its request block has started.
+                if (jobs.remove(key, coroutineContext[Job])) retired(key)
             }
         }
         jobs[key] = job

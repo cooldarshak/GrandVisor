@@ -7,6 +7,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RetainedLayoutSubmissionTest {
+    @Test fun swappedFormatCannotCompleteMotionForAnotherInstalledSource() {
+        val scene = app.grandvisor.scene.VideoScene(800f,450f,800,450,1,
+            listOf(app.grandvisor.scene.VideoWindow(0,0,0f,0f,800f,450f,1f)))
+        val window = RetainedEditWindow(10L,Any(),7,8L,4L,2L,null,null)
+        assertEquals(true, window.matchesSample(scene,"atlas","atlas",800,450))
+        assertEquals(false, window.matchesSample(scene,"atlas","atlas",400,225))
+        assertEquals(false, window.matchesSample(scene,null,null,800,450))
+        val native = scene.copy(atlasGeneration=4,codecFormatId="atlas",sourceRevision=8)
+        assertEquals(false, window.matchesSample(native,"atlas","old",800,450))
+        assertEquals(false, window.matchesSample(native,"old","old",800,450))
+        assertEquals(true, window.matchesSample(native,"atlas","atlas",800,450))
+    }
+
     @Test fun repeatedLayoutNeedsANewDrawButPreservesTheCodecInput() {
         val first = app.grandvisor.scene.VideoScene(800f,450f,800,450,1,
             listOf(app.grandvisor.scene.VideoWindow(0,0,0f,0f,800f,450f,1f)),

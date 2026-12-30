@@ -113,19 +113,19 @@ const drawGate=new ReceiverDrawGate();
 const hasVideoCallback=typeof video.requestVideoFrameCallback==='function';
 const scheduler=new ReceiverFrameScheduler(cb=>requestAnimationFrame(cb),id=>cancelAnimationFrame(id),render);
 function requestDraw(){if(!failed)scheduler.request();}
-let frameMediaTime=null;
+let frameMediaTime=null,frameSubmittedAt=null;
 function watchVideoFrame(epoch){
   if(!hasVideoCallback)return;
   videoCallback=video.requestVideoFrameCallback((_,metadata)=>{
     if(epoch!==loadEpoch||failed)return;
-    frameMediaTime=metadata.mediaTime;
+    frameMediaTime=metadata.mediaTime;frameSubmittedAt=metadata.presentationTime;
     frameSerial++;
     scheduler.videoFrame();
     if(epoch===loadEpoch&&!failed)watchVideoFrame(epoch);
   });
 }
 function resetFrameOwner(waitForData=true){
-  loadEpoch++;frameSerial=0;frameMediaTime=null;uploadedFrame=null;drawGate.invalidate();
+  loadEpoch++;frameSerial=0;frameMediaTime=null;frameSubmittedAt=null;uploadedFrame=null;drawGate.invalidate();
   if(waitForData)loadReady=false;
   if(videoCallback!==null&&typeof video.cancelVideoFrameCallback==='function')
     video.cancelVideoFrameCallback(videoCallback);
@@ -206,7 +206,7 @@ function render(videoTick=false){
         gl.drawArrays(gl.TRIANGLES,0,triangleCount);
         if(gl.getError()!==gl.NO_ERROR)throw Error('The TV could not render this HEVC video texture.');
         drawGate.presented(frame,layoutRevision,w,h);
-        if(videoTick&&hasVideoCallback&&frameSerial>0)channel?.drawnFrame(frameMediaTime);
+        if(videoTick&&hasVideoCallback&&frameSerial>0)channel?.drawnFrame(frameMediaTime,frameSubmittedAt);
       }
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.

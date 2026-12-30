@@ -51,6 +51,15 @@ internal class RetainedEditWindow(
     private val peer = java.lang.ref.WeakReference(owner)
     fun ownedBy(owner: Any, generation: Int) = peer.get() === owner && this.generation == generation
 
+    fun matchesSample(model: app.grandvisor.scene.VideoScene, activeFormat: String?, sampledFormat: String?,
+                      width: Int, height: Int): Boolean {
+        if (activeFormat.isNullOrBlank() || sampledFormat != activeFormat) return false
+        // A native atlas is separately fenced by owner, generation and
+        // source revision. Other retained sources need exact stream bounds.
+        return if (model.atlasGeneration != 0L) model.codecFormatId == activeFormat
+            else width == model.atlasWidth && height == model.atlasHeight
+    }
+
     fun addContinuity(packet: JSONObject, serial: Long, currentUnderruns: Long,
                       currentCounters: Any?, currentDrops: Int?): JSONObject {
         // A new counters instance (or a reset) has no comparable delta.

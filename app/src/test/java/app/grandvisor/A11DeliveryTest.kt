@@ -110,6 +110,70 @@ class A11DeliveryTest {
         assertFalse(broker.active(applied))
     }
 
+    @Test fun transitionRetiresOldReadersAndLateDispatchCannotEvictTheirSuccessor() = runBlocking<Unit> {
+        val original=CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,
+            DefaultNetworkEpochReducer.Snapshot(2,true,10),"scope","private",540,55,22,draft=true)
+        for (next in listOf(original.copy(display=3),original.copy(cast=4),original.copy(permission=5),
+                original.copy(epoch=2),original.copy(network=DefaultNetworkEpochReducer.Snapshot(3,true,11)))) {
+            val broker=CameraInputBroker()
+            val entered=CompletableDeferred<Unit>()
+            val retired=CompletableDeferred<Unit>()
+            val fresh=CompletableDeferred<Unit>()
+            try {
+                assertTrue(broker.submit(this,original,100,1,{throw it}) {
+                    try { entered.complete(Unit); awaitCancellation() }
+                    finally { retired.complete(Unit) }
+                })
+                withTimeout(2000) { entered.await() }
+                assertTrue(broker.active(original.copy(draft=false,director=true)))
+                assertTrue(broker.submit(this,next,101,1,{throw it}) { fresh.complete(Unit); awaitCancellation() })
+                withTimeout(2000) { retired.await(); fresh.await() }
+                assertFalse(broker.active(original))
+                assertFalse(broker.submit(this,original,102,1,{throw it}) { fail("stale dispatch") })
+                assertTrue(broker.active(next))
+                assertFalse(broker.drained())
+            } finally { broker.clear() }
+            withTimeout(2000) { while (!broker.drained()) yield() }
+        }
+    }
+
+    @Test fun oldSameKeyRetirementCannotRemoveReplacementOrItsOtherSubscribers() = runBlocking<Unit> {
+        val broker=CameraInputBroker()
+        val draft=CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,
+            "net","scope","private",540,55,22,draft=true)
+        val entered=CompletableDeferred<Unit>()
+        val finish=CompletableDeferred<Unit>()
+        val replacement=CompletableDeferred<Unit>()
+        val done=CompletableDeferred<Unit>()
+        try {
+            assertTrue(broker.submit(this,draft,1,1,{throw it}) {
+                withContext(NonCancellable) { entered.complete(Unit); finish.await() }
+            })
+            withTimeout(2000) { entered.await() }
+            broker.clear()
+            assertFalse(broker.drained())
+            assertTrue(broker.submit(this,draft,2,1,{throw it}) {
+                try { replacement.complete(Unit); awaitCancellation() }
+                finally { done.complete(Unit) }
+            })
+            yield()
+            assertFalse("a draining IO call still owns the last slot",replacement.isCompleted)
+            assertTrue(broker.active(draft.copy(draft=false)))
+            assertTrue(broker.active(draft.copy(draft=false,director=true)))
+            finish.complete(Unit)
+            withTimeout(2000) { replacement.await() }
+            broker.retain { !it.draft }
+            broker.retain { it.director }
+            assertFalse(done.isCompleted)
+            assertTrue(broker.active(draft.copy(draft=false,director=true)))
+            broker.retain { false }
+            withTimeout(2000) { done.await() }
+        } finally {
+            finish.complete(Unit)
+            broker.clear()
+        }
+    }
+
     @Test fun theSameDeadlineGuidesFetchAndStaging() {
         val a=PickerMediaWindow(0,0,1920000)
         val b=PickerMediaWindow(1920,1920000,1920000)

@@ -1253,8 +1253,14 @@ class AppState(
     private var localChosen = false
     var castDeviceName by mutableStateOf("TV")
         private set
-    var castPlaybackHandedOff by mutableStateOf(false)
-        private set
+    private var remoteOwnsProgramme by mutableStateOf(false)
+    var castPlaybackHandedOff: Boolean
+        get() = remoteOwnsProgramme
+        private set(value) {
+            if (remoteOwnsProgramme == value) return
+            remoteOwnsProgramme = value
+            retireCameraInputs()
+        }
     private val remoteCastClock = app.grandvisor.cast.local.RemotePlaybackClock { android.os.SystemClock.elapsedRealtime() }
     private val castTimingClockProbe = app.grandvisor.cast.local.CastTimingClockProbe {
         android.os.SystemClock.elapsedRealtime()
@@ -1695,7 +1701,10 @@ class AppState(
     private var externalRequestDeadline = 0L
     internal fun reportExternalDisplayStatus(text: String) { message = text }
     internal fun setExternalDisplay(output: ExternalPresentationOutput?, name: String = externalDisplayName) {
-        if (externalDisplayOutput !== output) externalDisplayGeneration++
+        if (externalDisplayOutput !== output) {
+            externalDisplayGeneration++
+            retireCameraInputs()
+        }
         externalDisplayOutput = output
         externalDisplayName = name
         externalArchiveHandoff?.takeIf { it.output !== output }?.job?.cancel()
@@ -2962,7 +2971,7 @@ class AppState(
                                     directed.presented=true
                                     directed.startViewingInterval(now)
                                 }
-                                recordReceiverMotion(it,body)
+                                recordReceiverMotion(it,body,pairedMotionReceipt)
                                 android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
                             }
                         return
@@ -4006,7 +4015,7 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
-                            recordReceiverMotion(it,event)
+                            recordReceiverMotion(it,event,googleMotionReceipt)
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
                     }
@@ -5827,7 +5836,7 @@ class AppState(
                                     observeReceiverRevision(receipt.revision,receipt.visibleWindows)
                                     directed?.exposure?.expect(receipt.revision)
                                     pairedMotionReceipt.request(connection,localLoadId,receipt.revision,receipt.visibleWindows,
-                                        android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(model))
+                                        android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(model), sourceScene = model)
                                 } else pairedMotionReceipt.cancel()
                                 pendingRetainedLayout = if (receipt != null && connection != null)
                                     PendingRetainedLayout(session, connection, receipt, android.os.SystemClock.elapsedRealtime(), model, directed) else null
@@ -5905,7 +5914,7 @@ class AppState(
                                 val revision = ++retainedLayoutSerial
                                 observeReceiverRevision(revision,scene.windows.size)
                                 googleMotionReceipt.request(sender,googleLoadId,revision,scene.windows.size,
-                                    android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(scene))
+                                    android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(scene), sourceScene = scene)
                                 sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
                                     JSONObject().put("type","scene").put("scene",app.grandvisor.cast.CastSceneProtocol.encode(scene))
                                         .put("layoutRevision",revision).put("playbackId",googleLoadId).toString())
@@ -7058,7 +7067,13 @@ class AppState(
     private val replayPreviewGeneration = java.util.concurrent.atomic.AtomicLong()
     internal var hudClockEpoch by mutableLongStateOf(0L)
         private set
+    // Retire speculative interests only. Claimed feeds have already left the pool.
+    private fun retireCameraInputs() {
+        selectedInputs.clear()
+        clearPublishedPreparation()
+    }
     private fun advanceHudClockEpoch(){
+        retireCameraInputs()
         cameraDecisions.invalidate()
         directorCoverageNotice=null
         directorPitVisits=emptyList()
@@ -7273,6 +7288,7 @@ class AppState(
     private fun invalidatePlayOffers() {
         detachedAvcProgramme?.attachment?.feed?.playerOrNull?.takeUnless { it.isReleased }?.playWhenReady = false
         playOfferEpoch.invalidate()
+        retireCameraInputs()
         manualCameraOrder.clear()
         sharedArchiveMiss.clear()
         avcDeclined = emptyList()
@@ -11924,7 +11940,7 @@ class AppState(
         }
     }
 
-    private fun recordReceiverMotion(ms:Long, packet: org.json.JSONObject) {
+    private fun recordReceiverMotion(ms:Long, packet: org.json.JSONObject, gate: app.grandvisor.cast.CastMotionReceipt) {
         // Receiver intervals never share the sender's time origin. Keep
         // the residual (transport and callback scheduling) separate.
         val receivedNs = System.nanoTime()
@@ -11933,6 +11949,7 @@ class AppState(
             if (selectionTrace === pending.trace && pending.revision > 0 && pending.receipt == null &&
                 pending.revision == packet.optLong("layoutRevision",-1L) && receiverMatches(pending)) {
                 pending.receipt = JSONObject().put("intent",pending.trace.id)
+                    .put("matchedAtlas",gate.consumeEvidence(pending.revision))
                     .put("layoutRevision",pending.revision).put("senderDispatchNs",pending.dispatchNs)
                     .put("senderReceiptNs",receivedNs).put("senderElapsedMs",ms)
                     .put("receiverFirstNs",span?.firstNs).put("receiverMotionNs",span?.motionNs)

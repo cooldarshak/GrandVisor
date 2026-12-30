@@ -1,10 +1,39 @@
 package app.grandvisor.cast
 
+import app.grandvisor.scene.VideoScene
+import app.grandvisor.scene.VideoSourceRect
+import app.grandvisor.scene.VideoWindow
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun motionRequiresExactSampledAtlasEvenWhenSourceSizesAndLaneNumbersMatch() {
+        val scene = VideoScene(1280f,720f,2560,720,2,
+            listOf(VideoWindow(10,1,0f,0f,1280f,720f,0f)))
+        val gate = CastMotionReceipt()
+        val owner = Any()
+        gate.request(owner,"load",6,1,100L,motionLanes(scene),sourceScene = scene)
+        val reply = JSONObject().put("playbackId","load").put("layoutRevision",6)
+            .put("visibleWindows",1).put("lanes","10:1").put("firstPtsUs",0).put("nextPtsUs",20000)
+        assertNull(gate.receive(owner,"load",reply,101L))
+        val swapped = scene.copy(sourceRects = listOf(VideoSourceRect(1280,0,1280,720),
+            VideoSourceRect(0,0,1280,720)))
+        assertNull(gate.receive(owner,"load",MotionAtlas(swapped).addTo(reply),102L))
+        MotionAtlas(scene).addTo(reply)
+        assertNull(gate.receive(owner,"load",reply.put("atlasHeight",736),103L))
+        reply.put("atlasHeight",720).getJSONArray("sampledRects").getJSONArray(1).put(0,"1280")
+        assertNull(gate.receive(owner,"load",reply,104L))
+        MotionAtlas(scene).addTo(reply).getJSONArray("sampledRects").put(JSONObject.NULL)
+        assertNull(gate.receive(owner,"load",reply,105L))
+        assertEquals(6L,gate.receive(owner,"load",MotionAtlas(scene).addTo(reply),106L))
+        assertNull(gate.receive(owner,"load",reply,107L))
+        assertNull(gate.consumeEvidence(5))
+        reply.put("lanes","bad")
+        assertEquals("10:1",gate.consumeEvidence(6)?.getString("lanes"))
+        assertNull(gate.consumeEvidence(6))
+    }
+
     @Test fun sameCountWithWrongLaneMappingCannotProveMotion() {
         val gate=CastMotionReceipt()
         val owner=Any()

@@ -25,6 +25,33 @@ internal object A12Report {
         }
     }
 
+    internal fun matchedAtlas(raw: JSONObject?): JSONObject? {
+        val rects = raw?.optJSONArray("sampledRects") ?: return null
+        if (rects.length() !in 1..24) return null
+        val width = raw.opt("atlasWidth") as? Int ?: return null
+        val height = raw.opt("atlasHeight") as? Int ?: return null
+        if (width !in 1..65536 || height !in 1..65536) return null
+        val lanes = raw.opt("lanes") as? String ?: return null
+        if (lanes.length !in 3..384) return null
+        val ids = mutableSetOf<Int>()
+        for (pair in lanes.split(',')) {
+            val id = pair.substringBefore(':').toIntOrNull() ?: return null
+            val source = pair.substringAfter(':').toIntOrNull() ?: return null
+            if (source !in 0 until rects.length() || pair != "$id:$source" || !ids.add(id) || ids.size > 24) return null
+        }
+        val clean = JSONArray()
+        for (i in 0 until rects.length()) {
+            val r = rects.optJSONArray(i) ?: return null
+            if (r.length() != 4) return null
+            val values = (0..3).map { r.opt(it) as? Int ?: return null }
+            val (x,y,w,h) = values
+            if (w !in 1..width || h !in 1..height || x !in 0..width-w || y !in 0..height-h) return null
+            clean.put(JSONArray(values))
+        }
+        return JSONObject().put("atlasWidth",width).put("atlasHeight",height)
+            .put("lanes",lanes).put("sampledRects",clean)
+    }
+
     // A–F receipts keep their own controller counts and step identifiers.
     // Never copy free-form detail, or include this phase in the A12 denominator.
     internal fun cameraManifest(raw:JSONObject):JSONObject {
@@ -168,6 +195,7 @@ internal object A12Report {
         row.put("report",evidence.put("feeds",feeds))
         val receiver = report.optJSONObject("receiver")?.select(
             "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
+        receiver?.put("matchedAtlas",matchedAtlas(report.optJSONObject("receiver")?.optJSONObject("matchedAtlas")))
         evidence.put("receiver",receiver)
         val upper = if (same) receiverBound(receiver,id,start) else null
         row.put("upperBoundNs",upper)

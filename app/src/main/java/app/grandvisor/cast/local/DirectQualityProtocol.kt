@@ -1,5 +1,7 @@
 package app.grandvisor.cast.local
 
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import app.grandvisor.VideoQuality
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,4 +46,30 @@ internal object DirectQualityProtocol {
         if (quality == VideoQuality.AUTO) null else offered.asSequence()
             .filter { valid(it.first, it.second) && it.first <= quality.maxWidth && it.second <= quality.targetHeight }
             .maxOfOrNull { it.second }
+
+    /** Keep the requested height first in priority, with lower alternatives
+     * only inside the same seamless group and authorization. Media3 owns
+     * individual exclusions. No source, licence or player replacement. */
+    fun recoveryTracks(
+        quality: VideoQuality, exact: List<Int>, supported: List<Int>, secure: Boolean,
+        formatAt: (Int) -> Format, seamless: (IntArray) -> Boolean,
+    ): List<Int> {
+        if (quality == VideoQuality.AUTO || exact.isEmpty()) return exact
+        val first = formatAt(exact.first())
+        if (first.sampleMimeType != MimeTypes.VIDEO_H265 || first.codecs.isNullOrBlank() ||
+            first.height !in 1..quality.targetHeight || first.width !in 1..quality.maxWidth ||
+            first.frameRate <= 0f || !first.frameRate.isFinite() || secure != (first.drmInitData != null)) return exact
+        fun compatible(index: Int): Boolean {
+            val format = formatAt(index)
+            return format.sampleMimeType == first.sampleMimeType && format.codecs == first.codecs &&
+                format.drmInitData == first.drmInitData && format.cryptoType == first.cryptoType &&
+                format.frameRate == first.frameRate && format.colorInfo == first.colorInfo &&
+                format.rotationDegrees == first.rotationDegrees && format.width in 1..quality.maxWidth
+        }
+        if (exact.any { !compatible(it) || formatAt(it).height != first.height }) return exact
+        val lower = supported.filter { formatAt(it).height in 1 until first.height && compatible(it) }
+        if (lower.isEmpty()) return exact
+        val candidates = (exact + lower).sorted()
+        return if (seamless(candidates.toIntArray())) candidates else exact
+    }
 }

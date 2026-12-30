@@ -49,6 +49,18 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     }catch{/* Receiver does not expose this optional counter. */}
     return null;
   };
+  // This is the same pixel map used by quads(). A lane number and
+  // dimensions alone cannot distinguish two equal-size camera crops.
+  const sampledAtlas=()=>{
+    const columns=atlas.atlasColumns??atlas.sources;
+    const cw=atlas.sourceCodedWidth??atlas.atlasWidth/columns,ch=atlas.sourceCodedHeight??atlas.atlasHeight;
+    return {atlasWidth:atlas.atlasWidth,atlasHeight:atlas.atlasHeight,
+      sampledRects:Array.from({length:atlas.sources},(_,i)=>{
+        const crop=atlas.sourceRects?.[i];
+        return [crop?.x??(i%columns)*cw,crop?.y??Math.floor(i/columns)*ch,
+          crop?.width??atlas.sourceDisplayWidth??cw,crop?.height??atlas.sourceDisplayHeight??ch];
+      })};
+  };
   const beginMotion=(accepted,id,count,targetUtcMs=null,lanes=null,dropped=droppedFrames())=>{
     revision=id;
     pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted,dropped};
@@ -248,14 +260,19 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     },
     // Only called after a successful draw of a video-frame callback.
     // CAF status, sender ACK, polling and layout-only redraws cannot advance this.
-    drawnFrame:time=>{
+    drawnFrame:(time,submittedAt)=>{
       const proof=pendingMotion;
       if(!proof)return;
       const observed=performance.now();
       if(observed<proof.accepted||observed-proof.accepted>15000||!adopted()||video.seeking||video.ended){
         pendingMotion=null;return;
       }
-      if(!Number.isFinite(time)||time<0||time>604800||video.paused||video.readyState<2){
+      // rVFC may run after an edit for an image submitted before it.
+      // presentationTime is the browser compositor submission time on the
+      // same monotonic clock, never proof of physical display.
+      if(!Number.isFinite(submittedAt)||submittedAt<proof.accepted||submittedAt>observed||
+        (!baked&&(video.videoWidth!==atlas.atlasWidth||video.videoHeight!==atlas.atlasHeight))||
+        !Number.isFinite(time)||time<0||time>604800||video.paused||video.readyState<2){
         proof.first=null;return;
       }
       if(proof.targetUtcMs!==null){
@@ -277,7 +294,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           {drops:dropped-proof.dropped}:{}),
         ...(typeof video.muted==='boolean'&&Number.isFinite(video.volume)?
           {audioEnabled:!video.muted&&video.volume>0}:{}),
-        visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes}:{}),firstPtsUs:proof.first,nextPtsUs:pts});}catch{/* Observations cannot fail video. */}
+        visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes,...sampledAtlas()}:{}),firstPtsUs:proof.first,nextPtsUs:pts});}catch{/* Observations cannot fail video. */}
     },
     rendered:(sources,frameMediaTime)=>{
       // The CAF player must have adopted this exact media, not the previous

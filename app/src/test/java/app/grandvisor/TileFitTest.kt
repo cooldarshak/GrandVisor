@@ -52,6 +52,18 @@ class TileFitTest {
     }
 
     @Test
+    fun temporaryExclusionsRecoverTheHighestAvailableRungWithoutCrossingTheManualCap() {
+        val tracks = listOf(1920 to 1080, 960 to 540, 640 to 360, 960 to 540, 480 to 270)
+        val until = listOf(0L, 500L, 0L, 900L, 0L)
+        fun choose(time: Long, cap: Int = 540) = highestEligibleVideoHeight(tracks, cap) { until[it] > time }
+        assertEquals(360, choose(499))
+        assertEquals(540, choose(500))
+        assertEquals(540, choose(900))
+        assertEquals(270, choose(900, 270))
+        assertEquals(null, highestEligibleVideoHeight(tracks, 540) { true })
+    }
+
+    @Test
     fun aFeedAloneHasTheWholeConnection() {
         assertEquals(listOf(1f), bandwidthShares(listOf(1920f * 1080f)))
     }

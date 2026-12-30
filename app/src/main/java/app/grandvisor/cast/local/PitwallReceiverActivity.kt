@@ -115,6 +115,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var confirmedNativeAudio: Int? = null
     private var nativeProgrammeAudio = false
     private var receiverCaptionReady by mutableStateOf(false)
+    private val directFit = TileFit()
+    private var deferredDirectQualityLoad: String? = null
     private var directQuality = VideoQuality.AUTO
     private var directQualityOffers = org.json.JSONArray()
     private var directActualInput: Pair<Int, Int>? = null
@@ -775,7 +777,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 // The same preference can now match a newly advertised track.
                                 // applyDirectQuality compares actual selector parameters before writing.
                                 directQuality = requested
-                                player?.let { applyDirectQuality(it, it.currentTracks) }
+                                deferredDirectQualityLoad = playbackId().takeIf { pendingAuthorization != null }
+                                if (deferredDirectQualityLoad == null)
+                                    player?.let { applyDirectQuality(it, it.currentTracks, explicit = true) }
                             }
                             "nativeAudio" -> {
                                 val index = NativeAudioControl.decode(requireNotNull(body), playbackId()) ?: return
@@ -985,6 +989,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                    volume:Float=body.optDouble("volume",1.0).toFloat()) {
         check(!receiverRetirementUnverified) { "Previous video decoder release was not confirmed; restart the TV receiver." }
         playData = body; loadingRequested = true
+        deferredDirectQualityLoad = null
         directQuality = body.optJSONObject("metadata")?.optJSONObject("custom")?.let {
             if (it.has("pitwallQualityHeight")) DirectQualityProtocol.parseHeight(it.get("pitwallQualityHeight")) else null
         } ?: VideoQuality.AUTO
@@ -2194,6 +2199,12 @@ class PitwallReceiverActivity : ComponentActivity() {
         incumbent.setPlaybackSpeed(transport.speed)
         incumbent.volume = transport.volume
         incumbent.playWhenReady = transport.playing
+        // A track update may have arrived while the candidate held the load
+        // fence. Reconcile only the restored direct owner, never its successor.
+        val deferred = deferredDirectQualityLoad
+        deferredDirectQualityLoad = null
+        if (isDirectPlayback() && incumbent.currentMediaItem?.mediaId == playbackId())
+            applyDirectQuality(incumbent, incumbent.currentTracks, explicit = deferred == playbackId())
         owner.send(FcastProtocol.ERROR, receipt)
         sendPlayback()
         return true
@@ -2240,8 +2251,9 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun applyDirectQuality(current: ExoPlayer, tracks: androidx.media3.common.Tracks) {
-        if (!isDirectPlayback() || player !== current) return
+    private fun applyDirectQuality(current: ExoPlayer, tracks: androidx.media3.common.Tracks, explicit: Boolean = false) {
+        if (!isDirectPlayback() || player !== current || pendingAuthorization != null ||
+            current.currentMediaItem?.mediaId != playbackId()) return
         val selector = receiverTrackSelector ?: return
         val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
         val offers = groups.flatMap { group ->
@@ -2263,6 +2275,32 @@ class PitwallReceiverActivity : ComponentActivity() {
         }.maxByOrNull { (group, indices) ->
             indices.maxOf { group.getTrackFormat(it).bitrate }
         }
+        val mapped = selector.currentMappedTrackInfo
+        val grant = widevine
+        val stableGrant = grant != null && if (secureOutput) {
+            grant.secureOutput && grant.sessions != null &&
+                window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        } else !grant.secureOutput && grant.sessions == null
+        val indices = choice?.let { (group, exact) ->
+            if (!stableGrant || isTclG09() || !group.isAdaptiveSupported || mapped == null) exact
+            else DirectQualityProtocol.recoveryTracks(directQuality, exact,
+                (0 until group.length).filter { group.isTrackSupported(it) }, secureOutput,
+                group::getTrackFormat) { tracksInGroup ->
+                (0 until mapped.rendererCount).any { renderer ->
+                    if (mapped.getRendererType(renderer) != C.TRACK_TYPE_VIDEO) return@any false
+                    val index = mapped.getTrackGroups(renderer).indexOf(group.mediaTrackGroup)
+                    index >= 0 && mapped.getAdaptiveSupport(renderer, index, tracksInGroup) ==
+                        androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_SEAMLESS
+                }
+            }
+        }
+        val seamless = choice != null && indices != null && indices != choice.second
+        // A refresh may advertise a new, unrelated group. Never force a
+        // passive upward HEVC change across decoder or authorization owners.
+        if (!explicit && renderingReported && current.videoFormat?.sampleMimeType == MimeTypes.VIDEO_H265 &&
+            wanted != null && wanted > (directActualInput?.second ?: 0) &&
+            (!seamless || choice?.first?.isSelected != true || decoderCount != 1)) return
+        directFit.qualityHeight = if (seamless) directQuality.targetHeight else 0
         // The generic Player builder does not expose DefaultTrackSelector's
         // strict constraint policy. Use the selector owned by this exact load.
         val params = selector.buildUponParameters()
@@ -2271,9 +2309,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (directQuality == VideoQuality.AUTO) 1080 else directQuality.maxHeight)
             .setExceedVideoConstraintsIfNecessary(false)
             .apply {
-                choice?.let { (group, indices) ->
-                    setOverrideForType(androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, indices))
-                }
+                if (choice != null && indices != null)
+                    setOverrideForType(androidx.media3.common.TrackSelectionOverride(choice.first.mediaTrackGroup, indices))
             }.build()
         if (params != selector.parameters) selector.parameters = params
     }
@@ -2442,7 +2479,10 @@ class PitwallReceiverActivity : ComponentActivity() {
         receiverProgrammeTrace = programmeTrace
         val renderers = ThinningRenderersFactory(this, cadence, programmeTrace).setEnableDecoderFallback(false)
             .setMediaCodecSelector(ReceiverCodecSelector())
-        val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this)
+        directFit.qualityHeight = 0
+        val selector = if (direct) androidx.media3.exoplayer.trackselection.DefaultTrackSelector(
+            this, TileFitSelectionFactory(directFit, directReceiver = true))
+        else androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this)
         if (direct) selector.parameters = selector.buildUponParameters()
             .setMaxVideoSize(if (directQuality == VideoQuality.AUTO) 1920 else directQuality.maxWidth,
                 if (directQuality == VideoQuality.AUTO) 1080 else directQuality.maxHeight)
@@ -2879,7 +2919,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val (model, receipt, observation) = pendingRetainedLayout ?: return
         if (model !== submitted || model.submissionRevision != receipt.revision || scene !== model || player !== current || generation != viewGeneration ||
             !active || !renderingReported || pendingAuthorization != null || decoderCount != 1 ||
-            receipt.playbackId != playbackId()) return
+            receipt.playbackId != playbackId() || current.currentMediaItem?.mediaId != receipt.playbackId) return
         val owner = connection?.takeIf { it.secureSession != null } ?: return
         val acceptedNs = observation.receivedNs
         pendingRetainedLayout = null
@@ -2894,7 +2934,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (correlation != null && current.isPlaying) lifecycleScope.launch {
             var first: Long? = null
             var firstNs = 0L
-            var lastLatch = baseline
+            var lastLatch = maxOf(baseline, acceptedNs)
             val deadline = System.nanoTime() + 1_440_000_000L
             while (true) {
                 val remaining = deadline - System.nanoTime()
@@ -2910,6 +2950,19 @@ class PitwallReceiverActivity : ComponentActivity() {
                     timingState.clockEpoch != epoch || correlation.presentationGeneration != generationAtDraw) return@launch
                 if (frame.generation != generationAtDraw || frame.latchNs <= lastLatch) return@launch
                 lastLatch = frame.latchNs
+                // A period change can reuse both a decoder and PTS values.
+                // Bind both draws to the current load and installed source map.
+                if (current.currentMediaItem?.mediaId != receipt.playbackId) return@launch
+                val format = current.videoFormat ?: return@launch
+                if (model.atlasGeneration != 0L) {
+                    val descriptor = correlation.atlasFence.installedDescriptor() ?: return@launch
+                    if (descriptor.owner !== current || !correlation.atlasFence.ownsScene(model) ||
+                        correlation.activeEpochFor(descriptor) != generationAtDraw) return@launch
+                }
+                if (!observation.matchesSample(model, format.id, frame.formatId, format.width, format.height)) {
+                    first = null
+                    continue
+                }
                 if (frame.ptsUs < 0) continue
                 val before = first
                 if (before == null || frame.ptsUs < before || frame.ptsUs-before > 1_000_000L) {
@@ -2919,6 +2972,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val counters=current.videoDecoderCounters?.also { it.ensureUpdated() }
                     val moving=observation.addContinuity(receipt.packet(),videoDecoderSerial,programmeUnderruns,
                         counters,counters?.droppedBufferCount)
+                    app.grandvisor.cast.MotionAtlas(model).addTo(moving)
                     owner.send(FcastProtocol.UI_CONTROL, moving.put("action","retainedLayoutMoving")
                         .put("receiverFirstNs",firstNs-acceptedNs)
                         .put("receiverMotionNs",System.nanoTime()-acceptedNs)
@@ -3314,6 +3368,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         timingState.clear(); receiverClockProbeGate.clear(); timingReported = false; lastTimingHealthAtMs = -1L
         handoffTimingDrawnEpoch = -1L
         receiverCaptionTracks = emptyList(); receiverCaptionTrackCount = 0
+        deferredDirectQualityLoad = null
         directQuality = VideoQuality.AUTO; directQualityOffers = org.json.JSONArray(); directActualInput = null
         pendingNativeAudio = null; submittedNativeAudio = null
         val clearScene = sceneView.also { sceneView = null }

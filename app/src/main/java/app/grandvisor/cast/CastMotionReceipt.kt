@@ -1,23 +1,40 @@
 package app.grandvisor.cast
 
+import app.grandvisor.scene.VideoScene
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Receipts are evidence only. No incoming packet can authorize playback.
  * Compare media timestamps on one receiver and elapsed time only on the sender. */
 internal class CastMotionReceipt {
-    private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long, val lanes:String?)
+    private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long, val lanes:String?, val atlas: MotionAtlas?)
     private var current: Request? = null
+    private data class Proof(val revision:Long, val atlas:MotionAtlas, val lanes:String?)
+    private var matched: Proof? = null
+
+    // Export only sender-generated numeric geometry after receiver validation.
+    // A composite-only probe has no lane attribution, even if its packet claims one.
+    @Synchronized fun consumeEvidence(revision: Long): JSONObject? {
+        val receipt = matched?.takeIf { it.revision == revision } ?: return null
+        matched = null
+        return receipt.atlas.addTo(JSONObject().put("lanes",receipt.lanes))
+    }
     // AppState allocates one monotonically increasing retainedLayoutSerial
     // for the lifetime of both gates, even across load and owner changes.
     // A replay must never re-arm a consumed receipt or reset its start.
     private var highWater=0L
-    @Synchronized fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null) {
+    @Synchronized fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null,
+                              sourceScene: VideoScene? = null) {
         if (revision<=highWater || load.isBlank() || load.length>80 || windows !in 1..24 || nowMs<0) return
         highWater=revision
-        current=Request(owner,load,revision,windows,nowMs,lanes)
+        matched = null
+        current = null
+        if (sourceScene != null && (sourceScene.windows.size != windows || sourceScene.sources !in 1..24 ||
+                sourceScene.atlasColumns !in 1..sourceScene.sources || motionLanes(sourceScene) != lanes)) return
+        current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas))
     }
 
-    @Synchronized fun cancel() { current = null }
+    @Synchronized fun cancel() { current = null; matched = null }
     @Synchronized fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
         val wanted = current ?: return null
         fun number(key: String) = when (val value = packet.opt(key)) {
@@ -32,13 +49,44 @@ internal class CastMotionReceipt {
         if (wanted.lanes!=null && packet.opt("lanes")!=wanted.lanes) return null
         if (owner !== wanted.owner || wanted.load != load || packet.opt("playbackId") != load ||
             number("layoutRevision") != wanted.revision || number("visibleWindows") != wanted.windows.toLong() ||
-            first < 0 || last <= first || last-first > 1_000_000L)
+            first < 0 || last <= first || last-first > 1_000_000L || wanted.atlas?.matches(packet) == false)
             return null
         current = null
+        matched = wanted.atlas?.let { Proof(wanted.revision,it,wanted.lanes) }
         return nowMs-wanted.sentMs
     }
 }
 
+
+/** Snapshot the exact atlas sampled by retained edits. Two sources can
+ * share width and height but occupy opposite positions. These are crop
+ * coordinates, never evidence of the encoder's source resolution. */
+internal class MotionAtlas(scene: VideoScene) {
+    private val width = scene.atlasWidth
+    private val height = scene.atlasHeight
+    private val rects = List(scene.sources) { index ->
+        val crop = scene.sourceRects.getOrNull(index)
+        intArrayOf(crop?.x ?: (index % scene.atlasColumns) * scene.sourceCodedWidth,
+            crop?.y ?: (index / scene.atlasColumns) * scene.sourceCodedHeight,
+            crop?.width ?: scene.sourceDisplayWidth, crop?.height ?: scene.sourceDisplayHeight)
+    }
+
+    fun addTo(packet: JSONObject): JSONObject = packet.put("atlasWidth", width).put("atlasHeight", height)
+        .put("sampledRects", JSONArray().apply {
+            for (rect in rects) put(JSONArray().apply { for (value in rect) put(value) })
+        })
+
+    fun matches(packet: JSONObject): Boolean {
+        if (packet.opt("atlasWidth") != width || packet.opt("atlasHeight") != height) return false
+        val actual = packet.optJSONArray("sampledRects") ?: return false
+        if (actual.length() != rects.size) return false
+        for (index in rects.indices) {
+            val row = actual.optJSONArray(index) ?: return false
+            if (row.length() != 4 || rects[index].indices.any { row.opt(it) != rects[index][it] }) return false
+        }
+        return true
+    }
+}
 
 // Sender and receiver derive this independently from the accepted scene.
 // These are local numeric window/source IDs, never media or account tokens.

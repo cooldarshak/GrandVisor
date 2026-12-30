@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class A12ReportTest {
+    @Test fun retainedAtlasExportKeepsOnlyValidatedNumericCrops() {
+        val rect = JSONArray(listOf(0,0,960,540))
+        val packet = JSONObject().put("lanes","10:0").put("atlasWidth",960).put("atlasHeight",540)
+            .put("sampledRects",JSONArray().put(rect)).put("secret","private")
+        val clean = requireNotNull(A12Report.matchedAtlas(packet))
+        assertTrue(!clean.has("secret"))
+        assertEquals(null,A12Report.matchedAtlas(packet.put("lanes","10:1")))
+        assertEquals(null,A12Report.matchedAtlas(packet.put("lanes","10:0,10:0")))
+        rect.put(0,1)
+        assertEquals(null,A12Report.matchedAtlas(packet.put("lanes","10:0")))
+        assertEquals(0,clean.getJSONArray("sampledRects").getJSONArray(0).getInt(0))
+    }
+
     @Test fun combinedManifestSeparatesLegacyPhasesAndRejectsUnstructuredDetails() {
         val suite=CameraSuite(CameraOutput(CameraOutput.Route.PHONE,false,false,false),42)
         suite.record(CameraSuite.Phase.COLD,"OBSERVED","https://private.example/test")

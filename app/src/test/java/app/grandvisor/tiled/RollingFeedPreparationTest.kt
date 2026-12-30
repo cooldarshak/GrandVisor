@@ -18,7 +18,9 @@ class RollingFeedPreparationTest {
         RollingFeedHandoff(programme, authority, snapshot, 1_000, responseExpiry, window, body)
 
     @Test fun successorJoinsOnePendingReadWithoutInheritingOldPresentation() = runBlocking<Unit> {
-        val pool=PublishedReadPool(1)
+        val pool=PublishedReadPool(1) { 1000L }
+        // The real handoff registers its target before dispatching a waiter.
+        pool.retain(listOf(programme),1000L)
         var opened=0
         var closed=0
         val start=CompletableDeferred<Unit>()
@@ -50,6 +52,53 @@ class RollingFeedPreparationTest {
         assertEquals(1,closed)
         pool.close()
         assertEquals(1,closed)
+    }
+
+    @Test fun lastIndependentWaiterRetiresReadButCannotReturnItsPermitEarly() = runBlocking<Unit> {
+        val pool=PublishedReadPool(1) { 1000L }
+        val owner=this
+        val started=CompletableDeferred<Unit>()
+        val retiring=CompletableDeferred<Unit>()
+        val finish=CompletableDeferred<Unit>()
+        val first=launch {
+            pool.acquire(owner,programme,2500L) {
+                try { started.complete(Unit); awaitCancellation() }
+                finally { withContext(NonCancellable) { retiring.complete(Unit); finish.await() } }
+            }
+        }
+        try {
+            withTimeout(2000L) { started.await() }
+            val second=launch(start=CoroutineStart.UNDISPATCHED) {
+                pool.acquire(owner,programme,2500L) { error("duplicate") }
+            }
+            first.cancelAndJoin()
+            assertFalse(retiring.isCompleted)
+            second.cancelAndJoin()
+            withTimeout(2000L) { retiring.await() }
+            assertEquals(0,pool.permits.availablePermits)
+        } finally { finish.complete(Unit); pool.close() }
+        withTimeout(2000L) { while (pool.permits.availablePermits == 0) yield() }
+        assertTrue(pool.ready.isEmpty())
+    }
+
+    @Test fun removedTargetCannotReopenAndExpiredCompletionIsDiscarded() = runBlocking<Unit> {
+        val pool=PublishedReadPool(1) { 1500L }
+        pool.retain(emptyList(),1000L)
+        var opened=0
+        assertNull(pool.acquire(this,programme,2500L) { opened++; null })
+        assertEquals(0,opened)
+        pool.retain(listOf(programme),1000L)
+        var closed=0
+        assertNull(pool.acquire(this,programme,2500L) {
+            object:RollingFeedPreparation {
+                override val window=PublishedMediaWindow(7_000,10_000)
+                override fun reusable(nowMs:Long)=nowMs<1500L
+                override fun close() { closed++ }
+            }
+        })
+        assertEquals(1,closed)
+        assertTrue(pool.ready.isEmpty())
+        pool.close()
     }
 
     @Test fun reducedCapacityRetainsRenamedReadAndHonoursTheShorterSubscriberDeadline() = runBlocking<Unit> {

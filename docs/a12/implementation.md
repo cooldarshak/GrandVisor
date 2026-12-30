@@ -160,16 +160,16 @@ Regression entry points include A11DeliveryTest, ArchiveFragmentFlightsTest, Rol
 
 ### Coding and qualification are separate measures
 
-Snapshot at 091d074 on rustnativev3. The earlier all-or-nothing counts obscure partial integration. The following is a new, fixed breakdown for progress updates. Count each named coding checkpoint once. No fractional credit. Do not compare the new percentages with the old counts as a speedup. These are counts of engineering deliverables, not estimates of hours remaining or physical acceptance. A checkpoint covering a particular owner does not certify any other owner.
+Checkpoint ledger starting at 091d074 on rustnativev3. The earlier all-or-nothing counts obscure partial integration. The following is a new, fixed breakdown for progress updates. Count each named coding checkpoint once. No fractional credit. Do not compare the new percentages with the old counts as a speedup. These are counts of engineering deliverables, not estimates of hours remaining or physical acceptance. A checkpoint covering a particular owner does not certify any other owner.
 
 **A11 build 193 follow-ups** remain 12/13. Item 12 now includes retained clear Director promotions, compatible rolling ladder selection, idle HLS discovery under the same authority, and repeated direct quality selection. A lower-than-requested representation must remain visible in evidence. Background quality recovery that would replace a healthy protected or composed Cast source remains open. The application must not force a reload to meet this item.
 
-**A12 section 07** has three whole mechanisms complete for their scoped investigations. For finer reporting, count two coding checkpoints per mechanism. The first column identifies an implemented component. The second names its remaining integration or completed companion. This gives 12/18 checkpoints, with 6 larger mechanisms still partial.
+**A12 section 07** has four whole mechanisms complete for their scoped investigations. For finer reporting, count two coding checkpoints per mechanism. The first column identifies an implemented component. The second names its remaining integration or completed companion. This gives 13/18 checkpoints, with 5 larger mechanisms still partial.
 
 | Mechanism | Implemented component | Companion |
 |---|---|---|
 | a | CameraDecision priority before invalidation, deadline and plan-version checks | Open. Bind all layout and remote publication callbacks to the same decision lifecycle. |
-| b | Input broker retains interests and dispatches authorized work independently of publication | Open. Retire every shared read on last subscriber across platform owner transitions. |
+| b | Input broker retains interests and dispatches authorized work independently of publication | Implemented. Retire the last interest on owner change and cancellation. An explicit retained handoff is itself a subscriber. Overlapping Director events share one driver interest. |
 | c | Reuse retained programme and unchanged input on compatible projection and receiver redraw | Open. Incrementally rebase all mixed changes, including protected and receiver edits. |
 | d | Bound master, initialization and index reuse by bytes and authority | Implemented. Adopt compatible in-flight transfers without extending freshness. |
 | e | Evaluate eligible cuts using the measured archive read and renderer frontier | Open. Keep one entry version from dispatch through claim on every capable owner. |
@@ -178,7 +178,7 @@ Snapshot at 091d074 on rustnativev3. The earlier all-or-nothing counts obscure p
 | h | Compare reserve thresholds, read predictions, workers and fallback in shadow | Implemented. Log refusal, unknown inputs and admission without promoting shadow output. |
 | i | Bound picker joins and receiver readiness, coalesce UI work | Open. Remove remaining duplicated scheduling and readiness polling where supported. |
 
-**A12.5 section 11** has 28/40 coding checkpoints. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
+**A12.5 section 11** has 30/40 coding checkpoints. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
 
 | Stage | Implemented code | Open code | Count |
 |---|---|---|---|
@@ -187,9 +187,9 @@ Snapshot at 091d074 on rustnativev3. The earlier all-or-nothing counts obscure p
 | 03 Decision owner | Comparator before supersession in CameraDecision, exact transfer version at submission, CameraReplay first divergence and final verdict for eight reducer events | One binding across every route | 3/4 |
 | 04 Race and interface | Director participant coverage, forecast isolation, retained map and tower visual updates | Complete cross-receiver event accounting through dwell and retirement | 3/4 |
 | 05 Acquisition | Transfer subscriber retention, immutable original initialization on alternate failure, bounded independent metadata reads | Remove remaining serial waits behind account and media ownership where safely separable | 3/4 |
-| 06 Receiver control | Prioritized commands, revision-specific layout receipts, bounded paired startup adoption | Match full source and motion evidence across all supported receiver paths | 3/4 |
+| 06 Receiver control | Prioritized commands, revision-specific layout receipts, bounded paired startup adoption, matched source crops and post-acceptance frame evidence on both retained receivers | None for retained layouts. Baked outputs have composite evidence only | 4/4 |
 | 07 Entry | Earlier predecessor checks, incremental finite vacancy, progressive verification off reader lock | Carry identical entry version through protected and receiver publication | 3/4 |
-| 08 Resources | Explicit quality caps and intentional AVC policy, native capacity notifications, measured admission comparison | Automatic promotion on compatible remote and protected outputs without restart | 3/4 |
+| 08 Resources | Explicit quality caps and intentional AVC policy, native capacity notifications, measured admission comparison, automatic HEVC return on compatible local and direct receiver tracks after temporary exclusion | Incompatible atlas geometry and remote streams without track control remain outside this mechanism | 4/4 |
 | 09 Measured hotspots | Native/JNI transport comparison and cancellation harness | Isolated matched target-device workload runner. Resource and frame-tail comparison. Per-candidate rollback selection from measured wins | 1/4 |
 | 10 Evidence | Single A12 and A–F entry, owner-specific restoration checks, automatic export with strict cold classification | Complete historical probe isolation and integrated per-owner evidence manifest | 3/4 |
 

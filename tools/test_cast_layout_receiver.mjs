@@ -35,7 +35,7 @@ scheduler.videoFrame();assert.equal(rendered,6);assert.equal(scheduled.size,0);
 assert.equal(videoTicks,2); // Layout and HUD wakes cannot claim a media frame.
 let load,custom,options,accepted,preparedGeometry,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
 let bakedAbsoluteTime=null,bakedSeekableRange=null;
-const video={};
+const video={videoWidth:2560,videoHeight:1472};
 const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
 const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;},addEventListener:()=>{},
     getMediaInformation:()=>{mediaQueries++;return mediaInfo;},
@@ -45,6 +45,7 @@ const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;
 const channel=attachCastScene(context,framework,video,(s,newLoad,geometry)=>{accepted=s;preparedGeometry=geometry;if(newLoad)loads++;},(e,keepPicture)=>{
   errors.push(e);preservedPictures.push(keepPicture);
 });
+const drawnFrame=time=>channel.drawnFrame(time,performance.now());
 assert.equal(options.mediaElement,video);assert.equal(options.customNamespaces[NAMESPACE],'JSON');
 const scene={version:1,width:1920,height:1080,atlasWidth:2560,atlasHeight:1472,sources:4,
   atlasColumns:2,sourceCodedWidth:1280,sourceCodedHeight:736,sourceDisplayWidth:1280,sourceDisplayHeight:720,
@@ -107,35 +108,36 @@ const beforeLayout=messages.length;
 video.readyState=3;video.paused=false;
 droppedFrames+=2; // validation-to-first-draw losses still belong to this edit
 video.volume=1;video.muted=false;
-channel.drawnFrame(1.0);channel.drawnFrame(1.0);
+drawnFrame(1.0);drawnFrame(1.0);
 droppedFrames++;
 assert.equal(messages.length,beforeLayout);
-channel.drawnFrame(1.04);channel.drawnFrame(1.08);
+drawnFrame(1.04);drawnFrame(1.08);
 assert.equal(messages.length,beforeLayout+1);
 const {receiverFirstNs,receiverMotionNs,...motion}=messages.at(-1);
 assert.ok(Number.isSafeInteger(receiverFirstNs)&&receiverFirstNs>=0);
 assert.ok(Number.isSafeInteger(receiverMotionNs)&&receiverMotionNs>=receiverFirstNs);
 assert.deepEqual(motion,{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
+  atlasWidth:2560,atlasHeight:1472,sampledRects:[[0,0,1280,720],[1280,0,1280,720],[0,736,1280,720],[1280,736,1280,720]],
   lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000,drops:3,audioEnabled:true});
 // A single picture from a previous revision, pause or replaced load can't
 // complete the pair. Duplicate messages don't clear the first good frame.
 const oldCount=messages.length;
 const edit=layoutRevision=>custom({senderId:'controller',data:{...changedLayout,layoutRevision}});
-edit(6);channel.drawnFrame(2.0);
-edit(7);channel.drawnFrame(2.04);edit(7);
+edit(6);drawnFrame(2.0);
+edit(7);drawnFrame(2.04);edit(7);
 assert.equal(messages.length,oldCount);
-channel.drawnFrame(2.08);
+drawnFrame(2.08);
 assert.equal(messages.length,oldCount+1);
 assert.equal(messages.at(-1).layoutRevision,7);
 assert.equal(messages.at(-1).firstPtsUs,2040000);
-edit(8);channel.drawnFrame(3.0);
-video.paused=true;channel.drawnFrame(3.04);video.paused=false;channel.drawnFrame(3.08);
+edit(8);drawnFrame(3.0);
+video.paused=true;drawnFrame(3.04);video.paused=false;drawnFrame(3.08);
 assert.equal(messages.length,oldCount+1);
-channel.drawnFrame(3.12);
+drawnFrame(3.12);
 assert.equal(messages.at(-1).firstPtsUs,3080000);
-edit(9);channel.drawnFrame(4.0);
-mediaInfo.customData.playbackId='stale';channel.drawnFrame(4.04);
-mediaInfo.customData.playbackId='load2';channel.drawnFrame(4.08);channel.drawnFrame(4.12);
+edit(9);drawnFrame(4.0);
+mediaInfo.customData.playbackId='stale';drawnFrame(4.04);
+mediaInfo.customData.playbackId='load2';drawnFrame(4.08);drawnFrame(4.12);
 assert.equal(messages.length,oldCount+2);
 // A duplicate cannot reset the observation horizon, even at a deadline.
 const nowDescriptor=Object.getOwnPropertyDescriptor(performance,'now');
@@ -143,23 +145,23 @@ let clock=0;
 Object.defineProperty(performance,'now',{configurable:true,value:()=>clock});
 try{
   edit(10);
-  clock=699;channel.drawnFrame(5.0);edit(10);
-  clock=700;channel.drawnFrame(5.04);
+  clock=699;drawnFrame(5.0);edit(10);
+  clock=700;drawnFrame(5.04);
   assert.equal(messages.at(-1).receiverMotionNs,700000000);
   const count=messages.length;
-  edit(11);clock=15699;channel.drawnFrame(6.0);edit(11);
-  clock=15701;channel.drawnFrame(6.04);
+  edit(11);clock=15699;drawnFrame(6.0);edit(11);
+  clock=15701;drawnFrame(6.04);
   assert.equal(messages.length,count);
 }finally{
   if(nowDescriptor)Object.defineProperty(performance,'now',nowDescriptor);
   else delete performance.now;
 }
 // A counter reset or unavailable observation isn't a zero-loss measurement.
-edit(12);droppedFrames=0;channel.drawnFrame(7);channel.drawnFrame(7.04);
+edit(12);droppedFrames=0;drawnFrame(7);drawnFrame(7.04);
 assert.equal(messages.at(-1).layoutRevision,12);
 assert.equal('drops' in messages.at(-1),false);
 video.getVideoPlaybackQuality=()=>{throw Error("optional counter inaccessible");};
-edit(13);channel.drawnFrame(8);channel.drawnFrame(8.04);
+edit(13);drawnFrame(8);drawnFrame(8.04);
 assert.equal(messages.at(-1).layoutRevision,13);
 assert.equal('drops' in messages.at(-1),false);
 delete video.getVideoPlaybackQuality;delete video.volume;delete video.muted;
@@ -317,12 +319,13 @@ assert.deepEqual(messages.at(-1),{type:'rendering',sources:1,playbackId:'baked5'
 const beforeBakedMotion=messages.length;
 custom({senderId:'controller',data:{type:'bakedMotionProbe',playbackId:'baked5',clockId:'producer',
   layoutRevision:7,targetUtcMs:1700000011200}});
-channel.drawnFrame(10.9);channel.drawnFrame(11.1);
-bakedAbsoluteTime=1700000011.2;channel.drawnFrame(11.2);
+drawnFrame(10.9);drawnFrame(11.1);
+bakedAbsoluteTime=1700000011.2;drawnFrame(11.2);
 assert.equal(messages.length,beforeBakedMotion);
-bakedAbsoluteTime=1700000011.24;channel.drawnFrame(11.24);bakedAbsoluteTime=1700000010.5;
+bakedAbsoluteTime=1700000011.24;drawnFrame(11.24);bakedAbsoluteTime=1700000010.5;
 assert.equal(messages.at(-1).type,'layoutMoving');
 assert.equal(messages.at(-1).layoutRevision,7);
+assert.equal('sampledRects' in messages.at(-1),false);
 const bakedProbe={type:'bakedClockProbe',playbackId:'baked5',clockId:'producer',ticket:'probe1'};
 const beforeBakedProbe=messages.length;
 custom({senderId:'unexpected',data:bakedProbe});
@@ -377,6 +380,22 @@ mediaInfo=mixedRequest.media;
 assert.equal(channel.rendered(3),false);
 assert.equal(channel.rendered(4),true);
 assert.deepEqual(messages.at(-1).sourceCrops,[[1280,720],[1272,722],[1264,724],[1256,726]]);
+const beforeMixed=messages.length;
+custom({senderId:'controller',data:{type:'scene',playbackId:'mixed-load',layoutRevision:1,scene:varied}});
+video.paused=false;video.readyState=3;video.seeking=false;
+channel.drawnFrame(11.1);
+channel.drawnFrame(11.14,-10);
+drawnFrame(11.18);
+assert.equal(messages.length,beforeMixed);
+video.videoWidth=1280;
+drawnFrame(11.22);
+video.videoWidth=2560;
+drawnFrame(11.26);
+assert.equal(messages.length,beforeMixed);
+drawnFrame(11.30);
+assert.equal(messages.length,beforeMixed+1);
+assert.equal(messages.at(-1).firstPtsUs,11260000);
+assert.deepEqual(messages.at(-1).sampledRects,[[0,0,1280,720],[1280,0,1272,722],[0,736,1264,724],[1280,736,1256,726]]);
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated
