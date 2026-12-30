@@ -135,6 +135,7 @@ internal class NativeClearArchiveBridge(
             if (requireNativeOutput) return
             state = State(old.epoch + 1, requested, reason = reason)
         }
+        NativeStitchingEngine.capacity.recheckOwners()
         retireDisabled()
         logDecision()
     }
@@ -145,6 +146,7 @@ internal class NativeClearArchiveBridge(
             if (old.context != null && !old.closed)
                 state = old.copy(epoch = old.epoch + 1, published = false, retryAdmission = null, reason = null)
         }
+        NativeStitchingEngine.capacity.recheckOwners()
     }
 
     /** Caller holds the archive cache lock also used by seek/retirement.
@@ -167,6 +169,34 @@ internal class NativeClearArchiveBridge(
         if (current.closed || current.context == null || current.epoch != epoch ||
             Thread.currentThread().isInterrupted)
             throw InterruptedIOException("Native clear archive generation cancelled")
+    }
+
+    private fun openWithCapacity(context: Context, input: Int, output: Int, epoch: Long,
+                                 retry: Boolean, deadlineNs: Long): NativeStitchingEngine {
+        val signal = NativeStitchingEngine.capacity
+        var retries = 0
+        while (true) {
+            checkCurrent(epoch)
+            val seen = signal.version()
+            try {
+                return openEngine(context, input, output)
+            } catch (failure: RuntimeException) {
+                if (!retry || retries >= 3 || (failure !is MemoryAdmissionException &&
+                        failure !is NativeClearArchiveJob.BackpressureException)) throw failure
+                val remaining = deadlineNs - System.nanoTime()
+                if (remaining <= 0) throw failure
+                val cap = minOf(remaining, 50_000_000L shl retries)
+                val before = System.nanoTime()
+                val returned = signal.awaitChange(seen, cap) {
+                    val snapshot = state
+                    !snapshot.closed && snapshot.epoch == epoch
+                }
+                checkCurrent(epoch)
+                if (deadlineNs - System.nanoTime() <= 0) throw failure
+                retries++
+                Log.i("GrandVisorSingleDecoder", "S_NATIVE_ADMISSION_RETRY attempt=$retries returned=$returned waitNs=${System.nanoTime()-before}")
+            }
+        }
     }
 
     private fun logDecision() {
@@ -391,26 +421,14 @@ internal class NativeClearArchiveBridge(
                 engineEpoch = selected.epoch
                 clearProof()
             }
+            val admissionDeadline = System.nanoTime() +
+                timeoutMs.coerceIn(0L, MAX_ARCHIVE_WORKER_WAIT_MS) * 1_000_000L
             fun ensureEngine(bytes: Int) {
                 val existing = engine?.budget
                 if (existing != null && existing.inputBytes >= inputSize && existing.outputBytes >= bytes) return
                 closeOwned()
-                var retries = 0
-                while (true) {
-                    checkCurrent(selected.epoch)
-                    try {
-                        engine = openEngine(context, inputSize, bytes)
-                        engineEpoch = selected.epoch
-                        return
-                    } catch (failure: RuntimeException) {
-                        if (retries >= 3 || (failure !is MemoryAdmissionException &&
-                                failure !is NativeClearArchiveJob.BackpressureException)) throw failure
-                        val delayMs = 50L shl retries
-                        retries++
-                        Log.i("GrandVisorSingleDecoder", "S_NATIVE_ADMISSION_RETRY attempt=$retries delayMs=$delayMs")
-                        Thread.sleep(delayMs)
-                    }
-                }
+                engine = openWithCapacity(context, inputSize, bytes, selected.epoch, true, admissionDeadline)
+                engineEpoch = selected.epoch
             }
             var growth = 0
             var workerRetry = false
@@ -858,25 +876,14 @@ internal class NativeClearArchiveBridge(
                 }
                 return required.toInt()
             }
+            val admissionDeadline = System.nanoTime() +
+                timeoutMs.coerceIn(0L, MAX_ARCHIVE_WORKER_WAIT_MS) * 1_000_000L
             fun openSized(required: Int) {
                 closeOwned()
                 checkCurrent(selected.epoch)
                 reason = "NATIVE_CLEAR_MEMORY_OR_ENGINE_ADMISSION"
-                var retries = 0
-                while (true) {
-                    checkCurrent(selected.epoch)
-                    try {
-                        engine = openEngine(requireNotNull(selected.context), inputSize, required)
-                        break
-                    } catch (failure: RuntimeException) {
-                        if (!requireNativeOutput || retries >= 3 ||
-                            (failure !is MemoryAdmissionException && failure !is NativeClearArchiveJob.BackpressureException)) throw failure
-                        val delayMs = 50L shl retries
-                        retries++
-                        Log.i("GrandVisorSingleDecoder", "S_NATIVE_ADMISSION_RETRY attempt=$retries delayMs=$delayMs")
-                        Thread.sleep(delayMs)
-                    }
-                }
+                engine = openWithCapacity(requireNotNull(selected.context), inputSize, required,
+                    selected.epoch, requireNativeOutput, admissionDeadline)
                 engineEpoch = selected.epoch
                 clearProof()
             }
@@ -1202,6 +1209,7 @@ internal class NativeClearArchiveBridge(
             val old = state
             state = State(old.epoch + 1, old.requested, reason = "ARCHIVE_CLOSED", closed = true)
         }
+        NativeStitchingEngine.capacity.recheckOwners()
         retireDisabled()
     }
 

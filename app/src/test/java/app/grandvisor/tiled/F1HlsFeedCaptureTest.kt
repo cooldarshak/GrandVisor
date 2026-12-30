@@ -1072,9 +1072,18 @@ class F1HlsFeedCaptureTest {
                 acquired.segment(1)
             }
             val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(4)
-            while (consumerThread.get()?.state != Thread.State.WAITING && System.nanoTime() < deadline)
+            // A bounded condition wait may report TIMED_WAITING. A blocked second
+            // source open would also report that state, but would bypass the join.
+            fun joinedProduction(): Boolean {
+                val stack = consumerThread.get()?.stackTrace ?: return false
+                return stack.any { it.className == ArchiveSegmentSingleFlight::class.java.name && it.methodName == "runCurrent" } &&
+                    stack.any { it.className == java.util.concurrent.CompletableFuture::class.java.name && it.methodName == "get" }
+            }
+            while (!demand.isDone && !joinedProduction()) {
+                assertTrue("foreground did not join production", System.nanoTime() < deadline)
                 Thread.sleep(5)
-            assertEquals("foreground must wait on the existing group", Thread.State.WAITING, consumerThread.get()?.state)
+            }
+            assertFalse("foreground completed before warm group release", demand.isDone)
             release.countDown()
             demand.get(12, java.util.concurrent.TimeUnit.SECONDS).fill(0)
             for (i in 0 until 8) assertEquals("source $i must be fetched exactly once", 1,

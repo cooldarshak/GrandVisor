@@ -203,7 +203,34 @@ public final class NativeStitchingEngine implements AutoCloseable {
             return view.equals(ByteBuffer.wrap(reference));
         }
     }
-    static long releaseFragment(long id) { return nativeFragmentRelease(id); }
+    // Sample before open so a concurrent return between rejection and parking
+    // is visible. A change permits another budget check, never an allocation.
+    static final class Capacity {
+        private volatile long version;
+        long version() { return version; }
+        synchronized void returned() {
+            version++;
+            notifyAll();
+        }
+        synchronized void recheckOwners() { notifyAll(); }
+        synchronized boolean awaitChange(long seen, long nanos, java.util.function.BooleanSupplier current)
+                throws InterruptedException {
+            long start = System.nanoTime();
+            while (version == seen && current.getAsBoolean()) {
+                long left = nanos - (System.nanoTime() - start);
+                if (left <= 0) return false;
+                java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, left);
+            }
+            return version != seen;
+        }
+    }
+    static final Capacity capacity = new Capacity();
+
+    static long releaseFragment(long id) {
+        long result = nativeFragmentRelease(id);
+        if (result == 1L) capacity.returned();
+        return result;
+    }
     static void trimFragments() { if (libraryReady) nativeFragmentTrim(); }
 
     private static native byte[] nativeProtectedHeader(byte[] packet);
@@ -423,5 +450,6 @@ public final class NativeStitchingEngine implements AutoCloseable {
         input=null;output=null;
         long result=nativeClose(id);
         if(result!=1)throw new IllegalStateException("Native close failed: "+result);
+        capacity.returned();
     }
 }
