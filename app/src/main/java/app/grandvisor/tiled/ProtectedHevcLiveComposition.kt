@@ -252,6 +252,7 @@ internal object ProtectedHevcLiveComposition {
         var outputInitializationSegment: ByteArray? = null
         var outputRepresentationSignature: List<Any?>? = null
         var outputSequenceNumber: Long = 1L
+        var isolatedSequenceAvailable = false
         var lastComposedMasterSequenceOrdinal: Long = -1L
         val outputHistory = mutableListOf<OutputFragment>()
         @Volatile var composedFragments: Long = 0L
@@ -416,6 +417,21 @@ internal object ProtectedHevcLiveComposition {
         selectFeeds(group, labels, sourceTileIndices, fullPictures, localNativeHeader,
             nativeHeaderRequested = true, castNativeHeader = castNativeHeader,
             nativeContext = nativeContext.applicationContext)
+        // Only a non-evicting, newly reserved local group can be a successor.
+        sessions.getValue(group).isolatedSequenceAvailable = requireFreeSlot && localNativeHeader && !castNativeHeader
+    }
+
+    /** Set the output writer's first mfhd number before any source arrives.
+     * Keep the publication count, sample clocks and protection state independent. */
+    @Synchronized internal fun seedIsolatedSuccessor(group: String, nextSequence: Long): Boolean {
+        val session = sessions[group] ?: return false
+        if (nextSequence !in 1L..0xffff_ffffL || !session.isolatedSequenceAvailable || session.retired ||
+            session.coldOwner != null || session.composedFragments != 0L || session.hasPublishedOutput ||
+            session.outputHistory.isNotEmpty() || session.lastFailure != null || group in pendingInitializations ||
+            session.feeds.values.any { it.sourceRevision != 0L || it.initializationSegment != null }) return false
+        session.isolatedSequenceAvailable = false
+        session.outputSequenceNumber = nextSequence
+        return true
     }
 
     // Explicit reference-only fixture entry point when context is absent.

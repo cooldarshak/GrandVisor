@@ -2459,6 +2459,10 @@ internal class HevcArchiveVodSession(
     internal fun spliceCompatible(next: HevcArchiveVodSession, programme: String): Boolean =
         owners.get() == 1 && next.owners.get() == 1 && sameSpliceMedia(next, programme)
 
+    internal val hasRelayBitrateEvidence: Boolean
+        get() = !closed && adaptiveVideoEligible && !localProgressiveEnabled &&
+            sourceInputs.all { (it.format?.averageBitrate ?: 0) > 0 }
+
     /** The relay already owns a lease and cannot change its published layout,
      * playlists or initialization. Only a declared bitrate improvement within
      * that exact geometry is eligible. Check all seekable parents on IO. */

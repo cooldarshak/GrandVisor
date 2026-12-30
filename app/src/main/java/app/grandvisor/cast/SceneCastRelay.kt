@@ -62,6 +62,28 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
 
     @Volatile private var successor: Successor? = null
 
+    // This budget belongs to the load, even if its scene publisher restarts.
+    private val passiveClaimed = AtomicBoolean(false)
+    @Volatile private var passiveFinished = false
+    internal val needsBitrateSample: Boolean get() {
+        val installed = installedQuality ?: return false
+        if (passiveFinished || stopped.get() || !metadataReady || successor != null ||
+            !session.hasRelayBitrateEvidence) return false
+        val sizes = session.actualSourceDimensions
+        return installed.retainInstalled(installed, sizes, sizes)
+    }
+
+    internal fun claimBitrateRetry(proof: app.grandvisor.CastQualitySnapshot): Boolean {
+        if (!needsBitrateSample || installedQuality?.sameAuthority(proof) != true) return false
+        val fence = videoFence.snapshot()
+        return fence.generation == 0L && fence.verifiedEndUs > 0L &&
+            fence.verifiedEndUs == fence.admittedEndUs && fence.verifiedEndUs == fence.servedEndUs &&
+            fence.servedGroup == fence.admittedGroup && fence.admittedGroup + 1 in 1 until session.segmentCount &&
+            passiveClaimed.compareAndSet(false, true)
+    }
+
+    internal fun finishBitrateRetry() { passiveFinished = true }
+
     /** The caller rechecks receiver/load ownership on its original dispatcher.
      * Only video changes. The URL, audio, captions and all admitted parents
      * remain owned by the original session for the lifetime of the relay. */

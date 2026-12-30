@@ -541,6 +541,8 @@ class FeedPlayer(
             session.frameRate, if (session.adaptiveVideoEligible) session.codecFormatId else reuse?.codecFormatId ?: session.codecFormatId, reuse?.generation,
             session.encodedSlotCount,
         )
+    internal fun nextRollingSequence(id: String?): Long? = protectedLiveDashSource?.nextSequenceForCrop(id)
+
     internal fun rollingAtlasRepresentationId(): String = checkNotNull(protectedLiveDashSource).codecFormatId
 
     internal fun canKeepRollingVideoRole(atlas:app.grandvisor.scene.InstalledAtlasDescriptor,

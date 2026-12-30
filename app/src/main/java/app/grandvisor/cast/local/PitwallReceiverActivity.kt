@@ -588,6 +588,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
+            .put("pitwallQualityRecovery", 1)
             .put("pitwallNativeDirectorPreparation", 1)
             .put(FcastProtocol.REPLAY_PREPARATION_CAPABILITY, 1)
             .put("pitwallNativeAtlasLimit", NativeCastFeedLimit.CURRENT)
@@ -943,6 +944,28 @@ class PitwallReceiverActivity : ComponentActivity() {
                 "Automatic cameras require a compatible paired programme continuation"
             }
         }
+        if (custom?.optBoolean("pitwallQualityRecovery") == true) {
+            // A quality cut can only extend the active paired load. Never
+            // accept this as a standalone PLAY or a new entitlement request.
+            val old = requireNotNull(scene)
+            val next = CastSceneProtocol.decode(requireNotNull(requestedScene))
+            val incumbent = requireNotNull(player)
+            val key = requireNotNull(PairedReplayPreparationKey.parse(body))
+            val prior = requireNotNull(playData?.optJSONObject("metadata")?.optJSONObject("custom"))
+            val previousGrant = prior.optJSONObject("pitwallLicense")?.let { ReceiverLicenseRequest.decode(it) }
+            require(!prepareOnly && !custom.has("pitwallAutomaticCamera") && pitwallPeer &&
+                connection?.secureSession != null && active && renderingReported && decoderCount == 1 &&
+                pendingAuthorization == null && queuedReplayCut == null && samePlayerReplayLoad == null &&
+                playbackId() == key.previousId && key.authorization == previousGrant &&
+                sameQueuedProgramme(custom, incumbent, key.programme) &&
+                old.atlasGeneration != 0L && old.codecFormatId == incumbent.videoFormat?.id &&
+                old.codecFormatId != key.representation && old.sources == next.sources &&
+                old.atlasWidth == next.atlasWidth && old.atlasHeight == next.atlasHeight &&
+                old.windows.size == old.sources && next.windows.size == next.sources &&
+                old.windows.associate { it.id to it.source } == next.windows.associate { it.id to it.source }) {
+                "The current TV programme cannot accept this quality update"
+            }
+        }
         if (custom?.optBoolean("pitwallHandoffNative") == true) {
             require(pitwallPeer && direct == null && body.getString("container").equals("application/dash+xml", true) &&
                 custom.optJSONObject("pitwallStream") != null && requestedScene != null &&
@@ -1161,7 +1184,12 @@ class PitwallReceiverActivity : ComponentActivity() {
             if (!rejectUnvalidatedPlay(body)) throw error
             return
         }
-        val automatic=prepared.metadata.optBoolean("pitwallAutomaticCamera")
+        val qualityRecovery = prepared.metadata.optBoolean("pitwallQualityRecovery")
+        val recoveryAtlas = if (qualityRecovery) sceneCodecCorrelation?.atlasFence?.submittedDescriptor() else null
+        val recoveryNetwork = if (qualityRecovery) DefaultNetworkEpoch.snapshot() else null
+        val recoveryDecoder = videoDecoderSerial
+        val recoveryClock = timingState.clockEpoch
+        val automatic = prepared.metadata.optBoolean("pitwallAutomaticCamera") || qualityRecovery
         if (!ReceiverReplayWindow.mayReplace(automatic,(queuedReplayCut?.request ?: pendingAuthorization)?.automatic)) {
             FcastProtocol.retainedLoadError(playbackId(),prepared.metadata.optString("playbackId"),
                 "Manual camera change in progress")?.let { connection?.send(FcastProtocol.ERROR,it) }
@@ -1281,6 +1309,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val incumbent = priorPlayer ?: return false
                     val old = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return false
                     val currentProgramme = old.optInt("pitwallProgrammeChannel", -1)
+                    if (qualityRecovery && (recoveryNetwork?.known != true || recoveryNetwork != DefaultNetworkEpoch.snapshot() ||
+                            recoveryAtlas == null || sceneCodecCorrelation?.atlasFence?.submittedDescriptor() !== recoveryAtlas ||
+                            recoveryAtlas.owner !== incumbent || recoveryDecoder != videoDecoderSerial ||
+                            recoveryClock != timingState.clockEpoch ||
+                            playbackId() != continuationId || decoderCount != 1 || !incumbent.isPlaying ||
+                            incumbent.playbackParameters.speed != 1f || candidate.explicitlySought ||
+                            !sameQueuedProgramme(candidateMetadata, incumbent,
+                                NativeAudioControl.initialIndex(candidateMetadata) ?: return false))) return false
                     return replayOrigin != null && incumbent === player && incumbent.playWhenReady &&
                         incumbent.playbackState == Player.STATE_READY && incumbent.playerError == null &&
                         incumbent.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
@@ -1530,6 +1566,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
                     replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned) else null
+                require(!qualityRecovery || continuation?.resized == false) {
+                    "The quality update needs a different decoder configuration"
+                }
                 require(!automaticCamera || continuation != null && automaticProgrammeReady()) {
                     "The automatic camera cannot continue on the current TV player"
                 }
@@ -1625,13 +1664,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 if (!ownsCandidate()) return@launch
                             }
                         }
-                        val canQueue = if (continuation.resized) {
+                        val canQueue = if (continuation.resized || qualityRecovery) {
                             // Only use the same authorized, adaptive hardware codec.
                             // Recheck after the LAN reads, before clipping the incumbent.
                             val fresh = replayContinuation(priorPlayer, candidateMetadata, continuation.expectedVideo,
                                 reusableTimeline.manifest, finalGrant, 1f, continuous = true)
                             if (!ownsCandidate()) return@launch
-                            fresh?.resized == true && fresh.atlas.generation == continuation.atlas.generation
+                            fresh != null && fresh.resized == continuation.resized &&
+                                fresh.atlas.generation == continuation.atlas.generation
                         } else true
                         require(!automaticCamera || canQueue) { "The receiver codec changed during camera preparation" }
                         requested = requestedPosition()
@@ -1678,6 +1718,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 // the playing programme instead. Explicit changes and recovery keep
                 // their ordinary continuation path.
                 if (automaticCamera) {
+                    if (qualityRecovery) throw java.io.IOException("No uninterrupted receiver quality cut")
                     if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
                         "CAST_CAMERA_RETAIN owner=PAIRED_RECEIVER live=$liveContinuation protected=${request != null} " +
                             "resized=${continuation?.resized} previousIdr=UNAVAILABLE_PERIOD_HANDOFF")

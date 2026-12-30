@@ -778,6 +778,10 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
 
     private var publication = Any()
     private var highestAdvertised = 0L
+
+    @Synchronized internal fun nextSequenceForCrop(id: String?): Long? =
+        if (matchesRepresentation(id) && highestAdvertised in 1L until 0xffff_ffffL &&
+            publishedMetadata.lastOrNull()?.sequenceNumber == highestAdvertised) highestAdvertised + 1L else null
     private var effectiveProtection: String? = null
     private var publishedMetadata = emptyList<ProtectedHevcLiveComposition.OutputFragment>()
 

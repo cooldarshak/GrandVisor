@@ -30,6 +30,17 @@ internal class ClearCmafArchiveComposition(
     private var initialization: ByteArray? = null
     private val history = mutableListOf<ProtectedHevcLiveComposition.OutputFragment>()
     private var sequence = 1L
+    private var firstSequence = 1L
+    private var sequenceAvailable = true
+
+    @Synchronized internal fun seedIsolatedSuccessor(nextSequence: Long): Boolean {
+        if (!sequenceAvailable || nextSequence !in 1L..0xffff_ffffL) return false
+        sequenceAvailable = false
+        firstSequence = nextSequence
+        sequence = nextSequence
+        return true
+    }
+
     private val sourceHistory = mutableMapOf<String, MutableList<ByteArray>>()
     var status: String = "WAITING_FOR_CLEAR_CMAF"
         private set
@@ -71,6 +82,7 @@ internal class ClearCmafArchiveComposition(
      * each exact source array before its cancellation/finally cleanup. */
     fun compose(feeds: List<HevcClearCmafGridComposer.Feed>,
                 isCurrent: () -> Boolean = { true }, transferSource: ((Int) -> Unit)? = null) {
+        synchronized(this) { sequenceAvailable = false }
         fun checkCurrent() {
             if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Clear rolling capture superseded")
         }
@@ -304,7 +316,7 @@ internal class ClearCmafArchiveComposition(
 
     fun hasOutput(): Boolean = initialization != null && history.isNotEmpty()
 
-    fun latestOutputVersion(): Long? = if (hasOutput()) sequence - 1L else null
+    fun latestOutputVersion(): Long? = if (hasOutput()) sequence - firstSequence else null
 
     fun outputWindow(shareNative: Boolean = false): ProtectedHevcLiveComposition.OutputWindow? = initialization?.let {
         val init = it.copyOf()
@@ -326,6 +338,11 @@ internal class ClearCmafArchiveComposition(
         history.forEach { it.zero() }; history.clear()
         sourceHistory.values.forEach { fragments -> fragments.forEach { it.fill(0) } }; sourceHistory.clear()
         app.grandvisor.MediaMemoryAccounting.process.record(this, app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE, 0)
-        sequence = 1L; status = "WAITING_FOR_CLEAR_CMAF"
+        synchronized(this) {
+            sequenceAvailable = false
+            sequence = 1L
+            firstSequence = 1L
+        }
+        status = "WAITING_FOR_CLEAR_CMAF"
     }
 }

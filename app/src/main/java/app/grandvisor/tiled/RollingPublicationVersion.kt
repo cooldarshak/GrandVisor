@@ -27,7 +27,8 @@ internal class RollingPublicationVersion {
 
     private var lastPublishedVersion: Long? = null
 
-    private var installedTiming: CmafWindowTiming? = null
+    internal var installedTiming: CmafWindowTiming? = null
+        private set
 
     // A newer network snapshot is not playable until the source accepted it.
     // Conversely an installed preflight window needs no second network poll.

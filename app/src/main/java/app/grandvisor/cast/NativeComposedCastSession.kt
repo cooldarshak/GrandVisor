@@ -88,6 +88,58 @@ internal class NativeComposedCastSession(
         preparationNetwork.takeIf { it.known }?.generation
     )
 
+    private var attemptedRecovery = false
+    var qualityRecovery = false
+        private set
+
+    /** At most one candidate for this installed programme. A successful
+     * successor inherits the spent budget, including after a rollback. */
+    fun claimQualityRecovery(offers: List<PlayInfo>, heights: List<Int>, commentary: String): Boolean {
+        if (attemptedRecovery || closed || !ready || language != commentary ||
+            !preparationNetwork.known || sourceAuthority.network() != preparationNetwork ||
+            offers.size != feeds.size || heights.size != feeds.size || feeds.indices.any { i ->
+                installedOffers[feeds[i].label] !== offers[i] || heights[i] != (feeds[i].preferredHeight ?: 0)
+            }) return false
+        val actual = measuredSizes
+        val available = offeredSourceDimensions
+        if (feeds.none { feed ->
+                val target = feed.preferredHeight ?: return@none false
+                val current = actual[feed.label] ?: return@none false
+                feed.label != audioLabel && current.second < target &&
+                    available[feed.label].orEmpty().any { it.first >= current.first && it.second == target }
+            }) return false
+        attemptedRecovery = true
+        return true
+    }
+
+    fun markQualityRecovery() {
+        attemptedRecovery = true
+        qualityRecovery = true
+    }
+
+    // The candidate has a distinct representation and private relay. Only a
+    // measured improvement under the installed policy can request a queued
+    // quality cut. A newly advertised ladder is insufficient.
+    fun improvesInstalledCrop(next: NativeComposedCastSession, offers: List<PlayInfo>): Boolean {
+        if (contentId != next.contentId || live != next.live || audioLabel != next.audioLabel ||
+            feeds != next.feeds || !matchesQualityRetry(next, offers) || videoRepresentationId == next.videoRepresentationId ||
+            width != next.width || height != next.height || codedWidth != next.codedWidth || codedHeight != next.codedHeight ||
+            geometry == next.geometry) return false
+        val before = measuredSizes
+        val after = next.measuredSizes
+        var improved = false
+        for (feed in feeds) {
+            val prior = before[feed.label] ?: return false
+            val candidate = after[feed.label] ?: return false
+            if (candidate == prior) continue
+            val requested = feed.preferredHeight ?: return false
+            if (candidate.first < prior.first || candidate.second <= prior.second ||
+                candidate.second > requested || feed.label == audioLabel) return false
+            improved = true
+        }
+        return improved
+    }
+
     fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =
         factory.takeIf { sourceAuthority.matches(app.grandvisor.tiled.RollingFeedAuthority(userAgent, token, entitlement, null)) }
 
@@ -145,6 +197,7 @@ internal class NativeComposedCastSession(
     var codedHeight = 0
         private set
     @Volatile private var publishedSizes: Map<String, Pair<Int, Int>> = emptyMap()
+    @Volatile private var measuredSizes: Map<String, Pair<Int, Int>> = emptyMap()
     // Source SPS dimensions from a successful media publication. The
     // receiver may still have earlier segments in its playout buffer.
     val actualSourceDimensions: Map<String, Pair<Int, Int>>
@@ -312,6 +365,7 @@ internal class NativeComposedCastSession(
             selectableAudioIndices = audioTracks.filterValues { it.latestSourceUs == sourceUs }.keys.toSet()
             publishedCoverage = nextCoverage
             publishedSizes = sizes
+            measuredSizes = if (window.fragments.lastOrNull()?.sourceSizes.isNullOrEmpty()) emptyMap() else sizes
             geometry = shape; width = video.width; height = video.height
             codedWidth = video.codedWidth; codedHeight = video.codedHeight
             protectedOutput = !capture.clearOutput || audioTracks.values.any { it.encrypted }

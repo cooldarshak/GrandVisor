@@ -100,7 +100,19 @@ internal class F1ArchiveFeedCapture(
         }
     }
 
-    private fun beginRollingCapture(group: String) {
+    private var isolatedGroup: String? = null
+
+    /** Call after reserving a fresh local production group with requireFreeSlot,
+     * before its first capture. This never imports media or a presentation clock. */
+    @Synchronized internal fun seedIsolatedSuccessor(group: String, nextSequence: Long): Boolean {
+        if (rollingGroup != null || isolatedGroup != null ||
+            hlsCapture?.seedIsolatedSuccessor(group, nextSequence) != true) return false
+        isolatedGroup = group
+        return true
+    }
+
+    @Synchronized private fun beginRollingCapture(group: String) {
+        check(isolatedGroup == null || isolatedGroup == group) { "Isolated rolling owner changed" }
         if (rollingGroup == group) return
         rollingGroup = group
         val staged = preparedSuccessor ?: return

@@ -299,8 +299,20 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private val qualityAttempts = mutableMapOf<String, RollingRungBudget>()
     private var qualityClosed = false
     private var qualityCommitted = false
+    private var isolatedGroup: String? = null
+
+    // Protection is established only after inspecting the real inputs. Seed
+    // both fresh writers while the first capture is excluded by qualityLock.
+    internal fun seedIsolatedSuccessor(group: String, nextSequence: Long): Boolean = synchronized(qualityLock) {
+        if (qualityClosed || qualityOwner != null || isolatedGroup != null ||
+            !ProtectedHevcLiveComposition.seedIsolatedSuccessor(group, nextSequence)) return@synchronized false
+        check(clearComposition.seedIsolatedSuccessor(nextSequence))
+        isolatedGroup = group
+        true
+    }
 
     private fun bindQualityOwner(group: String, feeds: List<F1DashFeedCapture.Feed>) = synchronized(qualityLock) {
+        check(isolatedGroup == null || isolatedGroup == group) { "Isolated HLS owner changed" }
         val current = qualityOwner
         if (qualityClosed || current != null && current.first == group && current.second == feeds)
             return@synchronized

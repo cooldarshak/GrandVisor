@@ -1225,6 +1225,8 @@ class AppState(
     private var localRetainedLayoutReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
+    private var localNativeQualityRecoverySupported = false
+    private var passiveNativeQualityJob: Job? = null
     private var localNativeDirectorPreparationSupported = false
     private var localNativeAtlasLimit = NativeCastFeedLimit.LEGACY
     private var localOutputHandoffMuteSupported = false
@@ -1330,6 +1332,7 @@ class AppState(
     }
     // Main-looper pulses wake preparation only. The callback never grants
     // authority to publish. Recheck load identity and coverage on every wake.
+    private val googleReserveRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val pairedClockRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val castLayoutRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private var castRemoteBuffering = false
@@ -2947,6 +2950,7 @@ class AppState(
             body.optInt("pitwallRetainedLayoutReceipt") == 1
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
+        localNativeQualityRecoverySupported = body.optInt("pitwallQualityRecovery") == 1
         localNativeDirectorPreparationSupported = body.optInt("pitwallNativeDirectorPreparation") == 1
         localNativeAtlasLimit = NativeCastFeedLimit.reported(body.optInt("pitwallNativeAtlasLimit"))
         localOutputHandoffMuteSupported = body.optInt("pitwallOutputHandoffMute") == 1
@@ -3410,10 +3414,11 @@ class AppState(
             !castResources.restoreLocalMedia(load.incumbent, load.replacement)) return false
         retainedLocalLoad = null
         val automatic = nativeDirectorPreflight != null
+        val recovery = (load.replacement as? LocalCastMedia.Native)?.session?.qualityRecovery == true
         if (automatic) nativeDirectorRetryAtMs =
             android.os.SystemClock.elapsedRealtime() + SmartDirector.COOLDOWN_MS
         nativeDirectorPreflight = null
-        rejectedLocalSelection = load.requested.takeUnless { automatic }
+        rejectedLocalSelection = load.requested.takeUnless { automatic || recovery }
         castPreparationJob?.cancel()
         castPreparationJob = null
         check(castCoordinator.restoreLoad(load.nextId, load.previousId, load.previousClockEpoch))
@@ -3427,9 +3432,9 @@ class AppState(
         remoteCastClock.update(retainedPosition, false, playbackSpeed, durationMs)
         castSceneConfirmed = true
         castBusy = false
-        castStatus = if (automatic) "Playing on $castDeviceName."
+        castStatus = if (automatic || recovery) "Playing on $castDeviceName."
             else "The TV kept playing the previous layout. Change the selection or retry casting."
-        if (!automatic) message = castStatus
+        if (!automatic && !recovery) message = castStatus
         when (val incumbent = load.incumbent) {
             is LocalCastMedia.Archive -> startCastSceneUpdates(incumbent.relay)
             is LocalCastMedia.Direct -> startDirectCastSceneUpdates(incumbent.route)
@@ -4129,7 +4134,9 @@ class AppState(
                         android.util.Log.i("PitwallCast", "SCENE_RENDERING_ACK sources=${event.optInt("sources")}")
                     }
                     "receiverStats" -> {
-                        if (!DiagnosticLogs.recording) return@setMessageReceivedCallbacks
+                        if (!DiagnosticLogs.recording && (localChosen || !usesLayoutCastReceiver ||
+                                !castPlaybackHandedOff || castRelay?.needsBitrateSample != true))
+                            return@setMessageReceivedCallbacks
                         val now = android.os.SystemClock.elapsedRealtime()
                         val id = event.optString("playbackId")
                         val sample = app.grandvisor.cast.GoogleReceiverStatsGate.Sample(
@@ -4138,7 +4145,9 @@ class AppState(
                             event.optInt("readyState", -2), event.optInt("paused", -2),
                             event.optInt("seeking", -2), event.optLong("totalFrames", -2),
                             event.optLong("droppedFrames", -2))
-                        if (googleReceiverStats.accept(googleLoadId, id, now, sample)) {
+                        val accepted = googleReceiverStats.accept(googleLoadId, id, now, sample)
+                        if (accepted && castRelay?.needsBitrateSample == true) googleReserveRevision.value++
+                        if (accepted && DiagnosticLogs.recording) {
                             android.util.Log.i("PitwallCast", "GOOGLE_RECEIVER_STATS loadId=$googleLoadId elapsedMs=$now " +
                                 "seq=${sample.sequence} receiverElapsedMs=${sample.receiverElapsedMs} " +
                                 "positionMs=${sample.positionMs} bufferedAheadMs=${sample.bufferedAheadMs} " +
@@ -4250,6 +4259,7 @@ class AppState(
         prepareFullSceneCast(castingActive)
     }
     private fun prepareFullSceneCast(replace: Boolean, qualityReplacement: Boolean = false) {
+        passiveNativeQualityJob?.cancel()
         controls.dispatch(5, flags=(if(castingActive)1 else 0) or (if(replace)2 else 0) or (if(castBusy)4 else 0),
             fallback={ PlaybackControlEffectPolicy.castPrepare(castingActive,replace,castBusy) }) {
             applyFullSceneCast(replace,qualityReplacement)
@@ -4429,9 +4439,13 @@ class AppState(
             try {
                 val expectedLabels = selection.map { it.second }.toSet()
                 val activeComposition = (singleDecoderScenePlayer?.archiveSessionForCast() ?: castRelay?.session)
-                    ?.takeIf { it.sourceLabels.toSet() == expectedLabels && it.sourceLabels.size == expectedLabels.size &&
+                    ?.takeIf { installed -> installed.sourceLabels.toSet() == expectedLabels &&
+                        installed.sourceLabels.size == expectedLabels.size &&
+                        (!qualityReplacement || requestedHeights.none { (label, cap) ->
+                            cap > 0 && (installed.actualSourceDimensions[label]?.second ?: 0) < cap
+                        }) &&
                         QualityDisclosurePolicy.canReuseCastComposition(requestedHeights,
-                            it.actualSourceDimensions, it.offeredSourceDimensions, qualityReplacement) }
+                            installed.actualSourceDimensions, installed.offeredSourceDimensions, qualityReplacement) }
                 if (retainPresentation && verifiedClear && activeComposition == null) {
                     throw IOException("The installed replay changed. The wireless picture is still playing. Retry Cast.")
                 }
@@ -5129,6 +5143,12 @@ class AppState(
             if (timedOut()) {
                 localLoadWatchdog = null
                 android.util.Log.w("PitwallCast", "LOCAL_LOAD_TIMEOUT id=$loadId")
+                if ((retained?.replacement as? LocalCastMedia.Native)?.session?.qualityRecovery == true) {
+                    // The peer has not identified which representation owns
+                    // the output. Keep both leases until it confirms or disconnects.
+                    castStatus = "Waiting for the TV to confirm its current quality."
+                    return@launch
+                }
                 connection.send(app.grandvisor.cast.local.FcastProtocol.STOP)
                 releaseCastRelay()
                 castStatus = "The TV did not confirm its first frame. Playback returned to this device."
@@ -5305,6 +5325,7 @@ class AppState(
         localRetainedLayoutReceiptSupported = false
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
+        localNativeQualityRecoverySupported = false
         localNativeDirectorPreparationSupported = false
         localNativeAtlasLimit = NativeCastFeedLimit.LEGACY
         localOutputHandoffMuteSupported = false
@@ -5410,7 +5431,13 @@ class AppState(
     }
     private fun prepareNativeComposedCast(selected: List<Tile>, targetMs: Long? = null, liveEdge: Boolean = false,
                                           director: NativeDirectorPreparation? = null,
-                                          qualityRetry: Boolean = false) {
+                                          qualityRetry: Boolean = false,
+                                          passiveOwner: app.grandvisor.cast.NativeComposedCastSession? = null) {
+        val passive = passiveOwner != null
+        val displacedRecovery = if (passive) null else passiveNativeQualityJob?.also { it.cancel() }
+        val layoutRevision = castLayoutRevision.value
+        if (passive && (!qualityRetry || director != null || targetMs != null || liveEdge ||
+                nativeComposedCast !== passiveOwner || !nativeQualityWindowOpen())) return
         if (selected.any { it.feed.isDescriptorOnly }) {
             message = "Wait for the selected feeds to finish preparing before casting."
             return
@@ -5487,19 +5514,25 @@ class AppState(
         val continueProgramme = targetMs == null && !liveEdge
         val captureFeeds = streams.map { F1DashFeedCapture.Feed(it.profileLabel, it.url,
             requestedHeights.getValue(it.profileLabel).takeIf { height -> height > 0 }) }
-        val published = if (continueProgramme) takePublishedFeeds(contentId, captureFeeds, receiver = true) else null
-        castBusy = true
-        if (director == null) {
+        if (passive && (incumbent !== passiveOwner || incumbent?.feeds != captureFeeds)) return
+        val published = if (continueProgramme && !passive) takePublishedFeeds(contentId, captureFeeds, receiver = true) else null
+        if (!passive) castBusy = true
+        if (director == null && !passive) {
             castStatus = "Preparing complete HD feeds and protected audio for the TV…"
             message = castStatus
         }
-        val generation = castCoordinator.beginPreparation()
-        castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
-        castPreparationJob = scope.launch {
+        val generation = if (passive) castPreparationGeneration else castCoordinator.beginPreparation()
+        if (!passive) castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
+        val preparation = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var owned: app.grandvisor.cast.NativeComposedCastSession? = null
             var receiverPreparationSent = false
             var receiverLoadSent = false
             try {
+                // A user or Director edit takes the preparation slot immediately.
+                // Let the cancelled producer return its private capture before
+                // consuming another composition slot.
+                displacedRecovery?.join()
+                if (generation != castPreparationGeneration || director?.isCurrent() == false) return@launch
                 val priorWithSameProgramme = incumbent?.takeIf {
                     continueProgramme && it.contentId == contentId && it.live == live &&
                         it.ownsInstalledOffer(audio.feed.sourceStream)
@@ -5524,6 +5557,8 @@ class AppState(
                 preparingNativeCast = next
                 fun validateCastSelection() {
                     if (localConnection !== connection || generation != castPreparationGeneration ||
+                        passive && (castBusy || !nativeQualityWindowOpen() || layoutRevision != castLayoutRevision.value ||
+                            incumbent?.audioLabel != audio.feed.sourceStream.profileLabel) ||
                         auth != AuthState.SIGNED_IN || api !== account || account.ascendon != token || account.entitlement != entitlement ||
                         sessions[contentId] !== sessionAuthorization || !playOfferEpoch.owns(offerEpoch) || DefaultNetworkEpoch.snapshot() != network ||
                         incumbent != null && (nativeComposedCast !== incumbent || !castSceneConfirmed || localLoadId != incumbentLoad ||
@@ -5544,7 +5579,7 @@ class AppState(
                 // window. Recheck against the real receiver clock and fetch
                 // again within the same deadline, without discarding the
                 // candidate or interrupting the currently loaded relay.
-                val layout = kotlinx.coroutines.withTimeout(if (director == null) 60_000L else CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                val layout = kotlinx.coroutines.withTimeout(if (passive) 5_000L else if (director == null) 60_000L else CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                     var accepted: VideoScene? = null
                     while (accepted == null) {
                         validateCastSelection()
@@ -5569,7 +5604,7 @@ class AppState(
                             validateCastSelection()
                         }
                         if (next.ready) {
-                            if (continueProgramme && connection.canPrepareReplay && !receiverPreparationSent) {
+                            if (!passive && continueProgramme && connection.canPrepareReplay && !receiverPreparationSent) {
                                 val preflight = nativeCastLoadBody(next, selected, requestedClock(), null,
                                     nextLoadId, continueProgramme, director, requireContinuation = true)
                                 receiverPreparationSent = preflight?.let(connection::sendReplayPreparation) == true
@@ -5606,14 +5641,30 @@ class AppState(
                             VideoQuality.entries.singleOrNull { it.targetHeight == (feed.preferredHeight ?: 0) }
                                 ?: return@map VideoQuality.AUTO
                         }, preserveOtherLanes = true)) {
-                    castStatus = "The TV source quality is unchanged. Playback continues."
-                    message = castStatus
+                    if (!passive) {
+                        castStatus = "The TV source quality is unchanged. Playback continues."
+                        message = castStatus
+                    }
                     return@launch
+                }
+                val qualityCut = qualityRetry && director == null && continueProgramme && incumbent != null &&
+                    incumbent.improvesInstalledCrop(next, streams)
+                if (passive && !qualityCut) return@launch
+                if (qualityCut) {
+                    if (!nativeQualityWindowOpen()) {
+                        if (!passive) {
+                            castStatus = "The TV kept the current quality. Retry when playback is steady."
+                            message = castStatus
+                        }
+                        return@launch
+                    }
+                    next.markQualityRecovery()
                 }
                 castResources.ensureReplacementCapacity()
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
                     continueProgramme = continueProgramme, director = director, nextLoadId = nextLoadId)
                 receiverLoadSent = true
+                if (passive) castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
                 castResources.retireBaked()
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
@@ -5621,22 +5672,46 @@ class AppState(
                 if (preparingNativeCast === next) preparingNativeCast = null
                 startNativeCastPump(next, selected, admittedTarget)
                 startNativeCastSceneUpdates(next)
+                if (qualityCut) retainedLocalLoad?.let { pending ->
+                    scope.launch {
+                        val deadline = android.os.SystemClock.elapsedRealtime() + 8_000L
+                        while (retainedLocalLoad === pending && localConnection === connection &&
+                            nativeComposedCast === next && localLoadId == nextLoadId) {
+                            val stale = selection != tiles.map { it.id to it.feed } ||
+                                selected.indices.any { selected[it].feed.sourceStream !== streams[it] } ||
+                                localCastSelection() != pending.requested || sourceQualities() != selectedQualities ||
+                                settings.commentary != qualityCommentary || castQualityRestartPending ||
+                                pendingNativeCastControl != null || !playing || playbackSpeed != 1f ||
+                                auth != AuthState.SIGNED_IN || api !== account || account.ascendon != token ||
+                                account.entitlement != entitlement || sessions[contentId] !== sessionAuthorization ||
+                                !playOfferEpoch.owns(offerEpoch) || DefaultNetworkEpoch.snapshot() != network
+                            if (stale || android.os.SystemClock.elapsedRealtime() >= deadline) {
+                                connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
+                                    JSONObject().put("action", "cancelReplacement").put("playbackId", nextLoadId)
+                                        .put("retainedPlaybackId", pending.previousId))
+                                break
+                            }
+                            kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                        }
+                    }
+                }
                 if (director != null) adoptPreparedDirectorLayout(next, director, layout)
             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                if (director == null && generation == castPreparationGeneration) {
+                if (!passive && director == null && generation == castPreparationGeneration) {
                     castStatus = "HD protected feeds did not become ready in time. Retry casting."
                     message = castStatus
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (generation == castPreparationGeneration) {
-                    if (director == null) {
+                    if (director == null && !passive) {
                         castStatus = DiagnosticRedaction.redact(error.message ?: "Protected TV preparation failed").take(240)
                         message = castStatus
                     }
                     android.util.Log.w("PitwallCast", DiagnosticRedaction.redact(error.stackTraceToString()))
                 }
             } finally {
+                if (passiveNativeQualityJob === coroutineContext[Job]) passiveNativeQualityJob = null
                 if (receiverPreparationSent && !receiverLoadSent)
                     connection.cancelReplayPreparation(incumbentLoad, nextLoadId)
                 published?.probes?.forEach { it.close() }
@@ -5646,10 +5721,20 @@ class AppState(
                     nativeDirectorPreflight = null
                     nativeDirectorRetryAtMs = android.os.SystemClock.elapsedRealtime() + SmartDirector.COOLDOWN_MS
                 }
-                if (generation == castPreparationGeneration) { castBusy = false; castPreparationJob = null }
+                if (!passive && generation == castPreparationGeneration) { castBusy = false; castPreparationJob = null }
             }
         }
+        if (passive) passiveNativeQualityJob = preparation else castPreparationJob = preparation
+        preparation.start()
     }
+
+    private fun nativeQualityWindowOpen() = localNativeQualityRecoverySupported && localRetainedLoadCancelSupported &&
+        canDirectPairedAtlas() && !castReplacementPending && !castQualityRestartPending &&
+        !castRemoteBuffering && playing && playbackSpeed == 1f && pendingNativeCastControl == null &&
+        nativeDirectorPreflight == null && nativeDirectorScene == null && pendingRetainedLayout == null &&
+        retainedCastUndo == null && archiveWorkThermalStatus in 0..2 &&
+        pairedProgramme.current(localConnection,localLoadId,castTimingEpoch,
+            android.os.SystemClock.elapsedRealtime(),requireAudio = true)
 
     private fun startNativeCastPump(session: app.grandvisor.cast.NativeComposedCastSession,
                                     selected: List<Tile>, initialPositionMs: Long,
@@ -5675,8 +5760,21 @@ class AppState(
                     } else retained?.programmeClock?.positionForPublishing()
                     if (position != null) {
                         session.update(position)
-                        if (nativeComposedCast === session)
+                        if (nativeComposedCast === session) {
                             recordQualityOffers(selected, session.offeredSourceDimensions)
+                            if (!castBusy && nativeQualityWindowOpen() && selected == tiles &&
+                                selected.none { it.feed.isDescriptorOnly || it.channel.channelId == null } &&
+                                session.claimQualityRecovery(selected.map { it.feed.sourceStream },
+                                    selected.map { qualityFor(it).targetHeight }, settings.commentary)) {
+                                // Optional preparation must never reach the programme pump's STOP handler.
+                                try {
+                                    prepareNativeComposedCast(selected.toList(), qualityRetry = true, passiveOwner = session)
+                                } catch (failure: Exception) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    android.util.Log.i("PitwallCast", "CAST_QUALITY_DEFERRED type=${failure.javaClass.simpleName}")
+                                }
+                            }
+                        }
                     }
                     kotlinx.coroutines.delay(500)
                 }
@@ -5772,6 +5870,10 @@ class AppState(
         }
         val continuous = custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation")
         if (requireContinuation && !continuous) return null
+        if (session.qualityRecovery) {
+            if (!continuous || director != null || !localNativeQualityRecoverySupported) return null
+            custom.put("pitwallQualityRecovery", true)
+        }
         if (director != null) {
             check(continuous)
             custom.put("pitwallAutomaticCamera", true)
@@ -5790,13 +5892,16 @@ class AppState(
         val holdAudio = !castPlaybackHandedOff
         val body = requireNotNull(nativeCastLoadBody(session, selected, targetMs, layout, nextLoadId, continueProgramme, director))
         session.bindInstalledSources(layout, selected.map { it.feed.sourceStream } + director?.cameras.orEmpty().map { it.offer })
+        val retained = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
+        if (session.qualityRecovery && (retained?.incumbent as? LocalCastMedia.Native)?.session !== nativeComposedCast)
+            throw IOException("The TV programme changed before quality recovery")
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
-        retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
+        retainedLocalLoad = retained
         beginLocalCastLoad(nextLoadId, holdAudio)
         castSceneConfirmed = false
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_COMPOSED")
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
-        if (director == null) {
+        if (director == null && !session.qualityRecovery) {
             castStatus = "TV is authorizing its licence and preparing one decoder. Waiting for its first frame…"
             message = castStatus
         }
@@ -6017,6 +6122,103 @@ class AppState(
         )
     }
 
+    /** Only receiver reports establish reserve. The HTTP high-water mark
+     * selects the potential cut and says nothing about decoder readiness. */
+    private suspend fun retryArchiveCastBitrate(relay: app.grandvisor.cast.SceneCastRelay) {
+        val paired = localChosen
+        val connection = localConnection
+        val sender = googleCastSession
+        val client = googleCastRemoteClient
+        val load = if (paired) localLoadId else googleLoadId
+        if (load.isBlank()) return
+        val generation = castPreparationGeneration
+        val timingEpoch = castTimingEpoch
+        fun reserveMs(): Long {
+            if (castRelay !== relay || castBusy || castReplacementPending || !castPlaybackHandedOff ||
+                !castSceneConfirmed || castRemoteBuffering || !playing || playbackSpeed != 1f ||
+                generation != castPreparationGeneration || paired != localChosen || timingEpoch != castTimingEpoch ||
+                pressurePausedFeed != null || playbackThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE ||
+                app.grandvisor.tiled.MediaPressurePolicy.process.currentConstrained()) return 0L
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (paired) {
+                if (connection?.secureSession == null || !localReady || connection !== localConnection ||
+                    load != localLoadId) return 0L
+                val clock = pairedPlaybackClock(load) ?: return 0L
+                return (clock.bufferedMs ?: 0L) - (now - clock.receivedAtMs)
+            }
+            if (!usesLayoutCastReceiver || !googleHasPlayed || sender?.isConnected != true ||
+                sender !== googleCastSession || client == null || client !== ownedGoogleRemoteClient() ||
+                !client.isPlaying || load != googleLoadId) return 0L
+            val receipt = googleReceiverStats.latest(load, now) ?: return 0L
+            val sample = receipt.sample
+            if (sample.readyState < 3 || sample.paused != 0 || sample.seeking != 0 || sample.positionMs < 0)
+                return 0L
+            return sample.bufferedAheadMs - (now - receipt.senderElapsedMs)
+        }
+        val floor = app.grandvisor.tiled.ArchiveCameraChange.METADATA_OVERLAP_MS
+        val budget = 4_000L
+        val reserve = reserveMs()
+        if (reserve < floor + budget || MediaOriginRecovery.programmeReads.get() != 0 ||
+            MediaOriginRecovery.preparationReads.get() != 0) return
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val selected = tiles.toList()
+        val content = selected.firstOrNull()?.contentId ?: return
+        if (selected.any { it.contentId != content || isLiveCastSource(it) }) return
+        val offers = selected.map { it.feed.sourceStream }
+        val labels = offers.map { it.profileLabel }
+        val graph = relay.session
+        val programme = relay.programmeLabel
+        fun sameProgramme() = (tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
+            ?: graph.clockLabel) == programme
+        if (labels != graph.sourceLabels || !sameProgramme()) return
+        val choices = selected.map(::qualityFor)
+        val commentary = settings.commentary
+        val proof = CastQualitySnapshot(content, programme, labels, choices, offers, commentary)
+        val plan = ArchiveCompositionSourcePolicy.select(offers)
+        if (!plan.mayContainClearArchive) return
+        val heights = graph.actualSourceDimensions.mapValues { it.value.second }
+        val account = api
+        val token = account.ascendon ?: return
+        val entitlement = account.entitlement ?: return
+        fun current() = reserveMs() >= floor && network == DefaultNetworkEpoch.snapshot() &&
+            api === account && account.ascendon == token && account.entitlement == entitlement &&
+            settings.commentary == commentary && sameProgramme() && tiles.size == selected.size &&
+            selected.indices.all { i -> tiles[i] === selected[i] && tiles[i].feed.sourceStream === offers[i] &&
+                qualityFor(tiles[i]) == choices[i] }
+        val headroom = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val memory = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context)
+            memory != null && !memory.lowRam && !memory.lowMemory &&
+                !app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(memory)
+        }
+        if (!headroom || !current() || !relay.claimBitrateRetry(proof)) return
+        try {
+            val published = kotlinx.coroutines.withTimeoutOrNull(budget) {
+                val capture = F1ArchiveFeedCapture(userAgent, token, entitlement,
+                    recoveryPriority = OriginRecoveryPriority.PREPARATION, finiteOnly = true)
+                try {
+                    capture.prepareVod(plan.feeds, castFramePositionMs.coerceAtLeast(0L), graph.clockLabel,
+                        preferredHeight = heights.values.maxOrNull() ?: return@withTimeoutOrNull false,
+                        commentary = commentary, primaryProgramme = programme, startupContext = context,
+                        exactHeights = heights, preferredHeights = heights, initialThermalStatus = playbackThermalStatus,
+                        programmeReserveMs = reserve).let { candidate ->
+                        try {
+                            if (!current()) return@withTimeoutOrNull false
+                            candidate.configureNativeBudget(context)
+                            if (settings.nativeRustStitching) candidate.configureNativeClear(context)
+                            relay.tryImproveBitrate(candidate, proof, ::current)
+                        } finally {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                                candidate.close()
+                            }
+                        }
+                    }
+                } finally { capture.reset() }
+            }
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
+                "ARCHIVE_BITRATE_RETRY paired=$paired reserveMs=$reserve published=$published scope=TRANSFER_ONLY")
+        } finally { relay.finishBitrateRetry() }
+    }
+
     private fun startCastSceneUpdates(relay: app.grandvisor.cast.SceneCastRelay,
                                       preparedTiming: app.grandvisor.cast.CastTimingPublisher? = null) {
         castSceneJob?.cancel()
@@ -6025,6 +6227,21 @@ class AppState(
             var last: VideoScene? = null
             var loops = 0
             val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val recovery = launch {
+                try {
+                    val updates = if (localChosen) pairedClockRevision else googleReserveRevision
+                    while (castRelay === relay && relay.needsBitrateSample) {
+                        val before = updates.value
+                        retryArchiveCastBitrate(relay)
+                        if (castRelay === relay && relay.needsBitrateSample) updates.first { it != before }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
+                        "ARCHIVE_BITRATE_RETRY failure=${failure.javaClass.simpleName} scope=TRANSFER_ONLY")
+                }
+            }
             try { while (castRelay === relay) {
                 val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
                 val programmeChanged = programme in relay.session.audioUris && programme != relay.programmeLabel
@@ -6058,7 +6275,7 @@ class AppState(
                     message = castStatus
                 }
                 kotlinx.coroutines.delay(if (localChosen && localTimingSupported || googleTimingLoadId != null) 100L else 500L)
-            } } finally { timing.close() }
+            } } finally { recovery.cancel(); timing.close() }
         }
     }
 
@@ -17108,6 +17325,8 @@ class AppState(
         // Each capture remembers only the representation it actually installed.
         // A later capture may keep the same FeedPlayer and replace its MPD.
         var publishedOfferRevision = 0L
+        var triedOfferRevision = 0L
+        var cropProducer: app.grandvisor.tiled.RollingQualitySuccessor? = null
         var installedRepresentationId: String? = null
         val previousRollingAtlas = if (retainedRolling) protectedRollingScene?.descriptor else null
         fun stillOwnsRollingVideo():Boolean = previousRollingAtlas != null &&
@@ -17814,6 +18033,99 @@ class AppState(
                     // The rolling publisher must keep feeding the main player.
                     if (draining.await()) playbackWork.allowRollingRefresh(captureTicket)
                 }
+                // One private candidate per new authorized HLS ladder. Keep
+                // both the incumbent writer and main audio untouched until a
+                // continuous, compatible suffix actually enters the store.
+                suspend fun recoverHlsOffer(position: Long): Boolean {
+                    val revision = capture.recoveredOfferRevision
+                    if (revision <= triedOfferRevision || cropProducer != null || !growingHlsCandidate ||
+                        playbackWork.capture !== capture || playbackWork.refreshing(capture) ||
+                        !installedAudio.isPlaying || !installedVideo.isPlaying || !playing || browsing ||
+                        pendingRemoval || castBusy || castingActive || pressurePausedFeed != null ||
+                        archiveWorkThermalStatus !in 0..2 || compositionLowMemory()) return false
+                    val current = protectedRollingScene ?: return false
+                    if (current.crop != null || current.submitted == null || current.descriptor.owner !== host.feed ||
+                        current.sourceLabels != labels || current.installedQualities != selectedQualities) return false
+                    val end = rollingPublication.installedTiming?.endUs ?: return false
+                    val spare = ArchiveBufferPolicy.movingProgrammeBudgetMs(rollingPublication.installedTiming,
+                        position, clockDuration(installedAudio), ArchiveBufferPolicy.protectedLeadUs(playbackSpeed), playbackSpeed)
+                    if (spare < 500L || installedVideo.totalBufferedDuration < spare + 500L ||
+                        installedAudio.totalBufferedDuration < spare + 500L) return false
+                    val sizes = protectedActualRenditions
+                    val offers = capture.offeredSourceDimensions
+                    if (feeds.none { item ->
+                        val target = item.preferredHeight ?: return@none false
+                        val actual = sizes[item.label] ?: return@none false
+                        actual.second < target && offers[item.label].orEmpty().any { it.second == target }
+                    }) return false
+                    val sequence = host.feed.nextRollingSequence(installedRepresentationId) ?: return false
+                    val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
+                    val account = api
+                    val token = account.ascendon ?: return false
+                    val entitlement = account.entitlement ?: return false
+                    val ticket = playOfferEpoch.ticket()
+                    val origin = growingReference()
+                    val streams = selectedTiles.map { it.feed.sourceStream }
+                    fun currentOffer() = playbackWork.capture === capture && !playbackWork.refreshing(capture) &&
+                        protectedRollingScene === current && current.crop == null && playing && installedAudio.isPlaying &&
+                        installedVideo.isPlaying && !castBusy && !castingActive && !browsing && api === account &&
+                        token == account.ascendon && entitlement == account.entitlement && playOfferEpoch.owns(ticket) &&
+                        capture.recoveredOfferRevision == revision && network == DefaultNetworkEpoch.snapshot() &&
+                        selectedTiles.indices.all { selectedTiles[it].feed.sourceStream === streams[it] } &&
+                        selectedTiles.map(::qualityFor) == selectedQualities && host.feed.nextRollingSequence(installedRepresentationId) == sequence
+                    triedOfferRevision = revision
+                    val draft = app.grandvisor.tiled.RollingQualitySuccessor("quality-${java.util.UUID.randomUUID()}",
+                        F1ArchiveFeedCapture(userAgent, token, entitlement, maximumHeight = maxHeight,
+                            fullPictures = mixedRequested, nativeContext = context,
+                            nativeRequested = { settings.nativeRustStitching && !castingActive && !castPlaybackHandedOff },
+                            autoPreferredHeight = autoPreferredHeight,
+                            autoBandwidthBps = compositionBandwidthBudget(selectedQualities),
+                            recoveryPriority = OriginRecoveryPriority.PREPARATION))
+                    var window: ProtectedHevcLiveComposition.OutputWindow? = null
+                    var pssh: ByteArray? = null
+                    try {
+                        val ready = kotlinx.coroutines.withTimeoutOrNull(spare) {
+                            if (!draft.prepare(context, labels, mixedRequested, sequence) || !currentOffer())
+                                return@withTimeoutOrNull null
+                            val result = draft.read(feeds, end / 1000L, origin, liveProgrammeClock)
+                            if (result.failure != null || result.capturedFeeds != feeds.size ||
+                                draft.capture.clearOutput != capture.clearOutput) return@withTimeoutOrNull null
+                            window = acquireLocalCompositionWindow { draft.capture.outputWindow(draft.group, shareNative = true) }
+                            result
+                        } ?: return false
+                        val output = window ?: return false
+                        val timing = ready.outputTiming ?: return false
+                        if (timing.startUs != end || timing.endUs <= end || !currentOffer()) return false
+                        val version = draft.capture.latestOutputVersion(draft.group) ?: return false
+                        val layout = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(output, labels.size,
+                            clearOutput = capture.clearOutput)
+                        pssh = draft.capture.widevinePssh()
+                        if (!tryRollingCropChange(host.feed, labels, layout, output, pssh, capture.clearOutput) {
+                                validateSelection()
+                                check(currentOffer())
+                            }) return false
+                        window = null
+                        cropProducer = draft
+                        rollingPublication.published(version, timing)
+                        lastSnapshot = ready
+                        recordProtectedRenditions(labels, output)
+                        recordQualityOffers(selectedTiles, draft.capture.offeredSourceDimensions)
+                        return true
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if (cropProducer === draft) throw failure
+                        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                            "A11_HLS_RECOVERY retained=true reason=${failure.javaClass.simpleName}")
+                        return false
+                    } finally {
+                        window?.zero()
+                        pssh?.fill(0)
+                        if (cropProducer !== draft) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable +
+                            kotlinx.coroutines.Dispatchers.IO) { draft.close() }
+                    }
+                }
+
                 var waitingSince: Long? = null
                 var lastStage = ""
                 var lastEvidenceAt = 0L
@@ -17879,13 +18191,18 @@ class AppState(
                             throw kotlinx.coroutines.CancellationException("Rolling refresh under memory pressure")
                     }
                     val captureStarted=android.os.SystemClock.elapsedRealtime()
-                    val snapshot = captureProgramme(programmePosition)
-                    val offerRevision = capture.recoveredOfferRevision
+                    if (recoverHlsOffer(programmePosition)) continue
+                    val alternate = cropProducer
+                    val writer = alternate?.capture ?: capture
+                    val writerGroup = alternate?.group ?: group
+                    val snapshot = alternate?.read(feeds, programmePosition, growingReference(), liveProgrammeClock)
+                        ?: captureProgramme(programmePosition)
+                    val offerRevision = writer.recoveredOfferRevision
                     if (offerRevision > publishedOfferRevision && playbackWork.capture === capture &&
                         protectedCompositionHost === host && installedRepresentationId != null &&
                         installedAtlasFor(host.feed)?.codecFormatId == installedRepresentationId &&
                         protectedRollingScene?.sourceLabels == labels && selectedTiles.all { it in tiles }) {
-                        recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
+                        recordQualityOffers(selectedTiles, writer.offeredSourceDimensions)
                         publishedOfferRevision = offerRevision
                     }
                     measuredStartupLead.observe(snapshot.outputTiming?.endUs,
@@ -17893,10 +18210,10 @@ class AppState(
                         playbackSpeed,snapshot.failure==null&&snapshot.capturedFeeds==feeds.size)
                     lastSnapshot = snapshot
                     snapshot.failure?.takeUnless { it.retryable }?.let { throw IOException(it.reason) }
-                    val outputVersion = capture.latestOutputVersion(group)
+                    val outputVersion = writer.latestOutputVersion(writerGroup)
                     val updatedWindow = if (rollingPublication.shouldPublish(outputVersion))
                         acquireLocalCompositionWindow {
-                            capture.outputWindow(group, shareNative = true)
+                            writer.outputWindow(writerGroup, shareNative = true)
                         } else null
                     updatedWindow?.let { updated ->
                         var handedOff = false
@@ -17909,9 +18226,9 @@ class AppState(
                         // Capture source rectangles before publishing zeroes the window;
                         // refresh only scene metadata, never add another decoder.
                         val nextLayout = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
-                            updated, labels.size, clearOutput = capture.clearOutput)
+                            updated, labels.size, clearOutput = writer.clearOutput)
                         if (selectedTiles.size > 6) {
-                            val proposed = nextLayout.decoderRequirements(capture.clearOutput, host.feed.usesSoftwareDrm)
+                            val proposed = nextLayout.decoderRequirements(writer.clearOutput, host.feed.usesSoftwareDrm)
                             if (proposed != expandedVerifiedGeometry) {
                                 host.feed.requireExtendedProtectedAtlasSupport(proposed)
                                 expandedVerifiedGeometry = proposed
@@ -17926,10 +18243,10 @@ class AppState(
                             kotlinx.coroutines.delay(150L)
                             return@let
                         }
-                        val pssh = capture.widevinePssh()
+                        val pssh = writer.widevinePssh()
                         val inPlace = try {
                             geometryChanged && tryRollingCropChange(host.feed, labels, nextLayout,
-                                updated, pssh, capture.clearOutput) {
+                                updated, pssh, writer.clearOutput) {
                                 validateSelection()
                                 check(protectedCompositionHost === host)
                             }
@@ -17939,7 +18256,7 @@ class AppState(
                         }
                         handedOff = true
                         if (geometryChanged && !inPlace) {
-                            host.feed.replaceRollingAtlas(updated, pssh, capture.clearOutput) {
+                            host.feed.replaceRollingAtlas(updated, pssh, writer.clearOutput) {
                                 validateSelection()
                                 check(protectedCompositionHost === host)
                             }
@@ -17951,7 +18268,7 @@ class AppState(
                             throw kotlinx.coroutines.CancellationException("Rolling publication superseded")
                         rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)
                         if (playbackWork.capture === capture) recordProtectedRenditions(labels, updated)
-                        if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
+                        if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, writer.offeredSourceDimensions)
                         if (geometryChanged && !inPlace) {
                             installedRepresentationId = publishInstalledRollingScene(host.feed, labels, nextLayout, selectedTiles, rollingTileBinding, selectedQualities).codecFormatId
                             android.util.Log.i("GrandVisorSingleDecoder", "F1_PROTECTED_SCENE_GEOMETRY_CHANGED atlas=" +
@@ -18008,6 +18325,11 @@ class AppState(
                 retireDirectorDraft()
                 if (compositionHandoffOwner === capture) compositionHandoffOwner = null
                 if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
+                cropProducer?.let { writer ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                        writer.close()
+                    }
+                }
                 startupWake?.close()
                 // Detached candidates retire independently, even if a later
                 // ordinary programme re-park fails. Never retire installed owners.
@@ -28092,6 +28414,7 @@ class AppState(
      * Coalesce choices and wait for the existing preparation/retired owner to
      * drain, preserving the one-replacement budget and receiver connection. */
     private fun requestComposedCastQuality(): Boolean {
+        passiveNativeQualityJob?.cancel()
         val bakedReplacement = bakedCastSession != null || bakedQualityRestartPending
         val applicable = bakedReplacement || castRelay != null || nativeComposedCast != null ||
             (castPreparationJob?.isActive == true && directCast == null)
