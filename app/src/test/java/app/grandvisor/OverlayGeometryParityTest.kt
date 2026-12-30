@@ -7,6 +7,14 @@ import org.junit.Test
 
 /** The nearest-index optimization must never move a driver dot on the map. */
 class OverlayGeometryParityTest {
+    @Test fun nearestVertexIsOnAnotherBend() {
+        val track=TrackGeometry(floatArrayOf(0f,0f,100f,0f,50f,2f))
+        assertEquals(2,track.nearestIndex(50f,0f))
+        assertEquals(50f/track.length,track.progress(50f,0f),1e-6f)
+        assertEquals((100f+1.5f*hypot(50f,2f))/track.length,track.progress(25f,1f),1e-6f)
+        assertEquals(0f,TrackGeometry(floatArrayOf()).progress(0f,0f),0f)
+    }
+
     private val random = Random(8112026L)
 
     private fun outline(size: Int) = FloatArray(size * 2).also { coords ->

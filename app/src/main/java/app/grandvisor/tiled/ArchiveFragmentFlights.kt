@@ -440,7 +440,7 @@ internal class ArchiveFragmentFlights {
                     return validated
                 validated.copyInto(target, committed, committed)
                 validated.fill(0)
-                checkNotNull(observer).read(target, committed, target.size - committed, arrivedAt)
+                if (committed < target.size) checkNotNull(observer).read(target, committed, target.size - committed, arrivedAt)
                 // The observer may spend time reconstructing the tail as
                 // the session retires. Keep scratch private until it returns.
                 if (synchronized(this@ArchiveFragmentFlights) { retired }) return null

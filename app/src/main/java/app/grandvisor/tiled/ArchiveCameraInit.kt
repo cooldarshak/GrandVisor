@@ -17,6 +17,15 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var declaredNs = 0L
     private var prefixNs = 0L
     private var exact: ByteArray? = null
+    private var observer: CameraPrefixObserver? = null
+    private fun withdrawDeclaration() {
+        if (exact != null) publisher?.withdraw()
+        exact = null
+        committed = 0
+        declaredNs = 0
+        prefixNs = 0
+        mediaEnd = 0
+    }
     private var committed = 0
     private var mediaEnd = 0
     private var sibling: ArchiveCameraInit<T>? = null
@@ -119,11 +128,11 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
 
     // Publish only known extents, after the exact initialization is bound.
     // Early bytes remain private until complete media inspection succeeds.
-    fun prefixObserver(): ProgressiveReadObserver = object : CameraPrefixObserver {
-        override fun acceptsTail() = synchronized(this@ArchiveCameraInit) { !closed && exact!=null }
+    @Synchronized fun prefixObserver(): ProgressiveReadObserver = object : CameraPrefixObserver {
+        override fun acceptsTail() = synchronized(this@ArchiveCameraInit) { !closed && observer === this && exact!=null }
         override fun singleBody(end:Int):Boolean = synchronized(this@ArchiveCameraInit) {
             val bytes=exact ?: return@synchronized false
-            if (closed || committed<=0 || committed>=end || bytes.size-end !in 32..4096) return@synchronized false
+            if (closed || observer !== this || mediaEnd!=0 || committed<=0 || committed>=end || bytes.size-end !in 32..4096) return@synchronized false
             mediaEnd=end
             // This is a candidate boundary only. The receiving native reader
             // checks the sample table and lifetime independently on its copy.
@@ -133,7 +142,9 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         override fun buffer(bytes: ByteArray) = Unit
         override fun declaredBuffer(bytes: ByteArray, exactExtent: Boolean) {
             synchronized(this@ArchiveCameraInit) {
-                if (closed || !exactExtent) return
+                if (closed || observer !== this) return
+                withdrawDeclaration()
+                if (!exactExtent || bytes.isEmpty()) return
                 exact = bytes
                 declaredNs = System.nanoTime()
                 publisher?.declared(bytes.size, declaredNs)
@@ -141,7 +152,11 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         }
         override fun read(bytes: ByteArray, offset: Int, count: Int, arrivedAt: Long) {
             synchronized(this@ArchiveCameraInit) {
-                if (bytes !== exact || offset != committed || count <= 0 || count > bytes.size - offset) return
+                if (closed || observer !== this || bytes !== exact) return
+                if (offset != committed || count <= 0 || count > bytes.size - offset) {
+                    withdrawDeclaration()
+                    return
+                }
                 committed += count
                 prefixNs = arrivedAt
                 publisher?.prefix(bytes, committed, arrivedAt)
@@ -149,10 +164,13 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         }
         override fun decline() {
             synchronized(this@ArchiveCameraInit) {
-                exact = null
-                mediaEnd = 0
-                publisher?.withdraw()
+                if (!closed && observer === this) withdrawDeclaration()
             }
+        }
+    }.also {
+        if (!closed) {
+            withdrawDeclaration()
+            observer = it
         }
     }
 
@@ -169,7 +187,8 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         sibling = null
         open = null
         verified = null
-        exact = null
+        observer = null
+        withdrawDeclaration()
         ready.countDown()
         publisher?.close()
         publisher = null

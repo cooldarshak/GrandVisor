@@ -124,13 +124,18 @@ impl<'a> Geometry<'a>{
     }
     pub fn progress(&self,x:f32,y:f32)->Option<f32>{
         if self.n<2||self.length==0.0{return Some(0.0);}
-        let i=self.nearest(x,y)?;
-        let mut best=self.vertex(i)?.2;
+        if !x.is_finite()||!y.is_finite(){return None;}
+        let mut best=0.0;
         let mut best_d=f32::MAX;
-        for j in [(i+self.n-1)%self.n,i]{
-            let k=(j+1)%self.n;
-            let (ax,ay,start)=self.vertex(j)?;
-            let (bx,by,end)=self.vertex(k)?;
+        let mut current=self.vertex(0)?;
+        for j in 0..self.n {
+            let k=if j+1==self.n{0}else{j+1};
+            let (ax,ay,start)=current;
+            current=self.vertex(k)?;
+            let (bx,by,end)=current;
+            let dx=x-x.clamp(ax.min(bx),ax.max(bx));
+            let dy=y-y.clamp(ay.min(by),ay.max(by));
+            if dx*dx+dy*dy>=best_d{continue;}
             let vx=bx-ax;let vy=by-ay;
             let len2=vx*vx+vy*vy;
             let t=if len2==0.0{0.0}else{(((x-ax)*vx+(y-ay)*vy)/len2).clamp(0.0,1.0)};
@@ -181,6 +186,15 @@ mod tests{
         for t in tokens{assert!(close(t));}
         assert_eq!(snapshot(),Some((0,0)));
         assert!(open(&[f32::NAN,0.]).is_none());
+    }
+    #[test]
+    fn track_crossing_nearest_vertex_is_on_another_edge(){
+        let mut packet=vec![0;packet_size(3).unwrap()];
+        prepare(&[0.,0.,100.,0.,50.,2.],&mut packet).unwrap();
+        let g=Geometry::new(&packet).unwrap();
+        assert_eq!(g.nearest(50.,0.),Some(2));
+        assert_eq!(g.progress(50.,0.),Some(50.0/g.length));
+        assert_eq!(g.progress(25.,1.),Some((g.vertex(2).unwrap().2+dist(50.,2.)*0.5)/g.length));
     }
     #[test]
     fn ties_and_exact_square_geometry(){

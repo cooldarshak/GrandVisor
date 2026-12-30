@@ -362,15 +362,18 @@ class TrackGeometry(val outline: FloatArray) {
     /** Projected onto the nearest segment, so the value moves smoothly between outline points. */
     fun progress(x: Float, y: Float): Float {
         if (n < 2 || length == 0f) return 0f
-        val i = nearestIndex(x, y)
-        var best = along[i]
+        if (!x.isFinite() || !y.isFinite()) return 0f
+        var best = 0f
         var bestD = Float.MAX_VALUE
-        // Avoid allocating a two-element list for every car-position projection.
-        for (side in 0..1) {
-            val j = if (side == 0) (i - 1 + n) % n else i
-            val k = (j + 1) % n
+        // The nearest vertex can belong to a different bend. Test every
+        // eligible edge in lap order, resolving exact ties to the first.
+        for (j in 0 until n) {
+            val k = if (j+1 == n) 0 else j+1
             val ax = outline[j * 2]; val ay = outline[j * 2 + 1]
             val bx = outline[k * 2]; val by = outline[k * 2 + 1]
+            val dx = x - x.coerceIn(minOf(ax,bx),maxOf(ax,bx))
+            val dy = y - y.coerceIn(minOf(ay,by),maxOf(ay,by))
+            if (dx*dx + dy*dy >= bestD) continue
             val vx = bx - ax; val vy = by - ay
             val len2 = vx * vx + vy * vy
             val t = if (len2 == 0f) 0f else (((x - ax) * vx + (y - ay) * vy) / len2).coerceIn(0f, 1f)
@@ -379,8 +382,8 @@ class TrackGeometry(val outline: FloatArray) {
             if (d < bestD) {
                 bestD = d
                 val start = along[j]
-                val segment = hypot(vx, vy)
-                best = if (k == 0) start + segment * t else start + (along[k] - start) * t
+                if (d == 0f && j == 0 && t == 0f) return 0f
+                best = if (k == 0) start + hypot(vx,vy) * t else start + (along[k] - start) * t
             }
         }
         return (best / length).mod(1f)
@@ -2195,9 +2198,9 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             if (line.length <= streamPrefixLength(line)) return@forEachIndexed
             val messages = runCatching { JSONObject(line.substring(streamPrefixLength(line))).opt("Messages") }.getOrNull() ?: return@forEachIndexed
             val list = when (messages) {
-                is org.json.JSONArray -> (0 until messages.length()).map {
+                is org.json.JSONArray -> (0 until messages.length()).mapNotNull {
                     if (it % 1024 == 0) checkActive()
-                    messages.getJSONObject(it)
+                    messages.optJSONObject(it)
                 }
                 is JSONObject -> messages.keys().asSequence().mapIndexedNotNull { i, key ->
                     if (i % 1024 == 0) checkActive()
@@ -2208,10 +2211,14 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             list.forEachIndexed { i, m ->
                 if (i % 1024 == 0) checkActive()
                 // Utc comes with or without a zone; without one it's UTC anyway.
-                val utc = m.optString("Utc").let { if (it.isNotEmpty() && !it.endsWith("Z")) it + "Z" else it }
-                out += m to (runCatching { Instant.parse(utc).toEpochMilli() }.getOrNull() ?: (streamStart + offsetMs(line)))
+                val utc = timingInstantMs(m.optString("Utc"))
+                    ?: runCatching { Math.addExact(streamStart, offsetMs(line)) }.getOrNull()
+                if (utc != null) out += m to utc
             }
         }
+        // Timing feeds can be batched out of order. Sort before reducing
+        // red/green intervals, preserving archive order for equal timestamps.
+        out.sortBy { it.second }
         return out
     }
 
@@ -2387,20 +2394,30 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
      * ([before]) don't count: that's parc fermé.
      */
     internal fun findGrid(geometry: TrackGeometry, tracks: Map<String, DriverTrack>, before: Long?): Grid? {
-        if (geometry.length == 0f || tracks.size < GRID_CARS) return null
-        val from = tracks.values.minOf { it.startMs } + STILL_MS
-        val to = minOf(before ?: Long.MAX_VALUE, tracks.values.maxOf { it.endMs })
+        if (!geometry.length.isFinite() || geometry.length <= 0f || tracks.size < GRID_CARS) return null
+        val valid = tracks.values.filter { it.n > 1 && it.endMs >= it.startMs &&
+            it.endMs - it.startMs in STILL_MS..SESSION_SPAN_MS }
+        if (valid.size < GRID_CARS) return null
+        // No stop can qualify until twelve histories have begun. Empty
+        // tracks must not turn a one-hour grid scan into decades of probes.
+        val first = valid.map { it.startMs }.sorted()[GRID_CARS - 1]
+        val from = first + STILL_MS
+        val to = minOf(before ?: Long.MAX_VALUE, valid.maxOf { it.endMs },
+            first.coerceAtMost(Long.MAX_VALUE - SESSION_SPAN_MS) + SESSION_SPAN_MS)
         // Each stop: first moment, last moment, and its front car's lap fraction at the last moment.
         val stops = mutableListOf<Triple<Long, Long, Float>>()
         var t = from
         while (t <= to) {
             var count = 0
             var front = -Float.MAX_VALUE
-            for (track in tracks.values) {
+            for (track in valid) {
                 val now = track.at(t) ?: continue
                 val earlier = track.at(t - STILL_MS) ?: continue
+                if (!now.first.isFinite() || !now.second.isFinite() ||
+                    !earlier.first.isFinite() || !earlier.second.isFinite()) continue
                 if (hypot(now.first - earlier.first, now.second - earlier.second) > STILL_UNITS) continue
                 var s = geometry.progress(now.first, now.second)
+                if (!s.isFinite()) continue
                 if (s > 0.5f) s -= 1f
                 if (s < -GRID_ZONE || s > GRID_ZONE / 2) continue
                 count++
@@ -2413,9 +2430,11 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             }
             // Two stops and the field long gone: the race is under way.
             if (stops.size >= 2 && t - stops[1].second > MOVING_MS * 2) break
+            if (to - t < STEP_MS) break
             t += STEP_MS
         }
         val stop = stops.getOrNull(1) ?: stops.firstOrNull() ?: return null
+        if (stop.second > Long.MAX_VALUE - STEP_MS / 2) return null
         return Grid(
             startLine = (stop.third + POLE_TO_LINE_UNITS / geometry.length).mod(1f),
             lightsOutUtc = stop.second + STEP_MS / 2,
@@ -2805,14 +2824,15 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
     internal fun addPositions(json: JSONObject, tracks: MutableMap<String, TrackBuilder>,liveRolling:Boolean=false) {
         val samples = json.optJSONArray("Position") ?: return
         for (i in 0 until samples.length()) {
-            val sample = samples.getJSONObject(i)
+            val sample = samples.optJSONObject(i) ?: continue
             val time = runCatching { Instant.parse(sample.getString("Timestamp")).toEpochMilli() }.getOrNull() ?: continue
             val entries = sample.optJSONObject("Entries") ?: continue
             entries.keys().forEach { number ->
-                val e = entries.getJSONObject(number)
+                val e = entries.optJSONObject(number) ?: return@forEach
                 if (e.optString("Status") == "OffTrack") return@forEach
-                tracks.getOrPut(number) { TrackBuilder(liveRolling) }
-                    .add(time, e.optDouble("X").toFloat(), e.optDouble("Y").toFloat())
+                val x = e.optDouble("X").toFloat()
+                val y = e.optDouble("Y").toFloat()
+                if (x.isFinite() && y.isFinite()) tracks.getOrPut(number) { TrackBuilder(liveRolling) }.add(time, x, y)
             }
         }
     }
@@ -2942,14 +2962,23 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
      * to the same spot. The shortest such loop across a few cars is a clean racing line, not a
      * trip through the pit lane.
      */
-    internal fun traceOutline(tracks: List<TrackBuilder>, checkActive: () -> Unit = {}): FloatArray {
+    internal fun traceOutline(tracks: List<TrackBuilder>, checkActive: () -> Unit = {}): FloatArray =
+        traceBest(tracks, checkActive, { it.size }) { track, start -> track.loopFrom(start, checkActive) }
+
+    internal fun tracePublished(tracks: Collection<DriverTrack>): FloatArray =
+        traceBest(tracks, {}, { it.n }) { track, start ->
+            traceLoop(track.n, start, {}, { track.timeline[it] }, track::xAt, track::yAt)
+        }
+
+    private fun <T> traceBest(tracks: Collection<T>, checkActive: () -> Unit, size: (T) -> Int,
+                              loopFrom: (T, Int) -> Pair<FloatArray, Long>?): FloatArray {
         var best: FloatArray? = null
         var bestTime = Long.MAX_VALUE
-        for (track in tracks.sortedByDescending { it.size }.take(4)) {
+        for (track in tracks.sortedByDescending(size).take(4)) {
             for (k in 1..9) {
                 checkActive()
-                val start = track.size * k / 10
-                val loop = track.loopFrom(start, checkActive) ?: continue
+                val start = size(track) * k / 10
+                val loop = loopFrom(track, start) ?: continue
                 if (loop.second < bestTime) {
                     bestTime = loop.second
                     best = loop.first
@@ -2979,10 +3008,12 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
         val conn = URL(BASE + path).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 60_000
+        conn.instanceFollowRedirects = false
         conn.setRequestProperty("User-Agent", userAgent)
         conn.setRequestProperty("Authorization", "Bearer $token")
         try {
             val code = conn.responseCode
+            if (code in 300..399) throw IOException("Unexpected authenticated timing redirect")
             if (code >= 400) throw TimingArchiveHttpException(code, path.substringAfterLast('/'))
             val body = conn.inputStream
             return object : java.io.FilterInputStream(body) {
@@ -3236,23 +3267,37 @@ class TrackBuilder(nativeRolling:Boolean=false) {
     }
 
     /** The points of one lap starting at [start] and its duration, or null if it doesn't close. */
-    fun loopFrom(start: Int, checkActive: () -> Unit = {}): Pair<FloatArray, Long>? {
-        var travelled = 0f
-        for (i in start + 1 until size) {
-            if ((i - start) % 1024 == 0) checkActive()
-            if (timeAt(i) - timeAt(i-1) > 2_000) return null
-            travelled += hypot(xAt(i) - xAt(i-1), yAt(i) - yAt(i-1))
-            if (travelled > 120_000) return null
-            if (travelled > 20_000 && hypot(xAt(i) - xAt(start), yAt(i) - yAt(start)) < 300f) {
-                val points = FloatArray((i - start + 1) * 2)
-                for (k in start..i) {
-                    if ((k - start) % 1024 == 0) checkActive()
-                    points[(k - start) * 2] = xAt(k)
-                    points[(k - start) * 2 + 1] = yAt(k)
-                }
-                return points to (timeAt(i)-timeAt(start))
+    fun loopFrom(start: Int, checkActive: () -> Unit = {}): Pair<FloatArray, Long>? =
+        traceLoop(size, start, checkActive, ::timeAt, ::xAt, ::yAt)
+}
+
+private inline fun traceLoop(size: Int, start: Int, checkActive: () -> Unit,
+                             timeAt: (Int) -> Long, xAt: (Int) -> Float, yAt: (Int) -> Float): Pair<FloatArray, Long>? {
+    var travelled = 0f
+    for (i in start + 1 until size) {
+        if ((i - start) % 1024 == 0) checkActive()
+        if (timeAt(i) - timeAt(i-1) > 2_000) return null
+        travelled += hypot(xAt(i) - xAt(i-1), yAt(i) - yAt(i-1))
+        if (travelled > 120_000) return null
+        if (travelled > 20_000 && hypot(xAt(i) - xAt(start), yAt(i) - yAt(start)) < 300f) {
+            val points = FloatArray((i - start + 1) * 2)
+            for (k in start..i) {
+                if ((k - start) % 1024 == 0) checkActive()
+                points[(k - start) * 2] = xAt(k)
+                points[(k - start) * 2 + 1] = yAt(k)
             }
+            return points to (timeAt(i)-timeAt(start))
         }
-        return null
     }
+    return null
+}
+
+
+/** Timing strings without a zone are UTC. Preserve explicit offsets. */
+internal fun timingInstantMs(value: String): Long? {
+    val utc = value.trim()
+    if (utc.isEmpty()) return null
+    val zoned = utc.endsWith('Z', ignoreCase = true) ||
+        utc.lastIndexOfAny(charArrayOf('+', '-')) > 10
+    return runCatching { java.time.Instant.parse(if (zoned) utc else utc + "Z").toEpochMilli() }.getOrNull()
 }

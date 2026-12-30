@@ -108,6 +108,32 @@ class ArchiveCameraInitTest {
         }
     }
 
+    @Test fun retryStartsAtZeroAndIgnoresLateWithdrawalAndDiscontinuousReads() {
+        val registry=ArchiveFragmentFlights()
+        ArchiveCameraInit<String>().use { gate ->
+            gate.attach { registry.publish(flight) }
+            gate.resolve("init")
+            val publisher=checkNotNull(gate.await()).second
+            val old=gate.prefixObserver()
+            val body=byteArrayOf(1,2,3,4)
+            old.declaredBuffer(body,true)
+            old.read(body,0,3,10)
+            old.decline()
+            val next=byteArrayOf(5,6,7,8)
+            old.declaredBuffer(next,true)
+            old.read(next,0,1,20)
+            assertEquals(1,publisher.copyPrefix(4,0,null)?.second)
+            val current=gate.prefixObserver()
+            current.declaredBuffer(body,true)
+            current.read(body,0,2,30)
+            old.read(body,2,1,31)
+            old.decline()
+            assertEquals(2,publisher.copyPrefix(4,0,null)?.second)
+            current.read(body,3,1,32)
+            assertNull(publisher.copyPrefix(4,0,null))
+        }
+    }
+
     @Test fun bodyAheadOfInitPreservesItsExactProgressOnlyAfterBinding() {
         for (withdrawn in listOf(true, false)) {
             val registry = ArchiveFragmentFlights()
