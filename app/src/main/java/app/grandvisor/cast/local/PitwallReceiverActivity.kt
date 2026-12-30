@@ -823,7 +823,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                     atlasColumns = 1, sourceCodedWidth = old.sourceCodedWidth, sourceCodedHeight = old.sourceCodedHeight,
                                     sourceDisplayWidth = old.sourceDisplayWidth, sourceDisplayHeight = old.sourceDisplayHeight)
                                 else decoded.copy(atlasGeneration = old.atlasGeneration, codecFormatId = old.codecFormatId,
-                                    sourceRevision = old.sourceRevision)
+                                    sourceRevision = old.sourceRevision, submissionRevision = revision ?: 0L)
                                 val changedAtlas = if (retained) {
                                     require(!direct && active && renderingReported && pendingAuthorization == null &&
                                         loadId.isNotEmpty() && connection?.secureSession != null)
@@ -2854,7 +2854,7 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     private fun reportRetainedLayout(current: ExoPlayer, viewGeneration: Int, submitted: VideoScene) {
         val (model, receipt, observation) = pendingRetainedLayout ?: return
-        if (model !== submitted || scene !== model || player !== current || generation != viewGeneration ||
+        if (model !== submitted || model.submissionRevision != receipt.revision || scene !== model || player !== current || generation != viewGeneration ||
             !active || !renderingReported || pendingAuthorization != null || decoderCount != 1 ||
             receipt.playbackId != playbackId()) return
         val owner = connection?.takeIf { it.secureSession != null } ?: return
@@ -2872,18 +2872,22 @@ class PitwallReceiverActivity : ComponentActivity() {
             var first: Long? = null
             var firstNs = 0L
             var lastLatch = baseline
-            repeat(90) {
-                kotlinx.coroutines.delay(16L)
-                if (System.nanoTime()-acceptedNs !in 0L..15_000_000_000L ||
+            val deadline = System.nanoTime() + 1_440_000_000L
+            while (true) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0L) return@launch
+                val frame = kotlinx.coroutines.withTimeoutOrNull((remaining + 999_999L) / 1_000_000L) {
+                    correlation.awaitSubmissionAfter(lastLatch, generationAtDraw ?: return@withTimeoutOrNull null)
+                } ?: return@launch
+                if (System.nanoTime() >= deadline || System.nanoTime()-acceptedNs !in 0L..15_000_000_000L ||
                     generation != viewGeneration || model !== scene || player !== current ||
                     receipt.revision != retainedLayoutRevision || receipt.playbackId != playbackId() ||
                     connection !== owner || !active || !current.isPlaying || decoderCount != 1 ||
                     pendingAuthorization != null || sceneCodecCorrelation !== correlation ||
                     timingState.clockEpoch != epoch || correlation.presentationGeneration != generationAtDraw) return@launch
-                val frame = correlation.latestSubmittedFrame()?.takeIf {
-                    it.generation == generationAtDraw && it.latchNs > lastLatch && it.ptsUs >= 0
-                } ?: return@repeat
+                if (frame.generation != generationAtDraw || frame.latchNs <= lastLatch) return@launch
                 lastLatch = frame.latchNs
+                if (frame.ptsUs < 0) continue
                 val before = first
                 if (before == null || frame.ptsUs < before || frame.ptsUs-before > 1_000_000L) {
                     first = frame.ptsUs

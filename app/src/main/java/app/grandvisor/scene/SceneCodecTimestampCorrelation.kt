@@ -159,6 +159,25 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (owner != null && surfaceOwner === owner) onSwapSubmitted(nowNs)
     }
 
+    // One signal shared by concurrent observers, allocated only during a handoff.
+    // Check and subscribe under the same monitor to avoid a lost swap.
+    private var pendingSubmission: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    private fun signalSubmission() {
+        val signal = pendingSubmission ?: return
+        pendingSubmission = null
+        signal.complete(Unit)
+    }
+    suspend fun awaitSubmissionAfter(latchNs:Long, generation:Long):FrameIdentity? {
+        while (true) {
+            val signal = synchronized(this) {
+                if (!active || presentationGeneration != generation) return null
+                latestSubmittedFrame()?.takeIf { it.latchNs > latchNs }?.let { return it }
+                pendingSubmission ?: kotlinx.coroutines.CompletableDeferred<Unit>().also { pendingSubmission = it }
+            }
+            signal.await()
+        }
+    }
+
     /** This identity has passed through the current codec and a successful EGL swap. */
     @Synchronized fun latestSubmittedFrame(): FrameIdentity? =
         if (active && lastSubmittedLatchNs > 0L) frameIdentity(surfaceOwner, lastSubmittedLatchNs) else null
@@ -171,6 +190,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         advancingSwap(nowNs)
         lastSubmittedLatchNs = sampledLatchNs
         if (pendingLatch == sampledLatchNs) pendingLatch = 0L
+        signalSubmission()
     }
     @Synchronized fun snapshotAndReset(owner: Any?): Snapshot? =
         if (owner != null && surfaceOwner === owner && active) snapshotAndReset() else null
@@ -339,6 +359,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         matchedCallbacksNs[slot]=callbackNs
         matchedFormatIds[slot]=formatId
         matchSequence++
+        if (pendingSubmission != null && lastSubmittedLatchNs == latchNs) signalSubmission()
     }
     private val plannedToLatch = TimingBuckets()
     private val callbackToLatch = TimingBuckets()
@@ -466,6 +487,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             submitted++
             advancingSwap(nowNs)
             lastSubmittedLatchNs = pendingLatch
+            signalSubmission()
         }
         pendingLatch = 0
     }
@@ -535,6 +557,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         next = 0
         pendingLatch = 0
         lastSubmittedLatchNs = 0L
+        signalSubmission()
         lastMatchedTimestamp = Long.MIN_VALUE
         lastObservedLatchNs = Long.MIN_VALUE
         earlyLatchPts.fill(Long.MIN_VALUE)

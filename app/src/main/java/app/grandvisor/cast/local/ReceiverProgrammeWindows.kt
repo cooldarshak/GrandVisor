@@ -86,13 +86,16 @@ internal object ReceiverProgrammeWindows {
         /** replaceMediaItem queues this call on the playback looper. The
          * original period must still own the cut when Media3 applies it. */
         override fun updateMediaItem(mediaItem: MediaItem) {
-            val cut = proposedCut.getAndSet(null)
+            // Metadata updates can already be queued ahead of replaceMediaItem.
+            // Only the exact item that owns this handoff can consume the cut.
+            val cut = proposedCut.get()
             if (cut == null || cut.item !== mediaItem) {
-                cut?.complete(false)
                 super.updateMediaItem(mediaItem)
                 return
             }
-            if (cut.receipt.isCancelled || activePeriod !== cut.anchor || publishedStartUs >= cut.endInPeriodUs || !cut.canApply()) {
+            if (!proposedCut.compareAndSet(cut, null)) return
+            if (cut.receipt.isCancelled || activePeriod !== cut.anchor || publishedStartUs == C.TIME_UNSET ||
+                publishedStartUs >= cut.endInPeriodUs || !cut.canApply()) {
                 cut.complete(false)
                 return
             }

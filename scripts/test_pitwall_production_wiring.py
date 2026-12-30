@@ -2906,8 +2906,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("setComposedOutputDisplay(owner: Any, displayId: Int?)", player)
         self.assertIn("if (outputDisplayOwner !== owner) return", player)
         self.assertIn("outputCadence.activeDisplayId = -1", player)
-        self.assertIn("onDisplaySelected = { displayId -> host.setComposedOutputDisplay(this, displayId) }", viewer)
-        self.assertIn("if (displayId == null || currentOwner()) host.setComposedOutputDisplay(target, displayId)",viewer)
+        self.assertIn("app.protectedRollingScenePlayer === host", viewer)
+        self.assertIn("app.installedAtlasFor(host) === atlas", viewer)
+        self.assertEqual(viewer.count("if (displayId == null || currentOwner()) host.setComposedOutputDisplay(target, displayId)"), 2)
         self.assertIn("app.isInstalledClearSceneOwner(host, atlas)",viewer)
         for scene in (
             "app/src/main/java/app/grandvisor/scene/SingleDecoderSceneView.kt",

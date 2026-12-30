@@ -167,6 +167,9 @@ class Media3TimelinePreflightAndroidTest {
                 assertEquals(0L, programmeSource.activePeriodStartUs)
                 endCut = checkNotNull(programmeSource.prepareEndCut(original, 3_000_000L))
                 assertEquals(3_000_000L, endCut.item.clippingConfiguration.endPositionUs)
+                // Queue a metadata-only update before the clip update reaches the playback looper.
+                player.replaceMediaItem(0, original.buildUpon().setMediaMetadata(
+                    original.mediaMetadata.buildUpon().setTitle("New programme title").build()).build())
                 player.replaceMediaItem(0, endCut.item)
             }
             assertTrue(runBlocking { withTimeout(5_000L) { endCut.receipt.await() } })

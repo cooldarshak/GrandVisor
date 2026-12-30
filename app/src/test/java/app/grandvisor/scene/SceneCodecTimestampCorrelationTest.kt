@@ -2,8 +2,50 @@ package app.grandvisor.scene
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.*
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun submissionRequiresExactLatchAndSurvivesOneDepartingObserver() = runBlocking<Unit> {
+        val c = SceneCodecTimestampCorrelation { 10L }
+        val owner = Any()
+        c.attach(owner)
+        val generation = c.presentationGeneration
+        coroutineScope {
+            fun waiter(last:Long) = async(start=CoroutineStart.UNDISPATCHED) {
+                c.awaitSubmissionAfter(last,generation)
+            }
+            val cancelled = waiter(0)
+            val active = waiter(0)
+            cancelled.cancelAndJoin()
+            c.onCodecFrame(1000,1_999_900,1_999_800)
+            c.onTextureLatched(owner,1_000_000,2_000_000)
+            c.onSwapSubmitted(Any(),2_100_000)
+            yield()
+            assertTrue(active.isActive)
+            c.onSwapSubmitted(owner,2_100_000)
+            yield()
+            assertTrue(active.isCompleted)
+            assertEquals(1000L,active.await()?.ptsUs)
+            val cached = waiter(0)
+            assertTrue(cached.isCompleted)
+            assertEquals(1000L,cached.await()?.ptsUs)
+            val next = waiter(2_000_000)
+            c.onSampledSwapSubmitted(owner,2_500_000,2_000_000)
+            assertTrue(next.isActive)
+            c.onCodecFrame(2000,2_999_900,2_999_800)
+            c.onTextureLatched(owner,2_000_000,3_000_000)
+            c.onSampledSwapSubmitted(owner,3_100_000,3_000_000)
+            yield()
+            assertTrue(next.isCompleted)
+            assertEquals(2000L,next.await()?.ptsUs)
+            val stale = waiter(3_000_000)
+            c.reset(owner)
+            yield()
+            assertTrue(stale.isCompleted)
+            assertNull(stale.await())
+        }
+    }
+
     @Test fun queuedPictureMatchesOnlyItsExactCodecTagOrPlannedRelease() {
         for (early in listOf(false,true)) for (stamp in listOf(1_000_000L,1_001_000L,1_002_000L,1_999_900L)) {
             val c=SceneCodecTimestampCorrelation { 10L }

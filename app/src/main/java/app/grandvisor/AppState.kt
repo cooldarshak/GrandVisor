@@ -1259,6 +1259,10 @@ class AppState(
     private val castTimingClockProbe = app.grandvisor.cast.local.CastTimingClockProbe {
         android.os.SystemClock.elapsedRealtime()
     }
+    // Main-looper pulses wake preparation only. The callback never grants
+    // authority to publish. Recheck load identity and coverage on every wake.
+    private val pairedClockRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    private val castLayoutRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private var castRemoteBuffering = false
     private var localReceiverDecoderReceipt: Pair<app.grandvisor.cast.local.ReceiverDecoderReceipt,Long>? = null
     private var googleHasPlayed by mutableStateOf(false)
@@ -3255,6 +3259,7 @@ class AppState(
                         bakedCastSession?.updateReceiverBuffering(castRemoteBuffering)
                         remoteCastClock.reconcile((time * 1000).toLong(), state == 1 && !castRemoteBuffering, speed.toFloat(), (duration * 1000).toLong())
                         if (castPlaybackHandedOff) { playing = state == 1; positionMs = remoteCastClock.positionMs() }
+                        if (packetId == localLoadId) pairedClockRevision.value++
                     }
                 }
                 protocol.ERROR -> {
@@ -5272,7 +5277,12 @@ class AppState(
             try{
                 fun valid()=localConnection===connection&&tiles.map{it.id to it.feed}==identity
                 val ready=kotlinx.coroutines.withTimeoutOrNull(60_000L){
-                    while(valid()&&(castBusy||castReplacementPending))kotlinx.coroutines.delay(40L)
+                    while (valid() && (castBusy || castReplacementPending)) {
+                        if (!castBusy && retainedLocalLoad == null) kotlinx.coroutines.delay(40L)
+                        else kotlinx.coroutines.withTimeoutOrNull(500L) {
+                            androidx.compose.runtime.snapshotFlow { !castBusy && retainedLocalLoad == null }.first { it }
+                        }
+                    }
                     valid()
                 }
                 if(ready==true&&valid()){
@@ -5422,8 +5432,11 @@ class AppState(
                     while (accepted == null) {
                         validateCastSelection()
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val observedClock = pairedClockRevision.value
                         if (!incumbentClockReady()) {
-                            kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                            kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
+                                pairedClockRevision.first { it != observedClock }
+                            }
                             continue
                         }
                         if (!next.ready || !liveEdge && !next.coversHandoffClock(requestedClock())) {
@@ -5451,7 +5464,10 @@ class AppState(
                             admittedTarget = if (liveEdge) initialTarget else requestedClock()
                             if (incumbentClockReady() && (liveEdge || next.coversHandoffClock(admittedTarget))) accepted = candidate
                         }
-                        if (accepted == null) kotlinx.coroutines.delay(250L)
+                        // Pace repeated network misses. If the clock moved during
+                        // layout, allow one immediate rebase per new clock sample.
+                        if (accepted == null && (!next.ready || pairedClockRevision.value == observedClock))
+                            kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
                     }
                     requireNotNull(accepted)
                 }
@@ -5547,9 +5563,12 @@ class AppState(
     }
     private suspend fun awaitCastLayout(current: () -> VideoScene?): VideoScene =
         kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+            var revision = castLayoutRevision.value
             var layout = current()
             while (layout == null) {
-                kotlinx.coroutines.delay(50)
+                // Some producer geometry is published outside the UI solver.
+                kotlinx.coroutines.withTimeoutOrNull(50L) { castLayoutRevision.first { it != revision } }
+                revision = castLayoutRevision.value
                 layout = current()
             }
             layout
@@ -24584,6 +24603,7 @@ class AppState(
                 finishNamedLayoutIfPending(width, height)
             }
             layoutDone = request
+            castLayoutRevision.value++
             if (beforeMap != null) {
                 val after = activeMapPanel.let { Area(it.x, it.y, it.w, it.h) }
                 if (after != beforeMap) android.util.Log.i("PitwallLayout",

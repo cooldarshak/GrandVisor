@@ -17,7 +17,10 @@ data class VideoScene(val width: Float, val height: Float, val atlasWidth: Int,
                       val atlasGeneration: Long = 0L,
                       val codecFormatId: String? = null,
                       // A splice can reuse both input and codec format while replacing source slots.
-                      val sourceRevision: Long = 0L) {
+                      val sourceRevision: Long = 0L,
+                      // Local receipt identity forces a new sampled draw even when
+                      // geometry repeats. It never invalidates the encoded atlas.
+                      val submissionRevision: Long = 0L) {
     /**
      * Only encoded picture geometry changes require a newly latched codec frame.
      * Drag/resize/layout/popup changes affect GL quads, not the decoded atlas.

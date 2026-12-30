@@ -7,6 +7,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RetainedLayoutSubmissionTest {
+    @Test fun repeatedLayoutNeedsANewDrawButPreservesTheCodecInput() {
+        val first = app.grandvisor.scene.VideoScene(800f,450f,800,450,1,
+            listOf(app.grandvisor.scene.VideoWindow(0,0,0f,0f,800f,450f,1f)),
+            atlasGeneration=4, sourceRevision=8, submissionRevision=13)
+        val next = first.copy(submissionRevision=14)
+        assertNotEquals(first,next)
+        assertEquals(true,first.sameEncodedAtlasAs(next))
+        assertEquals(false,next.visibilityChangeFrom(first))
+        assertEquals(first.sourceRevision,next.sourceRevision)
+    }
+
     @Test fun roundTripsOnlyTheExactLoadRevisionAndVisibleWindowCount() {
         val pending = RetainedLayoutSubmission("incumbent", 3_000_000_000, 2)
         assertEquals(pending, RetainedLayoutSubmission.decode(pending.packet()))
