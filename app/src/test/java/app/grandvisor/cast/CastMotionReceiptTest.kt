@@ -13,7 +13,8 @@ class CastMotionReceiptTest {
             listOf(VideoWindow(10,1,0f,0f,1280f,720f,0f)))
         val gate = CastMotionReceipt()
         val owner = Any()
-        gate.request(owner,"load",6,1,100L,motionLanes(scene),sourceScene = scene)
+        gate.request(owner,"load",6,1,100L,motionLanes(scene),sourceScene = scene,coverageEpoch = 8L)
+        assertNull(gate.recentSources(owner,"load",8L,101L))
         val reply = JSONObject().put("playbackId","load").put("layoutRevision",6)
             .put("visibleWindows",1).put("lanes","10:1").put("firstPtsUs",0).put("nextPtsUs",20000)
         assertNull(gate.receive(owner,"load",reply,101L))
@@ -32,6 +33,15 @@ class CastMotionReceiptTest {
         reply.put("lanes","bad")
         assertEquals("10:1",gate.consumeEvidence(6)?.getString("lanes"))
         assertNull(gate.consumeEvidence(6))
+        assertEquals(mapOf(10 to 1),gate.recentSources(owner,"load",8L,1600L))
+        assertNull(gate.recentSources(owner,"load",8L,1601L))
+        assertNull(gate.recentSources(Any(),"load",8L,110L))
+        assertNull(gate.recentSources(owner,"load",9L,110L))
+        assertNull(gate.recentSources(owner,"another",8L,110L))
+        gate.request(owner,"load",7,1,111L)
+        assertNull(gate.recentSources(owner,"load",8L,111L))
+        assertEquals(1L,gate.receive(owner,"load",reply.put("layoutRevision",7),112L))
+        assertNull(gate.recentSources(owner,"load",8L,112L))
     }
 
     @Test fun sameCountWithWrongLaneMappingCannotProveMotion() {

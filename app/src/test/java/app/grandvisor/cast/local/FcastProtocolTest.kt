@@ -48,6 +48,8 @@ class FcastProtocolTest {
         try {
             // An unstarted writer is intentionally not draining the bounded queue.
             repeat(32) { assertTrue(link.sendPlaybackLoad(JSONObject().put("time", it), playing = false)) }
+            assertFalse(link.tryPlaybackSample(JSONObject()))
+            assertTrue(link.send(FcastProtocol.TIMING,JSONObject().put("kind","health")))
             assertFalse(link.sendPlaybackLoad(JSONObject(), playing = true))
             assertFalse(link.sendPlaybackLoad(JSONObject(), playing = false))
         } finally { link.close(); scope.cancel() }

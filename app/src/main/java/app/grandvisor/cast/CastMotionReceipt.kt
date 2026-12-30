@@ -7,7 +7,18 @@ import org.json.JSONObject
 /** Receipts are evidence only. No incoming packet can authorize playback.
  * Compare media timestamps on one receiver and elapsed time only on the sender. */
 internal class CastMotionReceipt {
-    private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long, val lanes:String?, val atlas: MotionAtlas?)
+    private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long,
+                               val lanes:String?, val atlas: MotionAtlas?, val coverage: Coverage?)
+    private class Coverage(owner: Any, val load: String, val epoch: Long, val sentMs: Long, scene: VideoScene) {
+        val session = java.lang.ref.WeakReference(owner)
+        val sources = scene.windows.associate { it.id to it.source }
+    }
+    private var observed: Coverage? = null
+    // Anchor expiry to dispatch, not packet arrival. A delayed report may
+    // complete a diagnostic trace without proving current Director coverage.
+    @Synchronized fun recentSources(owner: Any?, load: String, epoch: Long, now: Long): Map<Int, Int>? =
+        observed?.takeIf { owner != null && it.session.get() === owner && load == it.load &&
+            it.epoch == epoch && now-it.sentMs in 0L..1_500L }?.sources
     private var current: Request? = null
     private data class Proof(val revision:Long, val atlas:MotionAtlas, val lanes:String?)
     private var matched: Proof? = null
@@ -24,17 +35,20 @@ internal class CastMotionReceipt {
     // A replay must never re-arm a consumed receipt or reset its start.
     private var highWater=0L
     @Synchronized fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null,
-                              sourceScene: VideoScene? = null) {
+                              sourceScene: VideoScene? = null, coverageEpoch: Long? = null) {
         if (revision<=highWater || load.isBlank() || load.length>80 || windows !in 1..24 || nowMs<0) return
         highWater=revision
         matched = null
+        observed = null
         current = null
         if (sourceScene != null && (sourceScene.windows.size != windows || sourceScene.sources !in 1..24 ||
                 sourceScene.atlasColumns !in 1..sourceScene.sources || motionLanes(sourceScene) != lanes)) return
-        current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas))
+        val coverage = if (sourceScene != null && coverageEpoch != null)
+            Coverage(owner,load,coverageEpoch,nowMs,sourceScene) else null
+        current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas),coverage)
     }
 
-    @Synchronized fun cancel() { current = null; matched = null }
+    @Synchronized fun cancel() { current = null; matched = null; observed = null }
     @Synchronized fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
         val wanted = current ?: return null
         fun number(key: String) = when (val value = packet.opt(key)) {
@@ -52,6 +66,7 @@ internal class CastMotionReceipt {
             first < 0 || last <= first || last-first > 1_000_000L || wanted.atlas?.matches(packet) == false)
             return null
         current = null
+        observed = wanted.coverage
         matched = wanted.atlas?.let { Proof(wanted.revision,it,wanted.lanes) }
         return nowMs-wanted.sentMs
     }

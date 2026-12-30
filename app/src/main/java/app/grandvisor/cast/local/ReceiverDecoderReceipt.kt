@@ -2,6 +2,73 @@ package app.grandvisor.cast.local
 
 import org.json.JSONObject
 
+/** Two successive, same-owner LAN observations. Buffer counts alone cannot
+ * prove movement of the installed source. Muting does not erase a picture,
+ * but it cannot support an audible-programme health decision. */
+internal class ReceiverProgrammeWindow {
+    private class Sample(val owner: Any, val receipt: ReceiverDecoderReceipt, val at: Long,
+                         val ptsUs: Long, val serial: Long, val breaks: Long,
+                         val audible: Boolean, val underruns: Long, val errors: Long, val tracks: Long,
+                         val revision: Long?, val frameGeneration: Long?, val lanes: String?)
+    private var last: Sample? = null
+    private var advancing = false
+    private var healthy = false
+    private var provenLanes: String? = null
+
+    fun reset() {
+        last = null
+        advancing = false
+        healthy = false
+        provenLanes = null
+    }
+
+    /** Return the first sender arrival only for a new advancing pair. */
+    fun observe(owner: Any, receipt: ReceiverDecoderReceipt, at: Long, packet: JSONObject?): Long? {
+        val before = last
+        reset()
+        if (packet == null || receipt.activeVideoDecoders != 1 || at < 0) return null
+        fun counter(key: String): Long? = when (val value = packet.opt(key)) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }?.takeIf { it >= 0L }
+        val sample = Sample(owner, receipt, at, counter("ptsUs") ?: return null,
+            counter("decoderSerial")?.takeIf { it > 0 } ?: return null, counter("breaks") ?: return null,
+            packet.opt("audible") == true, counter("dropsAudio") ?: -1L,
+            counter("sinkErrors") ?: -1L, counter("trackEvents") ?: -1L,
+            counter("sourceRevision")?.takeIf { it > 0 }, counter("frameGeneration"),
+            (packet.opt("lanes") as? String)?.takeIf { it.length in 1..512 })
+        last = sample
+        if (before == null || before.owner !== owner || at-before.at !in 1..1_500L) return null
+        val old = before.receipt
+        if (old.loadId != receipt.loadId || old.clockEpoch != receipt.clockEpoch || old.generation != receipt.generation ||
+            receipt.receiverElapsedMs-old.receiverElapsedMs !in 1..1_500L ||
+            receipt.renderedVideoBuffers <= old.renderedVideoBuffers || old.droppedVideoBuffers != receipt.droppedVideoBuffers ||
+            sample.ptsUs-before.ptsUs !in 1..1_500_000L || sample.serial != before.serial || sample.breaks != before.breaks)
+            return null
+        advancing = true
+        if (sample.revision != null && sample.revision == before.revision &&
+            sample.frameGeneration != null && sample.frameGeneration == before.frameGeneration &&
+            sample.lanes == before.lanes) provenLanes = sample.lanes
+        healthy = before.audible && sample.audible && sample.underruns >= 0 && sample.underruns == before.underruns &&
+            sample.errors >= 0 && sample.errors == before.errors && sample.tracks >= 0 && sample.tracks == before.tracks
+        return before.at
+    }
+
+    fun matchesScene(lanes: String) = provenLanes == lanes
+    fun containsLane(window: Int, source: Int): Boolean {
+        val lanes = provenLanes ?: return false
+        val key = "$window:$source"
+        return lanes == key || lanes.startsWith("$key,") || lanes.endsWith(",$key") || lanes.contains(",$key,")
+    }
+
+    fun current(owner: Any?, load: String, epoch: Long, now: Long, requireAudio: Boolean): Boolean {
+        val sample = last ?: return false
+        return advancing && (!requireAudio || healthy) && sample.owner === owner && sample.receipt.loadId == load &&
+            sample.receipt.clockEpoch == epoch && now-sample.at in 0..1_500L
+    }
+}
+
 /** Optional FCast diagnostic metadata. It never authorizes a handoff or a playback effect. */
 internal data class ReceiverDecoderReceipt(
     val loadId: String,

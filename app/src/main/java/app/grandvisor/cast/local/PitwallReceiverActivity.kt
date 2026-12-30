@@ -89,6 +89,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var senderName by mutableStateOf("Phone")
     private var pending by mutableStateOf<JSONObject?>(null)
     private var scene by mutableStateOf<VideoScene?>(null)
+    // Captured only on a renderer submission, never on PLAY or SCENE.
+    private var pairedDraw: Pair<VideoScene, String>? = null
     private var installedScene: VideoScene? = null
     private data class PendingLayout(val model:VideoScene, val receipt:RetainedLayoutSubmission,
                                      val observation:RetainedEditWindow)
@@ -2902,6 +2904,10 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun reportReceiverScene(current: ExoPlayer, viewGeneration: Int, submitted: VideoScene) {
+        if (current === player && generation == viewGeneration && scene === submitted &&
+            submitted.atlasGeneration != 0L && sceneCodecCorrelation?.atlasFence?.ownsScene(submitted) == true) {
+            pairedDraw = submitted to app.grandvisor.cast.motionLanes(submitted)
+        }
         val load = samePlayerReplayLoad
         if (load != null && load == playbackId() && current === player && generation == viewGeneration &&
             current.currentMediaItem?.mediaId == load && scene === submitted &&
@@ -3038,6 +3044,43 @@ class PitwallReceiverActivity : ComponentActivity() {
                     put("sourceCrops", CastSceneProtocol.sourceCrops(model))
                 }
             })
+        if (model != null && playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                ?.optBoolean("pitwallAutomaticCamera") == true) sampleDirectorStart(model)
+    }
+
+    /** Two actual post-render submissions can precede the one-second
+     * heartbeat. Observe only this automatic load. No video or audio work
+     * waits for the samples, and dropped telemetry uses the normal heartbeat. */
+    private fun sampleDirectorStart(model: VideoScene) {
+        val owner = connection?.takeIf { it.secureSession != null } ?: return
+        val current = player ?: return
+        val correlation = sceneCodecCorrelation ?: return
+        val atlas = correlation.atlasFence.installedDescriptor() ?: return
+        val frameEpoch = correlation.activeEpochFor(atlas) ?: return
+        val load = playbackId()
+        val clock = timingState.clockEpoch
+        val baseline = System.nanoTime()
+        lifecycleScope.launch {
+            withTimeoutOrNull(700L) {
+                var lastLatch = baseline
+                var firstPts = -1L
+                while (true) {
+                    val frame = correlation.awaitSubmissionAfter(lastLatch,frameEpoch) ?: return@withTimeoutOrNull
+                    if (frame.latchNs <= lastLatch || frame.generation != frameEpoch ||
+                        scene !== model || current !== player || connection !== owner || load != playbackId() ||
+                        clock != timingState.clockEpoch || pendingAuthorization != null || !renderingReported ||
+                        correlation !== sceneCodecCorrelation || correlation.activeEpochFor(atlas) != frameEpoch ||
+                        current.currentMediaItem?.mediaId != load || decoderCount != 1) return@withTimeoutOrNull
+                    lastLatch = frame.latchNs
+                    if (pairedDraw?.first !== model || !current.isPlaying || frame.formatId != atlas.codecFormatId ||
+                        frame.ptsUs < 0L || current.totalBufferedDuration < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS ||
+                        (firstPts >= 0L && frame.ptsUs - firstPts < 40_000L)) continue
+                    publishPlayback(sampleOnly = true)
+                    if (firstPts >= 0L) return@withTimeoutOrNull
+                    firstPts = frame.ptsUs
+                }
+            }
+        }
     }
 
     private fun reportContinuationAudio(load: String, stage: String) {
@@ -3199,14 +3242,17 @@ class PitwallReceiverActivity : ComponentActivity() {
         player?.playWhenReady = playing
     }
 
-    private fun sendPlayback() {
+    private fun sendPlayback() = publishPlayback(sampleOnly = false)
+
+    private fun publishPlayback(sampleOnly: Boolean) {
         if (!approved) return
-        receiverMemorySnapshot?.invoke()
+        if (!sampleOnly) receiverMemorySnapshot?.invoke()
         earlyReplayPreparation?.let { early ->
             if (!ownsEarlyReplay(early) || early.incumbent.playbackState != Player.STATE_READY ||
                 early.incumbent.totalBufferedDuration < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) retireEarlyReplay()
         }
         pendingAuthorization?.let{pendingLoad->
+            if (sampleOnly) return
             val incumbent = retainedLoadRollback?.owner?.takeIf { player === it }
             if (incumbent?.playWhenReady == true && optionalReplayWarmup?.isActive == true) {
                 val bufferedMs = incumbent.totalBufferedDuration
@@ -3242,10 +3288,10 @@ class PitwallReceiverActivity : ComponentActivity() {
             return
         }
         val current = player
-        if (current != null) reportOutputHandoffAlignment(current)
+        if (!sampleOnly && current != null) reportOutputHandoffAlignment(current)
         val preparing = loadingRequested || pendingReplayPositionMs != null
         val positionMs = controllerPosition().coerceAtLeast(0L)
-        connection?.send(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis())
+        val statusPacket = JSONObject().put("generationTime", System.currentTimeMillis())
             .put("playbackId", playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty())
             .put("clockEpoch", timingState.clockEpoch)
             .put("state", if (preparing) if (desiredPlaying) 1 else 2 else if (!active || current?.playbackState == Player.STATE_ENDED) 0 else if (current?.playWhenReady == true) 1 else 2)
@@ -3276,7 +3322,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                             .put("audible",current.isPlaying && current.volume > 0f && confirmedNativeAudio != null)
                             .put("dropsAudio",programmeUnderruns).put("sinkErrors",programmeSinkErrors)
                             .put("trackEvents",programmeTrackEvents).put("breaks",correlation.outputBreaks)
-                            .put("decoderSerial",videoDecoderSerial))
+                            .put("decoderSerial",videoDecoderSerial).apply {
+                                val draw = pairedDraw
+                                if (draw != null && draw.first === scene && descriptor.owner === current &&
+                                    descriptor.sourceRevision == draw.first.sourceRevision &&
+                                    current.currentMediaItem?.mediaId == id && current.videoFormat?.id == descriptor.codecFormatId) {
+                                    correlation.activeEpochFor(descriptor)?.let { epoch ->
+                                        put("frameGeneration",epoch)
+                                        put("sourceRevision",descriptor.sourceRevision)
+                                        put("lanes",draw.second)
+                                    }
+                                }
+                            })
                     }
                     val nativeHandoff = playData?.optJSONObject("metadata")?.optJSONObject("custom")
                         ?.optBoolean("pitwallHandoffNative") == true
@@ -3319,7 +3376,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                         put("bakedClock", JSONObject().put("id", clockId).put("mediaSequence", playlist.mediaSequence))
                     }
                 }
-            })
+            }
+        if (sampleOnly) {
+            connection?.tryPlaybackSample(statusPacket)
+            return
+        }
+        connection?.send(FcastProtocol.PLAYBACK_UPDATE, statusPacket)
         connection?.send(FcastProtocol.VOLUME_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis()).put("volume", current?.volume ?: 1f))
     }
 
@@ -3411,6 +3473,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         installedScene = null
         retainedLayoutRevision = 0L
         pendingRetainedLayout = null
+        pairedDraw = null
         scene = null; playData = null; renderingReported = false; picturePresented = false
         indexedTimeline = null; indexedWindow = -1
         status = "Ready. Choose this TV from Cast on your phone."

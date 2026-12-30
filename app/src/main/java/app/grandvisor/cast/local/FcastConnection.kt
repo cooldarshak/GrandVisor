@@ -159,6 +159,13 @@ internal class FcastConnection(
     fun sendScene(body: JSONObject): Boolean = !closed.get() &&
         outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.SCENE, body)))).isSuccess
 
+    /** A first-motion sample must not overtake a queued PLAY or status.
+     * Skip it on backlog. Even if another writer wins the race, a failed
+     * optional sample never disconnects the programme. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun tryPlaybackSample(body: JSONObject): Boolean = !closed.get() && outgoing.isEmpty &&
+        outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, body)))).isSuccess
+
     fun observeReplayPreparationCapability(initialBody: JSONObject) {
         replayPreparationSupported = secureSession != null &&
             initialBody.optInt(FcastProtocol.REPLAY_PREPARATION_CAPABILITY) == 1

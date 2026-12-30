@@ -3842,6 +3842,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(swap.index("beginRollingRefreshRetirement(captureTicket)"), swap.index("directorDraft.forEach { tile -> tiles.add(tile)"))
         self.assertIn("retireDirectorDraft()", rolling)
 
+    def test_rejected_live_install_keeps_rollback_authority(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
+        swap = player.split("internal suspend fun replaceRollingAtlas(",1)[1].split("internal suspend fun publishProtectedComposedOutput",1)[0]
+        self.assertLess(swap.index("onInstallStarting()"), swap.index("installPreparedProtectedPlayback("))
+        self.assertLess(swap.index("installPreparedProtectedPlayback("),swap.index("onInstalled()"))
+        self.assertLess(swap.index("onInstalled()"),swap.index("val timelineQualified"))
+        handoff=sender.split("host.feed.replaceRollingAtlas(outputWindow, pssh, false,",1)[1].split("validatePrepared = ::validateLiveSelection",1)[0]
+        self.assertLess(handoff.index("onInstalled = {"),handoff.index("claimCameraHandoff("))
+        self.assertLess(handoff.index("claimCameraHandoff("),handoff.index("beginRollingRefreshRetirement("))
+        self.assertIn("host.feed.canKeepRollingVideoRole(previousRollingAtlas, capture.clearOutput)",sender)
+
     def test_protected_live_director_keeps_staged_cameras_offscreen_until_install(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         live = sender.split("private fun startRealF1DashCapture(", 1)[1].split(
