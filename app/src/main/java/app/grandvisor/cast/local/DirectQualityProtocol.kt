@@ -2,6 +2,7 @@ package app.grandvisor.cast.local
 
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Tracks
 import app.grandvisor.VideoQuality
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,6 +47,37 @@ internal object DirectQualityProtocol {
         if (quality == VideoQuality.AUTO) null else offered.asSequence()
             .filter { valid(it.first, it.second) && it.first <= quality.maxWidth && it.second <= quality.targetHeight }
             .maxOfOrNull { it.second }
+
+    /** A refresh can add a higher bitrate option in a different group.
+     * Restrict passive upgrades before ranking, so it cannot displace the
+     * seamless variant in the currently selected group. */
+    fun chooseTracks(groups: List<Tracks.Group>, wanted: Int, maxWidth: Int,
+                     passiveUpgrade: Boolean): Pair<Tracks.Group, List<Int>>? =
+        groups.mapNotNull { group ->
+            if (passiveUpgrade && !group.isSelected) return@mapNotNull null
+            val indices = (0 until group.length).filter { index ->
+                val format = group.getTrackFormat(index)
+                group.isTrackSupported(index) && format.height == wanted && format.width in 1..maxWidth
+            }
+            if (indices.isEmpty()) null else group to indices
+        }.maxByOrNull { (group, indices) ->
+            indices.maxOf { group.getTrackFormat(it).bitrate }
+        }
+
+    /** Group selection alone can refer to another lower rung. Require the
+     * active input itself in the renderer-approved adaptive subset. */
+    fun retainsInput(group: Tracks.Group, indices: List<Int>, input: Format?): Boolean {
+        if (input == null || input.id.isNullOrBlank()) return false
+        return indices.any { index ->
+            val track = group.getTrackFormat(index)
+            group.isTrackSelected(index) && track.id == input.id &&
+                track.width == input.width && track.height == input.height &&
+                track.sampleMimeType == input.sampleMimeType && track.codecs == input.codecs &&
+                track.drmInitData == input.drmInitData && track.cryptoType == input.cryptoType &&
+                track.frameRate == input.frameRate && track.colorInfo == input.colorInfo &&
+                track.rotationDegrees == input.rotationDegrees
+        }
+    }
 
     /** Keep the requested height first in priority, with lower alternatives
      * only inside the same seamless group and authorization. Media3 owns

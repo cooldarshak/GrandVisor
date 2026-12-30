@@ -260,6 +260,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                          val transientSibling: String? = null,
                          val handoffExpiryMs: Long = Long.MAX_VALUE,
                          val handoffEpoch: app.grandvisor.DefaultNetworkEpochReducer.Snapshot? = null)
+    private fun Ladder.current() = handoffEpoch == null ||
+        (handoffEpoch == rollingAuthority?.network() && android.os.SystemClock.elapsedRealtime() < handoffExpiryMs)
+    private class StalePreparedLadder : java.io.IOException("Prepared master expired during selection")
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Ladder>()
     private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
@@ -302,7 +305,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val active = selected[index]
                 if ((active.format?.height ?: continue) !in 1 until target) continue
                 val ladder = offers[request.label] ?: continue
-                if (ladder.request != request || ladder.variants.none { it === active } ||
+                if (!ladder.current() || ladder.request != request || ladder.variants.none { it === active } ||
                     advertised[request.label].orEmpty().any { it.second == target }) continue
                 val sibling = ladder.transientSibling
                 val master = if (sibling != null) {
@@ -352,7 +355,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         if (!job.isActive || qualityOwner !== owner || offers[request.label] !== ladder) return@launch
                         val stale = authority.network() != epoch
                         budget.finish(stale)
-                        if (!stale && dimensions.isNotEmpty()) {
+                        if (!stale && ladder.current() && dimensions.isNotEmpty()) {
                             advertised[request.label] = (advertised[request.label].orEmpty() + dimensions).distinct()
                             recoveredOfferRevision++
                         }
@@ -2065,9 +2068,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         transientSibling = prepared.transientSibling,
                         handoffExpiryMs = prepared.expiryMs, handoffEpoch = prepared.epoch)
                 } } else emptyList()
-            fun ladder(index: Int) = adopted.getOrNull(index)?.offers ?: authorizedOffers(feeds[index],
+            // A slow neighbouring camera can outlive an adopted master's lease.
+            // Check at consumption and again at the alignment barrier. Refit
+            // the full common ladder once, before reading any init or fragment.
+            fun requireCurrent(index: Int) {
+                val owner = offers[feeds[index].label] ?: return
+                if (!owner.current()) throw StalePreparedLadder()
+            }
+            fun ladder(index: Int) = authorizedOffers(feeds[index],
                 preferredTarget = feeds[index].preferredHeight)
             fun playlist(index: Int, offer: Offer): HlsMediaPlaylist {
+                requireCurrent(index)
                 val prepared = adopted.getOrNull(index)
                 if (prepared != null && prepared.selected === offer &&
                     android.os.SystemClock.elapsedRealtime() < prepared.expiryMs) {
@@ -2078,49 +2089,60 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 return loadMedia(offer)
             }
-            // A mixed-quality live or protected feed can resolve its own video
-            // playlist as soon as its authorized master arrives. Retain the
-            // cross-feed barrier for common quality and for segment alignment.
-            stage = "source-manifests"
-            val independent = if (individual) mapArchiveFeedsBounded(feeds.indices.toList(), priority=urgentLanes) { index ->
-                val offers = runInterruptible { ladder(index) }
-                val offer = chooseIndividual(listOf(offers), heights, maximumHeight, minimumCaptureHeight).single()
-                offer to runInterruptible { playlist(index, offer) }
-            } else null
-            // Rolling clear/CBCS: if a lane has exactly one authorized
-            // variant, another camera's slower master cannot change its
-            // playlist. Carry that response into the common fit by identity.
-            // Alignment and protection still precede any init or media read.
-            val resolved = arrayOfNulls<Pair<Offer,HlsMediaPlaylist>>(feeds.size)
-            val selected = independent?.map { it.first } ?: run {
-                val ladders = mapArchiveFeedsBounded(feeds.indices.toList(),priority=urgentLanes) { index ->
-                    runInterruptible {
-                        val ladder = ladder(index)
-                        ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {
-                            resolved[index] = it to playlist(index, it)
+            suspend fun resolve(): Pair<List<Offer>, List<HlsMediaPlaylist>> {
+                // A mixed-quality live or protected feed can resolve its own video
+                // playlist as soon as its authorized master arrives. Retain the
+                // cross-feed barrier for common quality and for segment alignment.
+                stage = "source-manifests"
+                val independent = if (individual) mapArchiveFeedsBounded(feeds.indices.toList(), priority=urgentLanes) { index ->
+                    val offers = runInterruptible { ladder(index) }
+                    val offer = chooseIndividual(listOf(offers), heights, maximumHeight, minimumCaptureHeight).single()
+                    offer to runInterruptible { playlist(index, offer) }
+                } else null
+                // Rolling clear/CBCS: if a lane has exactly one authorized
+                // variant, another camera's slower master cannot change its
+                // playlist. Carry that response into the common fit by identity.
+                // Alignment and protection still precede any init or media read.
+                val resolved = arrayOfNulls<Pair<Offer,HlsMediaPlaylist>>(feeds.size)
+                val selected = independent?.map { it.first } ?: run {
+                    val ladders = mapArchiveFeedsBounded(feeds.indices.toList(),priority=urgentLanes) { index ->
+                        runInterruptible {
+                            val ladder = ladder(index)
+                            ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {
+                                resolved[index] = it to playlist(index, it)
+                            }
+                            ladder
                         }
-                        ladder
                     }
+                    feeds.indices.forEach(::requireCurrent)
+                    stage = "per-feed-hevc-rendition"
+                    chooseCommon(ladders, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
+                        ?: maximumHeight.takeIf { it <= 1080 },
+                        minimumHeight = minimumCaptureHeight, manualHeight = manualHeight)
                 }
-                stage = "per-feed-hevc-rendition"
-                chooseCommon(ladders, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
-                    ?: maximumHeight.takeIf { it <= 1080 },
-                    minimumHeight = minimumCaptureHeight, manualHeight = manualHeight)
+                val renditionReport = "REAL_HLS_RENDITIONS policy=${if (individual) "PER_FEED" else "COMMON"} " +
+                    selected.joinToString(", ") { offer ->
+                        "${offer.feed.label}=${offer.format?.width ?: 0}x${offer.format?.height ?: 0}"
+                    } + " protectedValidation=MANDATORY decoderCount=ONE"
+                if (renditionDiagnostics.shouldLog(renditionReport, startedMs)) {
+                    android.util.Log.i("GrandVisorSingleDecoder", renditionReport)
+                }
+                stage = "video-playlists"
+                val playlists = independent?.map { it.second }
+                    ?: mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
+                        resolved[i]?.takeIf { it.first === selected[i] }?.second
+                            ?: runInterruptible { playlist(i, selected[i]) }
+                    }
+                feeds.indices.forEach(::requireCurrent)
+                return selected to playlists
+            }
+            val (selected, playlists) = try { resolve() } catch (expired: StalePreparedLadder) {
+                coroutineContext.ensureActive()
+                // authorizedOffers discards stale handoffs. The second pass
+                // uses fresh manifests and does not consume another probe.
+                resolve()
             }
             format = selected.first().format
-            val renditionReport = "REAL_HLS_RENDITIONS policy=${if (individual) "PER_FEED" else "COMMON"} " +
-                selected.joinToString(", ") { offer ->
-                    "${offer.feed.label}=${offer.format?.width ?: 0}x${offer.format?.height ?: 0}"
-                } + " protectedValidation=MANDATORY decoderCount=ONE"
-            if (renditionDiagnostics.shouldLog(renditionReport, startedMs)) {
-                android.util.Log.i("GrandVisorSingleDecoder", renditionReport)
-            }
-            stage = "video-playlists"
-            val playlists = independent?.map { it.second }
-                ?: mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
-                    resolved[i]?.takeIf { it.first === selected[i] }?.second
-                        ?: runInterruptible { playlist(i, selected[i]) }
-                }
             if (!live && allowGrowing) {
                 val evidence = "HLS_ROLLING_CLOCK reference=${growingReference?.label ?: "NONE"} " +
                     "referenceStartUs=${growingReference?.startUs ?: -1L} " +
@@ -2927,10 +2949,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 return expandAlternative(ladder, preparedResponse, optional = true)
             return ladder.variants
         }
-        val cached = offers[feed.label]?.takeIf { entry ->
-            entry.handoffEpoch == null || (entry.request == feed &&
-                entry.handoffEpoch == rollingAuthority?.network() &&
-                android.os.SystemClock.elapsedRealtime() < entry.handoffExpiryMs)
+        val priorLadder = offers[feed.label]
+        val cached = priorLadder?.takeIf { entry ->
+            entry.handoffEpoch == null || (entry.request == feed && entry.current())
         }
         if (preparedResponse == null && cached != null && cached.request.manifestUrl == feed.manifestUrl &&
             cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) {
@@ -2964,7 +2985,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val urls = feed.alternativeManifestUrls
         val remaining = if (urls.size == 2 && variants.first().feed.manifestUrl == urls.first() &&
             urls.first() != feed.manifestUrl && urls.last() != urls.first()) urls.last() else null
-        val ladder = Ladder(feed, variants, remaining)
+        // Carry only the optional failure identity, never expired offers.
+        val deferred = remaining != null && preparedResponse == null && priorLadder?.request == feed &&
+            priorLadder.transientSibling == remaining
+        val ladder = if (deferred) Ladder(feed, variants, transientSibling = remaining)
+            else Ladder(feed, variants, remaining)
         offers[feed.label] = ladder
         return fitting(ladder)
     }

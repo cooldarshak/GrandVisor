@@ -2028,6 +2028,25 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('.put("playbackId",pendingLoad.id)',status)
         self.assertIn('.put("buffering",true)',status)
 
+    def test_repeated_quality_checks_installed_receiver_before_new_load(self):
+        app=contents("app/src/main/java/app/grandvisor/AppState.kt")
+        relay=app.split("private fun applyFullSceneCast(",1)[1].split("private fun startBaked",1)[0]
+        proof=relay.index("priorQualityRelay.keepsQuality")
+        for fence in ("castRelay === priorQualityRelay","previousGoogleLoad == googleLoadId",
+                      "previousPairedArchive == localLoadId","googleCastSession === originalGoogleSession"):
+            self.assertIn(fence,relay[:proof])
+        for action in ("SceneCastRelay(session,", "loadGoogleCastMedia(", "loadLocalCastMedia("):
+            self.assertLess(proof,relay.index(action))
+        self.assertIn("ownedSession?.close()",relay[proof:])
+        native=app.split("private fun prepareNativeComposedCast(",1)[1]
+        retry=native.index("if (qualityRetry && director == null && continueProgramme")
+        load=native.index("loadNativeComposedCast(next,")
+        self.assertLess(retry,load)
+        for fence in ("incumbent.feeds == captureFeeds","streams.all(incumbent::ownsInstalledOffer)",
+                      "incumbent.audioLabel == next.audioLabel","sameExplicitFallback("):
+            self.assertIn(fence,native[retry:load])
+        self.assertIn("castResources.closeNativeSession(owned)",native[load:])
+
     def test_plan_r_finite_to_rolling_preflight_keeps_exact_fixed_clock(self):
         app=contents("app/src/main/java/app/grandvisor/AppState.kt")
         rolling=app.split("private fun startRollingArchiveSingleDecoderComposition(",1)[1].split("private fun startTvLiveCompositionIfEligible(",1)[0]
@@ -2062,6 +2081,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(!intactDraft && !retainRollingFallback()",rolling)
         self.assertIn("if (directorEdit == null) canOverlapProtectedCapture() else hasProtectedCaptureSlot()",rolling)
         self.assertIn("geometryChanged && playbackWork.refreshing(capture)",rolling)
+        incumbent = rolling.split("if (playbackWork.refreshing(capture)) {",1)[1].split("val captureStarted=",1)[0]
+        self.assertNotIn("selectedTiles.map(::qualityFor)",incumbent)
+        for fence in ("installed.descriptor.owner !== host.feed",
+                      "installed.descriptor.codecFormatId != installedRepresentationId",
+                      "installed.binding.tiles !== rollingTileBinding",
+                      "installed.installedQualities != selectedQualities",
+                      "!rollingTileBinding.matches"):
+            self.assertIn(fence,incumbent)
+        self.assertNotIn("Retiring producer cannot replace the atlas",rolling)
         self.assertLess(release.index("playbackWork.drainRollingRefresh(captureTicket)"),
                         release.index("rollingReleaseStarted=true"))
         self.assertIn("val releaseOwners = if (pendingRemoval) tiles.toList() else selectedTiles",release)

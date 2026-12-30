@@ -4,6 +4,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TileFitTest {
+    @Test fun onlyTheSameReceiverSourcePolicyCanKeepItsVerifiedFallback() {
+        val owners = listOf(Any(), Any())
+        val labels = listOf("main","driver")
+        val choices = listOf(VideoQuality.AUTO,VideoQuality.P540)
+        val sizes = mapOf("main" to (1920 to 1080), "driver" to (640 to 360))
+        val first = CastQualitySnapshot(1,"main",labels,choices,owners)
+        fun keep(id:Long=1, audio:String="main", sources:List<Any> = owners,
+                 policy:List<VideoQuality> = choices, actual:Map<String,Pair<Int,Int>> = sizes) =
+            first.unchanged(CastQualitySnapshot(id,audio,labels,policy,sources),sizes,actual)
+        assertEquals(true,keep())
+        assertEquals(false,keep(id=2))
+        assertEquals(false,keep(audio="driver"))
+        assertEquals(false,keep(sources=owners.reversed()))
+        assertEquals(false,keep(sources=listOf(owners.first(),Any())))
+        assertEquals(false,keep(policy=listOf(VideoQuality.P1080,VideoQuality.P540)))
+        assertEquals(false,keep(actual=sizes + ("driver" to (960 to 540))))
+    }
+
     @org.junit.Test fun onlyIdenticalVerifiedManualFallbackSkipsReload() {
         val sizes = mapOf("main" to (1280 to 720))
         fun skip(q:VideoQuality, proposal:Map<String,Pair<Int,Int>> = sizes) =

@@ -2267,15 +2267,11 @@ class PitwallReceiverActivity : ComponentActivity() {
         }.distinct()
         directQualityOffers = DirectQualityProtocol.encodeOffers(offers)
         val wanted = DirectQualityProtocol.manualHeight(directQuality, offers)
-        val choice = if (wanted == null) null else groups.mapNotNull { group ->
-            val indices = (0 until group.length).filter { index ->
-                val format = group.getTrackFormat(index)
-                group.isTrackSupported(index) && format.height == wanted &&
-                    format.width in 1..directQuality.maxWidth
-            }
-            if (indices.isEmpty()) null else group to indices
-        }.maxByOrNull { (group, indices) ->
-            indices.maxOf { group.getTrackFormat(it).bitrate }
+        val input = current.videoFormat
+        val passiveUpgrade = !explicit && renderingReported && input?.sampleMimeType == MimeTypes.VIDEO_H265 &&
+            wanted != null && wanted > (directActualInput?.second ?: 0)
+        val choice = wanted?.let {
+            DirectQualityProtocol.chooseTracks(groups, it, directQuality.maxWidth, passiveUpgrade)
         }
         val mapped = selector.currentMappedTrackInfo
         val grant = widevine
@@ -2299,9 +2295,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         val seamless = choice != null && indices != null && indices != choice.second
         // A refresh may advertise a new, unrelated group. Never force a
         // passive upward HEVC change across decoder or authorization owners.
-        if (!explicit && renderingReported && current.videoFormat?.sampleMimeType == MimeTypes.VIDEO_H265 &&
-            wanted != null && wanted > (directActualInput?.second ?: 0) &&
-            (!seamless || choice?.first?.isSelected != true || decoderCount != 1)) return
+        if (passiveUpgrade && (!seamless || decoderCount != 1 || choice == null || indices == null ||
+            !DirectQualityProtocol.retainsInput(choice.first, indices, input))) return
         directFit.qualityHeight = if (seamless) directQuality.targetHeight else 0
         // The generic Player builder does not expose DefaultTrackSelector's
         // strict constraint policy. Use the selector owned by this exact load.

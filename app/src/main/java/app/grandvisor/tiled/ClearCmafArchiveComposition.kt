@@ -112,6 +112,13 @@ internal class ClearCmafArchiveComposition(
         val sourceSets = configs.map { config ->
             HevcMixedArchiveAtlasPlan.Source(config.vps.single(), config.sps.single(), config.pps.single())
         }
+        // The atlas can crop, repeat or repack tiles. Only the selected source SPS
+        // describes the actual rendition for a per-camera quality retry.
+        val sourceSizes = feeds.indices.associate { i ->
+            val sps = sourceSets[i].sps
+            feeds[i].label to (sps.displayWidth to sps.displayHeight)
+        }
+        require(sourceSizes.size == feeds.size) { "Clear rolling source labels must be unique" }
         val layoutKey = LayoutKey(configs.map { it.parameterSetFingerprints }, rate, fullPictures)
             .takeIf { key -> key.profiles.all { it.isNotEmpty() } }
         val staged = offeredLayout?.takeIf { it.key == layoutKey }
@@ -193,7 +200,7 @@ internal class ClearCmafArchiveComposition(
             listOf(ProtectedHevcLiveComposition.OutputFragment(sequence, ByteArray(0), timescale,
                 requireNotNull(metadata.baseDecodeTimeTicks), requireNotNull(metadata.totalDurationTicks), metadata.sampleCount,
                 requireNotNull(outputTrack.width), requireNotNull(outputTrack.height), feeds.associate { it.label to 0L },
-                nativeMedia = nativeFragment))
+                nativeMedia = nativeFragment, sourceSizes = sourceSizes))
         } else output.mediaFragments.drop(previous).mapIndexed { index, bytes ->
             checkCurrent()
             val metadata = produced.verifiedFragments?.get(previous + index) ?: CmafBoxInspector.inspect(bytes, initReport).also {
@@ -203,7 +210,7 @@ internal class ClearCmafArchiveComposition(
             ProtectedHevcLiveComposition.OutputFragment(sequence + index, ByteArray(0), timescale,
                 requireNotNull(metadata.baseDecodeTimeTicks), requireNotNull(metadata.totalDurationTicks), metadata.sampleCount,
                 requireNotNull(outputTrack.width), requireNotNull(outputTrack.height), feeds.associate { it.label to 0L },
-                sharedHeapMedia = retained)
+                sharedHeapMedia = retained, sourceSizes = sourceSizes)
         }
             history.lastOrNull()?.let { previous ->
                 require(previous.baseDecodeTimeTicks + previous.durationTicks == newFragments.first().baseDecodeTimeTicks) {

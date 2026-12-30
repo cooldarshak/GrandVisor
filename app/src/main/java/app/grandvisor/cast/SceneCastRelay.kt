@@ -19,7 +19,11 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              private val reader: CmafHttpReader, val address: String,
                              private val peer: InetAddress? = null,
                              tls: app.grandvisor.cast.local.PitwallTls.Session? = null,
-                             val programmeLabel: String = session.clockLabel) : AutoCloseable {
+                             val programmeLabel: String = session.clockLabel,
+                             private val installedQuality: app.grandvisor.CastQualitySnapshot? = null) : AutoCloseable {
+    internal fun keepsQuality(candidate: app.grandvisor.CastQualitySnapshot,
+                              sizes: Map<String,Pair<Int,Int>>) =
+        !stopped.get() && installedQuality?.unchanged(candidate, actualSourceDimensions, sizes) == true
     private val random = SecureRandom()
     private val token = ByteArray(24).also(random::nextBytes).joinToString("") { "%02x".format(it) }
     private val scheme = if (tls == null) "http" else "https"

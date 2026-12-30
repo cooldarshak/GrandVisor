@@ -471,21 +471,24 @@ class PlaybackTimingWorkCoordinatorTest {
         val candidate = object : app.grandvisor.tiled.CmafCaptureLifecycle {
             override fun reset() { candidateReleased.complete(Unit) }
         }
+        val polls = kotlinx.coroutines.channels.Channel<Unit>()
         val first = work.prepareCapture(incumbent)
         work.launchCapture(this, first) {
             work.allowRollingRefresh(first)
             ready.complete(Unit)
-            awaitCancellation()
+            while (true) polls.send(Unit)
         }
         withTimeout(2_000L) { ready.await() }
         try {
             val replacement = work.prepareCapture(candidate, refreshInstalled = true)
             work.launchCapture(this, replacement) {
                 assertTrue(work.refreshing(incumbent))
+                withTimeout(2000L) { repeat(3) { polls.receive() } }
                 assertTrue(work.restoreRollingRefresh(replacement))
             }
             withTimeout(2_000L) { candidateReleased.await() }
             assertTrue(work.ownsCapture(first))
+            withTimeout(2000L) { polls.receive() }
             assertFalse(incumbentReleased.isCompleted)
         } finally {
             work.cancelCapture()

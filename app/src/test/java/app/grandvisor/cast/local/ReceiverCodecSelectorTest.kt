@@ -3,6 +3,8 @@ package app.grandvisor.cast.local
 import app.grandvisor.VideoQuality
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.Tracks
+import androidx.media3.common.TrackGroup
 import androidx.media3.common.DrmInitData
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -58,6 +60,35 @@ class ReceiverCodecSelectorTest {
             assertEquals(exact, DirectQualityProtocol.recoveryTracks(VideoQuality.P540, exact,
                 listOf(1), secure, tracks::get) { fail("Unsupported tracks cannot be added"); false })
         }
+    }
+
+    @Test fun passiveRecoveryRanksOnlyThePlayingGroupAndRequiresItsActiveLowerTrack() {
+        fun track(id: String, width: Int, height: Int, bitrate: Int) = Format.Builder()
+            .setId(id).setSampleMimeType("video/hevc").setCodecs("hvc1.1.6.L93.B0")
+            .setWidth(width).setHeight(height).setFrameRate(50f).setAverageBitrate(bitrate).build()
+        val low = track("low", 640, 360, 700_000)
+        val target = track("target", 960, 540, 1_200_000)
+        val incompatible = low.buildUpon().setId("other").setFrameRate(25f).build()
+        fun group(id: String, active: Int, high: Format) = Tracks.Group(
+            TrackGroup(id, low, high, incompatible), true, IntArray(3) { C.FORMAT_HANDLED },
+            BooleanArray(3) { it == active })
+        val incumbent = group("playing", 0, target)
+        val rival = group("rival", -1, track("rival-high", 960, 540, 2_000_000))
+        val groups = listOf(rival, incumbent)
+        val choice = requireNotNull(DirectQualityProtocol.chooseTracks(groups, 540, 960, true))
+        assertSame(incumbent, choice.first)
+        assertSame(rival, DirectQualityProtocol.chooseTracks(groups, 540, 960, false)?.first)
+        assertNull(DirectQualityProtocol.chooseTracks(listOf(rival), 540, 960, true))
+        val admitted = DirectQualityProtocol.recoveryTracks(VideoQuality.P540, choice.second,
+            listOf(0, 1, 2), false, incumbent::getTrackFormat) { true }
+        assertEquals(listOf(0, 1), admitted)
+        assertTrue(DirectQualityProtocol.retainsInput(incumbent, admitted, low))
+        assertFalse(DirectQualityProtocol.retainsInput(incumbent, admitted, null))
+        assertFalse(DirectQualityProtocol.retainsInput(incumbent, admitted, low.buildUpon().setId("stale").build()))
+        assertFalse(DirectQualityProtocol.retainsInput(incumbent, admitted, low.buildUpon().setWidth(480).build()))
+        val wrongRung = group("playing", 2, target)
+        assertFalse(DirectQualityProtocol.retainsInput(wrongRung, admitted, incompatible))
+        assertFalse(DirectQualityProtocol.retainsInput(wrongRung, admitted, low))
     }
 
     @Test fun media3ExclusionExpiryPromotesWithoutRecreatingTheSelection() {

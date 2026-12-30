@@ -1087,6 +1087,29 @@ class F1HlsFeedCaptureTest {
         }
     }
 
+    @Test fun duplicateClearRollingLabelsCannotPublishAmbiguousSourceSizes() {
+        val files = network(2).files
+        val composition = ClearCmafArchiveComposition()
+        val sources = (0..1).map { i ->
+            val root = "https://media.test/f$i/"
+            HevcClearCmafGridComposer.Feed(files.getValue(root + "init.mp4"),
+                listOf(files.getValue(root + "s0.m4s")), "same-camera")
+        }
+        try {
+            composition.compose(sources)
+            fail("Duplicate source labels must fail before publication")
+        } catch (error: IllegalArgumentException) {
+            assertEquals("Clear rolling source labels must be unique", error.message)
+            assertFalse(composition.hasOutput())
+        } finally { composition.reset() }
+    }
+
+    private fun fixtureSourceSizes(network: Network, count: Int) = (0 until count).associate { i ->
+        val master = network.files.getValue("https://media.test/f$i/master.m3u8").decodeToString()
+        val (width, height) = master.substringAfter("RESOLUTION=").substringBefore('\n').split('x').map { it.toInt() }
+        "channel-$i" to (width to height)
+    }
+
     @Test fun webDashPlayerTmHlsFeedsReachARealClearComposedOutput() = runBlocking {
         for (count in 2..4) {
             val network = network(count)
@@ -1099,6 +1122,7 @@ class F1HlsFeedCaptureTest {
             assertTrue(capture.clearOutput)
             val output = capture.outputWindow("native-hls-$count")!!
             assertEquals(1, output.fragments.size)
+            assertEquals(fixtureSourceSizes(network, count), output.fragments.single().sourceSizes)
             assertEquals(960 * count, output.fragments.single().width)
             assertEquals(540, output.fragments.single().height)
             val packaged = ProtectedHevcComposedDashPackageBuilder.build(output, null,
@@ -1151,13 +1175,19 @@ class F1HlsFeedCaptureTest {
             }
         }
         val networkEpoch = app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, true, 7)
-        for (directive in listOf("max-age=8", "no-store")) {
+        for (mode in listOf("max-age=8", "no-store", "handover")) {
+            val directive = if (mode == "handover") "max-age=8" else mode
+            val epoch = java.util.concurrent.atomic.AtomicReference(networkEpoch)
             val net = Network(files, mapOf("Cache-Control" to listOf(directive)))
-            val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) { networkEpoch }
+            val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) { epoch.get() }
             val probe = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
             val prepared = try { requireNotNull(probe.preparePublishedFeed(sources[1])) }
                 finally { probe.reset() }
             assertEquals(2, net.requested.count { it.contains("/f1/") && it.endsWith(".m3u8") })
+            if (mode == "handover") net.beforeOpen = { spec ->
+                if (spec.uri.toString().endsWith("/f0/master.m3u8"))
+                    epoch.set(app.grandvisor.DefaultNetworkEpochReducer.Snapshot(2,true,8))
+            }
             val apply = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
             try {
                 val result = apply.captureAtPosition("rolling-handoff", sources, 0L, live = true,
@@ -1165,7 +1195,7 @@ class F1HlsFeedCaptureTest {
                 assertEquals(0, result.capturedFeeds)
                 assertTrue(net.requested.any { it.contains("/f1/") && it.endsWith("/init.mp4") } ||
                     net.requested.any { it.contains("/f0/") && it.endsWith("/init.mp4") })
-                assertEquals(if (directive == "no-store") 4 else 2,
+                assertEquals(if (mode == "max-age=8") 2 else 4,
                     net.requested.count { it.contains("/f1/") && it.endsWith(".m3u8") })
                 val before = net.requested.count { it.endsWith("/f1/master.m3u8") }
                 apply.captureAtPosition("rolling-handoff", sources, 0L, live = true)
@@ -1216,6 +1246,8 @@ class F1HlsFeedCaptureTest {
         val output = capture.outputWindow("hls-next")!!
         assertEquals(2, output.fragments.size)
         assertEquals(listOf(1L, 2L), output.fragments.map { it.sequenceNumber })
+        val expectedSizes = fixtureSourceSizes(network, 2)
+        output.fragments.forEach { assertEquals(expectedSizes, it.sourceSizes) }
         assertEquals(4, network.requested.count { it.endsWith(".m3u8") }) // two masters and two media playlists
         val evidence = System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let(::File)
         if (evidence != null) {

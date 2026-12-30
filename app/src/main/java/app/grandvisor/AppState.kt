@@ -4343,6 +4343,9 @@ class AppState(
             usingLocalReceiver && castPlaybackHandedOff && castSceneConfirmed && castRelay != null && it.isNotBlank()
         }
         val archiveContent = castTiles.first().contentId
+        val priorQualityRelay = castRelay?.takeIf { qualityReplacement && (previousPairedArchive != null || previousGoogleLoad != null) }
+        val qualityProof = CastQualitySnapshot(archiveContent, requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
+            castTiles.map { it.feed.sourceStream.profileLabel }, selectedQualities, castTiles.map { it.feed.sourceStream })
         val archiveProgramme = castTiles.singleOrNull { it.audible }?.channel?.channelId
         castBusy = true; castStatus = "Preparing ${castTiles.size} feed${if (castTiles.size == 1) "" else "s"} for the TV…"
         message = castStatus
@@ -4396,6 +4399,17 @@ class AppState(
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(!ownsPreparation())throw kotlinx.coroutines.CancellationException("Stale cast source owner")
+                // An unchanged fallback does not warrant a second receiver LOAD.
+                // Nothing has been sent yet. The finally block retires the draft.
+                if (priorQualityRelay != null && castRelay === priorQualityRelay && castPlaybackHandedOff &&
+                    castSceneConfirmed && !castRemoteBuffering &&
+                    (if (usingLocalReceiver) previousPairedArchive == localLoadId
+                     else previousGoogleLoad == googleLoadId && googleCastSession === originalGoogleSession) &&
+                    priorQualityRelay.keepsQuality(qualityProof,session.actualSourceDimensions)) {
+                    castStatus = "The TV source quality is unchanged. Playback continues."
+                    message = castStatus
+                    return@launch
+                }
                 // An autonomous receiver cannot remove an unsafe lane from a
                 // published MPD. Check before releasing the playing owner.
                 val relayPosition = castFramePositionMs
@@ -4425,7 +4439,7 @@ class AppState(
                             relay = app.grandvisor.cast.SceneCastRelay(session, app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
                                 peer = if (usingLocalReceiver) originalConnection?.socket?.inetAddress else null,
                                 tls = if (usingLocalReceiver) requireNotNull(originalConnection?.secureSession) else null,
-                                programmeLabel = programme)
+                                programmeLabel = programme, installedQuality = qualityProof)
                             requireNotNull(relay).validateAudio()
                         }
                         if (originalConnection?.canPrepareReplay == true && previousPairedArchive != null &&
@@ -5313,7 +5327,8 @@ class AppState(
         pendingNativeCastControl=job;job.start()
     }
     private fun prepareNativeComposedCast(selected: List<Tile>, targetMs: Long? = null, liveEdge: Boolean = false,
-                                          director: NativeDirectorPreparation? = null) {
+                                          director: NativeDirectorPreparation? = null,
+                                          qualityRetry: Boolean = false) {
         if (selected.any { it.feed.isDescriptorOnly }) {
             message = "Wait for the selected feeds to finish preparing before casting."
             return
@@ -5497,6 +5512,18 @@ class AppState(
                 admittedTarget = if (liveEdge) initialTarget else requestedClock()
                 if (!incumbentClockReady() || !liveEdge && !next.coversHandoffClock(admittedTarget))
                     throw IOException("Prepared Cast media no longer covers the receiver clock; existing playback retained")
+                if (qualityRetry && director == null && continueProgramme && incumbent != null &&
+                    incumbent.contentId == contentId && incumbent.live == live && incumbent.audioLabel == next.audioLabel &&
+                    incumbent.feeds == captureFeeds && streams.all(incumbent::ownsInstalledOffer) &&
+                    sameExplicitFallback(incumbent.sourceLabels, selectedQualities, incumbent.actualSourceDimensions,
+                        next.actualSourceDimensions, incumbent.feeds.map { feed ->
+                            VideoQuality.entries.singleOrNull { it.targetHeight == (feed.preferredHeight ?: 0) }
+                                ?: return@map VideoQuality.AUTO
+                        })) {
+                    castStatus = "The TV source quality is unchanged. Playback continues."
+                    message = castStatus
+                    return@launch
+                }
                 castResources.ensureReplacementCapacity()
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
                     continueProgramme = continueProgramme, director = director, nextLoadId = nextLoadId)
@@ -17745,9 +17772,16 @@ class AppState(
                         val supportedRefreshOutput = protectedPlaybackOutput()?.let { output ->
                             output.presentation == null || externalProgrammeFrameReady(audioMaster)
                         } == true
+                        // The pending preference belongs to the draft. The incumbent
+                        // must keep producing its installed quality until commit or rollback.
+                        val installed = protectedRollingScene
                         if (protectedCompositionHost !== host || protectedCompositionAudioMaster !== audioMaster ||
+                            installed == null || installed.descriptor.owner !== host.feed ||
+                            installed.descriptor.codecFormatId != installedRepresentationId ||
+                            installed.binding.tiles !== rollingTileBinding || installed.installedQualities != selectedQualities ||
                             selectedTiles.any { it !in tiles } || selectedTiles.map { it.id to it.feed } != sourceIdentity ||
-                            selectedTiles.map(::qualityFor) != selectedQualities || castingActive || castBusy ||
+                            !rollingTileBinding.matches(selectedTiles.map { it.id to it.feed.sourceStream.profileLabel }) ||
+                            castingActive || castBusy ||
                             castPlaybackHandedOff || !supportedRefreshOutput)
                             throw kotlinx.coroutines.CancellationException("Rolling refresh no longer eligible")
                         if (rollingPublication.coversProgramme(programmePosition,clockDuration(audioMaster.feed.player),
@@ -17798,8 +17832,14 @@ class AppState(
                             }
                         }
                         val geometryChanged = protectedRollingScene?.layout?.let { sameRollingAtlasGeometry(it, nextLayout) } != true
-                        if (geometryChanged && playbackWork.refreshing(capture))
-                            throw kotlinx.coroutines.CancellationException("Retiring producer cannot replace the atlas")
+                        if (geometryChanged && playbackWork.refreshing(capture)) {
+                            // As on live DASH, keep the producer available for rollback.
+                            // Release the rejected window before waiting for ownership.
+                            handedOff = true
+                            updated.zero()
+                            kotlinx.coroutines.delay(150L)
+                            return@let
+                        }
                         val pssh = capture.widevinePssh()
                         handedOff = true
                         if (geometryChanged) {
@@ -27973,7 +28013,7 @@ class AppState(
                 }
                 if (ready != true || !sameOwner()) return@launch
                 when {
-                    nativeComposedCast != null -> prepareNativeComposedCast(tiles.toList())
+                    nativeComposedCast != null -> prepareNativeComposedCast(tiles.toList(), qualityRetry = true)
                     directCast != null -> tiles.singleOrNull()?.let { requestDirectCastQuality(it) }
                     bakedReplacement || bakedCastSession != null -> {
                         bakedQualityRestartPending = true

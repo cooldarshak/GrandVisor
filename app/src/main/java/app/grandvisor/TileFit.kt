@@ -206,3 +206,27 @@ internal fun sameExplicitFallback(labels:List<String>,choices:List<VideoQuality>
     }
     return below
 }
+
+
+/** A quality retry cannot authorize reuse across another programme, offer or ordering.
+ * The sender checks the receiver and load separately before discarding a draft. */
+internal class CastQualitySnapshot(
+    private val content: Long,
+    private val programme: String,
+    labels: List<String>,
+    choices: List<VideoQuality>,
+    offers: List<Any>,
+) {
+    private val labels = labels.toList()
+    private val choices = choices.toList()
+    private val owners = offers.map { java.lang.ref.WeakReference(it) }
+
+    fun unchanged(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
+                  candidate: Map<String,Pair<Int,Int>>): Boolean =
+        content == next.content && programme == next.programme && programme in labels &&
+            labels == next.labels && owners.size == labels.size && next.owners.size == labels.size &&
+            owners.indices.all { index ->
+                val owner = owners[index].get()
+                owner != null && owner === next.owners[index].get()
+            } && sameExplicitFallback(labels,next.choices,current,candidate,choices)
+}
