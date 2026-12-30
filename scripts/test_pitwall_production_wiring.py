@@ -297,7 +297,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("DisposableEffect(app, ordinaryReplay)", owner)
         self.assertIn("if (ordinaryReplay) app.singleDecoderScenePlayer?.installedArchiveAtlas else null", owner)
         retry = owner.split("LaunchedEffect(app, ordinaryReplay, installed)", 1)[1]
-        self.assertLess(retry.index("app.awaitingOrdinarySelection()"), retry.index("app.bindOrdinaryReplay(true)"))
+        self.assertLess(retry.index("app.awaitOrdinarySelection()"), retry.index("app.bindOrdinaryReplay(true)"))
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        wait = state.split("suspend fun awaitOrdinarySelection()", 1)[1].split("fun bindOrdinaryReplay(", 1)[0]
+        self.assertIn("while (awaitingOrdinarySelection())", wait)
+        self.assertIn("combine(playbackWork.pendingSeek.busySignal, selectionTransitions.busySignal)", wait)
+        self.assertIn("seek, edit -> seek || edit", wait)
+        self.assertIn(".first { !it }", wait)
+        self.assertNotIn("delay(", wait)
         self.assertNotIn("app.bindOrdinaryReplay(false)", retry)
 
     def test_selection_counters_survive_recoverable_failure_and_cancellation(self):
@@ -1170,7 +1177,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("resource?.close()", cleanup)
         self.assertIn("ArrayBlockingQueue<Runnable>", session)
         self.assertIn("admission.run(ArchiveFetchDeadline.remainingNs(", session)
-        self.assertIn("composeAndPublishAdmitted(number, requestedAt, epoch, receipt)", session)
+        group = session.split("val foreground = if (warm) null else SpeculativeMemoryAdmission.process.beginGroup(", 1)[1]
+        self.assertRegex(group, r"try \{ composeAndPublishAdmitted\(number, requestedAt, epoch, receipt, foreground\) \}\s+finally \{ foreground\?\.close\(\) \}")
+        self.assertIn("capture?.useGroupBudget(foreground)", group)
         self.assertIn("retirement.run { foregroundAdmission.close() }", session)
         self.assertIn("retirement.run { prefetchAdmission.close() }", session)
         self.assertIn("retirement.run { production.close() }", session)
