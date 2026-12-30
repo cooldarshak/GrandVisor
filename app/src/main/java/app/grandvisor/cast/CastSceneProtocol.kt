@@ -8,6 +8,16 @@ import org.json.JSONObject
 
 internal object CastSceneProtocol {
     const val NAMESPACE = "urn:x-cast:app.pitwall.scene"
+    /** The renderer samples these crops in encoded source order. This is
+     * scene evidence only. Source SPS evidence stays with the producer. */
+    fun sourceCrops(scene: VideoScene): JSONArray = JSONArray().apply {
+        repeat(scene.sources) { index ->
+            val crop = scene.sourceRects.getOrNull(index)
+            put(JSONArray().put(crop?.width ?: scene.sourceDisplayWidth)
+                .put(crop?.height ?: scene.sourceDisplayHeight))
+        }
+    }
+
     fun encode(scene: VideoScene): JSONObject {
         scene.quads() // Validate coordinates and source boundaries before sending.
         return JSONObject().put("version", 1).put("width", scene.width).put("height", scene.height)
@@ -41,10 +51,13 @@ internal object CastSceneProtocol {
                     coordinate(w, "width"), coordinate(w, "height"), coordinate(w, "z"))
             } }, json.getInt("atlasColumns"), dimension("sourceCodedWidth"), dimension("sourceCodedHeight"),
             dimension("sourceDisplayWidth"), dimension("sourceDisplayHeight"),
-            json.optJSONArray("sourceRects")?.let { array -> List(array.length()) { i ->
-                array.getJSONObject(i).let { obj -> VideoSourceRect(obj.getInt("x"), obj.getInt("y"),
-                    obj.getInt("width"), obj.getInt("height")) }
-            } }.orEmpty())
+            json.optJSONArray("sourceRects")?.let { array ->
+                require(array.length() == 0 || array.length() == sources) { "Invalid source crop count" }
+                List(array.length()) { i ->
+                    array.getJSONObject(i).let { obj -> VideoSourceRect(obj.getInt("x"), obj.getInt("y"),
+                        obj.getInt("width"), obj.getInt("height")) }
+                }
+            }.orEmpty())
         require(scene.atlasWidth.toLong() * scene.atlasHeight <= 35_651_584L) { "Atlas exceeds supported picture size" }
         require(scene.atlasColumns in 1..sources)
         if (scene.sourceRects.isEmpty()) {
@@ -56,4 +69,19 @@ internal object CastSceneProtocol {
         return scene
     }
 
+}
+
+/** Reject partial or mislabelled fragment evidence rather than mixing
+ * generations. Only older fragments without an SPS map need geometry. */
+internal fun castPublishedSourceSizes(
+    labels: List<String>,
+    fragment: Map<String, Pair<Int, Int>>,
+    legacyGeometry: () -> Map<String, Pair<Int, Int>>,
+): Map<String, Pair<Int, Int>> {
+    if (labels.isEmpty() || labels.distinct().size != labels.size) return emptyMap()
+    val sizes = fragment.ifEmpty(legacyGeometry)
+    if (sizes.size != labels.size) return emptyMap()
+    return labels.associateWith { label ->
+        sizes[label]?.takeIf { (w, h) -> w > 0 && h > 0 } ?: return emptyMap()
+    }
 }

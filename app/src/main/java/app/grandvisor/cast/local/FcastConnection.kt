@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import org.json.JSONObject
 
 /** One reader and one bounded writer. No socket work or waits on the UI thread. */
@@ -50,6 +51,12 @@ internal class FcastConnection(
     private data class Outbound(val packets: List<FcastProtocol.Packet>, val timing: Boolean = false,
         val optionalClock: Boolean = false)
     private val outgoing = Channel<Outbound>(32)
+    // A timing publication and a probe can each occupy one pending slot.
+    // Health and initial draw are independent snapshots. Neither can crowd
+    // out a control, replay or handoff receipt, even before the writer starts.
+    private val telemetry = Channel<Outbound>(2)
+    private val health = Channel<Outbound>(Channel.CONFLATED)
+    private val drawn = Channel<Outbound>(Channel.CONFLATED)
     private val timingPending = AtomicBoolean(false)
     private val optionalClockPending = AtomicBoolean(false)
     private val timingDropped = java.util.concurrent.atomic.AtomicLong()
@@ -68,13 +75,33 @@ internal class FcastConnection(
         writer = scope.launch(Dispatchers.IO) {
             try {
                 BufferedOutputStream(socket.getOutputStream(), ioBufferBytes).use { output ->
-                    for (batch in outgoing) {
+                    fun transmit(packet: FcastProtocol.Packet) {
+                        FcastProtocol.write(output, packet)
+                        lastWrite = packet.opcode
+                        sent.incrementAndGet()
+                        logMilestone("TX", packet)
+                    }
+                    while (!closed.get()) {
+                        // select is biased towards the first ready clause.
+                        val batch = select<Outbound> {
+                            outgoing.onReceive { it }
+                            telemetry.onReceive { it }
+                            drawn.onReceive { it }
+                            health.onReceive { it }
+                        }
                         try {
                             for (packet in batch.packets) {
-                                FcastProtocol.write(output, packet)
-                                lastWrite = packet.opcode
-                                sent.incrementAndGet()
-                                logMilestone("TX", packet)
+                                // Only yield at complete wire packet boundaries.
+                                // Timing chunks stay ordered; PLAY + PAUSE are
+                                // never split by a probe or an incoming SCENE.
+                                if (batch.timing) {
+                                    while (!closed.get()) {
+                                        val control = outgoing.tryReceive().getOrNull() ?: break
+                                        for (command in control.packets) transmit(command)
+                                    }
+                                }
+                                if (closed.get()) break
+                                transmit(packet)
                             }
                         } finally {
                             if (batch.timing) timingPending.set(false)
@@ -113,6 +140,15 @@ internal class FcastConnection(
 
     fun send(opcode: Int, body: JSONObject? = null): Boolean {
         if (closed.get()) return false
+        if (opcode == FcastProtocol.TIMING) {
+            // handoffDrawn is an essential acknowledgement, never conflate it.
+            val snapshots = when (body?.optString("kind")) {
+                "health" -> health
+                "drawn" -> drawn
+                else -> null
+            }
+            if (snapshots != null) return snapshots.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, body)))).isSuccess
+        }
         val outgoingBody = if (opcode == FcastProtocol.VERSION && body != null) JSONObject(body.toString()).put("pitwallTraceId", connectionId) else body
         if (outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, outgoingBody)))).isSuccess) return true
         finish("CONTROL_QUEUE_FULL")
@@ -157,10 +193,10 @@ internal class FcastConnection(
 
     /** Clock probes are optional telemetry, not essential control. A slow
      * connection may drop one probe without disconnecting video or occupying
-     * all control slots. Ordinary timing batches remain atomic and ordered. */
+     * all control slots. Timing batches are admitted atomically and stay ordered. */
     fun sendOptionalClock(body: JSONObject): Boolean {
         if (closed.get() || !optionalClockPending.compareAndSet(false, true)) return false
-        if (outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.TIMING, body)),
+        if (telemetry.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.TIMING, body)),
                 optionalClock = true)).isSuccess) return true
         optionalClockPending.set(false)
         return false
@@ -175,7 +211,7 @@ internal class FcastConnection(
             timingDropped.incrementAndGet()
             return false
         }
-        if (outgoing.trySend(Outbound(messages.map { FcastProtocol.Packet(FcastProtocol.TIMING, it) }, true)).isSuccess)
+        if (telemetry.trySend(Outbound(messages.map { FcastProtocol.Packet(FcastProtocol.TIMING, it) }, true)).isSuccess)
             return true
         timingPending.set(false)
         timingDropped.incrementAndGet()
@@ -189,6 +225,9 @@ internal class FcastConnection(
         // Terminal connections must not retain queued JSON/control/timing payloads.
         // close() drains queued items; cancel() discards them when both I/O jobs retire.
         outgoing.cancel()
+        telemetry.cancel()
+        health.cancel()
+        drawn.cancel()
         timingPending.set(false)
         optionalClockPending.set(false)
         runCatching { socket.close() }

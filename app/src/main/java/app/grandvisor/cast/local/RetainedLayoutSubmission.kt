@@ -24,6 +24,12 @@ internal data class RetainedLayoutSubmission(val playbackId: String, val revisio
             else -> null
         }
 
+        // A legacy sender may omit the serial only until this load receives
+        // a versioned edit. A delayed legacy packet must never supersede it.
+        fun acceptsRevision(message: JSONObject, last: Long): Boolean =
+            if (!message.has("layoutRevision")) last == 0L
+            else revision(message)?.let { it > last } == true
+
         fun decode(message: JSONObject): RetainedLayoutSubmission? {
             val load = (message.opt("playbackId") as? String)?.takeIf { it.isNotBlank() && it.length <= 80 }
                 ?: return null

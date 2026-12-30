@@ -156,6 +156,67 @@ class CastTimingSeekGenerationTest {
         assertEquals(50000L, receiver.frame!!.positionMs)
     }
 
+    @Test fun seekBetweenLocalPacketsRetiresEntirePublication() = runBlocking {
+        val receiver = CastTimingReceiver { 1000L }
+        val packets = object : AbstractList<JSONObject>() {
+            override val size = 2
+            override fun get(index: Int): JSONObject {
+                if (index == 1) receiver.onSeek(1000, 50000)
+                return table(index + 1L, index.toLong())
+            }
+        }
+        receiver.acceptLocal(CastTimingPublisher.LocalBatch(packets), playback)
+        assertNull(receiver.currentTable)
+        assertEquals(1L, receiver.health().tablesAccepted)
+        receiver.acceptLocal(CastTimingPublisher.LocalBatch(listOf(table(2, 1))), playback)
+        assertEquals(2L, receiver.health().tablesAccepted)
+    }
+
+    @Test fun optionalTimingDoesNotBlockControlAndSeekRetiresQueuedWork() = runBlocking {
+        val release = CountDownLatch(1)
+        val parsing = CompletableDeferred<Unit>()
+        val receiver = CastTimingReceiver {
+            parsing.complete(Unit)
+            check(release.await(5, TimeUnit.SECONDS))
+            1000L
+        }
+        val errors = mutableListOf<Exception>()
+        val first = TimingMessageChunks.split(table(1, 0).put("padding", "a".repeat(32_000))).first()
+        try {
+            assertTrue(receiver.enqueueTiming(this, first, playback) { errors.add(it) })
+            withTimeout(4_000) { parsing.await() }
+            repeat(24) {
+                assertTrue(receiver.enqueueTiming(this, table(2, 1, "44"), playback) { errors.add(it) })
+            }
+            assertFalse(receiver.enqueueTiming(this, table(3, 1), playback) { errors.add(it) })
+            receiver.onSeek(1000, 50000)
+        } finally {
+            release.countDown()
+        }
+        assertTrue(receiver.enqueueTiming(this, JSONObject().put("kind","chunk"), playback) { errors.add(it) })
+        assertTrue(receiver.enqueueTiming(this, table(2, 1, "63"), playback) { errors.add(it) })
+        assertTrue(receiver.enqueueTiming(this, frame(2, 2, 1, 50000), playback) { errors.add(it) })
+        withTimeout(4_000) {
+            while (receiver.frame == null) kotlinx.coroutines.yield()
+        }
+        assertEquals(1, errors.size)
+        assertEquals(1L, receiver.health().tablesAccepted)
+        assertEquals("63", receiver.frame!!.table.rows.single().first)
+    }
+
+    @Test fun invalidStandaloneMessageRetiresAnyInterruptedChunk() {
+        val assembler = TimingMessageChunks.Assembler { 1000L }
+        val parts = TimingMessageChunks.split(table(1, 0).put("padding", "a".repeat(31_000)))
+        assertEquals(2, parts.size)
+        assertNull(assembler.accept(parts.first()))
+        assertThrows(IllegalArgumentException::class.java) {
+            assembler.accept(table(2, 0).put("padding", "b".repeat(31_000)))
+        }
+        assertThrows(IllegalArgumentException::class.java) { assembler.accept(parts.last()) }
+        assertNull(assembler.accept(parts.first()))
+        assertEquals(1L, assembler.accept(parts.last())!!.getLong("id"))
+    }
+
     @Test fun invalidInitialFrameCannotCommitClockEpoch() {
         val receiver = CastTimingReceiver { 1000L }
         receiver.accept(table(3, 4), playback)

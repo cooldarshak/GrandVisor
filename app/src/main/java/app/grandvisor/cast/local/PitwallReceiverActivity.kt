@@ -214,7 +214,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var samePlayerPreviousAuthorization: ReceiverWidevine? = null
     private class ReceiverContinuationRollback(
         val rejectedLoad: String, val previousBody: JSONObject, val priorScene: VideoScene, val positionMs: Long,
-        val clockEpoch: Long, val previousFormat: Format, val programmeIndex: Int?,
+        val clockEpoch: Long, val layoutRevision: Long, val previousFormat: Format, val programmeIndex: Int?,
         val owner: ExoPlayer, val connection: FcastConnection, val grant: ReceiverWidevine?,
         val network: DefaultNetworkEpochReducer.Snapshot,
     ) {
@@ -401,7 +401,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (approved && timingPeer && active) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     val motionFrame = timingState.frame
-                    val videoPositionMs = controllerPosition()
+                    val videoPositionMs = displayedControllerPosition()
                     val coverage = motionFrame?.let { frame ->
                         app.grandvisor.cast.CastMapCoverage.coverage(frame.positionMs, videoPositionMs,
                             frame.cars.minOfOrNull { it.later.size + 1 } ?: 0)
@@ -802,9 +802,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 }
                                 return
                             }
-                            try { timingState.acceptAsync(body, playbackId()) }
-                            catch (cancelled: CancellationException) { throw cancelled }
-                            catch (error: Exception) { Log.w("PitwallReceiver", "Timing display message rejected: ${error.javaClass.simpleName}") }
+                            timingState.enqueueTiming(lifecycleScope, body, playbackId()) { error ->
+                                Log.w("PitwallReceiver", "Timing display message rejected: ${error.javaClass.simpleName}")
+                            }
                             return // The periodic playback update carries the clock independently of overlay updates.
                         }
                         FcastProtocol.SCENE -> {
@@ -815,9 +815,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                             val direct = isDirectPlayback()
                             val receiptNs = System.nanoTime()
                             val retained = body.optBoolean("retainedLayout")
-                            val revision = if (retained && body.has("layoutRevision")) {
-                                RetainedLayoutSubmission.revision(body)?.takeIf { it > retainedLayoutRevision } ?: return
-                            } else null
+                            if (retained && !RetainedLayoutSubmission.acceptsRevision(body, retainedLayoutRevision)) return
+                            val revision = if (retained) RetainedLayoutSubmission.revision(body) else null
                             val (next, changed) = try {
                                 val decoded = CastSceneProtocol.decode(body)
                                 val candidate = if (direct) decoded.copy(atlasWidth = old.atlasWidth, atlasHeight = old.atlasHeight,
@@ -862,7 +861,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             }
                             pendingRetainedLayout = revision?.let {
                                 val issuer=connection ?: return
-                                val counters=player?.videoDecoderCounters
+                                val counters=player?.videoDecoderCounters?.also { it.ensureUpdated() }
                                 val observation=RetainedEditWindow(receiptNs,issuer,generation,timingState.clockEpoch,
                                     videoDecoderSerial,programmeUnderruns,counters,counters?.droppedBufferCount)
                                 retainedLayoutRevision = it
@@ -1932,7 +1931,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val owner = connection ?: return null
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
         return ReceiverContinuationRollback(candidateId, JSONObject(previous.toString()), priorScene,
-            displayedControllerPosition(), timingState.clockEpoch, previousFormat, confirmedNativeAudio,
+            displayedControllerPosition(), timingState.clockEpoch, retainedLayoutRevision, previousFormat, confirmedNativeAudio,
             current, owner, widevine, network)
     }
 
@@ -2123,6 +2122,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                 transferred = true
                 installReplayContinuation(ReplayContinuation(rollback.owner, atlas,
                     atlas.scene(previous.width, previous.height, previous.windows), format), body, requested, start, restored)
+                // The old load still owns its consumed serials after recovery.
+                // Delayed SCENE retries must not re-arm a completed edit.
+                retainedLayoutRevision = rollback.layoutRevision
                 timingState.restorePlaybackEpoch(rollback.clockEpoch)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2729,6 +2731,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player !== next || pendingAuthorization!=null || pendingReplayPositionMs != null ||
                     reason != Player.DISCONTINUITY_REASON_SEEK && reason != Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) return
                 val target = controllerPosition()
+                pendingRetainedLayout = null
                 timingState.onSeek(target + oldPosition.positionMs - newPosition.positionMs, target)
                 correlation.reset()
                 codecReleaseTiming.resetEpoch()
@@ -2856,13 +2859,13 @@ class PitwallReceiverActivity : ComponentActivity() {
         val owner = connection?.takeIf { it.secureSession != null } ?: return
         val acceptedNs = observation.receivedNs
         pendingRetainedLayout = null
-        if (!observation.ownedBy(owner,viewGeneration)) return
+        val epoch = observation.epoch
+        if (!observation.ownedBy(owner,viewGeneration) || timingState.clockEpoch != epoch ||
+            receipt.revision != retainedLayoutRevision) return
         owner.send(FcastProtocol.UI_CONTROL, receipt.packet()
             .put("bufferedMs", current.totalBufferedDuration.coerceIn(0L, 60_000L)))
         val correlation = sceneCodecCorrelation
         val generationAtDraw = correlation?.presentationGeneration
-        val epoch = observation.epoch
-        if (timingState.clockEpoch != epoch) return
         val baseline = correlation?.latestSubmittedFrame()?.latchNs ?: 0L
         if (correlation != null && current.isPlaying) lifecycleScope.launch {
             var first: Long? = null
@@ -2885,7 +2888,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     first = frame.ptsUs
                     firstNs = System.nanoTime()
                 } else if (frame.ptsUs > before) {
-                    val counters=current.videoDecoderCounters
+                    val counters=current.videoDecoderCounters?.also { it.ensureUpdated() }
                     val moving=observation.addContinuity(receipt.packet(),videoDecoderSerial,programmeUnderruns,
                         counters,counters?.droppedBufferCount)
                     owner.send(FcastProtocol.UI_CONTROL, moving.put("action","retainedLayoutMoving")
@@ -2948,7 +2951,11 @@ class PitwallReceiverActivity : ComponentActivity() {
             "renderer=${if (surfacePlayback(model, isDirectPlayback())) "DIRECT_SURFACE" else if (secureOutput) "PROTECTED_GLES" else "CLEAR_GLES"} " +
             "videoDecoders=$decoderCount")
         if (pitwallPeer) connection?.send(FcastProtocol.RENDERING, JSONObject().put("sources", scene?.sources ?: 1)
-            .put("playbackId", playbackId()))
+            .put("playbackId", playbackId()).apply {
+                if (model != null && !isDirectPlayback() && !isBakedPlayback()) {
+                    put("sourceCrops", CastSceneProtocol.sourceCrops(model))
+                }
+            })
     }
 
     private fun reportContinuationAudio(load: String, stage: String) {
@@ -3011,11 +3018,15 @@ class PitwallReceiverActivity : ComponentActivity() {
         val load = playbackId()
         if (!active || !timingPeer || player !== current || handoffTimingDrawnEpoch == epoch ||
             (options.optBoolean("tower") && rows <= 0) || (options.optBoolean("map") && cars <= 0)) return
-        handoffTimingDrawnEpoch = epoch
+        val viewGeneration = generation
         window.decorView.post {
-            if (active && player === current && connection === owner && playbackId() == load && timingState.clockEpoch == epoch)
-                owner.send(FcastProtocol.TIMING, JSONObject().put("kind", "handoffDrawn").put("playbackId", load)
-                    .put("clockEpoch", epoch).put("sequence", sequence).put("rows", rows).put("cars", cars))
+            if (!active || !timingPeer || generation != viewGeneration || player !== current || connection !== owner ||
+                playbackId() != load || timingState.clockEpoch != epoch || handoffTimingDrawnEpoch == epoch ||
+                timingState.drawnFrameSequence != sequence || pendingAuthorization != null) return@post
+            if (owner.send(FcastProtocol.TIMING, JSONObject().put("kind", "handoffDrawn").put("playbackId", load)
+                    .put("clockEpoch", epoch).put("sequence", sequence).put("rows", rows).put("cars", cars))) {
+                handoffTimingDrawnEpoch = epoch
+            }
         }
     }
 
@@ -3407,10 +3418,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                             }, { rows, cars ->
                                 reportHandoffTimingDraw(current, rows, cars)
                                 if (player === current && generation == viewGeneration && !timingReported && (rows > 0 || cars > 0)) {
-                                    timingReported = true
+                                    val owner = connection
+                                    val load = playbackId()
+                                    val epoch = timingState.clockEpoch
+                                    val sequence = timingState.drawnFrameSequence
                                     window.decorView.post {
-                                        if (active && timingPeer && player === current && generation == viewGeneration) connection?.send(FcastProtocol.TIMING, JSONObject().put("kind", "drawn")
-                                            .put("playbackId", playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId"))
+                                        if (timingReported || !active || !timingPeer || player !== current || generation != viewGeneration ||
+                                            owner == null || connection !== owner || load != playbackId() || epoch != timingState.clockEpoch ||
+                                            sequence == null || sequence != timingState.drawnFrameSequence || pendingAuthorization != null) return@post
+                                        timingReported = owner.send(FcastProtocol.TIMING, JSONObject().put("kind", "drawn")
+                                            .put("playbackId", load).put("clockEpoch", epoch).put("sequence", sequence)
                                             .put("rows", rows).put("cars", cars))
                                         Log.i("PitwallReceiver", "TIMING_UI_DRAWN rows=$rows cars=$cars")
                                     }

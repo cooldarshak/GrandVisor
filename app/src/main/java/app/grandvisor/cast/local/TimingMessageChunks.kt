@@ -33,8 +33,9 @@ internal object TimingMessageChunks {
         fun clear() { id = ""; expected = 0; count = 0; bytes = ByteArrayOutputStream() }
         fun accept(message: JSONObject): JSONObject? {
             if (message.optString("kind") != "chunk") {
+                clear()
                 require(message.toString().toByteArray(Charsets.UTF_8).size<=30_000)
-                clear();return message
+                return message
             }
             try {
             val nextId = (message.opt("id") as? String).also { require(!it.isNullOrBlank() && it.length <= 64) }!!
@@ -50,7 +51,7 @@ internal object TimingMessageChunks {
             if (expected != count) return null
             val result = JSONObject(bytes.toString("UTF-8")); clear()
             return result
-            } catch(error:RuntimeException){clear();throw error}
+            } catch(error:Exception){clear();throw error}
         }
         private fun exactInt(message:JSONObject,key:String):Int{
             val value=(message.opt(key) as? Number)?.toDouble()?:throw IllegalArgumentException("Invalid chunk identity")

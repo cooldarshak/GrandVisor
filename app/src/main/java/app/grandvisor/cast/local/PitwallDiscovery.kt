@@ -14,7 +14,7 @@ internal class PitwallDiscovery(context: Context, private val changed: (List<Pit
                                 private val failure: (String) -> Unit) : AutoCloseable {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val main = Handler(Looper.getMainLooper())
-    private val found = mutableSetOf<String>()
+    private val found = mutableMapOf<String, NsdServiceInfo>()
     private val devices = linkedMapOf<String, PitwallDevice>()
     private val queue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
@@ -25,7 +25,11 @@ internal class PitwallDiscovery(context: Context, private val changed: (List<Pit
         override fun onStartDiscoveryFailed(type: String, code: Int) { main.post { if (!closed) failure("TV discovery failed ($code). Reopen Cast to retry.") } }
         override fun onStopDiscoveryFailed(type: String, code: Int) {}
         override fun onServiceFound(info: NsdServiceInfo) { main.post {
-            if (!closed && found.add(info.serviceName)) { queue.addLast(info); resolveNext() }
+            if (!closed && info.serviceName !in found) {
+                found[info.serviceName] = info
+                queue.addLast(info)
+                resolveNext()
+            }
         } }
         override fun onServiceLost(info: NsdServiceInfo) { main.post {
             found.remove(info.serviceName); devices.remove(info.serviceName)
@@ -38,15 +42,25 @@ internal class PitwallDiscovery(context: Context, private val changed: (List<Pit
     }
     private fun resolveNext() {
         if (closed || resolving || queue.isEmpty()) return
-        val info = queue.removeFirst()
-        if (info.serviceName !in found) { resolveNext(); return }
+        while (queue.isNotEmpty() && found[queue.first().serviceName] !== queue.first()) queue.removeFirst()
+        val info = queue.removeFirstOrNull() ?: return
+        val name = info.serviceName
+        // An older resolve may return after loss and rediscovery of the same
+        // name. It must neither evict nor publish the replacement.
+        var complete = false
+        fun finished() {
+            if (complete) return
+            complete = true
+            resolving = false
+            if (found[name] === info && name !in devices) found.remove(name)
+            resolveNext()
+        }
         resolving = true
         @Suppress("DEPRECATION")
         try { nsd.resolveService(info, object : NsdManager.ResolveListener {
-            override fun onResolveFailed(service: NsdServiceInfo, code: Int) { main.post { resolving = false; resolveNext() } }
+            override fun onResolveFailed(service: NsdServiceInfo, code: Int) { main.post { finished() } }
             override fun onServiceResolved(service: NsdServiceInfo) { main.post {
-                resolving = false
-                if (!closed && service.serviceName in found && service.attributes["pitwallScene"]?.toString(Charsets.UTF_8) == "1" &&
+                if (!complete && !closed && service.serviceName == name && found[name] === info && service.attributes["pitwallScene"]?.toString(Charsets.UTF_8) == "1" &&
                     service.attributes["pitwallTls"]?.toString(Charsets.UTF_8) == "1") {
                     @Suppress("DEPRECATION") val address = if (android.os.Build.VERSION.SDK_INT >= 34)
                         service.hostAddresses.firstOrNull { it is java.net.Inet4Address } else service.host
@@ -55,9 +69,9 @@ internal class PitwallDiscovery(context: Context, private val changed: (List<Pit
                         changed(devices.values.toList())
                     }
                 }
-                resolveNext()
+                finished()
             } }
-        }) } catch (_: RuntimeException) { resolving = false; resolveNext() }
+        }) } catch (_: RuntimeException) { finished() }
     }
     override fun close() {
         closed = true; queue.clear(); found.clear(); devices.clear()

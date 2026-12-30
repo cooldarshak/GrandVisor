@@ -1,5 +1,6 @@
 package app.grandvisor.cast.local
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -12,6 +13,15 @@ class RetainedLayoutSubmissionTest {
         assertNotEquals(pending, RetainedLayoutSubmission.decode(pending.packet().put("layoutRevision", 3)))
         assertNotEquals(pending, RetainedLayoutSubmission.decode(pending.packet().put("playbackId", "replacement")))
         assertNotEquals(pending, RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 1)))
+    }
+
+    @Test fun revisionCannotRollBackOrDowngradeAnActiveLoad() {
+        val packet = JSONObject()
+        assertEquals(true, RetainedLayoutSubmission.acceptsRevision(packet, 0))
+        assertEquals(false, RetainedLayoutSubmission.acceptsRevision(packet, 2))
+        for (value in listOf(1, 2, "3", JSONObject.NULL, 3.0))
+            assertEquals(false, RetainedLayoutSubmission.acceptsRevision(packet.put("layoutRevision", value), 2))
+        assertEquals(true, RetainedLayoutSubmission.acceptsRevision(packet.put("layoutRevision", 3L), 2))
     }
 
     @Test fun malformedReceiptsCannotBeCoercedIntoAValidRevision() {

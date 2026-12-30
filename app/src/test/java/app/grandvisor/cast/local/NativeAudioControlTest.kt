@@ -1,5 +1,6 @@
 package app.grandvisor.cast.local
 
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -18,6 +19,9 @@ class NativeAudioControlTest {
         assertNull(NativeAudioControl.decode(command, "old-load"))
         assertEquals(7, NativeAudioControl.decode(command.put("index", 7), "active-load"))
         assertNull(NativeAudioControl.decode(command.put("index", 8), "active-load"))
+        for (value in listOf("3", 3.5, true, JSONObject.NULL, 4294967299L))
+            assertNull(NativeAudioControl.decode(command.put("index", value), "active-load"))
+        assertNull(NativeAudioControl.decode(command.put("index", 1).put("playbackId", 123), "123"))
         assertEquals("pitwall-audio-0", NativeAudioControl.representationId(0))
         assertThrows(IllegalArgumentException::class.java) { NativeAudioControl.command("active", -1) }
         assertEquals(3, NativeAudioControl.initialIndex(command.put("pitwallAudio", 3)))

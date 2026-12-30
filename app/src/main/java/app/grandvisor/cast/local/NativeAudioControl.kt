@@ -43,8 +43,8 @@ internal object NativeAudioControl {
     }
     fun decode(body: JSONObject, loadId: String): Int? {
         if (body.optString("action") != "nativeAudio" || loadId.isBlank() ||
-            body.optString("playbackId") != loadId) return null
-        val index = body.optInt("index", -1)
+            body.opt("playbackId") != loadId) return null
+        val index = body.opt("index") as? Int ?: return null
         return index.takeIf { it in 0 until NativeCastFeedLimit.CURRENT }
     }
     fun acknowledgment(loadId: String, index: Int, selected: Boolean): JSONObject =

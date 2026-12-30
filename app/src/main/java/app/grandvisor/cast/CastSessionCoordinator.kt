@@ -64,7 +64,10 @@ internal class CastSessionCoordinator {
     }
     fun accepts(id: String): Boolean = playbackId.isNotEmpty() && id == playbackId
     fun acceptClock(id: String?, incoming: Long): Boolean {
-        if (playbackId.isEmpty() || (id != null && !accepts(id)) || incoming < clockEpoch) return false
+        // A legacy peer lacking a load ID can only report the initial clock.
+        // Never let an anonymous packet advance a newer load or seek.
+        if (id == null) return playbackId.isNotEmpty() && clockEpoch == 0L && incoming == 0L
+        if (!accepts(id) || incoming < clockEpoch) return false
         clockEpoch = incoming
         return true
     }

@@ -15,6 +15,34 @@ class CastSceneTransitionPolicyTest {
         listOf(
             VideoSourceRect(0, 0, 960, 540),
             VideoSourceRect(0, 540, 960, 540)))
+    @Test fun sourceSizesBelongToCommittedLanesEvenWithoutGeometry() {
+        val labels = listOf("main", "onboard")
+        val sizes = linkedMapOf("onboard" to (960 to 540), "main" to (1920 to 1080))
+        val committed = castPublishedSourceSizes(labels, sizes) { error("No geometry fallback expected") }
+        assertEquals(labels, committed.keys.toList())
+        sizes.clear()
+        assertEquals(1920 to 1080, committed["main"])
+        assertEquals(960 to 540, committed["onboard"])
+        assertEquals(committed, castPublishedSourceSizes(labels, emptyMap()) { committed })
+        for (bad in listOf(mapOf("main" to (1920 to 1080)),
+            mapOf("main" to (1920 to 1080), "other" to (960 to 540)),
+            mapOf("main" to (1920 to 1080), "onboard" to (0 to 540)))) {
+            assertTrue(castPublishedSourceSizes(labels, bad) { committed }.isEmpty())
+        }
+        assertTrue(castPublishedSourceSizes(listOf("main", "main"), committed) { committed }.isEmpty())
+    }
+
+    @Test fun cropReceiptsUseSourceOrderAndRejectUnboundedArrays() {
+        val model = scene(1920, 2160)
+        val moved = model.copy(windows = model.windows.reversed(),
+            sourceRects = listOf(VideoSourceRect(0, 0, 1920, 1080), VideoSourceRect(0, 1080, 960, 540)))
+        assertEquals("[[1920,1080],[960,540]]", CastSceneProtocol.sourceCrops(moved).toString())
+        assertEquals("[[960,540],[960,540]]", CastSceneProtocol.sourceCrops(moved.copy(sourceRects = emptyList())).toString())
+        val encoded = CastSceneProtocol.encode(moved)
+        encoded.getJSONArray("sourceRects").put(org.json.JSONObject.NULL)
+        assertThrows(IllegalArgumentException::class.java) { CastSceneProtocol.decode(encoded) }
+    }
+
     @Test fun acceptsNewPictureAndCropsForTheSameAuthorizedFeeds() {
         val prior = scene(1920, 2160)
         val next = prior.copy(atlasWidth = 1920, atlasHeight = 1080,

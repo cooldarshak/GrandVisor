@@ -174,8 +174,11 @@ function render(videoTick=false){
       }
       const fit=cachedFit;
       const w=Math.max(1,Math.round(fit.width)),h=Math.max(1,Math.round(fit.height));
-      const frame=hasVideoCallback?frameSerial:
-        (video.getVideoPlaybackQuality?.().totalVideoFrames??video.currentTime);
+      let frame=frameSerial;
+      if(!hasVideoCallback){
+        frame=video.currentTime;
+        try{frame=video.getVideoPlaybackQuality?.()?.totalVideoFrames??frame;}catch{}
+      }
       if(drawGate.needsDraw(frame,layoutRevision,w,h)){
         if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
         gl.viewport(0,0,w,h);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
@@ -208,7 +211,8 @@ function render(videoTick=false){
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.
       if(!reported&&channel?.rendered(scene.sources,frameMediaTime)){reported=true;canvas.hidden=false;message('');}
-      renderTiming(fit);
+      // A missing optional timing surface cannot retire a working video owner.
+      try{renderTiming(fit);}catch{hudPanels.forEach(hideHud);hideOvertakes();}
     }catch(error){failed=true;scheduler.cancel();canvas.hidden=true;hudPanels.forEach(hideHud);hideOvertakes();message(error.message);channel?.failed(error.message);}
   }else{hudPanels.forEach(hideHud);hideOvertakes();}
   // Older receivers without a video frame callback poll only while moving.
@@ -216,12 +220,12 @@ function render(videoTick=false){
 }
 const context=cast.framework.CastReceiverContext.getInstance();
 channel=attachCastScene(context,cast.framework,video,(next,newLoad,geometry)=>{
-  if(newLoad){reported=false;canvas.hidden=true;resetFrameOwner();hudPanels.forEach(hideHud);hideOvertakes(true);}
   if(newLoad||!sameSceneGeometry(scene,next)){
     // Pack while the previous picture is still presented. The first
     // available video callback only uploads the final mesh for this load.
     mesh=packTriangles(geometry);layoutRevision++;
   }
+  if(newLoad){reported=false;canvas.hidden=true;resetFrameOwner();hudPanels.forEach(hideHud);hideOvertakes(true);}
   scene=next;
   if(!reported)message('Loading video with the phone layout…');
   requestDraw();

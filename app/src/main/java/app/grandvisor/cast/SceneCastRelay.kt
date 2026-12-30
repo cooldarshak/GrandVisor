@@ -39,6 +39,11 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     private val stopped = AtomicBoolean(false)
     @Volatile private var releaseFailed = false
     @Volatile private var releaseCompleted = false
+    /** Archive source dimensions are validated hvcC/SPS values. A retired
+     * relay no longer owns quality evidence even if its archive is reused. */
+    val actualSourceDimensions: Map<String, Pair<Int, Int>>
+        get() = if (stopped.get()) emptyMap() else session.actualSourceDimensions
+
     internal fun retirementVerified(): Boolean = releaseCompleted && !releaseFailed && server.isClosed &&
         accepting.isTerminated && workers.isTerminated && deadlines.isTerminated && activeSockets.isEmpty() && playlists.retirementVerified()
     private val publicationLock = Any()

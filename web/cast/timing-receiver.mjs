@@ -20,6 +20,7 @@ export class TimingChunks {
   clear(){this.pending=null;}
   accept(packet,now,epoch=null){
     if(packet?.kind!=='chunk'){
+      this.clear();
       need(new TextEncoder().encode(JSON.stringify(packet)).length<=30000);
       return packet;
     }
@@ -137,9 +138,9 @@ function sampleCars(frame,steps){
 }
 export class ReceiverTimingState {
   constructor(){this.chunks=new TimingChunks();this.reset();}
-  reset(){this.id='';this.sender='';this.geometry=null;this.table=null;this.frame=null;this.epoch=-1;this.sequence=0;this.minimumEpoch=0;this.received=-1;this.tableReceived=-1;this.chunks.clear();this.revision=(this.revision??0)+1;}
+  reset(){this.id='';this.sender='';this.geometry=null;this.pendingGeometry=null;this.table=null;this.activeTable=null;this.activeTableAt=-1;this.frame=null;this.epoch=-1;this.sequence=0;this.minimumEpoch=0;this.received=-1;this.tableReceived=-1;this.chunks.clear();this.revision=(this.revision??0)+1;}
   begin(id,sender){this.reset();need(str(id,80)&&id.length>0&&str(sender,200));this.id=id;this.sender=sender;}
-  seek(){this.minimumEpoch=Math.max(this.minimumEpoch,this.epoch+1);this.frame=null;this.table=null;this.received=-1;this.tableReceived=-1;this.chunks.clear();this.revision++;}
+  seek(){this.minimumEpoch=Math.max(this.minimumEpoch,this.epoch+1);this.frame=null;this.table=null;this.pendingGeometry=null;this.activeTable=null;this.activeTableAt=-1;this.received=-1;this.tableReceived=-1;this.chunks.clear();this.revision++;}
   accept(envelope,sender,now){
     if(!this.id||sender!==this.sender||envelope?.playbackId!==this.id||!integer(envelope.epoch)||envelope.epoch<this.minimumEpoch||envelope.epoch<this.epoch)return false;
     try{
@@ -149,27 +150,40 @@ export class ReceiverTimingState {
       if(p.kind!=='geometry')need(p.clockEpoch===envelope.epoch);
       if(p.kind==='geometry'){
         const g=geometry(p);
-        if(this.geometry?.id!==g.id){this.geometry=g;this.frame=null;this.revision++;}
+        // Keep the last complete set while its successor arrives. Never
+        // expose a new circuit with the old frame or cross a seek boundary.
+        this.pendingGeometry=g;
       }else if(p.kind==='table'){
         const t=table(p);
         if(t.clockEpoch<this.minimumEpoch||t.clockEpoch<this.epoch||
-          this.table&&t.clockEpoch===this.table.clockEpoch&&t.id<this.table.id)return false;
-        this.table=t;this.tableReceived=now;this.revision++;
+          this.table&&(t.clockEpoch<this.table.clockEpoch||t.clockEpoch===this.table.clockEpoch&&t.id<this.table.id))return false;
+        if(t.clockEpoch===this.table?.clockEpoch&&t.id===this.table.id){
+          // A periodic refresh may extend freshness only for the same rows.
+          if(JSON.stringify(t.rows)!==JSON.stringify(this.table.rows)||
+              JSON.stringify(t.stoppedDrivers??[])!==JSON.stringify(this.table.stoppedDrivers??[]))return false;
+          if(this.activeTable===this.table)this.activeTableAt=now;
+        }else this.table=t;
+        this.tableReceived=now;
       }else if(p.kind==='frame'){
         const f=frame(p);
+        const nextGeometry=this.pendingGeometry??this.geometry;
         if(f.sequence<=this.sequence||f.clockEpoch<this.minimumEpoch||f.clockEpoch<this.epoch||
-          f.geometry&&f.geometry!==this.geometry?.id||
+          f.geometry&&f.geometry!==nextGeometry?.id||
           this.table?.clockEpoch!==f.clockEpoch||this.table?.id!==f.tableId)return false;
+        this.geometry=nextGeometry;this.pendingGeometry=null;
+        this.activeTable=this.table;this.activeTableAt=this.tableReceived;
         this.epoch=f.clockEpoch;this.sequence=f.sequence;this.frame=f;this.received=now;this.revision++;
       }else return false;
+      this.minimumEpoch=Math.max(this.minimumEpoch,envelope.epoch);
+      if(this.frame&&this.frame.clockEpoch<this.minimumEpoch)this.frame=null;
       return true;
     }catch{this.chunks.clear();return false;}
   }
   snapshot(now,position,advancing){
     const f=this.frame;
     if(!f||!finite(position,0,604800000)||!finite(now-this.received,0,advancing?1500:10000))return null;
-    const table=this.table?.clockEpoch===f.clockEpoch&&this.table?.id===f.tableId&&
-      finite(now-this.tableReceived,0,10000)?this.table:null;
+    const table=this.activeTable?.clockEpoch===f.clockEpoch&&this.activeTable?.id===f.tableId&&
+      finite(now-this.activeTableAt,0,10000)?this.activeTable:null;
     // Never extrapolate beyond the last transmitted measured sample.
     const steps=Math.max(0,(position-f.position)/200);
     // Only the moving map painter consumes these cars. PIT is independently

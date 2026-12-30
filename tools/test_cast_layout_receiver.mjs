@@ -163,6 +163,19 @@ edit(13);channel.drawnFrame(8);channel.drawnFrame(8.04);
 assert.equal(messages.at(-1).layoutRevision,13);
 assert.equal('drops' in messages.at(-1),false);
 delete video.getVideoPlaybackQuality;delete video.volume;delete video.muted;
+// A scene edit cannot replace the owned texture crop in place.
+custom({senderId:'controller',data:{...changedLayout,layoutRevision:14,scene:{...scene,sourceDisplayHeight:730}}});
+assert.equal(accepted,moved);
+assert.match(errors.at(-1),/new Cast load/);
+// Missing sender capabilities and absent nonce cannot form a valid pair.
+assert.equal(load({senderId:'controller',media:{customData:{pitwallScene:scene,playbackId:'bad',
+  pitwallTiming:{version:1,drawIdentity:true,clockProbe:true}}}}),null);
+assert.equal(channel.hasTiming(),false);
+assert.equal(accepted,moved);
+const publish=context.sendCustomMessage;
+context.sendCustomMessage=()=>{throw Error('sender left');};
+assert.equal(channel.rendered(4),false);
+context.sendCustomMessage=publish;
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
 assert.equal(load(nativeLoad),null);
@@ -287,7 +300,8 @@ assert.equal(channel.rendered(4,32.5),false);
 video.seeking=false;
 assert.equal(channel.rendered(4),false);
 assert.equal(channel.rendered(4,32.5),true);
-assert.deepEqual(messages.at(-1),{type:'rendering',sources:4,playbackId:'handoff1',positionMs:32500});
+assert.deepEqual(messages.at(-1),{type:'rendering',sources:4,playbackId:'handoff1',positionMs:32500,
+  sourceCrops:Array.from({length:4},()=>[1280,720])});
 const bakedHandoff={senderId:'controller',autoplay:false,media:{contentId:'baked-handoff',
   customData:{pitwallBaked:true,pitwallScene:baked,playbackId:'baked5',pitwallOutputHandoff:true,pitwallBakedClockId:'producer'}}};
 assert.equal(load(bakedHandoff),bakedHandoff);
@@ -356,6 +370,13 @@ const geometryChanged={...clearReplacement,media:{...clearReplacement.media,cust
 assert.equal(load(geometryChanged),geometryChanged);
 assert.equal(accepted,scene);
 assert.equal(preparedCount(),beforePrepare+1);
+const varied={...scene,sourceRects:[0,1,2,3].map(i=>({x:(i%2)*1280,y:Math.floor(i/2)*736,width:1280-i*8,height:720+i*2}))};
+const mixedRequest={senderId:'controller',media:{contentId:'mixed',customData:{playbackId:'mixed-load',pitwallScene:varied}}};
+assert.equal(load(mixedRequest),mixedRequest);
+mediaInfo=mixedRequest.media;
+assert.equal(channel.rendered(3),false);
+assert.equal(channel.rendered(4),true);
+assert.deepEqual(messages.at(-1).sourceCrops,[[1280,720],[1272,722],[1264,724],[1256,726]]);
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated
@@ -365,7 +386,7 @@ console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live
   state.begin('rank','phone');
   const bytes=Buffer.alloc(32);
   for(const [i,v] of [0,0,100,0,100,100,0,100].entries())bytes.writeFloatLE(v,i*4);
-  const accept=p=>state.accept({playbackId:'rank',epoch:0,packet:{...p,version:1,playbackId:'rank'}},'phone',0);
+  const accept=p=>state.accept({playbackId:'rank',epoch:p.clockEpoch??0,packet:{...p,version:1,playbackId:'rank'}},'phone',0);
   assert(accept({kind:'geometry',id:'g',type:'Qualifying',name:'Qualifying',outline:bytes.toString('base64'),drivers:[['81','PIA',-1,'','',''],['1','VER',-1,'','',''],['6','HAD',-1,'','','']],corners:[],sectors:[],finish:true}));
   const row=(n,pos)=>[n,pos,false,false,null,null,null,[null,null,null],null,null,null,null,0,null,null];
   for(const [i,order] of [['81','1','6'],['1','81','6'],['6','1','81']].entries()){
@@ -378,4 +399,16 @@ console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live
     paintTimingPanel(ctx,snap,{width:379,height:100},'tower',[0,0,379,100],379,100);
     assert.equal(labels.find(v=>/^1 /.test(v)).trim(),'1 '+({81:'PIA',1:'VER',6:'HAD'})[order[0]]);
   }
+  const beforeNext=state.snapshot(0,1000,true);
+  assert(accept({kind:'table',id:4,clockEpoch:0,rows:[row('1',1)]}));
+  assert.equal(state.snapshot(0,1000,true).table,beforeNext.table);
+  assert(!accept({kind:'table',id:4,clockEpoch:0,rows:[row('81',1)]}));
+  assert.equal(state.snapshot(1501,1000,true),null);
+  const future={kind:'table',id:4,clockEpoch:1,rows:[row('1',1)],stoppedDrivers:[]};
+  assert(accept(future));
+  assert(!accept({...future,id:5,clockEpoch:0}));
+  assert.equal(state.table.clockEpoch,1);
+  assert.equal(state.snapshot(0,1000,true),null);
+  state.seek();
+  assert.equal(state.activeTable,null);
 }

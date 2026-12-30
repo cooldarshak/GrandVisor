@@ -29,16 +29,22 @@ export function validateScene(s) {
 /** Both inputs must be validated, immutable scene snapshots. Compare exact
  * draw dependencies without allocating a quad, sort, float arrays or JSON.
  * Keep input order because equal-z windows preserve publication order. */
-const geometryFields=['width','height','atlasWidth','atlasHeight','sources','atlasColumns',
+const atlasFields=['atlasWidth','atlasHeight','sources','atlasColumns',
   'sourceCodedWidth','sourceCodedHeight','sourceDisplayWidth','sourceDisplayHeight'];
 const windowFields=['id','source','x','y','width','height','z'];
 const rectFields=['x','y','width','height'];
 export function sameSceneGeometry(a,b){
-  if(!a||!b)return false;
-  for(const key of geometryFields)if(a[key]!==b[key])return false;
+  if(!sameSourceAtlas(a,b)||a.width!==b.width||a.height!==b.height)return false;
   if(a.windows.length!==b.windows.length)return false;
   for(let i=0;i<a.windows.length;i++)for(const key of windowFields)
     if(a.windows[i][key]!==b.windows[i][key])return false;
+  return true;
+}
+// A layout-only message can move windows but cannot change the active
+// media's source crops, even if every window retains the same source ID.
+export function sameSourceAtlas(a,b){
+  if(!a||!b)return false;
+  for(const key of atlasFields)if(a[key]!==b[key])return false;
   const ar=a.sourceRects,br=b.sourceRects;
   if((ar?.length??0)!==(br?.length??0))return false;
   for(let i=0;i<(ar?.length??0);i++)for(const key of rectFields)

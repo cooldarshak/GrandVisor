@@ -57,3 +57,13 @@ priority.update(decodeOvertakes(wire([])),1000,0,'priority',true,1);
 priority.update(decodeOvertakes({...wire([pred('1','44',1100)]),durationMs:3000}),1100,100,'priority',true,1);
 assert.equal(priority.update(decodeOvertakes({...wire([pass('1','44',1200)]),durationMs:3000}),1200,200,'priority',true,1)[0].kind,1);
 console.log('PLAN_O_CONFIRMATION_PRIORITY_PASS');
+
+for(const reverse of [true,false]){
+  const m=new OvertakePresentation(),epoch='reverse';
+  const publish=(events,pos)=>m.update(decodeOvertakes(wire(events)),pos,pos,epoch,true,3);
+  publish([],900);
+  const events=[pred('1','44',1100),pass('1','44',1200)];
+  assert.deepEqual(publish(reverse?events.reverse():events,1200).map(e=>e.kind),[1]);
+  assert.deepEqual(publish([pred('1','44',1150)],1300).map(e=>e.kind),[1]);
+  assert.deepEqual(publish([pred('1','44',1400)],1500).map(e=>e.kind),[1,0]);
+}

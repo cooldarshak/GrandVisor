@@ -130,6 +130,11 @@ internal class NativeComposedCastSession(
         private set
     var codedHeight = 0
         private set
+    @Volatile private var publishedSizes: Map<String, Pair<Int, Int>> = emptyMap()
+    // Source SPS dimensions from a successful media publication. The
+    // receiver may still have earlier segments in its playout buffer.
+    val actualSourceDimensions: Map<String, Pair<Int, Int>>
+        get() = if (closed) emptyMap() else publishedSizes
     val ready get() = geometry != null
     fun liveProgrammeClock(): CastLiveProgrammeClock? = phoneWindowStartMs
         ?.takeIf { live && it > 0L }
@@ -187,6 +192,13 @@ internal class NativeComposedCastSession(
         var packaged: ProtectedHevcComposedDashPackageBuilder.Package? = null
         var windowTransferred = false
         try {
+            val sizes = castPublishedSourceSizes(sourceLabels, window.fragments.lastOrNull()?.sourceSizes.orEmpty()) {
+                window.sourceGeometry?.let { geometry ->
+                    app.grandvisor.ComposedSourceRenditions.fromSourceRects(sourceLabels,
+                        geometry.displayWidth to geometry.displayHeight,
+                        geometry.mixedSourceRects.map { it.width to it.height })
+                }.orEmpty()
+            }
             val shape = requireNotNull(window.sourceGeometry) { "Full source-picture geometry was not prepared" }
             if (sourceStartUs == null) {
                 sourceStartUs = sourceUs; pto = window.fragments.first().baseDecodeTimeTicks
@@ -285,6 +297,7 @@ internal class NativeComposedCastSession(
             }.toMap()
             selectableAudioIndices = audioTracks.filterValues { it.latestSourceUs == sourceUs }.keys.toSet()
             publishedCoverage = nextCoverage
+            publishedSizes = sizes
             geometry = shape; width = video.width; height = video.height
             codedWidth = video.codedWidth; codedHeight = video.codedHeight
             protectedOutput = !capture.clearOutput || audioTracks.values.any { it.encrypted }

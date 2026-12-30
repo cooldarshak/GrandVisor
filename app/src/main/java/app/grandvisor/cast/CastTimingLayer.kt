@@ -187,8 +187,11 @@ private fun ReceiverTower(state: CastTimingReceiver, scale: Float, onDriver: (St
     }
     val f = tower ?: return
     val timing = state.towerGeometry?.takeIf { it.id == f.geometryId }?.timing ?: return
+    // Never paint last generation's ranks beneath the latest draw receipt.
+    // Use ordinary current-row formatting until the matching cache is ready.
     val prepared=rememberPreparedReceiverTower(timing,f.table,f.speedUnit,state.clockEpoch)
-    val visibleTable=prepared?.table?:f.table
+        ?.takeIf { it.table == f.table }
+    val visibleTable=f.table
     val density = Density(f.density * scale, f.fontScale * f.towerFontScale)
     CompositionLocalProvider(LocalDensity provides density) {
         Box(Modifier.offset { IntOffset((f.panel.x * scale).roundToInt(), (f.panel.y * scale).roundToInt()) }

@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -121,13 +122,106 @@ class FcastProtocolTest {
                     connection.send(FcastProtocol.PAUSE)
                     connection.start()
                     phone.soTimeout=3000
+                    assertEquals(FcastProtocol.PAUSE,FcastProtocol.read(phone.getInputStream())!!.opcode)
                     assertEquals(0,FcastProtocol.read(phone.getInputStream())!!.body!!.getInt("part"))
                     assertEquals(1,FcastProtocol.read(phone.getInputStream())!!.body!!.getInt("part"))
-                    assertEquals(FcastProtocol.PAUSE,FcastProtocol.read(phone.getInputStream())!!.opcode)
                 } finally { connection.close(); scope.cancel() }
             }
         }
     }
+    @Test fun optionalSnapshotsCannotDisplaceControlsOrHandoffReceipts() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val closed = LinkedBlockingQueue<String>()
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            Socket(server.inetAddress, server.localPort).use { phone ->
+                val connection = FcastConnection(scope, server.accept(), {}, closed::add)
+                try {
+                    repeat(100) { sample ->
+                        for (kind in listOf("health", "drawn")) {
+                            assertTrue(connection.send(FcastProtocol.TIMING, JSONObject().put("kind", kind).put("n", sample)))
+                        }
+                    }
+                    assertTrue(connection.sendOptionalClock(JSONObject().put("kind", "clockProbe")))
+                    assertFalse(connection.sendOptionalClock(JSONObject().put("kind", "clockProbe")))
+                    assertTrue(connection.sendTimingBatch(listOf(JSONObject().put("kind", "frame"))))
+                    assertTrue(connection.sendPlaybackLoad(JSONObject().put("id", "load"), false))
+                    assertTrue(connection.send(FcastProtocol.TIMING, JSONObject().put("kind", "handoffDrawn")))
+                    repeat(30) { assertTrue(connection.sendScene(JSONObject().put("n", it))) }
+                    assertFalse(connection.sendScene(JSONObject()))
+                    assertTrue(closed.isEmpty())
+                    connection.start()
+                    phone.soTimeout = 3000
+                    fun read() = requireNotNull(FcastProtocol.read(phone.getInputStream()))
+                    assertEquals(FcastProtocol.PLAY, read().opcode)
+                    assertEquals(FcastProtocol.PAUSE, read().opcode)
+                    assertEquals("handoffDrawn", read().body!!.getString("kind"))
+                    repeat(30) { assertEquals(it, read().body!!.getInt("n")) }
+                    assertEquals("clockProbe", read().body!!.getString("kind"))
+                    assertEquals("frame", read().body!!.getString("kind"))
+                    for (kind in listOf("drawn", "health")) {
+                        val body = read().body!!
+                        assertEquals(kind, body.getString("kind"))
+                        assertEquals(99, body.getInt("n"))
+                    }
+                    assertTrue(closed.isEmpty())
+                } finally { connection.close(); scope.cancel() }
+            }
+        }
+    }
+
+    @Test fun sceneCanPassRemainingTimingChunksAtPacketBoundary() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val blocked = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            Socket(server.inetAddress, server.localPort).use { peer ->
+                server.accept().use { transport ->
+                    val socket = object : Socket() {
+                        override fun getInputStream() = transport.getInputStream()
+                        override fun getOutputStream() = object : java.io.FilterOutputStream(transport.getOutputStream()) {
+                            override fun flush() {
+                                super.flush()
+                                blocked.countDown()
+                                check(resume.await(5, TimeUnit.SECONDS))
+                            }
+                        }
+                    }
+                    val connection = FcastConnection(scope, socket, {}, {})
+                    try {
+                        assertTrue(connection.sendTimingBatch(List(3) { JSONObject().put("part", it) }))
+                        connection.start()
+                        peer.soTimeout = 3000
+                        assertTrue(blocked.await(3, TimeUnit.SECONDS))
+                        assertTrue(connection.sendScene(JSONObject().put("scene", 1)))
+                        resume.countDown()
+                        fun read() = requireNotNull(FcastProtocol.read(peer.getInputStream()))
+                        assertEquals(0, read().body!!.getInt("part"))
+                        assertEquals(FcastProtocol.SCENE, read().opcode)
+                        assertEquals(1, read().body!!.getInt("part"))
+                        assertEquals(2, read().body!!.getInt("part"))
+                    } finally { resume.countDown(); connection.close(); scope.cancel() }
+                }
+            }
+        }
+    }
+
+    @Test fun essentialOverflowStillFailsClosedAndRetiresOptionalWork() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val closed = LinkedBlockingQueue<String>()
+        val connection = FcastConnection(scope, Socket(), {}, closed::add)
+        try {
+            repeat(32) { assertTrue(connection.send(FcastProtocol.PING)) }
+            assertTrue(connection.send(FcastProtocol.TIMING, JSONObject().put("kind", "health")))
+            assertTrue(connection.sendTimingBatch(listOf(JSONObject())))
+            assertFalse(connection.send(FcastProtocol.STOP))
+            assertEquals("CONTROL_QUEUE_FULL", closed.poll(3, TimeUnit.SECONDS))
+            assertFalse(connection.sendScene(JSONObject()))
+            assertFalse(connection.sendOptionalClock(JSONObject()))
+            assertFalse(connection.sendTimingBatch(listOf(JSONObject())))
+            assertTrue(closed.isEmpty())
+        } finally { connection.close(); scope.cancel() }
+    }
+
     @Test fun optionalClockRoundTripUsesReceiverTruthAndRejectsReplayedWireSamples() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var now = 1000L

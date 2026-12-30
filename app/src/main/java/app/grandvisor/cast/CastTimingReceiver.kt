@@ -2,7 +2,10 @@ package app.grandvisor.cast
 
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +54,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
     private var mutationGeneration = 0L
     fun clear() {
         mutationGeneration++
+        waiting.clear()
         geometry = null
         frame = null
         towerFrame = null; towerGeometry = null
@@ -108,6 +112,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
     fun onSeek(fromMs: Long, toMs: Long) {
         if (fromMs == toMs) return
         mutationGeneration++
+        waiting.clear()
         clockEpoch++
         pendingLegacySeek = fromMs to toMs
         frame = null
@@ -148,16 +153,43 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         acceptDecoded(j, playbackId)
     }
 
-    /**
-     * Receiver TCP transport awaits this before reading the next packet, keeping
-     * geometry, table and motion publication strictly ordered. Assemble and
-     * decode timing JSON on Default. The playback, geometry, epoch and sequence
-     * checks stay on the UI owner.
-     */
+    // UI-owner FIFO keeps geometry -> table -> frame ordering without holding
+    // up the socket reader (and therefore PLAY, SCENE, SEEK or clock replies).
+    // Three maximal messages = 24 bounded FCast packets. Backlog overflow
+    // rejects only optional telemetry. No extra player or thread per packet.
+    private val waiting = ArrayDeque<Pair<JSONObject, String>>()
+    private var draining = false
+
+    fun enqueueTiming(scope: CoroutineScope, packet: JSONObject, playbackId: String,
+                      rejected: (Exception) -> Unit): Boolean {
+        if (waiting.size >= 24) return false
+        waiting.addLast(packet to playbackId)
+        if (draining) return true
+        draining = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                while (waiting.isNotEmpty()) {
+                    val (next, load) = waiting.removeFirst()
+                    try {
+                        acceptAsync(next, load)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        rejected(error)
+                    }
+                }
+            } finally {
+                waiting.clear()
+                draining = false
+            }
+        }
+        return true
+    }
+
+    /** Only the serial drain starts a new parse. A seek or stop swaps the
+     * assembler and retires all waiting work before the next publication. */
     suspend fun acceptAsync(packet: JSONObject, playbackId: String) {
         val owner = assembler
-        // The transport awaits this worker for each packet. A seek or stop
-        // swaps the assembler so it cannot mutate the old worker's bytes.
         val message = try {
             withContext(Dispatchers.Default) { owner.accept(packet) }
         } catch (cancelled: CancellationException) {
@@ -173,7 +205,13 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
     /** Locally validated ordered envelopes bypass only chunk transport, not
      * model decoding, version/sequence/epoch and source ownership checks. */
     suspend fun acceptLocal(batch:CastTimingPublisher.LocalBatch,playbackId:String) {
-        for(j in batch.messages) acceptOwnedAsync(j,playbackId)
+        // One publication has one owner. A seek during off-thread decoding
+        // retires the remaining packets too, even if their epochs happen to match.
+        val generation = mutationGeneration
+        for (message in batch.messages) {
+            if (generation != mutationGeneration) return
+            acceptOwnedAsync(message, playbackId)
+        }
     }
 
     private suspend fun acceptOwnedAsync(j:JSONObject,playbackId:String) {

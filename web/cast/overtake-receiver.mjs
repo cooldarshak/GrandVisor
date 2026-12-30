@@ -28,15 +28,26 @@ export function decodeOvertakes(p){
 
 export class OvertakePresentation {
   constructor(){this.reset();}
-  reset(){this.epoch=null;this.seen=new Set();this.pending=[];this.visible=[];this.primed=false;this.lastPosition=null;}
+  reset(){this.epoch=null;this.seen=new Set();this.confirmed=new Map();this.pending=[];this.visible=[];this.primed=false;this.lastPosition=null;}
   suspend(){this.pending=[];this.visible=[];this.primed=false;this.lastPosition=null;}
   update(payload,position,now,epoch,ready,capacity){
     if(epoch!==this.epoch){this.reset();this.epoch=epoch;}
     if(!payload||!ready||!Number.isFinite(position)||!Number.isFinite(now)){this.suspend();return [];}
     if(this.lastPosition!==null&&(position<this.lastPosition-100||position-this.lastPosition>2500)){
-      this.suspend();this.seen.clear();
+      this.suspend();this.seen.clear();this.confirmed.clear();
     }
     this.lastPosition=position;
+    // Process confirmations before predictions even when the same packet
+    // arrives in reverse order. A later challenge between the pair is new.
+    const pair=e=>e.driver+':'+e.opponent;
+    for(const [key,at] of this.confirmed)if(position-at>2000)this.confirmed.delete(key);
+    for(const e of payload.events){
+      if(e.kind!==1||e.position>position||position-e.position>2000)continue;
+      const key=pair(e);
+      this.confirmed.set(key,Math.max(e.position,this.confirmed.get(key)??-1));
+    }
+    while(this.confirmed.size>128)this.confirmed.delete(this.confirmed.keys().next().value);
+    const obsolete=e=>e.kind===0&&e.position<=(this.confirmed.get(pair(e))??-1);
     if(!this.primed){
       // Initial/seek/reconnect and resume snapshots are not new events.
       for(const e of payload.events)if(e.position<=position)this.seen.add(e.id);
@@ -44,11 +55,10 @@ export class OvertakePresentation {
     }
     this.visible=this.visible.filter(e=>now-e.since<e.durationMs);
     const eligible=new Set(payload.events.map(e=>e.id));
-    this.pending=this.pending.filter(e=>e.kind===1||eligible.has(e.id));
+    this.pending=this.pending.filter(e=>e.kind===1||eligible.has(e.id)&&!obsolete(e));
     for(const e of payload.events){
-      if(this.seen.has(e.id)||position-e.position>2000||e.position-position>2000)continue;
+      if(obsolete(e)||this.seen.has(e.id)||position-e.position>2000||e.position-position>2000)continue;
       if(this.pending.some(x=>x.id===e.id))continue;
-      if(e.kind===1)this.pending=this.pending.filter(x=>!(x.kind===0&&x.driver===e.driver&&x.opponent===e.opponent));
       this.pending.push(e);
     }
     this.pending=this.pending.filter(e=>position-e.position<=2000);
@@ -59,7 +69,7 @@ export class OvertakePresentation {
       const i=this.pending.findIndex(e=>e.kind===1&&e.position<=position);
       if(i<0)break;
       const e=this.pending[i];
-      const match=this.visible.findIndex(x=>x.kind===0&&x.driver===e.driver&&x.opponent===e.opponent);
+      const match=this.visible.findIndex(x=>x.kind===0&&x.driver===e.driver&&x.opponent===e.opponent&&x.position<=e.position);
       const replace=match>=0?match:this.visible.length>=limit?this.visible.findIndex(x=>x.kind===0):-1;
       if(replace<0&&this.visible.length>=limit)break;
       this.pending.splice(i,1);this.seen.add(e.id);
@@ -71,7 +81,6 @@ export class OvertakePresentation {
       if(i<0)break;
       const e=this.pending.splice(i,1)[0];
       this.seen.add(e.id);
-      if(e.kind===1)this.pending=this.pending.filter(x=>!(x.kind===0&&x.driver===e.driver&&x.opponent===e.opponent));
       this.visible.push({...e,since:now,durationMs:duration(payload.durationMs)});
     }
     while(this.seen.size>128)this.seen.delete(this.seen.values().next().value);

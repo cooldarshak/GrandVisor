@@ -1,4 +1,4 @@
-import {validateScene,quads} from './receiver-model.mjs';
+import {validateScene,quads,sameSourceAtlas} from './receiver-model.mjs';
 import {ReceiverTimingState} from './timing-receiver.mjs';
 export const NAMESPACE='urn:x-cast:app.pitwall.scene';
 
@@ -54,17 +54,22 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted,dropped};
   };
   const invalidateMedia=()=>{pendingMotion=null;preparedLayout=null;};
-  const timing=new ReceiverTimingState(), capabilities=new Map();
+  let timing=new ReceiverTimingState(), atlas=null;
+  const capabilities=new Map();
+  const sendObservation=(sender,payload)=>{
+    try{context.sendCustomMessage(NAMESPACE,sender,payload);return true;}catch{return false;}
+  };
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
   let clockProbeEpoch=-1,clockProbeSequence=0;
   const adopted=()=>{
-    const current=manager.getMediaInformation();
+    let current;
+    try{current=manager.getMediaInformation();}catch{return false;}
     return (!contentId||current?.contentId===contentId)&&(!playbackId||current?.customData?.playbackId===playbackId);
   };
   const report=(message,senderId,id=playbackId,keepPicture=false)=>{
     const safe=String(message).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,180);
     onError(safe,keepPicture);
-    context.sendCustomMessage(NAMESPACE,senderId??undefined,{type:'error',message:safe,playbackId:id});
+    sendObservation(senderId??undefined,{type:'error',message:safe,playbackId:id});
   };
   const validate=(value,isBaked)=>{
     const scene=validateScene(value);
@@ -107,21 +112,25 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if(handoff&&(!id||request.autoplay!==false||isBaked&&!clockId))
         throw Error('Output transfer must load a paused stream with a compatible clock.');
       const descriptor=data?.pitwallTiming;
+      const nextTiming=new ReceiverTimingState();
       if(descriptor!==undefined){
         if(isBaked||!id||descriptor?.version!==1||descriptor.drawIdentity!==true||descriptor.clockProbe!==true||
+          typeof request.senderId!=='string'||!request.senderId||typeof descriptor.nonce!=='string'||!descriptor.nonce||
           capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
+        nextTiming.begin(id,request.senderId);
       }
+      // No owner mutation until timing negotiation and mesh preparation pass.
+      onScene(next,true,geometry);
+      atlas=next;
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
       preparedLayout=null;
       bakedClockId=clockId??'';
       revision=0;pendingMotion=null;
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
-      timing.reset();timingAck='';lastResync=-1;lastGoodTiming=-1;
+      timing=nextTiming;timingAck='';lastResync=-1;lastGoodTiming=-1;
       clockProbeEpoch=-1;clockProbeSequence=0;
-      if(descriptor!==undefined)timing.begin(id,request.senderId);
       statsSequence=0;lastStatsMs=-1;lastAdoptionProbeMs=-1;
-      onScene(next,true,geometry);
       if(staged)try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutPreparationUsed',playbackId:id});}catch{}
       return request;
     } catch(error){report(error.message,request.senderId,requestedId,sourceByWindow.size>0);return null;}
@@ -130,7 +139,8 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     try {
       const received=performance.now();
       const data=typeof event.data==='string'?JSON.parse(event.data):event.data;
-      if(data?.type==='timingHello'&&data.version===1&&typeof data.nonce==='string'&&data.nonce.length<=64){
+      if(data?.type==='timingHello'&&data.version===1&&typeof event.senderId==='string'&&event.senderId&&event.senderId.length<=200&&
+        typeof data.nonce==='string'&&data.nonce.length>0&&data.nonce.length<=64){
         if(!capabilities.has(event.senderId)&&capabilities.size>=4)capabilities.delete(capabilities.keys().next().value);
         capabilities.set(event.senderId,data.nonce);
         context.sendCustomMessage(NAMESPACE,event.senderId,{type:'timingCapabilities',version:1,
@@ -186,14 +196,14 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       }else if(data?.type==='timing'){
         if(adopted()&&timing.accept(data,event.senderId,performance.now())){lastGoodTiming=performance.now();onTiming();}
       }else if(data?.type==='scene'&&(!playbackId||data.playbackId===playbackId)&&!baked&&(!sceneSender||event.senderId===sceneSender)){
-        if(data.layoutRevision!==undefined&&(!playbackId||!sceneSender||!Number.isSafeInteger(data.layoutRevision)||
+        if(data.layoutRevision!==undefined&&(!playbackId||!sceneSender||!adopted()||video.seeking||video.ended||!Number.isSafeInteger(data.layoutRevision)||
             data.layoutRevision<=revision))return;
         if(revision&&data.layoutRevision===undefined)return;
         // Include losses during validation and layout publication. The first
         // moving picture must never reset the continuity measurement.
         const dropped=data.layoutRevision===undefined?null:droppedFrames();
         const {scene:next,geometry}=validate(data.scene,false);
-        if(next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
+        if(!sameSourceAtlas(atlas,next)||next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);
         if(data.layoutRevision!==undefined)beginMotion(received,data.layoutRevision,next.windows.length,null,
@@ -211,12 +221,12 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     const now=performance.now();
     if(lastResync<0||now-lastResync>=250){
       lastResync=now;
-      context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingResync',playbackId:timing.id,minimumEpoch:timing.minimumEpoch});
+      sendObservation(timing.sender,{type:'timingResync',playbackId:timing.id,minimumEpoch:timing.minimumEpoch});
     }
   });
   context.start({mediaElement:video,customNamespaces:{[NAMESPACE]:framework.system.MessageType.JSON}});
   return {
-    isAdopted:()=>{try{return adopted();}catch{return false;}},
+    isAdopted:adopted,
     hasOutputHandoff:()=>outputHandoff,
     hasTiming:()=>!!timing.id,
     timingSnapshot:now=>{
@@ -225,17 +235,16 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if((!current||current.saturated)&&!video.paused&&
           (lastResync<0||now-lastResync>=2000)&&(lastGoodTiming<0||now-lastGoodTiming>=1000||current?.saturated)){
         lastResync=now;
-        context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingResync',playbackId:timing.id,minimumEpoch:timing.minimumEpoch});
+        sendObservation(timing.sender,{type:'timingResync',playbackId:timing.id,minimumEpoch:timing.minimumEpoch});
       }
       return current;
     },
     timingDrawn:result=>{
-      if(!result||!timing.id||!adopted()||result.epoch!==timing.epoch||result.sequence!==timing.sequence||
+      if(!result||!timing.id||!timing.frame||video.seeking||!adopted()||result.epoch!==timing.epoch||result.sequence!==timing.sequence||
         result.geometry!==timing.frame?.geometry||result.tableId!==timing.frame?.tableId)return;
       const key=result.epoch+':'+result.sequence;
       if(key===timingAck)return;
-      timingAck=key;
-      context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingDrawn',playbackId:timing.id,...result});
+      if(sendObservation(timing.sender,{type:'timingDrawn',playbackId:timing.id,...result}))timingAck=key;
     },
     // Only called after a successful draw of a video-frame callback.
     // CAF status, sender ACK, polling and layout-only redraws cannot advance this.
@@ -273,7 +282,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     rendered:(sources,frameMediaTime)=>{
       // The CAF player must have adopted this exact media, not the previous
       // load whose final frame can remain visible during preparation.
-      if(!adopted())return false;
+      if(!atlas||sources!==atlas.sources||!adopted())return false;
       const positionMs=Math.round(frameMediaTime*1000);
       if((outputHandoff||bakedClockId)&&(video.seeking||!Number.isFinite(frameMediaTime)||
         !Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
@@ -292,9 +301,16 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(positionMs<startMs||positionMs>=endMs||zeroUtcMs<946684800000||zeroUtcMs>4102444800000)return false;
         bakedClock={id:bakedClockId,zeroUtcMs,startMs,endMs};
       }
-      context.sendCustomMessage(NAMESPACE,bakedClock?sceneSender:undefined,{type:'rendering',sources,playbackId,
+      // Texture crop sizes are indexed by source, never by moved window.
+      // A baked picture carries no per-camera crop information.
+      const sourceCrops=baked?null:Array.from({length:atlas.sources},(_,i)=>{
+        const crop=atlas.sourceRects?.[i];
+        return [crop?.width??atlas.sourceDisplayWidth??atlas.sourceCodedWidth??atlas.atlasWidth/(atlas.atlasColumns??atlas.sources),
+          crop?.height??atlas.sourceDisplayHeight??atlas.sourceCodedHeight??atlas.atlasHeight];
+      });
+      return sendObservation(bakedClock?sceneSender:undefined,{type:'rendering',sources,playbackId,
+        ...(sourceCrops?{sourceCrops}:{}),
         ...(outputHandoff?{positionMs}:{}),...(bakedClock?{bakedClock}:{})});
-      return true;
     },
     // Observations only: do not infer physical display, decoder memory or
     // causal rebuffer from a sampled readyState. No polling timer or media URL.
@@ -305,7 +321,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       // A new LOAD resets this independent retry throttle.
       if(lastAdoptionProbeMs>=0&&now-lastAdoptionProbeMs<250)return false;
       lastAdoptionProbeMs=now;
-      try{if(!adopted())return false;}catch{return false;}
+      if(!adopted())return false;
       lastStatsMs=now;
       const ms=v=>Number.isFinite(v)&&v>=0&&v<=604800?Math.round(v*1000):-1;
       const count=v=>Number.isSafeInteger(v)&&v>=0?v:-1;
