@@ -48,6 +48,17 @@ internal class CastMotionReceipt {
         current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas),coverage)
     }
 
+    // An unchanged retransmission must not restart the sender stopwatch or
+    // bind a late sample to a newer trial. The original load owns the retry.
+    @Synchronized fun retryRevision(owner: Any, load: String, nowMs: Long): Long? =
+        current?.takeIf { it.owner === owner && it.load == load && nowMs - it.sentMs in 0L..15_000L }?.revision
+
+    @Synchronized fun cancelPending(revision: Long): Boolean {
+        if (current?.revision != revision) return false
+        current = null
+        return true
+    }
+
     @Synchronized fun cancel() { current = null; matched = null; observed = null }
     @Synchronized fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
         val wanted = current ?: return null

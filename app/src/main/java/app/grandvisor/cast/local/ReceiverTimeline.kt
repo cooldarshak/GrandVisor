@@ -35,10 +35,21 @@ internal class PendingReceiverLoad(val id:String,positionMs:Long,
     private var playCommand: Boolean? = null
     private var speedCommand: Float? = null
     private var volumeCommand: Float? = null
+    // The pending load receives transport commands before the installed
+    // player does. Wake only its own optional playback-position wait.
+    var onCutInvalidated: (() -> Unit)? = null
     var playing = playing
-        set(value) { field = value; playCommand = value }
+        set(value) {
+            field = value
+            playCommand = value
+            if (!value) onCutInvalidated?.invoke()
+        }
     var speed = speed
-        set(value) { field = value; speedCommand = value }
+        set(value) {
+            field = value
+            speedCommand = value
+            if (value != 1f) onCutInvalidated?.invoke()
+        }
     var volume = volume
         set(value) { field = value; volumeCommand = value }
     data class Snapshot(val positionMs:Long,val playing:Boolean,val speed:Float,val volume:Float)
@@ -48,6 +59,7 @@ internal class PendingReceiverLoad(val id:String,positionMs:Long,
     fun seek(targetMs: Long) {
         position = targetMs.coerceIn(0L, 604_800_000L)
         explicitlySought = true
+        onCutInvalidated?.invoke()
     }
     fun snapshot(continuationMs: Long? = null) =
         Snapshot(if (explicitlySought) position else continuationMs ?: position, playing, speed, volume)

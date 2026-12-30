@@ -1164,6 +1164,58 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
     }
 
+    /** A manual replacement may wait for one already validated video edge.
+     * Media3 delivers the position message on the incumbent application's
+     * looper. The callback only wakes the original load. Never replace a
+     * source from inside a transport command or player listener. */
+    private suspend fun awaitReplayEdge(current: ExoPlayer, candidate: PendingReceiverLoad,
+                                        incumbentId: String, cut: ReceiverReplayWindow.AlignedCut,
+                                        ownsCandidate: () -> Boolean): Boolean {
+        val timeline = current.currentTimeline
+        val item = current.currentMediaItemIndex
+        fun valid() = ownsCandidate() && player === current && !current.isReleased &&
+            playbackId() == incumbentId && current.currentMediaItem?.mediaId == incumbentId &&
+            current.currentTimeline === timeline && current.currentMediaItemIndex == item &&
+            !candidate.explicitlySought && candidate.playing && candidate.speed == 1f &&
+            current.isPlaying && current.playbackParameters.speed == 1f &&
+            current.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        if (!valid() || timeline.isEmpty || candidate.onCutInvalidated != null) return false
+        val origin = streamMetadata()?.optLong("originMs", -1L)?.takeIf { it >= 0L } ?: return false
+        // Programme and Media3 window clocks round independently. Neither
+        // clock may cross the cut early, including a fractional window start.
+        val target = maxOf((cut.oldWindowEndUs + 999L) / 1_000L,
+            cut.programmePositionMs - ReceiverTimeline.position(origin, windowOffsetMs(current), 0L))
+        if (current.currentPosition >= target) return true
+        val reached = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        var invalidated = false
+        val invalidate: () -> Unit = {
+            invalidated = true
+            reached.complete(false)
+        }
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || !valid()) invalidate()
+            }
+        }
+        current.addListener(listener)
+        candidate.onCutInvalidated = invalidate
+        try {
+            val message = current.createMessage { _, _ -> reached.complete(true) }
+                .setLooper(current.applicationLooper).setPosition(item, target).send()
+            try {
+                // The clock may have passed the target during registration.
+                if (current.currentPosition >= target) reached.complete(true)
+                val signalled = reached.await()
+                kotlinx.coroutines.yield()
+                return signalled && !invalidated && valid() && current.currentPosition >= target
+            } finally { message.cancel() }
+        } finally {
+            candidate.onCutInvalidated = null
+            current.removeListener(listener)
+        }
+    }
+
     private fun play(body: JSONObject) {
         val receivedMs=SystemClock.elapsedRealtime()
         check(!receiverRetirementUnverified) { "Previous video decoder release was not confirmed; restart the TV receiver." }
@@ -1689,24 +1741,21 @@ class PitwallReceiverActivity : ComponentActivity() {
                             return@launch
                         }
                     }
-                    val cut = if (automaticCamera || continuation?.resized == true) null
-                    else alignedCut(reusableTimeline, requested.positionMs)?.programmePositionMs?.takeIf {
-                        startup?.coversCut(reusableTimeline.manifest, replayOrigin, it, programme) == true
+                    val edge = if (automaticCamera || continuation?.resized == true) null
+                    else alignedCut(reusableTimeline, requested.positionMs)?.takeIf {
+                        startup?.coversCut(reusableTimeline.manifest, replayOrigin, it.programmePositionMs, programme) == true
                     }
-                    if (cut != null) {
+                    if (edge != null) {
+                        val cut = edge.programmePositionMs
                         val frameMs = priorPlayer.videoFormat?.frameRate?.takeIf { it.isFinite() && it > 0f }
                             ?.let { kotlin.math.ceil(1_000.0 / it).toLong().coerceIn(1L, REPLACEMENT_NEAR_CUT_MS) } ?: 40L
                         val aligned = kotlinx.coroutines.withTimeoutOrNull(REPLACEMENT_NEAR_CUT_MS) {
-                            while (ownsCandidate() && !candidate.explicitlySought && priorPlayer.isPlaying &&
-                                priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
-                                val next = requestedPosition()
-                                if (!next.playing || next.speed != 1f || next.positionMs > cut + frameMs) break
-                                if (next.positionMs >= cut) return@withTimeoutOrNull next.takeIf {
+                            if (!awaitReplayEdge(priorPlayer, candidate, continuationId, edge, ::ownsCandidate))
+                                return@withTimeoutOrNull null
+                            requestedPosition().takeIf { next ->
+                                next.playing && next.speed == 1f && next.positionMs in cut..(cut + frameMs) &&
                                     startup?.coversCut(reusableTimeline.manifest, replayOrigin, cut, programme) == true
-                                }?.copy(positionMs = cut)
-                                delay(15L)
-                            }
-                            null
+                            }?.copy(positionMs = cut)
                         }
                         if (!ownsCandidate()) return@launch
                         requested = aligned ?: requestedPosition()

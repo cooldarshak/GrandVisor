@@ -17,7 +17,19 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
                        val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false,
                        val pinnedIdr: Boolean = false, val pinnedParent: Boolean = false,
-                       val progressiveEpoch: Long? = null, val lateProgressive: Boolean = false)
+                       val progressiveEpoch: Long? = null, val lateProgressive: Boolean = false,
+                       val entryTransfer: CameraDecision.Transfer? = null) {
+        fun entryCurrent() = entryTransfer?.currentFor(group, startUs) != false
+
+        // The decision lock protects only the irreversible reader mutation.
+        // Finish storage and Media3 queue checks before entering this block.
+        fun claimEntry(commit: () -> Unit): Boolean {
+            val ticket = entryTransfer
+            if (ticket != null) return ticket.claimIfCurrent(group, startUs, commit)
+            commit()
+            return true
+        }
+    }
     data class Publication<T>(val retiredSource: T?)
 
     private var highestOpened = -1
@@ -74,7 +86,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         // microsecond conversion. A target in the old prefix still rebuilds.
         if (current !== cleanQueue && targetUs > (claimHeadUs ?: return false) - 1_000L) return false
         val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false, pinnedParent = false,
-            pinnedIdr = false, progressiveEpoch = null, lateProgressive = false)
+            pinnedIdr = false, progressiveEpoch = null, lateProgressive = false, entryTransfer = null)
         adaptiveReader = wholeTimeline
         published = wholeTimeline
         publishedSeekFloorUs = -1L
@@ -110,7 +122,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     }
 
     @Synchronized fun arm(spec: Spec<T>): Boolean {
-        if (spec.source === published?.source || (!spec.adaptive && spec.group <= highestOpened) ||
+        if (!spec.entryCurrent() || spec.source === published?.source || (!spec.adaptive && spec.group <= highestOpened) ||
             !CameraDecision.permits(Splice.ARM,phase(),spec.startUs,publishedSeekFloorUs,
                 spec.endUs,spec.retainedSlots.size.toLong())) return false
         yieldedLaterLoad = false
@@ -126,8 +138,10 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
 
     // Only Media3 knows which queued, compressed groups the renderer has
     // already consumed. Ask it to trim the unread tail at a prepared keyframe.
-    @Synchronized fun discardFrom(current: (Spec<T>) -> Boolean = { true }): Int? =
-        pending?.takeIf { it.adaptive && !claimed && current(it) }?.group
+    @Synchronized fun discardSpec(current: (Spec<T>) -> Boolean): Spec<T>? =
+        pending?.takeIf { it.adaptive && !claimed && current(it) && it.entryCurrent() }
+
+    fun discardFrom(current: (Spec<T>) -> Boolean = { true }): Int? = discardSpec(current)?.group
 
     // Media3 can immediately request another load after cancellation, before
     // reevaluating its buffered queue. Never loop cancelling that new load.
@@ -141,7 +155,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         queuedWithPrefix && index > boundary && yieldLaterLoad(boundary)
 
     @Synchronized fun discardTimeUs(): Long? =
-        pending?.takeIf { it.adaptive && !claimed && it.internalCut }?.startUs
+        pending?.takeIf { it.adaptive && !claimed && it.internalCut && it.entryCurrent() }?.startUs
 
     @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null,
                                     indexedHeadUs: Long? = null, current: (Spec<T>) -> Boolean = { true }): T? {
@@ -150,11 +164,15 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
             !CameraDecision.permits(Splice.CLAIM,phase(),change.group.toLong(),group.toLong(),
                 continuationUs ?: -1L,if (change.internalCut) change.startUs else -1L)) return null
         if (!current(change)) return null
-        claimNs = nowNs()
-        claimed = true
-        claimHeadUs = indexedHeadUs?.takeIf { it in 1L until change.startUs }
-        adaptiveReader = change
-        return change.source
+        val at = nowNs()
+        val head = indexedHeadUs?.takeIf { it in 1L until change.startUs }
+        val accepted = change.claimEntry {
+            claimNs = at
+            claimed = true
+            claimHeadUs = head
+            adaptiveReader = change
+        }
+        return if (accepted) change.source else null
     }
 
     @Synchronized fun sourceFor(group: Int): T? {
@@ -167,8 +185,14 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         val route = pending
         if (route != null && group >= route.group) {
             if (route.adaptive && !claimed) throw IOException("Adaptive boundary requires Media3 queue claim")
-            if (!claimed) claimNs = nowNs()
-            claimed = true
+            if (!claimed) {
+                val at = nowNs()
+                val accepted = route.claimEntry {
+                    claimNs = at
+                    claimed = true
+                }
+                if (!accepted) return incumbent?.source
+            }
             return route.source
         }
         return incumbent?.source

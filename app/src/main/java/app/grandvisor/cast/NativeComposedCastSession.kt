@@ -1,6 +1,7 @@
 package app.grandvisor.cast
 
 import app.grandvisor.ManifestProtocol
+import app.grandvisor.CameraLaneRebase
 import app.grandvisor.PlayInfo
 import app.grandvisor.scene.VideoScene
 import app.grandvisor.tiled.*
@@ -143,8 +144,19 @@ internal class NativeComposedCastSession(
     fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =
         factory.takeIf { sourceAuthority.matches(app.grandvisor.tiled.RollingFeedAuthority(userAgent, token, entitlement, null)) }
 
-    fun inheritRollingSources(previous: NativeComposedCastSession) {
-        capture.inheritRollingSources(previous.capture)
+    fun inheritRollingSources(previous: NativeComposedCastSession, offers: List<PlayInfo>) {
+        if (previous.contentId != contentId || previous.live != live || previous.closed ||
+            offers.map { it.profileLabel } != sourceLabels) return
+        val slots = previous.sourceLabels.withIndex().associate { it.value to it.index }
+        val before = previous.feeds.mapIndexed { i, feed ->
+            CameraLaneRebase.Lane(i, previous.installedOffers[feed.label] ?: return, feed.preferredHeight ?: 0)
+        }
+        val after = feeds.mapIndexed { i, feed ->
+            CameraLaneRebase.Lane(slots[feed.label] ?: (before.size + i), offers[i], feed.preferredHeight ?: 0)
+        }
+        val delta = CameraLaneRebase.between(before, after) ?: return
+        val manifests = delta.retained.mapTo(mutableSetOf()) { previous.feeds[it].manifestUrl }
+        capture.inheritRollingSources(previous.capture, manifests)
     }
     fun prebuildRollingSuccessor() = capture.prebuildRollingSuccessor()
 

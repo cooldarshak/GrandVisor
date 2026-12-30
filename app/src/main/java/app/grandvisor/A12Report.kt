@@ -134,6 +134,13 @@ internal object A12Report {
             .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("events",trace?.optJSONArray("events"))
+            .put("progressiveReaders",JSONArray(trace?.rows("progressiveReaders").orEmpty().take(8).map {
+                it.select("reader intent atlas group epoch unitsOffered parentVerified status firstUnitStart firstUnitEndExclusive firstUnitReadyMs firstUnitConsumedMs lastSourceByteMs")
+            }))
+            .put("progressiveTruncated",trace?.optBoolean("progressiveTruncated") == true)
+            .put("submittedProgressiveEpoch",report.opt("submittedProgressiveEpoch") as? Number)
+            .put("submittedStage",report.optLong("submittedStageId",-1L) > 0L)
+            .put("stagesCreatedProcessWide",trace?.optLong("stagesCreatedProcessWide",-1L))
             .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
                 "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
             .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports p50Ms p95Ms p99Ms stalls100Ms over500Ms worstNs layoutNs drawNs syncNs commandNs swapNs textureUpdates firstUpdateFromTraceNs maxUpdateGapNs windowCommitCallbackFromTraceNs physicalPresentation"))
@@ -194,7 +201,7 @@ internal object A12Report {
         }
         row.put("report",evidence.put("feeds",feeds))
         val receiver = report.optJSONObject("receiver")?.select(
-            "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
+            "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs decisionReceiptNs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
         receiver?.put("matchedAtlas",matchedAtlas(report.optJSONObject("receiver")?.optJSONObject("matchedAtlas")))
         evidence.put("receiver",receiver)
         val upper = if (same) receiverBound(receiver,id,start) else null
@@ -324,6 +331,24 @@ internal object A12Report {
             separate.rows("steps").forEach { appendLine("${it.optString("step")} · ${it.optString("status")}") }
         }
         appendLine("Current checkpoint · part ${run.optInt("part")}")
+        val progressive = rows.filter { it.optString("experiment") in setOf("E2","E6") }
+        if (progressive.isNotEmpty()) {
+            appendLine("Progressive delivery · Media3 complete first unit against last source byte · elapsedRealtime ms")
+            for ((status, attempts) in progressive.groupBy { it.optString("progressiveDelivery","UNAVAILABLE") }) {
+                val moving = attempts.count { it.has("elapsedNs") && it.optJSONObject("report")
+                    ?.optJSONObject("cameraQueue")?.optLong("publishedFromTapNs",-1L)?.let { ns -> ns >= 0L } == true }
+                appendLine("$status · ${attempts.size} attempts · $moving with queue publication and confirmed motion")
+            }
+            val reports = progressive.mapNotNull { it.optJSONObject("report") }
+            val readers = reports.flatMap { it.rows("progressiveReaders") }
+            val events = reports.flatMap { it.rows("events") }
+            appendLine("Stages created during attempts (process-wide) ${reports.sumOf { it.optLong("stagesCreatedProcessWide").coerceAtLeast(0L) }} · " +
+                "bound ${events.count { it.optString("step") == "prefixStageBound" }} · " +
+                "bind fallbacks ${events.count { it.optString("step") == "prefixStageFallback" }} · " +
+                "submitted ${reports.count { it.optBoolean("submittedStage") }} · " +
+                "first units published ${events.count { it.optString("step") == "prefixUnitPublished" }} · " +
+                "whole-parent readers ${readers.count { it.optString("status") == "WHOLE_PARENT" }}")
+        }
         appendLine("Initiated ${rows.size} · confirmed ${times.size} · missing ${rows.size-times.size}")
         appendLine("Failed ${all.count { it.optString("state")=="FAIL" || it.optBoolean("missed") }} · interrupted ${all.count { it.optString("state")=="INTERRUPTED" }}")
         appendLine(listOf("REJECTED","SUPERSEDED","TIMEOUT").joinToString(" · ") { key ->
@@ -455,6 +480,9 @@ internal object A12Report {
                 val prefix = "runs/$serial-${checkpoint.optInt("part")}/"
                 val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
                     .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
+                    .put("progressiveScope","MEDIA3_COMPLETE_FIRST_UNIT")
+                    .put("progressiveClock","ELAPSED_REALTIME_MS")
+                    .put("progressiveEnd","LAST_SOURCE_BYTE_ALL_LANES")
                     .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
                 manifest.put("hudControlGap",checkpoint.optString("hudControlGap").safe())
                     .put("hudControls",JSONArray(checkpoint.rows("hudControls").map {
@@ -467,7 +495,7 @@ internal object A12Report {
                     val name = "events-$index.jsonl"
                     logs.put(name)
                     write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery")
                             .put("report",row.optJSONObject("report")).put("run",serial).toString()
                     })
                 }

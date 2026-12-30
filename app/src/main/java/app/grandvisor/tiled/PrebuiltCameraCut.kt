@@ -215,6 +215,7 @@ internal class PrebuiltCameraCut(
                     }, (candidate.expires - now()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                     staged[window] = candidate
                     installed = true
+                    app.grandvisor.A12Trace.stageCreated()
                 }
                 return true
             } finally {

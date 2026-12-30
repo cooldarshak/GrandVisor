@@ -34,12 +34,7 @@ internal class F1ArchiveFeedCapture(
         recoveryPriority)
     private val rollingAuthority = RollingFeedAuthority(userAgent, ascendon, entitlement, dataSourceFactory)
     private val rollingSources = nativeContext?.takeUnless { finiteOnly }?.let { context ->
-        RollingSourceHistory(rollingAuthority, reserve = { bytes ->
-            val memory = NativeStitchingDeviceBudget.sample(context)
-            if (memory == null || memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory) ||
-                app.grandvisor.MediaOriginRecovery.programmeReads.get() > 0) null
-            else SpeculativeMemoryAdmission.process.tryReserve(bytes, SpeculativeMemoryAdmission.limit(memory))
-        })
+        RollingSourceHistory.forPlayback(rollingAuthority, context)
     }
     @Volatile private var rollingGroup: String? = null
     private var preparedSuccessor: PreparedSuccessor? = null
@@ -74,9 +69,9 @@ internal class F1ArchiveFeedCapture(
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
 
-    fun inheritRollingSources(previous: F1ArchiveFeedCapture) {
+    fun inheritRollingSources(previous: F1ArchiveFeedCapture, manifests: Set<String>? = null) {
         if (!rollingAuthority.matches(previous.rollingAuthority)) return
-        previous.rollingSources?.let { rollingSources?.inherit(it) }
+        previous.rollingSources?.let { rollingSources?.inherit(it, manifests) }
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
         val priorGroup = previous.rollingGroup ?: return
         val protected = ProtectedHevcLiveComposition.successorParameters(priorGroup)

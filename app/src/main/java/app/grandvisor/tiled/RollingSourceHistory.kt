@@ -29,18 +29,43 @@ internal class RollingSourceHistory(
 
     class Body(val bytes: ByteArray, val initId: String, val expiresAtMs: Long)
     private class Entry(val lease: HeapFragmentLease, val initId: String, val expiresAtMs: Long)
+    // A subset can drop removed media independently, but the original
+    // admission stays charged until every retained input is released.
+    private class Reservation(private val budget: AutoCloseable) : AutoCloseable {
+        private var owners = 1
+        @Synchronized fun retain(): Reservation {
+            check(owners > 0)
+            owners++
+            return this
+        }
+        override fun close() {
+            if (synchronized(this) { --owners == 0 }) budget.close()
+        }
+    }
     private class Window(
         val network: DefaultNetworkEpochReducer.Snapshot,
         val expiresAtMs: Long,
         val entries: Map<Key, Entry>,
         val bytes: Long,
-        private val reservation: AutoCloseable,
+        private val reservation: Reservation,
     ) : AutoCloseable {
         private var owners = 1
         @Synchronized fun retain(): Window {
             check(owners > 0)
             owners++
             return this
+        }
+
+        fun select(manifests: Set<String>?, at: Long): Window? {
+            if (manifests == null) return retain()
+            val keep = entries.filter { (key, entry) -> key.manifest in manifests && at < entry.expiresAtMs }
+            if (keep.isEmpty()) return null
+            if (keep.size == entries.size) return retain()
+            val subset = keep.mapValues { (_, entry) ->
+                Entry(entry.lease.retain(), entry.initId, entry.expiresAtMs)
+            }
+            return Window(network, subset.values.maxOf { it.expiresAtMs }, subset,
+                subset.values.sumOf { it.lease.size.toLong() }, reservation.retain())
         }
 
         override fun close() {
@@ -54,17 +79,17 @@ internal class RollingSourceHistory(
     private val windows = linkedMapOf<Window, ScheduledFuture<*>>()
     private var closed = false
 
-    fun inherit(previous: RollingSourceHistory) {
+    fun inherit(previous: RollingSourceHistory, manifests: Set<String>? = null) {
         if (previous === this || !authority.matches(previous.authority)) return
-        val candidates = previous.pinWindows()
+        val candidates = previous.pinWindows(manifests)
         candidates.forEach { candidate -> if (!install(candidate)) candidate.close() }
     }
 
-    private fun pinWindows(): List<Window> = synchronized(this) {
+    private fun pinWindows(manifests: Set<String>?): List<Window> = synchronized(this) {
         if (closed) return emptyList()
         val epoch = network()
         val at = now()
-        windows.keys.filter { it.network == epoch && at < it.expiresAtMs }.map(Window::retain)
+        windows.keys.filter { it.network == epoch && at < it.expiresAtMs }.mapNotNull { it.select(manifests, at) }
     }
 
     fun read(key: Key, initId: String? = null): Body? {
@@ -114,7 +139,7 @@ internal class RollingSourceHistory(
                 entries[key] = Entry(HeapFragmentLease.take(body.bytes.copyOf()), body.initId,
                     minOf(body.expiresAtMs, expiry))
             }
-            adopted = install(Window(sourceNetwork, entries.values.maxOf { it.expiresAtMs }, entries, bytes, reservation))
+            adopted = install(Window(sourceNetwork, entries.values.maxOf { it.expiresAtMs }, entries, bytes, Reservation(reservation)))
         } finally {
             if (!adopted) {
                 try { entries.values.forEach { it.lease.close() } }
@@ -154,6 +179,14 @@ internal class RollingSourceHistory(
     }
 
     companion object {
+        fun forPlayback(authority: RollingFeedAuthority, context: android.content.Context) =
+            RollingSourceHistory(authority, reserve = { bytes ->
+                val memory = NativeStitchingDeviceBudget.sample(context)
+                if (memory == null || memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory) ||
+                    app.grandvisor.MediaOriginRecovery.programmeReads.get() > 0) null
+                else SpeculativeMemoryAdmission.process.tryReserve(bytes, SpeculativeMemoryAdmission.limit(memory))
+            })
+
         private const val MAX_AGE_MS = 3_200L
         private const val MAX_BYTES = 8L * 1024 * 1024
         private val retirement by lazy {

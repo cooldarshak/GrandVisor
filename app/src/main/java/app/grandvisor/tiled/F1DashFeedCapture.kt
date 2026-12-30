@@ -616,6 +616,11 @@ internal class F1DashFeedCapture(
         }
     }
 
+    fun inheritRetainedInputs(previous: F1DashFeedCapture, manifests: Set<String>) {
+        if (manifests.isEmpty() || !rollingAuthority.matches(previous.rollingAuthority)) return
+        previous.rollingSources?.let { rollingSources?.inherit(it, manifests) }
+    }
+
     override fun reset() {
         initializationByLabel.clear()
         synchronized(staticManifests){staticManifestRetired=true;staticManifests.clear()}

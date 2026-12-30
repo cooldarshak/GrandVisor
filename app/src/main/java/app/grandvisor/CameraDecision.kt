@@ -74,6 +74,9 @@ internal class CameraDecision(
             catch (_:LinkageError) { -1 }
     }
     @Volatile private var active:Request? = null
+    // An arm is exclusive even when a retry selects the same parent and
+    // cut. A delayed callback cannot consume an earlier reservation.
+    private var armed: Transfer? = null
 
     inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long) {
         @Volatile private var committed=false
@@ -87,6 +90,15 @@ internal class CameraDecision(
             val result=transition(6,id,epoch,body=longArrayOf(firstNs,secondNs,requiredMask,0,0))
             if (result==0) { freeze(this@Request); active=null }
             result==0
+        }
+        // Remote PTS and local elapsed time have different origins. End the
+        // request without supplying fabricated local frame or hardware evidence.
+        fun finishReceiverObservation() = synchronized(this@CameraDecision) {
+            if (current() && state[46] == 3L && transition(6,id,epoch,body=longArrayOf(0,0,requiredMask,0,0)) == 0) {
+                freeze(this@Request)
+                armed = null
+                active = null
+            }
         }
         fun current() = active === this
         fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
@@ -123,6 +135,7 @@ internal class CameraDecision(
     fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }
     @Synchronized fun invalidate() {
         val previous=active ?: return
+        armed = null
         if (transition(7,previous.id,previous.epoch)!=0) state[11]=0
         freeze(previous)
         active=null
@@ -130,7 +143,22 @@ internal class CameraDecision(
 
     // Bind callbacks to the exact plan that opened their parent. A retry
     // can use the same group number, so the group alone is insufficient.
-    inner class Transfer internal constructor(private val request:Request,val group:Int,private val version:Long) {
+    inner class Transfer internal constructor(private val request:Request,val group:Int,private val version:Long,
+                                             private val armedUs:Long? = null) {
+        internal fun belongsTo(owner:Request) = request === owner && request.current() &&
+            state[6]==version && state[14]==group.toLong()
+        fun currentFor(group:Int,cutUs:Long):Boolean = synchronized(this@CameraDecision) {
+            armed === this && this.group == group && armedUs == cutUs && belongsTo(request) && state[5] == 4L
+        }
+
+        // Only a reader ownership mutation may run here, never a network or
+        // decoder operation. Serialize that mutation with begin/invalidate.
+        fun claimIfCurrent(group:Int,cutUs:Long,action:()->Unit):Boolean = synchronized(this@CameraDecision) {
+            if (!currentFor(group,cutUs)) return@synchronized false
+            action()
+            true
+        }
+
         private fun send(op:Long,vararg args:Long):Boolean = synchronized(this@CameraDecision) {
             request.current() && state[6]==version && state[14]==group.toLong() &&
                 transition(op,request.id,request.epoch,body=longArrayOf(group.toLong(),version,*args))==0
@@ -141,13 +169,53 @@ internal class CameraDecision(
         fun staged()=send(5,2)
         fun submitted(cutUs:Long) = synchronized(this@CameraDecision) {
             // A concurrent finish or supersession must see both fields together.
-            send(8,cutUs,1).also { if (it) request.noteCommit() }
+            (if (armedUs == null) armed == null else currentFor(group,cutUs)) &&
+                send(8,cutUs,1).also { if (it) { request.noteCommit(); armed = null } }
         }
     }
 
     data class Result(val acquisition:Long,val entryUs:Long,val flags:Long)
+    data class LaneReceipt(val cached:Boolean,val joined:Boolean,val bytes:Int)
     inner class Snapshot(private val request:Request, private val epoch:Long, private val authorised:Boolean,
                          private val decoders:Int, private val heat:Int, private val pressure:Boolean) {
+        // A retry or earlier verified cut can select a different parent than
+        // the startup probe. Bind the original intent to the actual lease,
+        // without treating a cache lookup as a second network delivery.
+        fun armVerified(group:Int,cutUs:Long,endUs:Long,clock:ArchiveStartupClock,
+                        lanes:List<LaneReceipt>?,original:Transfer?):Transfer? = synchronized(this@CameraDecision) {
+            if (!authorised || decoders!=1 || request.epoch!=epoch || !request.current() ||
+                !clock.upcomingCameraChange || !clock.advancing || clock.rendererReadUs<0 ||
+                cutUs<=clock.rendererReadUs || cutUs>=endUs || cutUs<=clock.reservedThroughUs ||
+                cutUs<=ArchiveTimelineSearch.msToUs(clock.positionMs)) return@synchronized null
+            if (original != null && (original.group != group || !original.belongsTo(request)))
+                return@synchronized null
+            fun bind() = Transfer(request,group,state[6],cutUs).also { armed = it }
+            // Streamed prefixes have no indexed parent. Keep only their
+            // original transfer. Never synthesize a lane from queue state.
+            if (lanes==null) return@synchronized original?.takeIf {
+                it.group==group && it.belongsTo(request) && state[5]==4L
+            }?.let { bind() }
+            if (lanes.size !in 1..10 || request.requiredMask ushr lanes.size != 0L ||
+                lanes.any { it.bytes<=0 }) return@synchronized null
+            // Rust preserves lane origins on a same-group retry. A conflict
+            // cannot be attributed to the same publication.
+            val same = state[14]==group.toLong()
+            if (same && lanes.indices.any { i ->
+                    val existing=state[33+i]
+                    val lane=lanes[i]
+                    existing!=0L && existing!=when { lane.cached -> 2L; lane.joined -> 3L; else -> 1L }
+                }) return@synchronized null
+            if (original != null && same && state[5] == 4L && state[7] == cutUs &&
+                lanes.indices.all { state[33+it] != 0L }) return@synchronized bind()
+            val transfer=acquire(group,clock,cutUs,endUs,1,0,0,true) ?: return@synchronized null
+            for ((i,lane) in lanes.withIndex()) {
+                if (state[33+i]==0L && !transfer.received(i,lane.cached,lane.joined,lane.bytes))
+                    return@synchronized null
+            }
+            if (!transfer.usable() || !transfer.staged()) return@synchronized null
+            bind()
+        }
+
         fun acquire(group:Int,clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,busy:Int,
                     readMs:Long,measured:Boolean):Transfer? {
             if (!request.current() || !authorised || request.epoch!=epoch || !clock.upcomingCameraChange ||
@@ -164,7 +232,7 @@ internal class CameraDecision(
                 if (!request.current() || transition(2,request.id,epoch,body=longArrayOf(buffer,heat.toLong(),
                     decoders.toLong(),if (pressure) 0 else 1))!=0 ||
                     transition(3,request.id,epoch,body=forecast)!=0) null
-                else Transfer(request,group,state[6])
+                else Transfer(request,group,state[6]).also { armed = null }
             }
         }
 

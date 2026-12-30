@@ -17,7 +17,8 @@ internal class ArchiveSegmentDelivery(
     private val nowNs: () -> Long = System::nanoTime,
     private val composeAndPublishOwned: ((Int, Long, app.grandvisor.OptionalGroupReceipt?) -> Unit)? = null,
     private val generationOf:()->Long={0L},
-    private val composeAndPublishScoped:((Int,Long,app.grandvisor.OptionalGroupReceipt?,Long)->Unit)?=null,
+    private val composeAndPublishScoped:((Int,Long,app.grandvisor.OptionalGroupReceipt?,Long,
+                                         app.grandvisor.CameraDecision.Transfer?)->Unit)?=null,
 ) {
     companion object {
         // One initial publication plus two retries. Never recompose forever under cache churn.
@@ -57,17 +58,20 @@ internal class ArchiveSegmentDelivery(
         }
 
     /** Preflight proves availability without manufacturing a second media payload. */
-    fun prove(number: Int) {
-        obtainInternal(number, true, { if (contains(it)) Unit else null })
+    fun prove(number: Int, entry: app.grandvisor.CameraDecision.Transfer? = null) {
+        obtainInternal(number, true, { if (contains(it)) Unit else null }, entry = entry)
     }
 
     fun obtainLease(number: Int, loaderOwnsRetry: Boolean = false,
+                    entry: app.grandvisor.CameraDecision.Transfer? = null,
                     current: () -> Boolean = { true }): ArchiveFragmentLease =
-        obtainInternal(number, true, ::readLease, current, loaderOwnsRetry = loaderOwnsRetry) { it.close() }
+        obtainInternal(number, true, ::readLease, current, loaderOwnsRetry = loaderOwnsRetry, entry = entry) { it.close() }
 
     private fun <T : Any> obtainInternal(number: Int, foreground: Boolean, acquire: (Int) -> T?,
                                           current: () -> Boolean = { true }, owner: app.grandvisor.OptionalGroupReceipt? = null,
-                                          loaderOwnsRetry: Boolean = false, discard: (T) -> Unit = {}): T {
+                                          loaderOwnsRetry: Boolean = false,
+                                          entry: app.grandvisor.CameraDecision.Transfer? = null,
+                                          discard: (T) -> Unit = {}): T {
         val generation=generationOf()
         fun currentGeneration()=current()&&generationOf()==generation
         fun checkCurrent() { if (!currentGeneration()) throw ArchiveWarmupCancelledException() }
@@ -106,7 +110,7 @@ internal class ArchiveSegmentDelivery(
                             throw ArchiveVodMediaException("Archive recovery deadline expired", true,
                                 java.util.concurrent.TimeoutException())
                         }
-                        if(composeAndPublishScoped!=null) composeAndPublishScoped.invoke(number,requestedAt,owner,generation)
+                        if(composeAndPublishScoped!=null) composeAndPublishScoped.invoke(number,requestedAt,owner,generation,entry)
                         else if (composeAndPublishOwned != null) composeAndPublishOwned.invoke(number, requestedAt, owner)
                         else if (composeAndPublishAt != null) composeAndPublishAt.invoke(number, requestedAt)
                         else composeAndPublish(number)

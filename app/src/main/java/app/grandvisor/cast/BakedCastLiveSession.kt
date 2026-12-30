@@ -35,6 +35,7 @@ internal class BakedCastLiveSession(
     private val audioSource = audioUri
     private var audio: BakedCastArchiveAudio? = null
     private var sourceStartMs = -1L
+    private val audioAnchored = CompletableDeferred<Unit>()
     private val firstSegment = CompletableDeferred<Unit>()
     private val audioRetired = CompletableDeferred<Boolean>()
     private val publisherRetired = CompletableDeferred<Boolean>()
@@ -171,19 +172,21 @@ internal class BakedCastLiveSession(
 
     private val audioJob: Job = scope.launch(Dispatchers.IO) {
         try {
+            // The encoder establishes the programme origin exactly once.
+            // Cancellation before anchoring retires the worker without a read.
+            audioAnchored.await()
             var consecutiveFailures = 0
             while (true) {
                 ensureActive()
                 val request = synchronized(this@BakedCastLiveSession) {
                     if (stopped) return@launch
-                    audio?.let {
+                    checkNotNull(audio).let {
                         val origin = Math.multiplyExact(sourceStartMs, 1000L)
                         val horizon = Math.addExact(origin, pending.latestVideoUs.coerceAtLeast(0) + 5_000_000L)
                         val limit = pending.audioEndLimitUs()
                         Triple(it, horizon, if (limit > Long.MAX_VALUE - origin) Long.MAX_VALUE else origin + limit)
                     }
                 }
-                if (request == null) { delay(50); continue }
                 // Fetch a short distance ahead of the captured picture, not the entire replay.
                 val samples = try {
                     request.first.readUntil(request.second, request.third).also { consecutiveFailures = 0 }
@@ -232,6 +235,7 @@ internal class BakedCastLiveSession(
         width = w; height = h
         sourceStartMs = playbackPositionMs
         audio = BakedCastArchiveAudio(audioReader, audioSource, sourceStartUs, { nativeAudioPreference })
+        audioAnchored.complete(Unit)
         Log.i("PitwallCast", "BAKED_CAST_SOURCE_CLOCK startMs=$sourceStartMs encoderPicture=${width}x$height")
     }
 

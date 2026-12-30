@@ -86,8 +86,16 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             override fun getAdjustedSeekPositionUs(positionUs: Long, seekParameters: SeekParameters) =
                 current.getAdjustedSeekPositionUs(positionUs, seekParameters)
 
-            private fun discardFrom(positionUs: Long): Int? = graph.localVideoSplice.discardFrom { cut ->
-                cut.progressiveEpoch == null || cut.source.hasPreparedProgressiveCut(cut, positionUs)
+            private fun currentEntry(cut: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionUs: Long): Boolean {
+                if (cut.entryTransfer == null) return true
+                val readUs = graph.rendererReadUs
+                return readUs >= 0L && positionUs in 0L until cut.startUs &&
+                    ArchiveCameraChange.unread(cut.startUs, readUs) && cut.source.cameraEntryCurrent(cut)
+            }
+
+            private fun discardSpec(positionUs: Long) = graph.localVideoSplice.discardSpec { cut ->
+                currentEntry(cut, positionUs) &&
+                    (cut.progressiveEpoch == null || cut.source.hasPreparedProgressiveCut(cut, positionUs))
             }
 
             override fun shouldCancelLoad(playbackPositionUs: Long, loadingChunk: Chunk,
@@ -99,7 +107,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // chunk before asking us. Stop only the exact obsolete tail.
                 // The preceding chunk stays queued, so getNextChunk can claim
                 // the prepared IDR without waiting for an unused download.
-                val boundary = discardFrom(playbackPositionUs)
+                val boundary = discardSpec(playbackPositionUs)?.group
                 // Index loads own no samples, but occupy the same serial loader as
                 // a video chunk. In #1234 the read of 180 blocked a cut in 176.
                 // Yield once, only for a still-future cut with its prefix present.
@@ -128,16 +136,18 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // The player can trim an old layout while the network buffer
                 // is full. No subsequent download is needed to prove eviction.
                 queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
-                val number = discardFrom(positionUs) ?: return queue.size
+                val plan = discardSpec(positionUs) ?: return queue.size
+                val number = plan.group
                 // The queue can change after the last getNextChunk callback.
                 // Keep the same renderer-side proof while reevaluating a cut.
                 refreshCuts(queue)
-                val cut = graph.localVideoSplice.discardTimeUs()
+                val cut = plan.startUs.takeIf { plan.internalCut }
                 val first = queue.indexOfFirst { it.chunkIndex == number.toLong() &&
                     if (cut == null) (it as? ArchiveGopChunk)?.internal != true else it.startTimeUs == cut }
                 // A renderer can read ahead. ChunkSampleStream checks its actual
                 // read index again before discarding anything.
-                return if (first > 0 && queue[first].startTimeUs > positionUs) first else queue.size
+                return if (first > 0 && queue[first].startTimeUs > positionUs &&
+                    discardSpec(positionUs) === plan) first else queue.size
             }
 
             override fun getNextChunk(info: LoadingInfo, loadUs: Long, queue: List<MediaChunk>, out: ChunkHolder) {
@@ -153,7 +163,8 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                     val indexedHead = (queue.firstOrNull() as? ArchiveGopChunk)
                         ?.takeIf { it.isLoadCompleted }?.startTimeUs
                     val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead) { cut ->
-                        if (cut.progressiveEpoch == null) !cut.source.usesProgressiveParentResource(cut.group)
+                        if (!currentEntry(cut, info.playbackPositionUs)) false
+                        else if (cut.progressiveEpoch == null) !cut.source.usesProgressiveParentResource(cut.group)
                         else queue.lastOrNull()?.let { it.isLoadCompleted && it.endTimeUs == cut.startUs } == true &&
                             graph.rendererReadUs >= 0L && ArchiveCameraChange.unread(cut.startUs, graph.rendererReadUs) &&
                             cut.source.hasPreparedProgressiveCut(cut, info.playbackPositionUs)

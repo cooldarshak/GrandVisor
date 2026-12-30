@@ -47,6 +47,14 @@ internal class ProgressiveNetworkCapture(
     private val fullParentPreviouslyQualified: Boolean = false,
     private val isCurrent:()->Boolean
 ):AutoCloseable {
+    private var traceStage: ((String) -> Unit)? = null
+    fun bindDeliveryTrace(intent: Long, atlas: Long, group: Int) {
+        if (!app.grandvisor.A12Trace.acceptingDelivery(intent)) return
+        traceStage = { step ->
+            app.grandvisor.A12Trace.event(intent, step, System.nanoTime(),
+                "atlas" to atlas, "group" to group.toLong())
+        }
+    }
     private val buffers=arrayOfNulls<ByteArray>(inits.size)
     private val exactExtents=BooleanArray(inits.size)
     private val cacheOwners=arrayOfNulls<Any>(inits.size)
@@ -244,6 +252,7 @@ internal class ProgressiveNetworkCapture(
                         return
                     }
                     lease=null
+                    if (deliveryOrdinal == 0) traceStage?.invoke("prefixUnitPublished")
                     deliveryOrdinal++
                 }finally{init.fill(0)}
             }finally{try{lease?.close()}finally{descriptor.fill(0)}}
@@ -481,6 +490,7 @@ internal class ProgressiveNetworkCapture(
                 }
                 if (handle > 0L && binding != null) {
                     adoptedStage=handle
+                    traceStage?.invoke("prefixStageBound")
                     binding.requestedToEncoded.copyInto(encodedLane)
                     for (i in sizes.indices) {
                         if (i == binding.changed) continue
@@ -488,7 +498,10 @@ internal class ProgressiveNetworkCapture(
                         submittedBytes += sizes[i]
                         completedSources++
                     }
-                } else handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)
+                } else {
+                    if (attempt != null) traceStage?.invoke("prefixStageFallback")
+                    handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)
+                }
             } finally { packet.fill(0) }
             if(handle<=0L){reject("NATIVE_OPEN_REJECTED");return}
             for(i in buffers.indices){

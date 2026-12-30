@@ -128,6 +128,23 @@ internal class ProgressiveCmafLocalRead(
     // Opaque identity only. A retry owns another token even if the number,
     // epoch and prefix digest happen to match the previous resource.
     internal val readIdentity = Any()
+    private var delivery: app.grandvisor.A12ProgressiveDelivery? = null
+    @Volatile private var firstUnitCopied = false
+
+    // Bound before dispatching the producer. A retry gets a fresh receipt.
+    fun bindDelivery(intent: Long, atlas: Long) {
+        delivery = app.grandvisor.A12Trace.bindReader(intent, atlas, number, epoch)
+    }
+    fun parentReceived(at: Long) { delivery?.received(at) }
+
+    // Called only after the second Media3 owner check. A successful read
+    // of just the moof or a partial IDR cannot count as consumption.
+    fun ownerConsumed() {
+        if (firstUnitCopied) {
+            firstUnitCopied = false
+            delivery?.consumed()
+        }
+    }
     private data class Pending(val start:Int,val lease:FragmentReadLease)
     private val lock=java.lang.Object()
     private val proofs=ArrayList<ProgressiveUnitProof>().apply{addAll(retryProofs)}
@@ -204,6 +221,7 @@ internal class ProgressiveCmafLocalRead(
                     queuedBytes=Math.addExact(queuedBytes,unit.size)
                     publishedBytes=Math.addExact(publishedBytes,unit.size)
                     adopted=true
+                    delivery?.offered(unit.size)
                     ready=true
                     lock.notifyAll()
                     return true
@@ -240,6 +258,7 @@ internal class ProgressiveCmafLocalRead(
                     if (!open() || snapshot.size!=proofs.size) return false
                     complete=view
                     installed=true
+                    delivery?.verified()
                     try{retirePending()}finally{clearProofs();ready=true;lock.notifyAll()}
                     return true
                 }
@@ -252,6 +271,7 @@ internal class ProgressiveCmafLocalRead(
     private fun failLocked(error:Throwable){
         if(closed || failure!=null)return
         ready=false
+        delivery?.failed()
         val hasEvidence=publishedBytes>0 || recovering
         val transient=error is IOException && (error !is ArchiveVodMediaException || error.retryable)
         failure=if(hasEvidence){
@@ -311,6 +331,7 @@ internal class ProgressiveCmafLocalRead(
                 cursor+=n
                 if(relative+n==unit.lease.size){
                     pending.removeFirst();queuedBytes-=unit.lease.size;unit.lease.close()
+                    if (unit.start == 0 && delivery != null) firstUnitCopied = true
                 }
                 return@synchronized n
             }
@@ -325,6 +346,7 @@ internal class ProgressiveCmafLocalRead(
                 if(saveRetry?.invoke(proofs)!=true)poison()
             }
             closed=true;ready=false
+            delivery?.closed()
             val view=complete;complete=null
             val running=task;task=null
             try{retirePending()}finally{
