@@ -20,6 +20,7 @@ internal object PitWindow {
      * it doesn't look like one ordinary stop (a long stay under a red flag, a garage visit).
      */
     fun lossFromStop(inUtc: Long, outUtc: Long, entry: Float, exit: Float, lapMs: Long): Long? {
+        if (!entry.isFinite() || !exit.isFinite() || lapMs <= 0 || outUtc <= inUtc) return null
         val laneMs = outUtc - inUtc
         if (laneMs !in MIN_LANE_MS..MAX_LANE_MS) return null
         val stretch = (exit - entry).mod(1f)
@@ -31,11 +32,24 @@ internal object PitWindow {
     /** The pit lane as this session's clean stops measured it: medians of each. */
     class GrandVisor(val lossMs: Long, val stops: Int, val entry: Float, val exit: Float, val laneMs: Long)
 
-    fun GrandVisor(timing: SessionTiming, progress: (Float, Float) -> Float = timing.geometry::progress): GrandVisor? {
+    /** Index completion times once per published history. Queries also work
+     * backwards after scrubbing. Never use an unobserved exit in a loss. */
+    class ExitIndex(timing: SessionTiming) {
+        private val exits = timing.laps.values.flatMap { laps -> laps.pitStops.map { it.second } }
+            .toLongArray().apply { sort() }
+        fun through(now: Long): Long {
+            val i = exits.binarySearch(now)
+            return if (i >= 0) now else exits.getOrNull(-i - 2) ?: Long.MIN_VALUE
+        }
+    }
+
+    fun GrandVisor(timing: SessionTiming, progress: (Float, Float) -> Float = timing.geometry::progress,
+                   throughUtc: Long = Long.MAX_VALUE): GrandVisor? {
         class Stop(val loss: Long, val entry: Float, val exit: Float, val laneMs: Long)
         val stops = timing.laps.flatMap { (number, laps) ->
             val track = timing.tracks[number] ?: return@flatMap emptyList()
             laps.pitStops.mapNotNull { (inUtc, outUtc) ->
+                if (outUtc > throughUtc) return@mapNotNull null
                 val lapMs = laps.typicalLapMs(inUtc) ?: return@mapNotNull null
                 val entry = track.at(inUtc)?.let { progress(it.first, it.second) } ?: return@mapNotNull null
                 val exit = track.at(outUtc)?.let { progress(it.first, it.second) } ?: return@mapNotNull null

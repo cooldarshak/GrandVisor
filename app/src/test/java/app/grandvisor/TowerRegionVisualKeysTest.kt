@@ -27,6 +27,10 @@ class TowerRegionVisualKeysTest {
             val initial = keys()
             assertSame(initial, keys(card = state.copy(runningMs = 500)))
             val speed = keys(original.copy(speed = "210", gearText = "5"))
+            if (split) {
+                for (i in initial.indices) if (i != 2) assertSame(initial[i], speed[i])
+                assertSame(speed, keys(original.copy(speed = "210", gearText = "5")))
+            }
             assertEquals(listOf(if (split) 2 else 0), initial.indices.filter { initial[it] != speed[it] })
             assertArrayEquals(initial, keys())
             val pit = keys(card = state.copy(inPit = true))

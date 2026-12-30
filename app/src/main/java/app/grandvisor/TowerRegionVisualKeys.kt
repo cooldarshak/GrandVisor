@@ -35,6 +35,11 @@ internal data class TowerRegionVisualKeys(
         sectors, tyre,
     ) }
 
+    /** Preserve the other five command identities on gear/speed ticks.
+     * Never mutate a previously published array or retain a mutable text view. */
+    fun telemetryChange(fields: Array<Any>, text: TowerRowText): Array<Any> =
+        fields.copyOf().also { it[2] = Telemetry(text.gearText, text.speed, base.density, base.fontScale) }
+
     /** The retained row can skip reconstructing keys when its immutable text
      * snapshot is still current and the non-text painter inputs match. */
     fun matchesStyle(
@@ -119,8 +124,20 @@ internal class TowerRowCommands(private val split: Boolean) {
 
     fun keys(driver: DriverInfo?, state: CardState, text: TowerRowText, tyre: Tyre?,
              highlight: Boolean, density: Float, fontScale: Float): Array<Any> {
-        if (previousText === text && previous?.matchesStyle(driver, state, tyre, highlight, density, fontScale) == true)
-            return fields
+        val last = previousText
+        val keys = previous
+        if (last != null && keys != null && keys.matchesStyle(driver, state, tyre, highlight, density, fontScale)) {
+            if (last === text) return fields
+            if (split && text.name == last.name && text.position == last.position &&
+                text.positionChange == last.positionChange && text.lastLap == last.lastLap &&
+                text.bestLap == last.bestLap && text.interval == last.interval && text.leader == last.leader &&
+                text.sectors == last.sectors) {
+                if (text.gearText != last.gearText || text.speed != last.speed)
+                    fields = keys.telemetryChange(fields, text)
+                previousText = text
+                return fields
+            }
+        }
         val next = towerRegionVisualKeys(driver, state, text, tyre, highlight, density, fontScale)
         fields = if (split) next.commandGroups() else arrayOf(next.base, next.sectors, next.tyre)
         previousText = text

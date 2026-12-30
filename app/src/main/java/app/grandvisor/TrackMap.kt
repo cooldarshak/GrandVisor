@@ -937,18 +937,23 @@ private fun rememberTvMapHitCars(app:AppState,timing:SessionTiming,metadata:Stat
     val native=app.settings.nativeRustStitching
     val cars=remember(app,session,epoch,owner){mutableStateOf<List<Car>>(emptyList())}
     LaunchedEffect(timing,session,epoch,native,owner,metadata){
-        val sampler=withContext(Dispatchers.Default){
-            OverlayPositionSampler(timing,OverlayPerformanceProbe(owner),native)
-        }
+        var acquired: OverlayPositionSampler? = null
         try {
+            val sampler = withContext(Dispatchers.Default) {
+                OverlayPositionSampler(timing,OverlayPerformanceProbe(owner),native).also { acquired = it }
+            }
             snapshotFlow{metadata.value}.conflate().collect{clock->
                 val next = withContext(Dispatchers.Default) {
                     timing.sharedSamples.cars.read(epoch, clock, if (native) 1 else 0,
                         if (timing.beforePositions(clock)) 1L else 0L, null) { sampler.sample(clock) }
                 }
-                if(app.hudClockEpoch==epoch)cars.value=next
+                if (app.hudClockEpoch == epoch && app.timing === timing && app.settings.nativeRustStitching == native &&
+                    currentTimingOverlayKey(app.timingOverlayOwner, app.timing) == session) cars.value = next
             }
-        } finally { sampler.close() }
+        } finally {
+            // Cancellation can win the dispatcher hop after construction.
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) { acquired?.close() }
+        }
     }
     return cars
 }
@@ -1180,7 +1185,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
     // Only a changed event/flag/pit marker re-records this middle layer.
     val eventKey = remember(fit, nativeGeometry, measurer, sectors, flags.track, flags.yellow,
         flags.resumption?.announcedUtc, flags.resumption?.atUtc, flags.resumption?.what,
-        caption, stop?.number, stop?.carProgress, stop?.ghostProgress,
+        caption, stop?.number, stop?.let { timing.drivers[it.number]?.color }, stop?.carProgress, stop?.ghostProgress,
         stop?.outBehind, stopText) { Any() }
     val eventProbe = remember(fit) { OverlayPerformanceProbe("track-event-displaylist") }
 
@@ -2057,7 +2062,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     val stopText = remember(stopLine, measurer) { stopLine?.let { measurer.label(it, 13.sp) } }
     val eventKey = remember(ribbon, nativeGeometry, measurer, sectors, flags.track, flags.yellow,
         flags.resumption?.announcedUtc, flags.resumption?.atUtc, flags.resumption?.what,
-        caption, stop?.number, stop?.carProgress, stop?.ghostProgress,
+        caption, stop?.number, stop?.let { timing.drivers[it.number]?.color }, stop?.carProgress, stop?.ghostProgress,
         stop?.outBehind, stopText) { Any() }
     val eventProbe = remember(ribbon) { OverlayPerformanceProbe("edge-event-displaylist") }
 

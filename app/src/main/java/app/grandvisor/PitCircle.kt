@@ -108,48 +108,60 @@ internal class PitBasis(
 
 @Composable
 internal fun rememberPitBasis(app: AppState, timing: SessionTiming, now: Long): PitBasis {
-    val projection = remember(timing.geometry, app.settings.nativeRustStitching) {
-        if (app.settings.nativeRustStitching) NativeCircuitProjection(timing.geometry) else null
-    }
-    fun progress(x: Float, y: Float) = projection?.progress(x, y) ?: timing.geometry.progress(x, y)
-    val leader = leaderAt(timing, now)
-    val leaderLaps = leader?.let { timing.laps[it] }
-
-    // The reference lap: the average of the leader's last few green laps, as MultiViewer has it.
-    val completedIndex = leaderLaps?.crossingTimeline?.floorIndex(now) ?: -1
     val native = app.settings.nativeRustStitching
-    val green = remember(leaderLaps, completedIndex, timing.flags, native) {
-        leaderLaps?.recentLapWindows(completedIndex, PitWindow.REFERENCE_LAPS) { start, end ->
-            leaderLaps.pitStops.none { (inUtc, outUtc) -> inUtc < end && outUtc > start } &&
-                timing.flags.at((start + end) / 2, native).track == TrackCondition.CLEAR
-        }.orEmpty()
-    }
-    // Joined live part-way, no lap has been timed here yet: the leader's last lap, as F1 gives it.
-    val historyPace = remember(leaderLaps, completedIndex, green) {
-        if (green.isNotEmpty()) green.sumOf { (start, end) -> end - start } / green.size
-        else leaderLaps?.typicalLapMs(now)
-    }
-    val referenceMs = historyPace
-        ?: leaderLaps?.at(now)?.lastLap?.time?.let(PitWindow::lapTimeMs)
-    // Laid out in time from the leader's latest green lap; distance stands in until there is one.
-    val profileLap = green.lastOrNull()
-    val profile = remember(timing.geometry, leader?.let { timing.tracks[it] }, profileLap, projection) {
-        val track = leader?.let { timing.tracks[it] }
-        if (track == null || profileLap == null) null
-        else LapProfile.from(
-            (profileLap.first..profileLap.second step SAMPLE_MS).mapNotNull { t ->
-                track.at(t)?.let { (x, y) -> (t - profileLap.first) to progress(x, y) }
-            },
-            profileLap.second - profileLap.first,
-        )
-    } ?: LapProfile.EVEN
-
-    // What a stop costs: this session's stops, else the last measured here, else a typical stop.
-    val lane = remember(timing.tracks, timing.laps, timing.geometry, projection) { PitWindow.GrandVisor(timing, ::progress) }
-    LaunchedEffect(lane?.lossMs, timing.circuitKey) { lane?.let { app.rememberPitLoss(timing.circuitKey, it.lossMs) } }
+    val epoch = app.hudClockEpoch
+    val leader = leaderAt(timing, now)
+    val laps = leader?.let(timing.laps::get)
+    val crossing = laps?.crossingTimeline?.floorIndex(now) ?: -1
     val saved = remember(timing.circuitKey) { app.savedPitLoss(timing.circuitKey) }
-    val lossMs = lane?.lossMs ?: saved ?: PitWindow.TYPICAL_LOSS_MS
-    return PitBasis(leader, green, referenceMs, profile, lane, saved, lossMs)
+    // Discovering completed visits can build each driver's lazy history.
+    // Never trigger that work, or a full lap projection, in composition.
+    var index by remember(timing) { mutableStateOf<PitWindow.ExitIndex?>(null) }
+    LaunchedEffect(timing) {
+        index = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { PitWindow.ExitIndex(timing) }
+    }
+    val through = index?.through(now)
+    var measured by remember(timing, native, epoch, leader, crossing, through) { mutableStateOf<PitBasis?>(null) }
+    LaunchedEffect(timing, native, epoch, leader, crossing, through) {
+        if (through == null) return@LaunchedEffect
+        val basis = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            sampledPitBasis(timing, now, leader, crossing, native, saved, through)
+        }
+        if (app.timing !== timing || app.hudClockEpoch != epoch || app.settings.nativeRustStitching != native)
+            return@LaunchedEffect
+        measured = basis
+        // A replay seek must not read back the later stop it just left.
+        if (timing.live) basis.lane?.let { app.rememberPitLoss(timing.circuitKey, it.lossMs) }
+    }
+    val basis = measured
+    if (basis?.referenceMs != null) return basis
+    // A partial live history can receive its first lap time before another
+    // crossing. Keep this field on the current clock until a profile exists.
+    val reference = laps?.at(now, includeRunningTime = false)?.lastLap?.time?.let(PitWindow::lapTimeMs)
+    return PitBasis(leader, basis?.green.orEmpty(), reference, basis?.profile ?: LapProfile.EVEN,
+        basis?.lane, saved, basis?.lossMs ?: saved ?: PitWindow.TYPICAL_LOSS_MS)
+}
+
+internal fun sampledPitBasis(timing: SessionTiming, now: Long, leader: String?, completedIndex: Int,
+                             native: Boolean, saved: Long?, through: Long): PitBasis {
+    val projection = if (native) NativeCircuitProjection(timing.geometry) else null
+    fun progress(x: Float, y: Float) = projection?.progress(x, y) ?: timing.geometry.progress(x, y)
+    val laps = leader?.let(timing.laps::get)
+    val green = laps?.recentLapWindows(completedIndex, PitWindow.REFERENCE_LAPS) { start, end ->
+        laps.pitStops.none { (inUtc, outUtc) -> inUtc < end && outUtc > start } &&
+            timing.flags.at((start + end) / 2, native).track == TrackCondition.CLEAR
+    }.orEmpty()
+    val reference = if (green.isNotEmpty()) green.sumOf { (start, end) -> end - start } / green.size
+        else laps?.typicalLapMs(now)
+    val profileLap = green.lastOrNull()
+    val track = leader?.let(timing.tracks::get)
+    val profile = if (track == null || profileLap == null) null else LapProfile.from(
+        (profileLap.first..profileLap.second step SAMPLE_MS).mapNotNull { t ->
+            track.at(t)?.let { (x, y) -> (t - profileLap.first) to progress(x, y) }
+        }, profileLap.second - profileLap.first)
+    val lane = if (through == Long.MIN_VALUE) null else PitWindow.GrandVisor(timing, ::progress, minOf(through, now))
+    return PitBasis(leader, green, reference, profile ?: LapProfile.EVEN, lane, saved,
+        lane?.lossMs ?: saved ?: PitWindow.TYPICAL_LOSS_MS)
 }
 
 /** A stop now for [number]: where on the lap it'd come out (track progress), and who'd be just ahead. */

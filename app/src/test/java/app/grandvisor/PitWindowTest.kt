@@ -36,6 +36,9 @@ class PitWindowTest {
 
     @Test
     fun aLongStayIsNotAStop() {
+        assertNull(PitWindow.lossFromStop(0, 30_000, Float.NaN, 0.3f, 90_000))
+        assertNull(PitWindow.lossFromStop(0, 30_000, 0.2f, Float.POSITIVE_INFINITY, 90_000))
+        assertNull(PitWindow.lossFromStop(0, 30_000, 0.2f, 0.3f, 0))
         assertNull(PitWindow.lossFromStop(0, 600_000, 0.2f, 0.3f, 90_000))
     }
 
@@ -86,6 +89,13 @@ class PitWindowTest {
             startUtcMs = 0,
             laps = mapOf("44" to laps),
         )
+        val exits = PitWindow.ExitIndex(timing)
+        assertEquals(Long.MIN_VALUE, exits.through(429_999))
+        assertEquals(430_000L, exits.through(430_000))
+        assertNull(PitWindow.GrandVisor(timing, throughUtc = 429_999))
+        assertNull(sampledPitBasis(timing, 429_999L, "44", 3, false, null, 430_000L).lane)
+        assertEquals(21_000L, sampledPitBasis(timing, 430_000L, "44", 3, false, null, 430_000L).lane?.lossMs)
+        assertEquals(Long.MIN_VALUE, exits.through(10_000))
         val lane = PitWindow.GrandVisor(timing)!!
         assertEquals(21_000L, lane.lossMs)
         assertEquals(1, lane.stops)

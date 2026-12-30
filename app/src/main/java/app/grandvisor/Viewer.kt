@@ -205,6 +205,13 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private const val CHROME_Z = 2e9f
+// At this magnitude adjacent Float values are 128 apart. Keep chrome
+// above user tiles and preserve distinct overlay, Cast and Stop levels.
+internal fun viewerChromeZ(level: Int) = CHROME_Z + level * 256f
+
+internal fun viewerClipOverlaps(x: Float, y: Float, w: Float, h: Float,
+                                otherX: Float, otherY: Float, otherW: Float, otherH: Float) =
+    x < otherX + otherW && otherX < x + w && y < otherY + otherH && otherY < y + h
 private const val CHROME_HIDE_MS = 4_000L
 private const val TV_CHROME_HIDE_MS = 5_000L
 private const val POP_OUT_SETTLE_MS = 700L
@@ -662,7 +669,7 @@ fun ViewerScreen(app: AppState) {
         if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, edgeInset,
             cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output)
         if (app.cameraSuiteRunning && !app.layoutSheetOpen) {
-            Column(Modifier.align(Alignment.TopStart).padding(12.dp).zIndex(CHROME_Z+11f)
+            Column(Modifier.align(Alignment.TopStart).padding(12.dp).zIndex(viewerChromeZ(11))
                 .background(Ink.background.copy(alpha=0.90f),RoundedCornerShape(8.dp)).padding(8.dp)) {
                 Text(app.cameraSuiteStatus,style=UiType.footnote)
                 if (app.a12Running) PlayerSecondaryButton("Stop") { app.stopCameraSuite() }
@@ -680,7 +687,7 @@ fun ViewerScreen(app: AppState) {
         PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopCenter))
         // Sibling of the retained Cast overlay; never recorded into TV output.
         if (controllerOnly) {
-            Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 10).background(Ink.background)
+            Box(Modifier.fillMaxSize().zIndex(viewerChromeZ(10)).background(Ink.background)
                 .pointerInput(Unit) { detectTapGestures(onTap = { app.showChrome() }) }) {
                 if (app.arranging) {
                     // Static geometry editor: no decoder output or moving timing data on the sender.
@@ -936,7 +943,7 @@ internal fun ViewerLayers(
         // Team radio sits between the video and the playback controls.
         if (app.radioOpen && !controllerOnly) app.timing?.let { timing ->
             val docked = app.radioDockArea != null
-            Box(Modifier.zIndex(CHROME_Z - 1).then(if (docked) Modifier.fillMaxSize().then(videoTransform) else Modifier)) {
+            Box(Modifier.zIndex(viewerChromeZ(-1)).then(if (docked) Modifier.fillMaxSize().then(videoTransform) else Modifier)) {
                 RadioPanel(app, timing, width, height)
             }
         }
@@ -947,12 +954,12 @@ internal fun ViewerLayers(
                 // circuit underneath. Apply the same transforms as the feed/map canvas instead.
                 Box(
                     Modifier.fillMaxSize().then(videoTransform)
-                        .zIndex(CHROME_Z - 1)
+                        .zIndex(viewerChromeZ(-1))
                 ) {
                     TowerPanel(app, timing, width, height)
                 }
             } else {
-                Box(Modifier.zIndex(CHROME_Z - 1)) {
+                Box(Modifier.zIndex(viewerChromeZ(-1))) {
                     TowerPanel(app, timing, width, height)
                 }
             }
@@ -961,7 +968,7 @@ internal fun ViewerLayers(
         // No feed on screen with F1's graphics: the time left goes up top, clear of the edge map
         // and below the controls when they're up. Laptop mode has it in its lower panel.
         if(combinedGeometry!=null&&profile!=null&&localScene!=null)
-            PlanJCombinedHud(app,localScene,profile,activeRoles,combinedGeometry,width,height,Modifier.zIndex(CHROME_Z-1))
+            PlanJCombinedHud(app,localScene,profile,activeRoles,combinedGeometry,width,height,Modifier.zIndex(viewerChromeZ(-1)))
         ViewerCountdown(app, screenMotionMs)
 
         if (mountHud && !app.arranging && !app.externalDisplayActive && (!controllerOnly || captureOverlay != null)) {
@@ -973,17 +980,17 @@ internal fun ViewerLayers(
 
         ViewerChrome(app, controllerOnly, chromeMotionMs, cutouts, width, height)
 
-        if (!app.replayClipRunning && !controllerOnly) Messages(app, Modifier.zIndex(CHROME_Z + 1).align(Alignment.Center))
-        else if (app.replayClipRunning && !controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 3)
+        if (!app.replayClipRunning && !controllerOnly) Messages(app, Modifier.zIndex(viewerChromeZ(1)).align(Alignment.Center))
+        else if (app.replayClipRunning && !controllerOnly) Box(Modifier.fillMaxSize().zIndex(viewerChromeZ(3))
             .pointerInput(Unit) { detectTapGestures(onTap = { app.replayClipStopRequested = true }) })
         // In the corner, or centred where the screen is too narrow for a corner to mean much.
         if (!controllerOnly) {
-            VotePrompt(app, Modifier.zIndex(CHROME_Z + 1).align(if (compactWidth) Alignment.BottomCenter else Alignment.BottomEnd))
-            NextLivePrompt(app, Modifier.zIndex(CHROME_Z + 1).align(if (compactWidth) Alignment.BottomCenter else Alignment.BottomEnd))
+            VotePrompt(app, Modifier.zIndex(viewerChromeZ(1)).align(if (compactWidth) Alignment.BottomCenter else Alignment.BottomEnd))
+            NextLivePrompt(app, Modifier.zIndex(viewerChromeZ(1)).align(if (compactWidth) Alignment.BottomCenter else Alignment.BottomEnd))
         }
 
         // The explanation overlay, above everything. Shown once by itself, the first time.
-        if (!controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 2)) {
+        if (!controllerOnly) Box(Modifier.fillMaxSize().zIndex(viewerChromeZ(2))) {
             HelpOverlay(app, width, height, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
         }
         LaunchedEffect(Unit) {
@@ -1007,7 +1014,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerCountdown(app: App
         SessionCountdown(
             app, timing,
             Type.title2.copy(shadow = overlayShadow),
-            Modifier.zIndex(CHROME_Z - 1).align(Alignment.TopCenter).padding(top = below),
+            Modifier.zIndex(viewerChromeZ(-1)).align(Alignment.TopCenter).padding(top = below),
             bakedRole="session-countdown",
         )
     }
@@ -1895,10 +1902,12 @@ private fun Messages(app: AppState, modifier: Modifier) {
         return
     }
     if(text=="Updating selected feeds...")PlanA22PresentationVisibility("UPDATING_SELECTED_FEEDS_CENTER")
-    LaunchedEffect(text) {
+    val epoch = app.hudClockEpoch
+    LaunchedEffect(text, pictureFailed, epoch) {
         if (!pictureFailed && !text.endsWith("...")) {
             delay(6_000)
-            app.dismissMessage()
+            if (app.hudClockEpoch == epoch && app.message == text && sharedPicture?.problem == null)
+                app.dismissMessage()
         }
     }
     Text(
@@ -2358,7 +2367,9 @@ private fun TileView(
                     if (presentedWindow != null && presentedWindows != null) {
                         val index = presentedWindows.indexOf(presentedWindow)
                         if (index >= 0) presentedWindows.forEachIndexed { otherIndex, other ->
-                            if (other.z > presentedWindow.z || other.z == presentedWindow.z && otherIndex > index) {
+                            if ((other.z > presentedWindow.z || other.z == presentedWindow.z && otherIndex > index) &&
+                                viewerClipOverlaps(presentedWindow.x,presentedWindow.y,presentedWindow.width,presentedWindow.height,
+                                    other.x,other.y,other.width,other.height)) {
                                 drawContext.canvas.clipRect(other.x - presentedWindow.x, other.y - presentedWindow.y,
                                     other.x + other.width - presentedWindow.x, other.y + other.height - presentedWindow.y,
                                     androidx.compose.ui.graphics.ClipOp.Difference)
@@ -2368,7 +2379,8 @@ private fun TileView(
                         val index = app.tiles.indexOf(tile)
                         app.tiles.forEachIndexed { otherIndex, other ->
                             if (!other.protectedCompositionHidden &&
-                                (other.z > tile.z || other.z == tile.z && otherIndex > index)) {
+                                (other.z > tile.z || other.z == tile.z && otherIndex > index) &&
+                                viewerClipOverlaps(tile.x,tile.y,tile.w,tile.h,other.x,other.y,other.w,other.h)) {
                                 drawContext.canvas.clipRect(other.x - tile.x, other.y - tile.y,
                                     other.x + other.w - tile.x, other.y + other.h - tile.y,
                                     androidx.compose.ui.graphics.ClipOp.Difference)
@@ -2786,7 +2798,8 @@ private fun RetainedTileContent(app:AppState, tile:InstalledClearTilePresentatio
             drawContext.canvas.save()
             try {
                 windows.forEachIndexed { otherIndex, other ->
-                    if (other.z>window.z || other.z==window.z && otherIndex>index)
+                    if ((other.z>window.z || other.z==window.z && otherIndex>index) &&
+                        viewerClipOverlaps(window.x,window.y,window.width,window.height,other.x,other.y,other.width,other.height))
                         drawContext.canvas.clipRect(other.x-window.x,other.y-window.y,
                             other.x+other.width-window.x,other.y+other.height-window.y,
                             androidx.compose.ui.graphics.ClipOp.Difference)
@@ -3307,7 +3320,7 @@ private fun VideoQualitySheet(app: AppState) {
 private fun PlaybackBenchmarkBanner(app: AppState, modifier: Modifier) {
     if (!PlanRBenchmarkRequest.running || app.layoutSheetOpen) return
     Text(PlanRProductionBenchmark.status,
-        modifier.zIndex(CHROME_Z + 1).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
+        modifier.zIndex(viewerChromeZ(1)).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White,
         style = Type.footnote, maxLines = 2)
 }

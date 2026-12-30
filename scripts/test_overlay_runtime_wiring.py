@@ -152,7 +152,11 @@ class LiveOverlayWiringTest(unittest.TestCase):
     def test_tv_hit_sampling_is_worker_owned_and_remote_keys_are_not_compose_state(self):
         track=source("TrackMap.kt")
         self.assertIn("snapshotFlow{metadata.value}.conflate().collect",track)
-        self.assertIn("withContext(Dispatchers.Default){sampler.sample(clock)}",track)
+        worker = track.split("private fun rememberTvMapHitCars(", 1)[1].split("return cars", 1)[0]
+        self.assertRegex(worker, r"withContext\(Dispatchers.Default\)\s*\{\s*timing.sharedSamples.cars.read\([^{}]+\)\s*\{\s*sampler.sample\(clock\)")
+        self.assertIn("app.hudClockEpoch == epoch && app.timing === timing", worker)
+        self.assertIn("currentTimingOverlayKey(app.timingOverlayOwner, app.timing) == session", worker)
+        self.assertIn("NonCancellable + Dispatchers.Default) { acquired?.close() }", worker)
         self.assertIn('rememberTvMapHitCars(app,timing,metadata,"tv-track-hit-position")',track)
         self.assertIn('rememberTvMapHitCars(app,timing,metadata,"tv-edge-hit-position")',track)
         self.assertIn("CarTargets(app, project(cars.value))",track)
