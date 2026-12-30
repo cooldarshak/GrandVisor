@@ -43,6 +43,83 @@ class Qualification(unittest.TestCase):
         row.update(state="INTERRUPTED", missed=False, report={})
         self.assertIsNone(assess(row)["elapsedNs"])
 
+    def test_nullable_android_counters_do_not_discard_run(self):
+        row = attempt(400_000_000)
+        row["report"]["a7"].update(audioUnderruns=None, decoderCountAtEnd=None)
+        self.assertIn("CONTINUITY", assess(row)["gaps"])
+        row["report"]["a7"].update(audioErrors=1)
+        self.assertIn("CONTINUITY", assess(row)["failures"])
+        row.update(evidence="INTENT_MISMATCH")
+        self.assertIsNone(assess(row)["elapsedNs"])
+
+    def test_receiver_interruption_needs_matched_receipt(self):
+        row = attempt(300_000_000)
+        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+400_000_000,
+                                           receiverMotionNs=200_000_000)
+        for item in (dict(videoDecoders=2), dict(sameDecoder=False), dict(drops=3), dict(underruns=1)):
+            row["report"]["receiver"].update(item)
+            self.assertIn("CONTINUITY", assess(row, remote=True)["failures"])
+            row["report"]["receiver"].pop(next(iter(item)))
+        row["report"]["receiver"].update(underruns=1)
+        row.update(intent=42)
+        self.assertNotIn("CONTINUITY", assess(row, remote=True)["failures"])
+
+    def test_network_history_and_cold_chain_are_different(self):
+        row = attempt(320_000_000)
+        self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])
+        row["report"]["a7"].update(coldCamera=True, bodyHistory="UNSEEN_IN_EPOCH")
+        self.assertEqual("UNSEEN_IN_EPOCH", assess(row)["history"])
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        row["prepNs"] = 10
+        self.assertEqual("PREPARATION_BEFORE_INTENT", assess(row)["history"])
+        row["report"]["a7"]["bodyHistory"] = "REFETCH"
+        self.assertEqual("REFETCH", assess(row)["history"])
+        self.assertEqual("UNKNOWN", assess(row, remote=True)["history"])
+
+    def test_video_breakdown_does_not_mix_requests_or_programme(self):
+        row = attempt(600_000_000)
+        row.update(operation="ADD", feedCount=2, actualDriver="23")
+        start = row["intentNs"]
+        video = dict(role="VIDEO", lane=1, completed=True, requestId=30, bytes=512,
+                     beginNs=start+10_000_000, endNs=start+550_000_000,
+                     beforeUpstreamMs=50, upstreamToFirstByteMs=240)
+        row["report"]["reads"] = [dict(video, lane=0, upstreamToFirstByteMs=1),
+                                   dict(video, completed=False, upstreamToFirstByteMs=1),
+                                   dict(video, beginNs=start-1), video,
+                                   dict(video, requestId=31, beforeUpstreamMs=5, upstreamToFirstByteMs=400)]
+        for op in ("ADD", "DIRECTOR_REPLAY", "DIRECTOR_NATURAL"):
+            row.update(operation=op)
+            self.assertEqual(dict(readIndex=3, intentToReadNs=10_000_000, readToDispatchNs=50_000_000,
+                                  dispatchToBodyNs=240_000_000, bodyToMotionNs=300_000_000),
+                             assess(row)["videoStages"])
+        row.update(operation="BATCH")
+        self.assertEqual({}, assess(row)["videoStages"])
+
+    def test_exports_split_history_and_keep_same_intent_on_other_builds(self):
+        with TemporaryDirectory() as folder:
+            paths = []
+            for build in (195, 196):
+                path = Path(folder) / f"{build}.zip"
+                paths.append(path)
+                run = dict(schema=1, id=f"run-{build}", session="s", surface="MOBILE", route="PHONE",
+                           remote=False, secure=False, live=False, logs=["events-0.jsonl"], build=build,
+                           attemptCount=3, truncated=False)
+                rows = []
+                for i, history in enumerate(("REFETCH", "UNSEEN_IN_EPOCH", "UNSEEN_IN_EPOCH"), 1):
+                    row = dict(attempt(510_000_000, i), run=run["id"], injected=i == 3)
+                    row["report"]["a7"].update(bodyHistory=history, coldCamera=True, audioErrors=None)
+                    rows.append(row)
+                with ZipFile(path, "w") as z:
+                    z.writestr("manifest.json", json.dumps(run))
+                    z.writestr("events-0.jsonl", "\n".join(map(json.dumps, rows)))
+                    for name in ("summary.txt", "matrix.json"):
+                        z.writestr(name, "{}")
+            summary = summarize(paths)
+            self.assertEqual([], summary["incompleteOrInvalid"])
+            self.assertEqual(0, summary["duplicates"])
+            self.assertEqual(6, len(summary["strata"]))
+            self.assertTrue(all(group["confirmed"] == 1 for group in summary["strata"]))
+
     def test_parallel_spans(self):
         spans = timeline(10, 90, [dict(beginNs=15, endNs=40), dict(beginNs=25, endNs=50)])
         self.assertEqual([[], [0], [0, 1], [1], []], [s["activeReads"] for s in spans])

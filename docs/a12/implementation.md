@@ -27,3 +27,11 @@ See [the thirteen build 193 actions](../a11/after-193.md). This revision extends
 ## Outstanding evidence and decisions
 
 E1–E6 need authenticated programme runs. Open cells include unavailable offers, unknown media history, unsafe queue ownership, missing receiver clocks, missing display or audio evidence, unavailable controls and interruption. An in-app programme reopen leaves a warm app process. Cold launch, real network transitions, provider timing, physical TV performance, receiver firmware, protected display, prolonged playback and all mandatory strata require separate physical evidence. No signed build, fast sample, generated video or aggregate median proves the strict 700 ms limit. Treat experimental candidate choices as reversible until measurements support enabling them.
+
+## Reading the build 195 exports offline
+
+Run `python3 scripts/a11_qualification.py --a12 first.zip second.zip` to check multiple exports. Compare the same build, owner, controller, operation, protection, timeline and feed count. Injected events are separate from ordinary observations. The runner's picker operations are scripted.
+
+The `history` field separates a refetch, a prepared camera, a moving camera, preparation before intent and a network request with unknown history. `UNSEEN_IN_EPOCH` requires an A7 cold camera receipt, unseen body history and zero recorded preparation. It still leaves the offer, licence, connection and final adoption chain open. A network request alone cannot establish that a camera was genuinely cold.
+
+For eligible single additions, `videoStages` reports intent to read, read to dispatch, dispatch to first body byte and first body byte to confirmed motion. All four intervals use one request, selected by earliest body arrival among completed incoming video reads with usable timestamps. The read index refers to the original zero-based attempt array of reads. Transport offsets have millisecond precision. The last interval can overlap other transfers, reconstruction and rendering. These are diagnostic intervals, not proof that the decoder consumed that request. Missing stages are excluded from the corresponding distribution. Receiver round trips remain separate.

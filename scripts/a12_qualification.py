@@ -58,6 +58,64 @@ def timeline(start, end, reads):
     return spans
 
 
+def exceeds(obj, name, limit=0):
+    value = obj.get(name)
+    return ns(value) and value > limit
+
+
+def acquisition(row, report, a7, same, remote):
+    """Classify observed history independently of the requested experiment arm."""
+    if (not same or remote or report.get("dropped") != 0 or "receiver" in report or
+            row.get("evidence") == "INTENT_MISMATCH" or a7.get("senderOnly") is not False):
+        return "UNKNOWN"
+    category = a7.get("category")
+    if category in ("PREPARED", "MOVING"):
+        return category
+    if category != "FRESH_NETWORK":
+        return "UNKNOWN"
+    if a7.get("bodyHistory") == "REFETCH":
+        return "REFETCH"
+    prep = row.get("prepNs")
+    if ns(prep) and prep > 0:
+        return "PREPARATION_BEFORE_INTENT"
+    if (ns(prep) and prep == 0 and a7.get("coldCamera") is True and
+            a7.get("bodyHistory") == "UNSEEN_IN_EPOCH"):
+        return "UNSEEN_IN_EPOCH"
+    return "NETWORK_HISTORY_UNPROVEN"
+
+
+def video_stages(row, reads, start, end):
+    """Earliest body from a completed incoming VIDEO read, for single append operations only.
+    Transport counters have millisecond precision. This does not prove decoder adoption.
+    """
+    count = row.get("feedCount")
+    if (row.get("operation") not in ("ADD", "DIRECTOR_REPLAY", "DIRECTOR_NATURAL") or
+            not ns(count) or not 2 <= count <= 10 or
+            (row.get("report") or {}).get("a7", {}).get("category") != "FRESH_NETWORK"):
+        return {}
+    drivers = [d for d in str(row.get("actualDriver") or "").split(",") if d]
+    if len(drivers) != count - 1 or (row.get("operation") != "ADD" and count != 2):
+        return {}
+    arrivals = []
+    for i, read in enumerate(reads):
+        if (read.get("role") != "VIDEO" or read.get("lane") != count - 1 or
+                read.get("completed") is not True or not exceeds(read, "requestId") or not exceeds(read, "bytes")):
+            continue
+        begin, finish = read.get("beginNs"), read.get("endNs")
+        queued, wait = read.get("beforeUpstreamMs"), read.get("upstreamToFirstByteMs")
+        if not all(map(ns, (begin, finish, queued, wait))):
+            continue
+        sent = begin + queued * 1_000_000
+        body = sent + wait * 1_000_000
+        if start <= begin <= body <= min(end, finish):
+            arrivals.append((body, i, begin, sent))
+    if not arrivals:
+        return {}
+    body, i, begin, sent = min(arrivals)
+    return dict(readIndex=i, intentToReadNs=begin-start, readToDispatchNs=sent-begin,
+                dispatchToBodyNs=body-sent, bodyToMotionNs=end-body)
+
+
 def assess(row, remote=False):
     report = row.get("report") or {}
     a7 = report.get("a7") or {}
@@ -76,9 +134,16 @@ def assess(row, remote=False):
     local = receiver.get("receiverMotionNs")
     if upper is not None and ns(local) and local >= limit:
         reasons.append("RECEIVER_DEADLINE")
+    if upper is not None and (exceeds(receiver, "videoDecoders", 1) or exceeds(receiver, "underruns") or
+                              exceeds(receiver, "drops") or receiver.get("sameDecoder") is False):
+        reasons.append("CONTINUITY")
+    if row.get("state") == "OPEN" and row.get("reason"):
+        gaps.append(row["reason"])
     if row.get("state") in FAILURES or row.get("reason") in FAILURES or row.get("missed") is True:
         reasons.append(row.get("reason") or row.get("state") or "DEADLINE")
-    proof = (same and not remote and a7.get("senderOnly") is False and report.get("clock") == "MONOTONIC" and
+    if same and report.get("outcome") in ("TIMEOUT", "FAILED", "PLAYBACK_ERROR"):
+        reasons.append(report["outcome"])
+    proof = (same and not remote and "receiver" not in report and row.get("evidence") != "INTENT_MISMATCH" and a7.get("senderOnly") is False and report.get("clock") == "MONOTONIC" and
              report.get("frameEvidenceScope") == "EGL_COMPOSITOR_TIMESTAMP" and
              report.get("outcome") == "MOVING_REQUESTED_ATLAS" and all(map(ns, (start, tap, first, end, pts, last))) and
              0 < start <= tap <= first < end and pts < last)
@@ -100,16 +165,19 @@ def assess(row, remote=False):
                 reasons.append("QUALITY_MISMATCH")
         else:
             gaps.append("QUALITY")
-    if same and not remote and (any(a7.get(k, 0) > 0 for k in (
+    if same and not remote and (any(exceeds(a7, k) for k in (
             "audioUnderruns", "audioErrors", "audioTrackEvents", "videoDecoderEvents")) or
-            any(a7.get(k, 0) > 1 for k in ("decoderCountAtStart", "decoderCountAtEnd"))):
+            any(exceeds(a7, k, 1) for k in ("decoderCountAtStart", "decoderCountAtEnd"))):
         reasons.append("CONTINUITY")
-    if a7.get("continuityObserved") is not True:
+    if (remote or not same or a7.get("continuityObserved") is not True or
+            any(a7.get(k) != 1 for k in ("decoderCountAtStart", "decoderCountAtEnd")) or
+            any(a7.get(k) != 0 for k in ("audioUnderruns", "audioErrors", "audioTrackEvents", "videoDecoderEvents"))):
         gaps.append("CONTINUITY")
     if report.get("dropped", 1) != 0:
         gaps.append("TRUNCATED")
     reads = report.get("reads", [])
-    if row.get("arm") == "COLD":
+    history = acquisition(row, report, a7, same, remote)
+    if history == "UNSEEN_IN_EPOCH" or row.get("arm") == "COLD":
         if (category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or prep != 0 or
                 a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):
             gaps.append("COLD_CONTAMINATION")
@@ -123,6 +191,7 @@ def assess(row, remote=False):
         gaps.append("PHASE")
     return dict(index=row.get("index"), intent=intent, state=row.get("state"), initiated=row.get("initiated") is True,
                 failures=sorted(set(reasons)), gaps=gaps, elapsedNs=elapsed, inclusiveNs=inclusive,
+                history=history, videoStages=video_stages(row, reads, start, end) if proof else {},
                 receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None,
                 timeline=timeline(start, end, reads) if proof else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
@@ -197,8 +266,11 @@ def summarize(paths):
                     elif matrix[key] == "Open" and entry["state"] == "RUNNING":
                         matrix[key] = "Running"
                     session = row.get("session", run.get("session"))
-                    identity = ((session, row["intent"]) if session and ns(row.get("intent")) and row["intent"] > 0
-                                else (run["id"], row.get("ordinal", row.get("index")), row.get("intentNs")))
+                    scope = (cell, run.get("build"), run.get("device"))
+                    if session and ns(row.get("intent")) and row["intent"] > 0:
+                        identity = scope + (session, row["intent"])
+                    else:
+                        identity = scope + (run["id"], row.get("ordinal", row.get("index")), row.get("intentNs"))
                     if identity in seen:
                         duplicate += 1
                         if seen[identity] != row:
@@ -206,10 +278,10 @@ def summarize(paths):
                         continue
                     seen[identity] = row
                     spec = key + tuple(run.get(k) for k in ("build", "ownerMode", "device", "qualification")) + (
-                        row.get("candidate", run.get("candidate")),) + tuple(
+                        row.get("candidate", run.get("candidate")), row.get("injected") is True) + tuple(
                         row.get(k) for k in ("arm", "operation", "controller", "feedCount")) + (
                         (row.get("report") or {}).get("a7", {}).get("category", "UNKNOWN"),
-                        run.get("frames", 0) if row["experiment"] == "E6" else 0)
+                        entry["history"], run.get("frames", 0) if row["experiment"] == "E6" else 0)
                     entry.update(run=run["id"], session=row.get("session", run.get("session")), restored=run.get("restored") is True)
                     strata[spec].append(entry)
                 if partial:
@@ -229,11 +301,13 @@ def summarize(paths):
                 phases[r["actualPhase"]].append(r)
         results.append(dict(
             zip(("surface", "route", "secure", "live", "experiment", "build", "mode", "device", "qualification",
-                 "candidate", "arm", "operation", "controller", "feedCount", "readiness", "phaseCount"), spec),
+                 "candidate", "injected", "arm", "operation", "controller", "feedCount", "readiness", "history", "phaseCount"), spec),
             initiated=len(started), confirmed=len(timed), missing=len(started)-len(timed), sessions=len(sessions),
             remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions)),
             missingPhases=sorted(set(range(spec[-1]))-set(phases)) if ns(spec[-1]) and spec[-1] <= 512 else None,
             gaps=Counter(reason for r in rows for reason in r["gaps"]),
+            videoStages={k: distribution([r["videoStages"][k] for r in started if k in r["videoStages"]])
+                         for k in ("intentToReadNs", "readToDispatchNs", "dispatchToBodyNs", "bodyToMotionNs")},
             senderUpperNs=distribution([r["upperBoundNs"] for r in started if r["upperBoundNs"] is not None]),
             states=Counter(r["state"] for r in rows), failed=sum(bool(r["failures"]) for r in rows),
             firstFailure=next((r["index"] for r in rows if r["failures"]), None),
