@@ -23,7 +23,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              private val installedQuality: app.grandvisor.CastQualitySnapshot? = null) : AutoCloseable {
     internal fun keepsQuality(candidate: app.grandvisor.CastQualitySnapshot,
                               sizes: Map<String,Pair<Int,Int>>) =
-        !stopped.get() && installedQuality?.unchanged(candidate, actualSourceDimensions, sizes) == true
+        !stopped.get() && installedQuality?.retainInstalled(candidate, actualSourceDimensions, sizes) == true
     private val random = SecureRandom()
     private val token = ByteArray(24).also(random::nextBytes).joinToString("") { "%02x".format(it) }
     private val scheme = if (tls == null) "http" else "https"
@@ -41,6 +41,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     private val accepting = Executors.newSingleThreadExecutor()
     private val deadlines = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val stopped = AtomicBoolean(false)
+    internal val videoFence = RelayVideoFence()
     @Volatile private var releaseFailed = false
     @Volatile private var releaseCompleted = false
     /** Archive source dimensions are validated hvcC/SPS values. A retired
@@ -145,7 +146,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
             output.flush()
             if (status == 200 && request[0] == "GET" && mime == HLS) recordFirst("PLAYLIST", body.size, requestStartedNs)
         }
-        fun replyVideo(body: app.grandvisor.tiled.ArchiveFragmentLease) {
+        fun replyVideo(body: app.grandvisor.tiled.ArchiveFragmentLease, group: Int = -1, endUs: Long = -1L) {
             body.use { lease ->
                 val range = headers["range"]
                 val selected = RelayHttpRange.parse(range, lease.size)
@@ -155,9 +156,12 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                 }
                 val extra = "Accept-Ranges: bytes\r\n" + if (range == null) ""
                     else "Content-Range: bytes ${selected.start}-${selected.end}/${lease.size}\r\n"
+                val complete = group >= 0 && request[0] == "GET" && selected.length == lease.size
+                val verified = if (complete) session.verifiedParentEndUs(group, lease) else null
                 val output = replyHeaders(if (range == null) 200 else 206, "video/mp4", selected.length, extra)
                 if (request[0] == "GET") lease.writeTo(output, selected.start, selected.length)
                 output.flush()
+                if (complete) videoFence.served(group, endUs, verified)
                 if (request[0] == "GET") recordFirst(if (request[1].substringBefore('?').endsWith("init.mp4")) "INIT" else "VIDEO", selected.length, requestStartedNs)
             }
         }
@@ -205,7 +209,13 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                     }
                 }
                 name == "init.mp4" -> replyVideo(app.grandvisor.tiled.ArchiveFragmentLease.owned(session.initialization()))
-                name.matches(Regex("s-\\d+\\.m4s")) -> replyVideo(session.segmentLease(name.removePrefix("s-").removeSuffix(".m4s").toInt()))
+                name.matches(Regex("s-\\d+\\.m4s")) -> {
+                    val group = name.removePrefix("s-").removeSuffix(".m4s").toInt()
+                    val endUs = requireNotNull(session.probeGroupStartUs(group)) +
+                        requireNotNull(session.probeGroupDurationUs(group))
+                    videoFence.admit(group, endUs)
+                    replyVideo(session.segmentLease(group), group, endUs)
+                }
                 name.startsWith("a-") -> {
                     val uri = resources[name]
                     if (uri == null) { reply(404, "text/plain", ByteArray(0)); return }

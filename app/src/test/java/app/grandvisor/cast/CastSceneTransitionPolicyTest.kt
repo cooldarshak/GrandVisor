@@ -58,6 +58,23 @@ class CastSceneTransitionPolicyTest {
         }
     }
 
+    @Test fun archiveLayoutCanMoveWindowsButCannotReassignBufferedPixels() {
+        val installed = scene(1920, 1080)
+        val moved = installed.copy(windows = installed.windows.map { it.copy(width = it.width * 0.9f) })
+        val swapped = installed.copy(sourceRects = installed.sourceRects.reversed())
+        val resized = installed.copy(sourceRects = listOf(installed.sourceRects.first(),
+            VideoSourceRect(0, 540, 640, 360)))
+        for (container in listOf("application/x-mpegURL", "application/vnd.apple.mpegurl")) {
+            assertFalse(CastSceneTransitionPolicy.valid(installed, moved, false, container))
+            for (candidate in listOf(swapped, resized)) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    CastSceneTransitionPolicy.valid(installed, candidate, false, container)
+                }
+            }
+        }
+        assertTrue(CastSceneTransitionPolicy.valid(installed, resized, false, "application/dash+xml"))
+    }
+
     @Test fun refusesFeedSwapOrChangedDecoderCountWithoutNewPlay() {
         val original = scene(1920, 2160)
         val swap = original.copy(windows = original.windows.map {

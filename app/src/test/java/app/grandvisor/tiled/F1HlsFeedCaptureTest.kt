@@ -1208,6 +1208,42 @@ class F1HlsFeedCaptureTest {
         }
     }
 
+    @Test fun preparedRollingMasterKeepsUncappedInventoryWithoutSelectingAboveReceiverLimit() = runBlocking {
+        val sources = feeds(2)
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="hvc1.1.6.L93.B0",RESOLUTION=960x540
+            video.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=3000000,CODECS="hvc1.1.6.L93.B0",RESOLUTION=1280x720
+            higher.m3u8
+        """.trimIndent()
+        val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n" +
+            "#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nv.m4s\n"
+        val files = buildMap {
+            for (feed in sources) {
+                put(feed.manifestUrl, master.toByteArray())
+                put(feed.manifestUrl.replace("master", "video"), video.toByteArray())
+            }
+        }
+        val net = Network(files, mapOf("Cache-Control" to listOf("max-age=8")))
+        val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) {
+            app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, true, 7)
+        }
+        val probe = F1HlsFeedCapture(net.factory, maximumHeight = 540, rollingAuthority = authority)
+        val prepared = try { requireNotNull(probe.preparePublishedFeed(sources[1])) } finally { probe.reset() }
+        val capture = F1HlsFeedCapture(net.factory, maximumHeight = 540, rollingAuthority = authority)
+        try {
+            capture.captureAtPosition("capped", sources, 0L, live = true, published = listOf(prepared))
+            assertEquals(1, net.requested.count { it == sources[1].manifestUrl })
+            assertEquals(listOf(960 to 540, 1280 to 720), capture.offeredSourceDimensions[sources[1].label])
+            assertTrue(net.requested.none { it.endsWith("/higher.m3u8") })
+            assertTrue(net.requested.any { it.endsWith("/init.mp4") })
+        } finally {
+            prepared.close()
+            capture.reset()
+        }
+    }
+
     @Test fun mixedLiveRungsResolveIndependentlyButNoGapCanReachTheDecoder() = runBlocking {
         val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"hvc1.1.6.L93.B0\",RESOLUTION=960x540\nvideo.m3u8\n"
         val video = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n#EXT-X-GAP\n#EXTINF:2,\nv.m4s\n"
@@ -2466,8 +2502,9 @@ seg.m4s
                 files[sibling] = target.toByteArray()
             }
             val net = Network(files)
-            val epoch = app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, mode != "unknownEpoch", 7)
-            val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) { epoch }
+            val epoch = java.util.concurrent.atomic.AtomicReference(
+                app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, mode != "unknownEpoch", 7))
+            val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) { epoch.get() }
             val capture = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
             val request = camera.copy(preferredHeight = if (mode == "explicit") 540 else 720,
                 alternativeManifestUrls = if (alternative) listOf(low, sibling) else emptyList())
@@ -2524,6 +2561,12 @@ seg.m4s
                 assertTrue(net.requested.none { it.endsWith("/higher.m3u8") })
                 assertEquals(mediaReads, net.requested.count { it.endsWith(".m4s") })
                 assertEquals(listOf(960 to 540, 1280 to 720), capture.offeredSourceDimensions[request.label])
+                // The new network inherits the active producer, never the idle discovery.
+                epoch.set(app.grandvisor.DefaultNetworkEpochReducer.Snapshot(2, true, 8))
+                assertEquals(2L, capture.recoveredOfferRevision)
+                assertEquals(listOf(960 to 540), capture.offeredSourceDimensions[request.label])
+                assertEquals(version, capture.latestOutputVersion("retry-$mode"))
+                assertEquals(2, calls.get())
             } finally {
                 release.countDown()
                 capture.reset()
@@ -3048,6 +3091,24 @@ unsupported-video.m3u8
         } finally { session.close(); capture.reset() }
     }
 
+    @Test fun relayVideoFenceDoesNotInferVerifiedGopsOrContiguousDelivery() {
+        val fence = app.grandvisor.cast.RelayVideoFence()
+        fence.admit(4, 5_000_000)
+        fence.admit(1, 2_000_000)
+        fence.served(4, 5_000_000, null)
+        assertEquals(-1L, fence.snapshot().verifiedEndUs)
+        fence.served(4, 5_000_000, 4_999_999)
+        assertEquals(-1L, fence.snapshot().verifiedEndUs)
+        fence.served(1, 2_000_000, 2_000_000)
+        val result = fence.snapshot()
+        assertEquals(4, result.admittedGroup)
+        assertEquals(4, result.servedGroup)
+        assertEquals(2_000_000L, result.verifiedEndUs)
+        fence.served(4, 5_000_000, 5_000_000)
+        assertEquals(5_000_000L, fence.snapshot().verifiedEndUs)
+        assertEquals(2_000_000L, result.verifiedEndUs)
+    }
+
     @Test fun castRelayServesOnlyCapabilityScopedVideoResources() = runBlocking {
         val files = network(2).files.toMutableMap()
         val primary = "https://media.test/f0/master.m3u8"
@@ -3093,6 +3154,32 @@ unsupported-video.m3u8
             }
             assertEquals(404, relayRequest(base.replace(Regex("/s/[^/]+/"), "/s/guessed/") + "init.mp4").first)
             assertEquals(404, relayRequest(base + "http://unlisted.test/token").first)
+            val fence = relay.videoFence
+            assertEquals(-1, fence.snapshot().admittedGroup)
+            assertEquals(404, relayRequest(base.replace(Regex("/s/[^/]+/"), "/s/guessed/") + "s-1.m4s").first)
+            assertEquals(-1, fence.snapshot().admittedGroup)
+            val last = base + "s-1.m4s"
+            val head = relayRequest(last, method = "HEAD")
+            assertEquals(200, head.first)
+            assertTrue(head.second.isEmpty())
+            assertEquals(1, fence.snapshot().admittedGroup)
+            assertEquals(2_000_000L, fence.snapshot().admittedEndUs)
+            assertEquals(416, relayRequest(last, range = "bytes=5-2").first)
+            val partial = relayRequest(last, range = "bytes=0-9")
+            assertEquals(206, partial.first)
+            assertEquals(10, partial.second.size)
+            assertEquals(-1, fence.snapshot().servedGroup)
+            assertEquals(-1L, fence.snapshot().verifiedEndUs)
+            assertEquals(200, relayRequest(base + "s-0.m4s").first)
+            assertEquals(1_000_000L, fence.snapshot().servedEndUs)
+            assertEquals(1, fence.snapshot().admittedGroup)
+            val entire = relayRequest(last, range = "bytes=0-")
+            assertEquals(206, entire.first)
+            assertArrayEquals(session.segment(1), entire.second)
+            assertArrayEquals(entire.second.copyOf(10), partial.second)
+            assertEquals(200, relayRequest(base + "s-0.m4s").first)
+            assertEquals(1, fence.snapshot().servedGroup)
+            assertEquals(2_000_000L, fence.snapshot().servedEndUs)
         } finally { relay.close(); session.close(); capture.reset() }
     }
 
@@ -3134,12 +3221,15 @@ unsupported-video.m3u8
         } finally { session.close(); capture.reset() }
     }
 
-    private fun relayRequest(address: String, body: String? = null): Pair<Int, ByteArray> {
+    private fun relayRequest(address: String, body: String? = null,
+                             method: String = if (body == null) "GET" else "POST",
+                             range: String? = null): Pair<Int, ByteArray> {
         val uri = java.net.URI(address)
         return java.net.Socket(uri.host, uri.port).use { socket ->
             socket.soTimeout = 10_000
             val bytes = body?.toByteArray() ?: byteArrayOf()
-            socket.getOutputStream().write(((if (body == null) "GET" else "POST") + " ${uri.rawPath} HTTP/1.1\r\nHost: ${uri.host}\r\nContent-Length: ${bytes.size}\r\n\r\n").toByteArray() + bytes)
+            val headers = range?.let { "Range: $it\r\n" }.orEmpty()
+            socket.getOutputStream().write(("$method ${uri.rawPath} HTTP/1.1\r\nHost: ${uri.host}\r\n${headers}Content-Length: ${bytes.size}\r\n\r\n").toByteArray() + bytes)
             val response = socket.getInputStream().readBytes()
             val separator = "\r\n\r\n".toByteArray()
             val at = (0..response.size - separator.size).first { index -> separator.indices.all { response[index + it] == separator[it] } }

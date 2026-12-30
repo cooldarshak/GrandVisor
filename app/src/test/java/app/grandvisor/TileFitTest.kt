@@ -12,8 +12,9 @@ class TileFitTest {
         val first = CastQualitySnapshot(1,"main",labels,choices,owners)
         fun keep(id:Long=1, audio:String="main", sources:List<Any> = owners,
                  policy:List<VideoQuality> = choices, actual:Map<String,Pair<Int,Int>> = sizes) =
-            first.unchanged(CastQualitySnapshot(id,audio,labels,policy,sources),sizes,actual)
+            first.retainInstalled(CastQualitySnapshot(id,audio,labels,policy,sources),sizes,actual)
         assertEquals(true,keep())
+        assertEquals(false, first.retainInstalled(CastQualitySnapshot(1,"main",labels,choices,owners,"fr"),sizes,sizes))
         assertEquals(false,keep(id=2))
         assertEquals(false,keep(audio="driver"))
         assertEquals(false,keep(sources=owners.reversed()))
@@ -47,6 +48,23 @@ class TileFitTest {
             sizes + ("1012" to (960 to 540)), choices))
         assertEquals(false, sameExplicitFallback(labels, choices, sizes,
             sizes + ("main" to (1280 to 720)), choices))
+    }
+
+    @Test fun retryFor1012CannotBuy540pByReducingProgrammeOrAnotherOnboard() {
+        val labels = listOf("main","1012","other")
+        val choices = listOf(VideoQuality.AUTO, VideoQuality.P540, VideoQuality.P540)
+        val playing = mapOf("main" to (1920 to 1080), "1012" to (640 to 360), "other" to (960 to 540))
+        val improved = playing + ("1012" to (960 to 540))
+        fun keep(next: Map<String,Pair<Int,Int>>, policy: List<VideoQuality>? = choices) =
+            sameExplicitFallback(labels, choices, playing, next, policy, preserveOtherLanes = true)
+        assertEquals(true, keep(improved + ("main" to (1280 to 720))))
+        assertEquals(true, keep(improved + ("other" to (640 to 360))))
+        assertEquals(false, keep(improved))
+        assertEquals(false, keep(improved - "other"))
+        assertEquals(false, keep(improved + ("main" to (0 to 0))))
+        assertEquals(false, keep(improved + ("main" to (1280 to 720)), null))
+        assertEquals(false, keep(improved + ("main" to (1280 to 720)),
+            listOf(VideoQuality.P720, VideoQuality.P540, VideoQuality.P540)))
     }
 
     private val renditions = listOf(640 to 360, 1280 to 720, 1920 to 1080)

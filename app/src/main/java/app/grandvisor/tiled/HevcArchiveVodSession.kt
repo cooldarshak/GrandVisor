@@ -2779,6 +2779,20 @@ internal class HevcArchiveVodSession(
         else entry.second
     }
 
+    // A relay lease can outlive the cache entry. Never certify a different
+    // generation of the same group or mistake a partial group for its parent.
+    internal fun verifiedParentEndUs(number: Int, lease: ArchiveFragmentLease): Long? = synchronized(cacheLock) {
+        val entry = gopIndex[number] ?: return@synchronized null
+        if (closed || entry.first.get() !== lease.storageIdentity) return@synchronized null
+        val group = groups.getOrNull(number) ?: return@synchronized null
+        if (group.partIndex != null || group.startUs < 0 || group.durationUs <= 0 ||
+            group.startUs > Long.MAX_VALUE - group.durationUs) return@synchronized null
+        val end = group.startUs + group.durationUs
+        if (entry.second.isNotEmpty() &&
+            (entry.second.first().startUs != group.startUs || entry.second.last().endUs != end)) return@synchronized null
+        end
+    }
+
     internal fun holdsIndexedCut(number:Int, cutUs:Long, endUs:Long):Boolean = synchronized(cacheLock) {
         val start = groups.getOrNull(number)?.startUs ?: return@synchronized false
         cutUs > start && holdsIndexedParent(number,start,endUs) &&

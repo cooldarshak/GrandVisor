@@ -687,7 +687,7 @@ internal class F1DashFeedCapture(
             .flatMap { it.representations }
             .filter(::isHevc)
             .filter { it.format.width > 0 && it.format.height > 0 &&
-                it.index != null && it.initializationUri != null && it.baseUrls.isNotEmpty() }
+                it.index != null && it.baseUrls.isNotEmpty() && hasReadableInitialization(it) }
         val declared = fresh?.representations(periodIndex,::declaredRepresentations) ?: declaredRepresentations()
         val dimensions = declared.map { it.format.width to it.format.height }.distinct()
         if (advertised[feed.label] != dimensions) advertised[feed.label] = dimensions
@@ -725,18 +725,34 @@ internal class F1DashFeedCapture(
      * is not permission to stitch ciphertext: the downstream composer independently
      * checks source HEVC tiles, KID, IV and every encrypted subsample range.
      */
-    private fun independentRepresentation(loaded: LoadedFeed): Representation {
+    private fun independentRepresentation(group: String, loaded: LoadedFeed): Representation {
         val cap = loaded.feed.preferredHeight?.takeIf { it > 0 } ?: maximumVideoHeight
         return loaded.usable
             .filter { it.format.width > 0 && it.format.height in maxOf(1, minimumVideoHeight)..cap }
-            .maxWithOrNull(compareBy<Representation> { it.format.height }
-                .thenBy { it.format.width }.thenBy { it.format.bitrate })
+            .maxWithOrNull(representationOrder(group, loaded))
             ?: throw PermanentCaptureException("${loaded.feed.label}: no authorized HEVC rendition at or below ${cap}p")
     }
 
-    private fun initializationKey(group: String, item: LoadedFeed) =
+    // Apply the same size bounds as readBounded before a broken range can
+    // displace a usable rung. Unknown lengths still require the bounded read.
+    private fun hasReadableInitialization(representation: Representation): Boolean {
+        val range = representation.initializationUri ?: return false
+        return range.start >= 0L && (range.length == C.LENGTH_UNSET.toLong() ||
+            range.length in 8L..MAX_INITIALIZATION_BYTES.toLong() && range.start <= Long.MAX_VALUE - (range.length - 1L))
+    }
+
+    private fun initializationKey(group: String, item: LoadedFeed, candidate: Representation = item.representation) =
         InitializationKey(group, item.feed.manifestUrl, item.periodIndex, item.period.startMs,
-            item.representation.format, item.baseUrl, item.initializationUri)
+            candidate.format, candidate.baseUrls.first().url, requireNotNull(candidate.initializationUri))
+
+    // A refreshed MPD may reorder equal offers. Prefer the exact installed
+    // initialization only on a tie, always using the fresh segment index.
+    private fun representationOrder(group: String?, item: LoadedFeed): Comparator<Representation> {
+        val key = group?.let { initializationByLabel[item.feed.label]?.key }
+        return compareBy<Representation> { it.format.height }
+            .thenBy { it.format.width }.thenBy { it.format.bitrate }
+            .thenBy { group != null && key != null && key == initializationKey(group, item, it) }
+    }
 
     private fun selectRepresentation(loaded: LoadedFeed, representation: Representation): LoadedFeed {
         val label = loaded.feed.label
@@ -768,7 +784,7 @@ internal class F1DashFeedCapture(
             val loaded = mapArchiveFeedsBounded(feeds, priority=priority) { source(it) }
             val size = chooseCommonHevcSize(loaded, caps.first())
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
-            loaded.map { selectRepresentation(it, it.representationFor(size.first, size.second)) }
+            loaded.map { selectRepresentation(it, it.representationFor(size.first, size.second, group)) }
         } else null
         // Independent representations have no cross-lane quality decision.
         // Hand the network permit back before queuing init so a slow init
@@ -779,7 +795,7 @@ internal class F1DashFeedCapture(
             async {
                 common?.get(i) ?: requests.withPermit {
                     val item = source(feeds[i])
-                    selectRepresentation(item, independentRepresentation(item))
+                    selectRepresentation(item, independentRepresentation(group, item))
                 }
             }
         }
@@ -873,10 +889,10 @@ internal class F1DashFeedCapture(
         else common.maxWithOrNull(compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first })
     }
 
-    private fun LoadedFeed.representationFor(width: Int, height: Int): Representation {
+    private fun LoadedFeed.representationFor(width: Int, height: Int, group: String? = null): Representation {
         return usable
             .filter { it.format.width == width && it.format.height == height }
-            .maxByOrNull { it.format.bitrate }
+            .maxWithOrNull(representationOrder(group, this))
             ?: throw PermanentCaptureException("${feed.label}: common HEVC rendition disappeared during selection")
     }
 

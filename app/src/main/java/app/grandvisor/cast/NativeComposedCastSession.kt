@@ -73,6 +73,20 @@ internal class NativeComposedCastSession(
         fullPictures = true, nativeContext = nativeContext, nativeRequested = { nativeRequested },
         autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = { preparingProtectedWindow })
     private val sourceAuthority = app.grandvisor.tiled.RollingFeedAuthority(userAgent, ascendon, entitlement, null)
+    private val preparationNetwork = sourceAuthority.network()
+
+    // A quality retry may discard its draft only for the same installed programme.
+    // Keep the broader layout and Director offer comparisons independent.
+    fun matchesQualityRetry(next: NativeComposedCastSession, offers: List<PlayInfo>): Boolean {
+        if (closed || next.closed || !ready || !next.ready ||
+            !sourceAuthority.matches(next.sourceAuthority) || preparationNetwork != sourceAuthority.network()) return false
+        return qualityOwner().matches(next.qualityOwner(), installedOffers.values.toList(), offers)
+    }
+
+    private fun qualityOwner() = NativeCastQualityOwner(
+        language, programmeInitializationIdentity, protectedOutput,
+        preparationNetwork.takeIf { it.known }?.generation
+    )
 
     fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =
         factory.takeIf { sourceAuthority.matches(app.grandvisor.tiled.RollingFeedAuthority(userAgent, token, entitlement, null)) }
@@ -144,7 +158,7 @@ internal class NativeComposedCastSession(
     fun coversHandoffClock(positionMs: Long): Boolean = publishedCoverage?.let {
         app.grandvisor.cast.PreparedCastClock.covers(it.startUs, it.endUs, positionMs, durationMs)
     } == true
-    var protectedOutput = true
+    @Volatile var protectedOutput = true
         private set
     private var registered=false
     suspend fun update(

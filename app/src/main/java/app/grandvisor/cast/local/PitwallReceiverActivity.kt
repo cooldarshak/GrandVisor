@@ -838,7 +838,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                                     val programme = requireNotNull(confirmedNativeAudio)
                                     app.grandvisor.cast.CastSceneTransitionPolicy.requireRetained(old, candidate, installed, programme)
                                     false
-                                } else app.grandvisor.cast.CastSceneTransitionPolicy.valid(old, candidate, direct)
+                                } else app.grandvisor.cast.CastSceneTransitionPolicy.valid(old, candidate, direct,
+                                    playData?.optString("container"))
                                 candidate to changedAtlas
                             } catch (error: IllegalArgumentException) {
                                 Log.w("PitwallReceiver", "SCENE_UPDATE_REJECTED type=${error.javaClass.simpleName}")

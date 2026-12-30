@@ -10,7 +10,7 @@ internal object CastSceneTransitionPolicy {
      * decoder handles Media3 track format changes; no extra player is used.
      * Any unexpected substitution of a source identity fails closed.
      */
-    fun valid(previous: VideoScene, next: VideoScene, direct: Boolean): Boolean {
+    fun valid(previous: VideoScene, next: VideoScene, direct: Boolean, container: String? = null): Boolean {
         next.quads() // Bounds, crop validity, unique window IDs, finite layout.
         require(previous.sources == next.sources) {
             "Changing the selected feed count requires a new authorized playback"
@@ -20,10 +20,17 @@ internal object CastSceneTransitionPolicy {
         require(priorMapping == nextMapping) {
             "Cast source identities changed without a new authorized playback"
         }
-        require(!direct || next.sameEncodedAtlasAs(previous)) {
+        val changed = !next.sameEncodedAtlasAs(previous)
+        require(!direct || !changed) {
             "Direct playback picture geometry is owned by Media3, not scene messages"
         }
-        return !next.sameEncodedAtlasAs(previous)
+        // Archive HLS can still have frames queued under the old crop map.
+        // A scene message carries no media boundary for changing that map.
+        if (changed) require(!container.equals("application/x-mpegurl", ignoreCase = true) &&
+            !container.equals("application/vnd.apple.mpegurl", ignoreCase = true)) {
+            "Changing archive source crops requires a new load"
+        }
+        return changed
     }
 
     /** A new Director load must show every requested source. Only a later

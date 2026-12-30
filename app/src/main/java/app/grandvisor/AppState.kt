@@ -4344,8 +4344,10 @@ class AppState(
         }
         val archiveContent = castTiles.first().contentId
         val priorQualityRelay = castRelay?.takeIf { qualityReplacement && (previousPairedArchive != null || previousGoogleLoad != null) }
+        val archiveOffers = castTiles.map { it.feed.sourceStream }
+        val archiveCommentary = settings.commentary
         val qualityProof = CastQualitySnapshot(archiveContent, requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
-            castTiles.map { it.feed.sourceStream.profileLabel }, selectedQualities, castTiles.map { it.feed.sourceStream })
+            archiveOffers.map { it.profileLabel }, selectedQualities, archiveOffers, archiveCommentary)
         val archiveProgramme = castTiles.singleOrNull { it.audible }?.channel?.channelId
         castBusy = true; castStatus = "Preparing ${castTiles.size} feed${if (castTiles.size == 1) "" else "s"} for the TV…"
         message = castStatus
@@ -4353,6 +4355,8 @@ class AppState(
         castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000L
         fun ownsPreparation():Boolean=
             generation==castPreparationGeneration&&tiles.map{it.id to it.feed}==sourceOwners&&
+                (!qualityReplacement || settings.commentary == archiveCommentary &&
+                    castTiles.indices.all { castTiles[it].feed.sourceStream === archiveOffers[it] }) &&
                 castTiles.associate{it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight}==requestedHeights&&
                 castTiles.firstOrNull{it.audible}?.feed?.sourceStream?.profileLabel==requestedProgramme&&
                 (if(usingLocalReceiver)localChosen&&localReady&&originalConnection!=null&&localConnection===originalConnection
@@ -4404,11 +4408,21 @@ class AppState(
                 if (priorQualityRelay != null && castRelay === priorQualityRelay && castPlaybackHandedOff &&
                     castSceneConfirmed && !castRemoteBuffering &&
                     (if (usingLocalReceiver) previousPairedArchive == localLoadId
-                     else previousGoogleLoad == googleLoadId && googleCastSession === originalGoogleSession) &&
-                    priorQualityRelay.keepsQuality(qualityProof,session.actualSourceDimensions)) {
-                    castStatus = "The TV source quality is unchanged. Playback continues."
-                    message = castStatus
-                    return@launch
+                     else previousGoogleLoad == googleLoadId && googleCastSession === originalGoogleSession)) {
+                    val retainInstalled = priorQualityRelay.keepsQuality(qualityProof, session.actualSourceDimensions)
+                    if (DiagnosticLogs.recording) {
+                        val fence = priorQualityRelay.videoFence.snapshot()
+                        android.util.Log.i("PitwallPlanT", "A11_CAST_QUALITY paired=$usingLocalReceiver " +
+                            "retainInstalled=$retainInstalled positionMs=$castFramePositionMs " +
+                            "maxAdmittedGroup=${fence.admittedGroup} maxAdmittedEndUs=${fence.admittedEndUs} " +
+                            "maxServedGroup=${fence.servedGroup} maxServedEndUs=${fence.servedEndUs} " +
+                            "maxVerifiedEndUs=${fence.verifiedEndUs} evidence=TRANSFER_ONLY")
+                    }
+                    if (retainInstalled) {
+                        castStatus = "The TV source quality is unchanged. Playback continues."
+                        message = castStatus
+                        return@launch
+                    }
                 }
                 // An autonomous receiver cannot remove an unsafe lane from a
                 // published MPD. Check before releasing the playing owner.
@@ -5355,6 +5369,7 @@ class AppState(
             CameraReadPolicy.quality(settings.videoQualityForFeed(label),true,settings.hasQualityOverride(label))
         }
         val selectedQualities = sourceQualities()
+        val qualityCommentary = settings.commentary
         val requestedHeights = streams.map { it.profileLabel }.zip(selectedQualities.map { it.targetHeight }).toMap()
         val mixedRequested = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities) == null
         val commonQuality = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities) ?: VideoQuality.AUTO
@@ -5446,6 +5461,8 @@ class AppState(
                         incumbent != null && (nativeComposedCast !== incumbent || !castSceneConfirmed || localLoadId != incumbentLoad ||
                             castTimingEpoch != incumbentClockEpoch) ||
                         selection != tiles.map { it.id to it.feed } || sourceQualities() != selectedQualities ||
+                        qualityRetry && (qualityCommentary != settings.commentary ||
+                            selected.indices.any { selected[it].feed.sourceStream !== streams[it] }) ||
                         director?.isCurrent() == false)
                         throw kotlinx.coroutines.CancellationException("Cast selection, connection or quality changed during preparation")
                 }
@@ -5515,11 +5532,12 @@ class AppState(
                 if (qualityRetry && director == null && continueProgramme && incumbent != null &&
                     incumbent.contentId == contentId && incumbent.live == live && incumbent.audioLabel == next.audioLabel &&
                     incumbent.feeds == captureFeeds && streams.all(incumbent::ownsInstalledOffer) &&
+                    incumbent.matchesQualityRetry(next, streams) &&
                     sameExplicitFallback(incumbent.sourceLabels, selectedQualities, incumbent.actualSourceDimensions,
                         next.actualSourceDimensions, incumbent.feeds.map { feed ->
                             VideoQuality.entries.singleOrNull { it.targetHeight == (feed.preferredHeight ?: 0) }
                                 ?: return@map VideoQuality.AUTO
-                        })) {
+                        }, preserveOtherLanes = true)) {
                     castStatus = "The TV source quality is unchanged. Playback continues."
                     message = castStatus
                     return@launch
@@ -27701,6 +27719,8 @@ class AppState(
                     ?: return null
                 return session.actualSourceDimensions[label].takeIf { castSceneConfirmed && session.ownsInstalledOffer(source) }
             }
+            // The sender's last input is stale once a receiver owns playback.
+            return null
         }
         singleDecoderScenePlayer?.archiveSceneSession?.let { return it.actualSourceDimensions[label] }
         if (protectedRollingScene != null) return protectedActualRenditions[label]
@@ -27775,8 +27795,9 @@ class AppState(
         val sizes = candidate.fragments.lastOrNull()?.sourceSizes ?: return
         val installed = protectedRollingScene ?: return
         if (installed.sourceLabels != labels ||
-            !sameExplicitFallback(labels, choices, protectedActualRenditions, sizes, installed.installedQualities)) return
-        message = "Quality saved. The available video is unchanged."
+            !sameExplicitFallback(labels, choices, protectedActualRenditions, sizes, installed.installedQualities,
+                preserveOtherLanes = true)) return
+        message = "Quality saved. Keeping the current video quality."
         // Existing cancellation handlers wipe the draft and restore the producer.
         throw kotlinx.coroutines.CancellationException("Identical rolling quality fallback")
     }
@@ -27786,8 +27807,10 @@ class AppState(
     ) {
         val geometry=window.sourceGeometry
         val sizes=window.fragments.lastOrNull()?.sourceSizes
-        if (sizes!=null && sizes.size==labels.size && labels.all { it in sizes }) {
-            protectedActualRenditions=sizes
+        if (!sizes.isNullOrEmpty()) {
+            // Partial receipts must invalidate old evidence, even when geometry
+            // is unchanged. Only legacy fragments omit the entire map.
+            protectedActualRenditions = app.grandvisor.cast.castPublishedSourceSizes(labels, sizes) { emptyMap() }
             protectedReportedGeometry=null
             protectedReportedLabels=emptyList()
             return

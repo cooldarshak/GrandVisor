@@ -185,18 +185,24 @@ class TileFitSelectionFactory(
 }
 
 /** A repeated explicit request can coexist with an unchanged Auto programme.
- * A new policy, an unknown source, or an effective downgrade must still install. */
+ * A new policy, an unknown source, or an explicit downgrade must still install. A healthy owner may also
+ * refuse a retry that trades away another lane to satisfy the fallback. */
 internal fun sameExplicitFallback(labels:List<String>,choices:List<VideoQuality>,
     installed:Map<String,Pair<Int,Int>>, proposed:Map<String,Pair<Int,Int>>,
-    installedQualities:List<VideoQuality>? = null):Boolean {
+    installedQualities:List<VideoQuality>? = null, preserveOtherLanes:Boolean = false):Boolean {
     if (labels.isEmpty() || choices.size != labels.size || labels.toSet().size != labels.size ||
-        installed.size != labels.size || proposed != installed) return false
+        installed.size != labels.size || proposed.size != labels.size) return false
+    val identical = proposed == installed
+    if (!identical && (!preserveOtherLanes || installedQualities == null)) return false
+    var losesLane = false
     if (installedQualities != null && installedQualities != choices) return false
     var below = false
     for ((i,label) in labels.withIndex()) {
         val (width,height) = installed[label] ?: return false
         val cap = choices[i]
-        if (width <= 0 || height <= 0) return false
+        val (nextWidth,nextHeight) = proposed[label] ?: return false
+        if (width <= 0 || height <= 0 || nextWidth <= 0 || nextHeight <= 0) return false
+        if (nextWidth < width || nextHeight < height) losesLane = true
         if (cap == VideoQuality.AUTO) {
             if (installedQualities == null) return false
             continue
@@ -204,7 +210,7 @@ internal fun sameExplicitFallback(labels:List<String>,choices:List<VideoQuality>
         if (width > cap.maxWidth || height > cap.targetHeight) return false
         if (height < cap.targetHeight) below = true
     }
-    return below
+    return below && (identical || losesLane)
 }
 
 
@@ -216,17 +222,18 @@ internal class CastQualitySnapshot(
     labels: List<String>,
     choices: List<VideoQuality>,
     offers: List<Any>,
+    private val commentary: String? = null,
 ) {
     private val labels = labels.toList()
     private val choices = choices.toList()
     private val owners = offers.map { java.lang.ref.WeakReference(it) }
 
-    fun unchanged(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
+    fun retainInstalled(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
                   candidate: Map<String,Pair<Int,Int>>): Boolean =
-        content == next.content && programme == next.programme && programme in labels &&
+        content == next.content && commentary == next.commentary && programme == next.programme && programme in labels &&
             labels == next.labels && owners.size == labels.size && next.owners.size == labels.size &&
             owners.indices.all { index ->
                 val owner = owners[index].get()
                 owner != null && owner === next.owners[index].get()
-            } && sameExplicitFallback(labels,next.choices,current,candidate,choices)
+            } && sameExplicitFallback(labels,next.choices,current,candidate,choices, preserveOtherLanes = true)
 }

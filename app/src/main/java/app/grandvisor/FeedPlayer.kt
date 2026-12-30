@@ -1430,6 +1430,7 @@ class FeedPlayer(
             "videoDecoders=$activeVideoDecoderCount audioDecoders=$activeAudioDecoders audioHardwareClock=NOT_MEASURED")
     }
     private val videoOwners = VideoCodecOwners()
+    private val rollingTimelineRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val decoderReleaseRevision=kotlinx.coroutines.flow.MutableStateFlow(0L)
     var activeVideoDecoderCount by mutableStateOf(0)
         private set
@@ -1905,6 +1906,7 @@ class FeedPlayer(
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                rollingTimelineRevision.value++
                 if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) pausedRollbackUid = null
                 manifestObserver?.invoke(player.currentManifest)
                 if (DiagnosticLogs.recording && archiveStartupAtMs != null && !timeline.isEmpty) {
@@ -1987,6 +1989,7 @@ class FeedPlayer(
             }
 
             override fun onPlayerError(e: PlaybackException) {
+                rollingTimelineRevision.value++
                 app.grandvisor.tiled.HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
                 error = "${e.errorCodeName}: ${describe(e)}"
                 playbackEvent("error", "positionMs=${player.currentPosition} $error")
@@ -1997,6 +2000,7 @@ class FeedPlayer(
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                rollingTimelineRevision.value++
                 steadyFreeTrim.reset()
                 if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                     reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
@@ -3651,6 +3655,7 @@ class FeedPlayer(
                 // not the source manifest estimate, authorizes the final seek.
                 val timelineQualified = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                     while (true) {
+                        val revision = rollingTimelineRevision.value
                         validatePrepared()
                         check(protectedLiveDashSource === installed)
                         player.playerError?.let { throw it }
@@ -3668,7 +3673,16 @@ class FeedPlayer(
                                 break
                             }
                         }
-                        kotlinx.coroutines.delay(20L)
+                        // Qualify as soon as Media3 publishes the actual window.
+                        // Check the revision read before the snapshot to cover
+                        // callbacks racing subscription. A lost owner may have
+                        // no timeline callback, so retain a bounded watchdog.
+                        val woke = kotlinx.coroutines.withTimeoutOrNull(200L) {
+                            rollingTimelineRevision.first { it != revision }
+                        }
+                        // Main.immediate can resume inside the listener. Finish
+                        // its bookkeeping before issuing any final seek.
+                        if (woke != null) kotlinx.coroutines.yield()
                     }
                     true
                 } ?: false

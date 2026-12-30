@@ -3879,6 +3879,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(swap.index("onInstallStarting()"), swap.index("installPreparedProtectedPlayback("))
         self.assertLess(swap.index("installPreparedProtectedPlayback("),swap.index("onInstalled()"))
         self.assertLess(swap.index("onInstalled()"),swap.index("val timelineQualified"))
+        wait = swap.split("val timelineQualified", 1)[1]
+        self.assertLess(wait.index("val revision = rollingTimelineRevision.value"), wait.index("val timeline = player.currentTimeline"))
+        self.assertIn("rollingTimelineRevision.first { it != revision }", wait)
+        self.assertNotIn("delay(20L)", wait)
+        for callback in ("onTimelineChanged", "onPositionDiscontinuity", "onPlayerError"):
+            self.assertIn("rollingTimelineRevision.value++", player.split("override fun " + callback + "(",1)[1].split("override fun ",1)[0])
         handoff=sender.split("host.feed.replaceRollingAtlas(outputWindow, pssh, false,",1)[1].split("validatePrepared = ::validateLiveSelection",1)[0]
         self.assertLess(handoff.index("onInstalled = {"),handoff.index("claimCameraHandoff("))
         self.assertLess(handoff.index("claimCameraHandoff("),handoff.index("beginRollingRefreshRetirement("))

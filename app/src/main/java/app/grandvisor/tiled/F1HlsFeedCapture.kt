@@ -174,6 +174,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
     private data class PreparedOffers(
         val offers: List<Offer>, val selected: Offer, val playlist: HlsMediaPlaylist, val expiryMs: Long,
+        val dimensions: List<Pair<Int, Int>>, val captureLimit: Int,
         val window: PublishedMediaWindow,
         val transientSibling: String?,
         val epoch: app.grandvisor.DefaultNetworkEpochReducer.Snapshot,
@@ -265,11 +266,33 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private class StalePreparedLadder : java.io.IOException("Prepared master expired during selection")
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Ladder>()
     private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
-    val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
-    // The idle probe may finish without another output window. Publish the
-    // offer separately from source dimensions, which require a committed SPS.
-    @Volatile internal var recoveredOfferRevision = 0L
-        private set
+    // Idle discoveries describe an offer only on the originating network.
+    // Keep them out of both foreground selection and prepared handoffs.
+    private class Discovery(val ladder: Ladder, val epoch: app.grandvisor.DefaultNetworkEpochReducer.Snapshot,
+                            val dimensions: List<Pair<Int, Int>>)
+    private val discoveries = mutableMapOf<String, Discovery>()
+    private var offerRevision = 0L
+
+    private fun pruneDiscoveries() {
+        if (discoveries.isEmpty()) return
+        val epoch = rollingAuthority?.network()
+        if (discoveries.entries.removeAll { (label, discovery) ->
+                discovery.epoch != epoch || offers[label] !== discovery.ladder || !discovery.ladder.current()
+            }) offerRevision++
+    }
+
+    val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = synchronized(qualityLock) {
+        pruneDiscoveries()
+        advertised.mapValues { (label, sizes) ->
+            discoveries[label]?.let { (sizes + it.dimensions).distinct() } ?: sizes
+        }
+    }
+
+    // Publish withdrawals as well as additions even without a new video window.
+    internal val recoveredOfferRevision get() = synchronized(qualityLock) {
+        pruneDiscoveries()
+        offerRevision
+    }
     private val qualityLock = Any()
     private var qualityOwner: Pair<String,List<F1DashFeedCapture.Feed>>? = null
     private var qualityJob: kotlinx.coroutines.Job? = null
@@ -282,6 +305,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         if (qualityClosed || current != null && current.first == group && current.second == feeds)
             return@synchronized
         qualityJob?.cancel()
+        if (discoveries.isNotEmpty()) {
+            discoveries.clear()
+            offerRevision++
+        }
         qualityAttempts.clear()
         qualityCommitted = false
         qualityOwner = group to feeds.map { it.copy(alternativeManifestUrls = it.alternativeManifestUrls.toList()) }
@@ -300,7 +327,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         synchronized(qualityLock) {
             val owner = qualityOwner ?: return
             if (!qualityCommitted || group != owner.first || feeds != owner.second || qualityJob?.isCompleted == false) return
-            for ((index, request) in feeds.withIndex()) {
+            pruneDiscoveries()
+            for ((index, request) in owner.second.withIndex()) {
+                if (request.label in discoveries) continue
                 val target = request.preferredHeight?.takeIf { it in 1..maximumHeight } ?: continue
                 val active = selected[index]
                 if ((active.format?.height ?: continue) !in 1 until target) continue
@@ -326,10 +355,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val job = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
                     val dimensions: List<Pair<Int, Int>> = try {
                         runInterruptible {
-                            if (authority.network() != epoch) return@runInterruptible emptyList()
+                            fun stale() = !job.isActive || authority.network() != epoch ||
+                                offers[request.label] !== ladder || !ladder.current() || ladder.request != request
+                            if (stale()) return@runInterruptible emptyList()
                             val response = reader.read(uri, 512 * 1024, speculative = true,
                                 recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION,
-                                playbackReadCancelled = { !job.isActive || authority.network() != epoch })
+                                playbackReadCancelled = { stale() })
                             try {
                                 if (response.uri != uri) return@runInterruptible emptyList()
                                 val parsed = HlsPlaylistParser().parse(uri, ByteArrayInputStream(response.bytes))
@@ -352,12 +383,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         return@launch
                     }
                     synchronized(qualityLock) {
-                        if (!job.isActive || qualityOwner !== owner || offers[request.label] !== ladder) return@launch
+                        if (!job.isActive || qualityOwner !== owner) return@launch
                         val stale = authority.network() != epoch
                         budget.finish(stale)
-                        if (!stale && ladder.current() && dimensions.isNotEmpty()) {
-                            advertised[request.label] = (advertised[request.label].orEmpty() + dimensions).distinct()
-                            recoveredOfferRevision++
+                        if (!stale && offers[request.label] === ladder && ladder.current() &&
+                            ladder.request == request && dimensions.isNotEmpty()) {
+                            discoveries[request.label] = Discovery(ladder, epoch, dimensions.distinct())
+                            offerRevision++
                         }
                     }
                 }
@@ -2689,6 +2721,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             qualityOwner = null
             qualityJob?.cancel()
             qualityJob = null
+            discoveries.clear()
             qualityAttempts.clear()
         }
         metadataSchedulerShadow?.close()
@@ -3150,7 +3183,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 network == authority.network()) {
                 val sibling = this@F1HlsFeedCapture.offers[feed.label]
                     ?.takeIf { it.request == feed && it.variants === offers }?.transientSibling
-                val prepared = PreparedOffers(offers, selected, playlist, deadline, window, sibling, network)
+                val prepared = PreparedOffers(offers, selected, playlist, deadline,
+                    advertised[feed.label].orEmpty(), maximumHeight, window, sibling, network)
                 RollingFeedHandoff(feed, authority, network, started, deadline, window, prepared)
             } else null
             PublishedInput(window, handoff)
@@ -3163,11 +3197,15 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val now = android.os.SystemClock.elapsedRealtime()
         for (candidate in published.filterIsInstance<PublishedInput>()) {
             val prepared = candidate.handoff?.take(feed, authority, network, now, positionUtcMs) ?: continue
+            // Preparation and consumption may have different caps. If the
+            // producer omitted usable variants, resolve the full master again.
+            if (prepared.dimensions.any { it.second > prepared.captureLimit && it.second <= maximumHeight }) continue
+            val fitting = prepared.offers.filter { it.format == null || it.format.height <= maximumHeight }
+            val selectedIndex = fitting.indexOfFirst { it === prepared.selected }
+            if (selectedIndex < 0) continue
             actual[feed.label] = ManifestProtocol.HLS
-            advertised[feed.label] = prepared.offers.mapNotNull { it.format }
-                .map { it.width to it.height }.distinct()
-            val selectedIndex = prepared.offers.indexOfFirst { it === prepared.selected }
-            val rebound = prepared.offers.map { it.copy(feed = it.feed.copy(label = feed.label)) }
+            advertised[feed.label] = prepared.dimensions
+            val rebound = fitting.map { it.copy(feed = it.feed.copy(label = feed.label)) }
             return prepared.copy(offers = rebound, selected = rebound[selectedIndex])
         }
         return null

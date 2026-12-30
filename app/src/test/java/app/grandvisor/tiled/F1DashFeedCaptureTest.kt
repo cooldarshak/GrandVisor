@@ -58,6 +58,12 @@ class F1DashFeedCaptureTest {
             <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
             <Representation id="noInit" width="1280" height="720" bandwidth="3000000"/>
             <Representation id="noInitDuplicate" width="960" height="540" bandwidth="2000000"/>
+            <Representation id="oversized" width="1280" height="720" bandwidth="4000000">
+            <SegmentList duration="2"><Initialization sourceURL="oversized.mp4" range="0-2097152"/>
+            <SegmentURL media="seg.m4s"/></SegmentList></Representation>
+            <Representation id="short" width="960" height="540" bandwidth="3000000">
+            <SegmentList duration="2"><Initialization sourceURL="short.mp4" range="0-6"/>
+            <SegmentURL media="seg.m4s"/></SegmentList></Representation>
             <Representation id="usable" width="960" height="540" bandwidth="1000000">
             <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s" duration="2"/>
             </Representation></AdaptationSet></Period></MPD>""".toByteArray()
@@ -79,10 +85,66 @@ class F1DashFeedCaptureTest {
             try {
                 capture.preparePublishedFeed(selected[1], replay = true)?.close()
                 val snapshot = capture.captureAtPosition("fallback", selected, 0)
+                assertEquals(listOf(960 to 540), capture.offeredSourceDimensions[selected[1].label])
+                assertFalse("short.mp4" in requested || "oversized.mp4" in requested)
                 assertTrue("usable init was never reached: $requested", "init.mp4" in requested)
                 // This deliberately invalid init must still fail the protection gate.
                 assertEquals(0, snapshot.capturedFeeds)
                 assertNotNull(snapshot.failure)
+            } finally { capture.reset() }
+        }
+    }
+
+    @Test fun reorderedEqualOffersKeepInitializationAndBetterOffersStillWin() = runBlocking {
+        fun variant(id: String, rate: Int) = """
+            <Representation id="$id" width="960" height="540" bandwidth="$rate">
+            <SegmentTemplate initialization="$id.mp4" media="$id-${'$'}Number${'$'}.m4s" duration="2"/>
+            </Representation>"""
+        val first = variant("first", 1000000)
+        val peer = variant("peer", 1000000)
+        val better = variant("better", 1500000)
+        // Enough structure for the initialization cache. There is no video
+        // track or valid fragment, so this fixture can never publish output.
+        val init = java.nio.ByteBuffer.allocate(16).putInt(16).put("moov".toByteArray())
+            .putInt(8).put("trak".toByteArray()).array()
+        for (mixed in listOf(false, true)) {
+            val selected = feeds(".mpd").mapIndexed { i, feed ->
+                feed.copy(preferredHeight = if (mixed && i == 1) 540 else 720)
+            }
+            val requested = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            var variants = first + peer
+            val factory = DataSource.Factory {
+                val manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+                    mediaPresentationDuration="PT60S" minBufferTime="PT1S">
+                    <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+                    $variants</AdaptationSet></Period></MPD>""".toByteArray()
+                object : DataSource by ByteArrayDataSource(manifest) {
+                    private lateinit var source: ByteArrayDataSource
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        val path = requireNotNull(spec.uri.lastPathSegment)
+                        if (path.endsWith(".mp4")) requested.add(path)
+                        source = ByteArrayDataSource(if (path.endsWith(".mp4")) init else manifest)
+                        return source.open(spec)
+                    }
+                    override fun read(buffer: ByteArray, offset: Int, length: Int) = source.read(buffer, offset, length)
+                    override fun getUri() = source.uri
+                    override fun close() { if (::source.isInitialized) source.close() }
+                }
+            }
+            val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            try {
+                suspend fun checkReads(offers: String, expected: List<String>) {
+                    variants = offers
+                    requested.clear()
+                    val snapshot = capture.captureAtPosition("reorder", selected, 0)
+                    assertEquals(expected, requested.toList())
+                    assertEquals(0, snapshot.capturedFeeds)
+                    assertNull(ProtectedHevcLiveComposition.latestOutputVersion("reorder"))
+                }
+                checkReads(first + peer, List(2) { "first.mp4" })
+                checkReads(peer + first, emptyList())
+                checkReads(peer + first + better, List(2) { "better.mp4" })
+                checkReads(peer, List(2) { "peer.mp4" })
             } finally { capture.reset() }
         }
     }
