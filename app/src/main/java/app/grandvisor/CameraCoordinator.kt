@@ -62,6 +62,7 @@ internal object CameraCoordinator {
         ArrayBlockingQueue(128), { task -> Thread(task,"CameraShadow").apply { isDaemon=true } })
         .apply { allowCoreThreadTimeOut(true) }
     private val state = LongArray(WORDS)
+    private val replay = CameraReplay()
     private class Owner(val trace:SelectionPresentationTrace, val epoch:Long, val labels:List<String>,
                         val clockKnown:Boolean) {
         val id = generation.incrementAndGet()
@@ -92,9 +93,20 @@ internal object CameraCoordinator {
                 // a clean snapshot. Never reuse a missing completion.
                 if (op==1 && state[5]!=6L) state.fill(0)
                 val start=System.nanoTime()
+                replay.observe(event)
                 val result = try {
                     NativeSessionShadow.nativeCameraStep(1,state,event)
                 } catch (_: LinkageError) { -1 }
+                val mismatch = replay.compare(event[0], result, state)
+                if (DiagnosticLogs.recording) {
+                    mismatch?.let {
+                        A12Trace.event(event[3],"REDUCER_DIFFERENCE",event[4],
+                            "op" to it.op,"word" to it.word.toLong(),"expected" to it.expected,"actual" to it.actual)
+                    }
+                    if (op == 6 || op == 7) A12Trace.event(event[3],"REDUCER_FINAL",event[4],
+                        "firstOp" to (replay.first?.op ?: 0L),"reference" to replay.row[11],
+                        "native" to state[11],"referenceUs" to replay.row[30],"nativeUs" to state[30])
+                }
                 if (result<0 || result>0 && op==1) {
                     dropped=true
                     gate.rollback(gateToken)
@@ -110,6 +122,7 @@ internal object CameraCoordinator {
                         "queueNs=${start-event[4]} phase=${state[5]} deadlineNs=${state[4]} plan=${state[6]} " +
                         "cutUs=${state[7]} estimateMs=${state[8]} minimumMs=${state[9]} flags=${state[10]} " +
                         "group=${state[14]} bytes=${state[15]} observed=${state[19]} previousCutUs=${state[23]} " +
+                        "firstDifference=${replay.first} referenceVerdict=${replay.row[11]} referenceCutUs=${replay.row[30]} " +
                         "latestCommitNs=${state[45]} actualCutUs=${state[30]} verdict=${state[11]} $note")
             }
         } catch (_:RejectedExecutionException) {

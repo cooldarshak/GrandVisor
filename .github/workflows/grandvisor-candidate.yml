@@ -179,6 +179,8 @@ jobs:
       - uses: ./.github/actions/setup-ffmpeg
       - name: Verify login, updater and playback regressions
         run: |
+          export GRANDVISOR_CAMERA_REPLAY="$RUNNER_TEMP/camera-replay"
+          rustc --edition=2021 scripts/camera_replay.rs -o "$GRANDVISOR_CAMERA_REPLAY"
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
           export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/a401-decoded"
@@ -187,7 +189,7 @@ jobs:
             --tests '*PairedArchiveHandoffTest' --tests '*ReceiverCodecSelectorTest' --tests '*BakedGoogleMediaClockTest' --tests '*BakedAudioRecoveryTest' --tests '*PlanA401ProgrammeDrmTest' \
             --tests '*F1DashFeedCaptureTest' --tests '*NativeProtectedPartialBatchTest' --tests '*HevcPictureSequenceAlignerTest' --tests '*CameraTrialTest' --tests '*ArchiveCameraInitTest' --tests '*PreviousKeyframeTest' --tests '*ReplayAdditionsTest' --tests '*DirectorLatencyTest' --tests '*FiniteCameraTimelineTest' --tests '*HevcCatchUpProofTest' --tests '*CameraHeaderSweepTest' \
             --tests '*LiveDashSegmentWindowTest' --tests '*VideoSceneTest' --tests '*ParallelCameraPreparationTest' --tests '*CameraPreparationBudgetTest' --tests '*CameraRecoveryTest' --tests '*StandbyGridTest' --tests '*CastMotionReceiptTest' \
-            --tests '*NativeCapacityTest' --tests '*A12*Test' --tests '*RollingFeedPreparationTest' --tests '*RetainedLayoutSubmissionTest' --tests '*CameraDecisionTest' \
+            --tests '*NativeCapacityTest' --tests '*A12*Test' --tests '*RollingFeedPreparationTest' --tests '*RetainedLayoutSubmissionTest' --tests '*CameraDecisionTest' --tests '*CameraReplayTest' \
             --tests '*A11OwnerTest' --tests '*A11DeliveryTest' --tests '*PrebuiltCameraCutTest' --tests '*ArchiveFetchOrderTest' --tests '*CameraDelivery184Test' --tests '*CameraDelivery183Test' --tests '*CameraTransportTest' --tests '*CameraHeaderSweepTest' \
             --tests '*TvHudPacingTest' --tests '*ScenePipelineHealthTest' --tests '*PickerPredecodeTest' --tests '*A7PhoneTest' --tests '*CastSceneTransitionPolicyTest' --tests '*PlanRRangeReaderTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \

@@ -178,13 +178,13 @@ Snapshot at 091d074 on rustnativev3. The earlier all-or-nothing counts obscure p
 | h | Compare reserve thresholds, read predictions, workers and fallback in shadow | Implemented. Log refusal, unknown inputs and admission without promoting shadow output. |
 | i | Bound picker joins and receiver readiness, coalesce UI work | Open. Remove remaining duplicated scheduling and readiness polling where supported. |
 
-**A12.5 section 11** has 27/40 coding checkpoints. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
+**A12.5 section 11** has 28/40 coding checkpoints. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
 
 | Stage | Implemented code | Open code | Count |
 |---|---|---|---|
 | 01 Baseline | A12Coverage identity checks, A12Report lane history, journal recovery preserving failed outcomes | Complete matched main-only and HUD control automation across owners | 3/4 |
 | 02 Main safety | Catalogue generation ownership, protected transactional publication, candidate retirement with incumbent retained | Generalize uninterrupted recovery when changing an installed protected source | 3/4 |
-| 03 Decision owner | Comparator before supersession in CameraDecision, exact transfer version at submission | One binding across every route. First-divergence comparison for all reducer events | 2/4 |
+| 03 Decision owner | Comparator before supersession in CameraDecision, exact transfer version at submission, CameraReplay first divergence and final verdict for eight reducer events | One binding across every route | 3/4 |
 | 04 Race and interface | Director participant coverage, forecast isolation, retained map and tower visual updates | Complete cross-receiver event accounting through dwell and retirement | 3/4 |
 | 05 Acquisition | Transfer subscriber retention, immutable original initialization on alternate failure, bounded independent metadata reads | Remove remaining serial waits behind account and media ownership where safely separable | 3/4 |
 | 06 Receiver control | Prioritized commands, revision-specific layout receipts, bounded paired startup adoption | Match full source and motion evidence across all supported receiver paths | 3/4 |
