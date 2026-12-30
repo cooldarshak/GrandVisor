@@ -127,7 +127,7 @@ The A12 comparison now checks driver identity, requested and actual height, map 
 
 The Android coordinator now shares a bounded candidate list between forecast and comparison. The first 28 *feasible* timestamps are kept after the strict media-time fence, including playback rate. Policy 17 implements measured acquisition with a thermal cap. Policy 18 bounds manifest work on the publishing device. These changes do not authorize additional traffic on behalf of a remote decoder.
 
-### Coding scope used for progress reporting
+### Historical coding scope before the checkpoint ledger
 
 Count a work item once when its described mechanism is implemented for the owner that can execute it. Give no fractional credit. This is an engineering checklist, separate from physical qualification. Treat experimental code as implemented only where the item calls for an experiment. Do not extrapolate archive access to protected samples or CAF.
 
@@ -154,7 +154,7 @@ This updates the checklist above. Each count covers code and excludes device qua
 | A11 #193 item 12 | Explicit caps survive external routing. Live DASH re-evaluates advertised independent representations at capture. Confirmed installed offers guard Cast retries. | A proactive protected or remote promotion still needs an in-place handoff where changing geometry would reset the player. Keep those background restarts disabled. |
 | A12 07h | ArchiveFetchOrder and the origin estimator model bytes and recent transfers. CameraAdmissionComparison records the five reserve floors, legacy per-lane and fallback cost, queue margin, worker and refill pressure, timeline consumption, thermal and cache inputs. Missing evidence is unknown. Record negative decisions even when the origin estimate fails the production rescue filter. | Shadow only. Do not promote these predictions to a rollout decision without E2 and E5 on phone and low-memory TV. A receiver without equivalent measurements cannot inherit the Android result. |
 
-Current counts are **12/13** A11 follow-ups and **3/9** A12 section 07 mechanisms (d, g, h). These counts do not certify the entire A11 plan. A12.5 stage 01 still needs matched controls and the subsequent stages have dependencies on that evidence. Mechanisms already integrated include transactional decision replacement, validated metadata and prefix reuse, non-tail vacancy preparation, versioned protected publication, receiver receipt fences and coalesced HUD work. None of these establish the latency of a genuinely cold add.
+At that milestone the counts were **12/13** A11 follow-ups and **3/9** A12 section 07 mechanisms (d, g, h). These counts do not certify the entire A11 plan. A12.5 stage 01 still needs matched controls and the subsequent stages have dependencies on that evidence. Mechanisms already integrated include transactional decision replacement, validated metadata and prefix reuse, non-tail vacancy preparation, versioned protected publication, receiver receipt fences and coalesced HUD work. None of these establish the latency of a genuinely cold add.
 
 Regression entry points include A11DeliveryTest, ArchiveFragmentFlightsTest, RollingFeedPreparationTest, CameraRecoveryTest, CameraDecisionTest, ArchiveFetchOrderTest and PrebuiltCameraCutTest. Keep the original body timestamp and two advancing presentation observations for every requested lane. Report unknown audio or display continuity separately from proved successes.
 
@@ -178,7 +178,7 @@ Checkpoint ledger starting at 091d074 on rustnativev3. The earlier all-or-nothin
 | h | Compare reserve thresholds, read predictions, workers and fallback in shadow | Implemented. Log refusal, unknown inputs and admission without promoting shadow output. |
 | i | Bound picker joins and receiver readiness, coalesce UI work | Open. Remove remaining duplicated scheduling and readiness polling where supported. |
 
-**A12.5 section 11** has 30/40 coding checkpoints. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
+**A12.5 retrospective inventory** tracks 30/40 selected components at a98bb20. This is not a plan completion estimate. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
 
 | Stage | Implemented code | Open code | Count |
 |---|---|---|---|
@@ -200,3 +200,25 @@ For a combined run use Layout → Diagnostics → Camera timing → **Run all ca
 Full qualification runs capture main-only HUD samples after the timed cases and before restoration. The four configurations are off, track map, timing tower and both. Each has a separate warmup and stable playback observation. Sender window timings stay separate from receiver timings. A missing window, no frames, a dropped report or an interruption cannot qualify a configuration. The short controls do not establish the ten-minute thermal soak criterion.
 
 The event files include process CPU and wall time around the complete attempt, including setup. Neither duration replaces input-to-motion timing. The UI frame histogram records rounded-up millisecond durations with 501 denoting any duration above 500 ms. Report that overflow count separately. The export records only validated numeric source rectangles. An older receiver without matching evidence cannot certify retained motion.
+
+
+### Correction to the A12.5 progress reports
+
+The original [section 11](../A12.5.md#11-implementation-order-and-integration-boundaries) at 911cfd5 defines ten changes and blocking conditions. **0/10 stages fully closed** at 325ed9c. No earlier percentage of coding effort can be derived from that observation. Report full stage closure first. Separately report commits, tests and remaining code, with physical evidence in its own column.
+
+3291220 changed only this document. It introduced the four-per-stage inventory after work had started. It credited 27 selected components at once. The next credit in cf19d18 concerned the event replay check, producing 28/40. The 30/40 figure also included receiver and quality changes in a98bb20. The components have unequal scope and omit parts of the original chapters. In particular, four selected components for a stage do not close its prerequisites or blocking conditions. Do not present any of these ratios as percent of A12.5 delivered.
+
+| Original stage | Earlier credits and examples of actual changes | Work or evidence preventing closure |
+|---|---|---|
+| 01 | 3, 376b43e journal, lane attribution and coverage | 325ed9c adds HUD windows. Receiver-owned controls and loss/reorder checks across devices remain. |
+| 02 | 3, a0f325a catalogue ownership, 6b7ecec protected generations, 4775865 transfer retirement | Exercise failed installs and rollback with picture and audio observed on each owner. |
+| 03 | 2, d248657 priority before invalidation, 091d074 exact armed transfer | cf19d18 compares shadow events. Publication still has owner-specific paths. |
+| 04 | 3, 0c6ba40 Director demand, 70cb9aa HUD and pit updates, a0f325a timing integration | Establish lossless coverage through remote exposure, dwell and retirement. |
+| 05 | 3, 4775865 subscriptions, 6b7ecec initialization ownership, accbe4e picker overlap | Verify cancellation, resource bounds and all independent reads on actual routes. |
+| 06 | 3, 4078b73 command priority, 1bdef4b layout receipt, 3e6414d paired startup | a98bb20 adds retained geometry. Baked video has no per-lane proof. |
+| 07 | 3, 0c6ba40 previous parent, 3e6414d incremental vacancy, d248657 progressive verification | Carry one entry version through protected and remote publication, including declines. |
+| 08 | 3, 9293bd6 quality recovery, 0819490 capacity notification, 722ae64 admission comparison | Direct seamless tracks differ from incompatible rolling geometry. Resource and startup acceptance remain. |
+| 09 | 1, 2132a56 transport test harness | A transport fixture does not establish a target-device hotspot win. Matched measurements and rollback decisions remain. |
+| 10 | 3, e01f6ad combined runner and restoration, 091d074 cold classification | Integrated per-owner results, isolation, raw evidence and physical acceptance remain. |
+
+No component or test count establishes a sub-700 ms cold selection, physical programme continuity, or a deployment result. Preserve the intentional multi-decoder AVC policy.
