@@ -12534,7 +12534,8 @@ class AppState(
         receiverObservation = remote
         trace.preparation = settings.cameraLevel.name
         trace.speedAtIntent = playbackSpeed
-        CameraCoordinator.begin(trace,hudClockEpoch,labels.toList(),tiles.map { it.feed.sourceStream.profileLabel },castFramePositionMs)
+        CameraCoordinator.begin(trace,hudClockEpoch,labels.toList(),tiles.map { it.feed.sourceStream.profileLabel },
+            castFramePositionMs,firstChoiceNs)
         A12Trace.event(trace.id,"selection",trace.startNs,"lanes" to channels.size.toLong(),"epoch" to hudClockEpoch)
         selectionTrace = trace
         trace.windowTiming.start()
@@ -18646,11 +18647,18 @@ class AppState(
         val preparing=MediaOriginRecovery.preparationReads.get()
         val accelerated=CameraCoordinator.acquisition(content)
         val jitterMs=if (accelerated && a12Running) a12ReadJitterMs.coerceIn(0L,80L) else 0L
-        val limit=if (accelerated) CameraDemand.measuredSlots(reserve,estimate,isTv || pickerLowRam,thermal)
-            else CameraDemand.requestedSlots(reserve,isTv || pickerLowRam,0)
+        val constrained=isTv || pickerLowRam
+        val baseline=CameraDemand.requestedSlots(reserve,constrained,0)
+        val measured=if (accelerated || DiagnosticLogs.recording)
+            CameraDemand.measuredSlots(reserve,estimate,constrained,thermal) else baseline
+        val limit=if (accelerated) measured else baseline
         val room=(limit-preparing).coerceAtLeast(0)
-        if (accelerated && DiagnosticLogs.recording)
-            logCameraSpan("A12_ACQUISITION stage=$stage reserveMs=$reserve readMs=$estimate limit=$limit room=$room")
+        if (DiagnosticLogs.recording) {
+            val request=cameraDecisions.current(content,epoch)
+            logCameraSpan("A12_ACQUISITION stage=$stage reserveMs=$reserve readMs=$estimate limit=$limit room=$room " +
+                "baseline=$baseline measured=$measured competing=$preparing accelerated=$accelerated " +
+                "deadlineNs=${request?.deadline ?: -1L} request=${request?.id ?: -1L}")
+        }
         val offers=channels.mapIndexedNotNull { i, channel ->
             if (channel.racingNumber==null || isPlaying(content,channel)) return@mapIndexedNotNull null
             val stream=runCatching { session.channelStream(channel,content) }.getOrNull() ?: return@mapIndexedNotNull null
@@ -22847,11 +22855,8 @@ class AppState(
             val constrained = isTv || pickerLowRam || thermal >= 3
             val allowance = if (receiver) pairedPlaybackClock(localCast)?.bufferedMs
                 else programme.feed.playerOrNull?.totalBufferedDuration
-            val concurrency = when {
-                constrained -> 1
-                fast && (allowance ?: 0L) >= 8000L && MediaOriginRecovery.preparationReads.get() == 0 -> 3
-                else -> 2
-            }
+            val concurrency = CameraDecision.publishedSlots(allowance,constrained,fast,
+                MediaOriginRecovery.preparationReads.get())
             val slots = kotlinx.coroutines.sync.Semaphore(concurrency)
             if (fast && DiagnosticLogs.recording) logCameraSpan(
                 "A12_ACQUISITION stage=MANIFEST reserveMs=$allowance limit=$concurrency replay=$replay receiver=$receiver")

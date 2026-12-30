@@ -42,9 +42,16 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let revision=0, pendingMotion=null;
   // The receiver budget starts at message ingress. Sender intent time
   // stays on the sender's clock and includes transit in both directions.
-  const beginMotion=(accepted,id,count,targetUtcMs=null,lanes=null)=>{
+  const droppedFrames=()=>{
+    try{
+      const value=video.getVideoPlaybackQuality?.()?.droppedVideoFrames;
+      if(Number.isSafeInteger(value)&&value>=0)return value;
+    }catch{/* Receiver does not expose this optional counter. */}
+    return null;
+  };
+  const beginMotion=(accepted,id,count,targetUtcMs=null,lanes=null,dropped=droppedFrames())=>{
     revision=id;
-    pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted};
+    pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted,dropped};
   };
   const invalidateMedia=()=>{pendingMotion=null;preparedLayout=null;};
   const timing=new ReceiverTimingState(), capabilities=new Map();
@@ -182,12 +189,15 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(data.layoutRevision!==undefined&&(!playbackId||!sceneSender||!Number.isSafeInteger(data.layoutRevision)||
             data.layoutRevision<=revision))return;
         if(revision&&data.layoutRevision===undefined)return;
+        // Include losses during validation and layout publication. The first
+        // moving picture must never reset the continuity measurement.
+        const dropped=data.layoutRevision===undefined?null:droppedFrames();
         const {scene:next,geometry}=validate(data.scene,false);
         if(next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);
         if(data.layoutRevision!==undefined)beginMotion(received,data.layoutRevision,next.windows.length,null,
-          [...next.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(','));
+          [...next.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(','),dropped);
       }
     } catch(error){report(error.message,event.senderId,playbackId,sourceByWindow.size>0);}
   });
@@ -245,13 +255,12 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(!Number.isFinite(absolute)||absolute*1000<proof.targetUtcMs||absolute*1000-proof.targetUtcMs>15000)return;
       }
       const pts=Math.round(time*1e6);
-      let dropped;
-      try { dropped=video.getVideoPlaybackQuality?.()?.droppedVideoFrames; } catch { /* optional metric */ }
       if(proof.first===null||pts<proof.first||pts-proof.first>1e6){
-        proof.first=pts;proof.dropped=dropped;proof.firstAt=observed;return;
+        proof.first=pts;proof.firstAt=observed;return;
       }
       if(pts===proof.first)return;
       pendingMotion=null;
+      const dropped=droppedFrames();
       try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutMoving',playbackId,layoutRevision:proof.id,
         receiverFirstNs:Math.round((proof.firstAt-proof.accepted)*1e6),
         receiverMotionNs:Math.round((observed-proof.accepted)*1e6),

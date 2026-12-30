@@ -69,16 +69,58 @@ class A12CoverageTest {
         val counts = coverage("TV",partial,stale,repeated,late,attempt(5)).detail().getJSONObject(0)
         assertEquals(5,counts.getInt("programmeObserved"))
         assertEquals(4,counts.getInt("incompleteFeedReceipts"))
+        assertEquals(4,counts.getInt("gaps"))
         assertEquals(1,counts.getInt("confirmed"))
+    }
+
+    @Test fun duplicateCallbacksNeverMultiplyGapsOrHideAnEarlierFault() {
+        val ok = attempt(1)
+        val late = attempt(1).put("timing","Fail")
+        val incomplete = attempt(2,true)
+        val data = coverage("TV",ok,late,late,ok,incomplete,incomplete)
+        val counts = data.detail().getJSONObject(0)
+        assertEquals(2,counts.getInt("initiated"))
+        assertEquals(1,counts.getInt("failed"))
+        assertEquals(2,counts.getInt("gaps"))
+        assertEquals(4,data.duplicateCallbacks)
+        assertTrue(data.progress().contains("1 failed · 2 gaps"))
+        assertEquals("Fail",data.matrix().getJSONObject("TV TV protected live").getString("E4"))
+    }
+
+    @Test fun missingOrInconsistentReceiptsCannotCountAsObserved() {
+        val wrongDuration = attempt(1).put("elapsedNs",49L)
+        val wrongSource = attempt(2).apply {
+            getJSONObject("report").getJSONArray("feeds").getJSONObject(0).put("source",JSONObject.NULL)
+        }
+        val missing = attempt(3).apply { remove("report") }
+        val truncated = attempt(4).apply { getJSONObject("report").put("dropped",1) }
+        val counts = coverage("PHONE",wrongDuration,wrongSource,missing,truncated).detail().getJSONObject(0)
+        assertEquals(4,counts.getInt("gaps"))
+        assertEquals(1,counts.getInt("confirmed")) // Valid clock retained even if the trace dropped events.
+        assertEquals(1,counts.getInt("incompleteFeedReceipts"))
+    }
+
+    @Test fun phaseCoverageRequiresAnIndexedReadyEntry() {
+        fun phase(id:Int) = attempt(id).put("experiment","E6").put("actualPhase",id)
+            .put("phaseIndexed",true).put("phaseReady",true).put("entryUs",400L).put("offsetUs",20L)
+        val rows = JSONArray().put(phase(1)).put(phase(2).put("phaseReady",false))
+            .put(phase(3).put("phaseIndexed",false)).put(phase(4).apply { remove("entryUs") })
+        val run = JSONObject().put("route","TV").put("frames",24).put("attempts",rows)
+        val counts = A12Coverage(run).apply { include(run) }.detail().getJSONObject(0)
+        assertEquals("[1]",counts.getJSONArray("realisedPhases").toString())
+        assertEquals(3,counts.getInt("gaps"))
     }
 
     @Test fun neitherCastRouteInheritsSenderContinuityOrDisplayProof() {
         for (route in listOf("GRANDVISOR","GOOGLE")) {
             val receiver = attempt(1).put("upperBoundNs",200L)
             receiver.getJSONObject("report").put("receiver",JSONObject().put("senderReceiptNs",300L))
-            val counts = coverage(route,receiver,attempt(2)).detail().getJSONObject(0)
+            val badClock = attempt(3).put("upperBoundNs",199L)
+            badClock.getJSONObject("report").put("receiver",JSONObject().put("senderReceiptNs",300L))
+            val counts = coverage(route,receiver,attempt(2),badClock).detail().getJSONObject(0)
             assertEquals(1,counts.getInt("receiverBounds"))
-            assertEquals(2,counts.getInt("continuityUnknown"))
+            assertEquals(3,counts.getInt("gaps"))
+            assertEquals(3,counts.getInt("continuityUnknown"))
             assertEquals(0,counts.getInt("confirmed"))
             assertEquals(0,counts.getInt("programmeObserved"))
         }

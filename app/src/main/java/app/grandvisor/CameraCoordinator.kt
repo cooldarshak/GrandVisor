@@ -120,14 +120,19 @@ internal object CameraCoordinator {
         }
     }
 
+    // The picker activation snapshot is attached after registration.
+    // Do not restart the shadow deadline at Apply.
+    internal fun pickerSignal(first:Long?,handler:Long?,trace:Long):Long? =
+        first?.takeIf { it in 1..(handler ?: trace) } ?: handler
+
     fun begin(trace:SelectionPresentationTrace,epoch:Long,labels:List<String>,
-              previous:List<String>,positionMs:Long) {
+              previous:List<String>,positionMs:Long,firstChoiceNs:Long?=null) {
         val arm=gate.resolve(trace.contentId,trace.route=="LOCAL_ATLAS")
-        register(trace,epoch,labels,previous,positionMs,arm)
+        register(trace,epoch,labels,previous,positionMs,arm,firstChoiceNs)
     }
 
     @Synchronized private fun register(trace:SelectionPresentationTrace,epoch:Long,labels:List<String>,
-                                      previous:List<String>,positionMs:Long,arm:Pair<Long,Candidate>?) {
+                                      previous:List<String>,positionMs:Long,arm:Pair<Long,Candidate>?,firstChoiceNs:Long?) {
         if (current?.trace===trace) return
         current?.send(7,note="reason=SUPERSEDED")
         current=null
@@ -135,7 +140,8 @@ internal object CameraCoordinator {
         val handler=trace.inputSnapshot()?.optLong("handlerNs",-1L)?.takeIf { it in 1..trace.startNs }
         val wait=trace.directorWaitMs?.takeIf { it.isFinite() && it>=0 }
         val director=trace.controller=="DIRECTOR"
-        val origin=if (director) wait?.let { trace.startNs-Math.round(it*1e6) } else handler
+        val origin=if (director) wait?.let { trace.startNs-Math.round(it*1e6) }
+            else pickerSignal(firstChoiceNs,handler,trace.startNs)
         val first=origin?.takeIf { it in 1..trace.startNs } ?: trace.startNs
         val owner=Owner(trace,epoch,labels.toList(),origin==first)
         owner.gateToken=arm?.first ?: 0L
@@ -165,18 +171,18 @@ internal object CameraCoordinator {
                                startUs:Long,endUs:Long,workers:Int,busy:Int,estimate:Long,
                                observed:Boolean,skip:Boolean) {
         val owner=current?.takeIf { it.trace===trace } ?: return
-        val cuts=(clock.queuedCutsUs+clock.queuedParentsUs).asSequence()
-            .filter { it>=startUs && it<endUs && it>clock.reservedThroughUs && ArchiveCameraChange.unread(it,clock.rendererReadUs) }
-            .distinct().sorted().take(28).toList()
         val assembly=owner.assembly.get()
+        val speedMilli=kotlin.math.ceil(clock.speed.toDouble()*1000).toLong()
+        val ready=estimate.coerceIn(0,120_000)+assembly.coerceIn(0,120_000)+ArchiveCameraChange.QUEUE_LEAD_MS
+        val cuts=cameraEntryTimes(clock,startUs,endUs,ready,speedMilli)
         owner.group=group
         owner.plan++
         owner.send(3,group.toLong(),ArchiveTimelineSearch.msToUs(clock.positionMs),
-            (clock.speed*1000).toLong(),clock.rendererReadUs,clock.programmeBufferMs ?: -1,
+            speedMilli,clock.rendererReadUs,clock.programmeBufferMs ?: -1,
             workers.toLong(),busy.toLong(),estimate.coerceIn(-1,120_000),0L,assembly.coerceIn(0,120_000),
             ArchiveCameraChange.QUEUE_LEAD_MS,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),
             if(skip) 1 else 0,if(observed && assembly>=0 && clock.advancing) 1 else 0,
-            cuts.size.toLong(),*cuts.toLongArray(),
+            cuts.size.toLong(),*cuts,
             note="skip=$skip workers=$workers busy=$busy rendererUs=${clock.rendererReadUs} alternatives=${cuts.joinToString(",")}")
     }
 

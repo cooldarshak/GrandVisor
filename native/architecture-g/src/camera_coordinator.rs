@@ -797,6 +797,39 @@ pub fn policy(op: i32, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
                 e.min(runway - (d + 999) / 1000)
             }
         }
+        // Published HLS/DASH probes use the actual media owner's reserve.
+        // Only the explicit comparison arm can spend a third slot.
+        18 if (0..=1).contains(&b) && (0..=1).contains(&c) && d >= 0 => {
+            if b == 1 {
+                1
+            } else if c == 1 && a >= 8000 && d == 0 {
+                3
+            } else {
+                2
+            }
+        }
+        // Measured acquisition. Compare the same floor and thermal
+        // snapshot as baseline, without reserving a second set of workers.
+        17 if (1..=60_000).contains(&b) && (0..=1).contains(&d) && (-1..=6).contains(&e) => {
+            let baseline = i64::from(slots(a, b, d == 1, 0));
+            if baseline == 0 || d == 1 {
+                return baseline;
+            }
+            if e >= 3 {
+                return 1;
+            }
+            if e < 0 || !(1..=5000).contains(&c) {
+                return baseline;
+            }
+            let headroom = a - b - 1000;
+            if a >= 8000 && headroom >= 4 * c {
+                3
+            } else if a >= 6000 && headroom >= 3 * c {
+                2
+            } else {
+                1
+            }
+        }
         16 if (1..=60_000).contains(&d) => {
             i64::from(a >= 2 * d && c > 0 && b > c && b <= (a.saturating_sub(d)).min(1920))
         }
@@ -815,6 +848,35 @@ mod policy_tests {
         assert_eq!(policy(15, 1400, 1100, 100, 195_500, 90), 4);
         assert_eq!(policy(16, 4000, 500, 100, 2000, 0), 1);
         assert_eq!(policy(16, 4000, 100, 100, 2000, 0), 0);
+    }
+    #[test]
+    fn measured_acquisition_respects_reserve_thermal_and_tv() {
+        for (reserve, expected) in [
+            (3999, 0),
+            (4000, 1),
+            (5999, 1),
+            (6000, 2),
+            (7999, 2),
+            (8000, 3),
+            (8999, 3),
+            (9000, 3),
+            (11999, 3),
+            (12000, 3),
+        ] {
+            assert_eq!(policy(17, reserve, 2000, 1000, 0, 0), expected);
+            assert_eq!(
+                policy(17, reserve, 2000, 1, 1, 0),
+                i64::from(reserve >= 6000)
+            );
+            assert_eq!(policy(17, reserve, 2000, 0, 0, 3), expected.min(1));
+        }
+        assert_eq!(policy(18, 8000, 1, 1, 0, 0), 1);
+        assert_eq!(policy(18, 8000, 0, 1, 0, 0), 3);
+        assert_eq!(policy(18, 8000, 0, 1, 1, 0), 2);
+        assert_eq!(policy(18, -1, 0, 1, 0, 0), 2);
+        assert_eq!(policy(17, 8000, 2000, 1251, 0, 0), 2);
+        assert_eq!(policy(17, 8000, 2000, 1667, 0, 0), 1);
+        assert_eq!(policy(17, 8000, 2000, 500, 0, -1), 1);
     }
     #[test]
     fn irreversible_reader_transition() {

@@ -55,6 +55,20 @@ class A12CampaignTest {
         assertEquals(-1,A12Campaign.plan("E6",true,0,2L).single().phase)
     }
 
+    @Test fun recoveryKeepsDeadlineAndContinuityReceiptsEvenBeforeTerminalStateIsSaved() {
+        val interrupted = JSONObject().put("index",0).put("state","RUNNING").put("continuity","Fail")
+        val stale = JSONObject().put("index",1).put("state","OBSERVED").put("timing","Fail")
+        val run = JSONObject().put("attempts",JSONArray().put(interrupted).put(stale))
+            .put("state","RUNNING").put("plan",JSONArray().put(0).put(1))
+        assertEquals(listOf(0,1),A12Campaign.pending(run,true))
+        A12Campaign.recover(run)
+        assertEquals("FAIL",interrupted.getString("state"))
+        assertEquals("CONTINUITY_BREAK",interrupted.getString("reason"))
+        assertEquals("FAIL",stale.getString("state"))
+        assertEquals("DEADLINE",stale.getString("reason"))
+        assertEquals(listOf(0,1),A12Campaign.pending(run,true))
+    }
+
     @Test fun interruptionDoesNotEraseFirstDeadlineOrOvercountCompletedWork() {
         val id=UUID.randomUUID().toString()
         val dir=java.nio.file.Files.createTempDirectory("a12").toFile()
@@ -237,11 +251,35 @@ class A12CampaignTest {
         assertNull(A12Campaign.matchingDriver(resumed,listOf(5)))
     }
 
+    private fun matchedRow() = JSONObject().put("driver","44").put("actualDriver","44")
+        .put("actualHeight",540).put("requestedHeight",540).put("feedCount",2).put("positionMs",30000L)
+        .put("map","OFF").put("tower",false).put("origin","COLD")
+        .put("report",JSONObject().put("a7",JSONObject().put("category","FRESH_NETWORK")
+            .put("senderOnly",false).put("missingAtApply","MASTER").put("bodyHistory","UNSEEN_IN_EPOCH")))
+
+    @Test fun invalidFirstSampleCannotSeedOrPoisonAMatchedReplay() {
+        val run=JSONObject().put("matchedPosition",30000L).put("matchedDriver",44)
+        val invalid=listOf("UNVERIFIED","UNKNOWN","INSTALLED","MULTIPLE_OR_REMOVAL","OTHER").map { label ->
+            matchedRow().apply { getJSONObject("report").getJSONObject("a7").put("category",label) }
+        } + listOf(matchedRow().put("origin","UNKNOWN"),matchedRow().put("actualDriver","5"),
+            matchedRow().put("actualHeight",360),matchedRow().apply { remove("tower") },
+            matchedRow().apply { getJSONObject("report").put("dropped",1) })
+        for (row in invalid) {
+            assertEquals("UNPAIRED_READINESS",A12Campaign.matchedGap(run,row,false,false))
+            assertFalse(run.has("matchedInputs"))
+        }
+        assertNull(A12Campaign.matchedGap(run,matchedRow(),false,false))
+        val resumed=JSONObject(run.toString())
+        val refetch=matchedRow().put("origin","REFETCH")
+        refetch.getJSONObject("report").getJSONObject("a7").put("bodyHistory","REFETCH")
+        assertEquals("UNPAIRED_READINESS",A12Campaign.matchedGap(resumed,refetch,false,false))
+        assertNull(A12Campaign.matchedGap(resumed,matchedRow(),false,false))
+    }
+
     @Test fun matchedReplayRejectsSeekDriftWarmReadinessAndUnknownOwnerPosition() {
-        val run=JSONObject().put("matchedPosition",30000L)
-        val a7=JSONObject().put("category","FRESH_NETWORK")
-        val row=JSONObject().put("report",JSONObject().put("a7",a7)).put("driver","44")
-            .put("actualHeight",540).put("requestedHeight",540).put("feedCount",2).put("positionMs",30000L)
+        val run=JSONObject().put("matchedPosition",30000L).put("matchedDriver",44)
+        val row=matchedRow()
+        val a7=row.getJSONObject("report").getJSONObject("a7")
         assertNull(A12Campaign.matchedGap(run,row,false,false))
         assertEquals("UNPAIRED_POSITION",A12Campaign.matchedGap(run,row,true,false))
         assertEquals("UNPAIRED_POSITION",A12Campaign.matchedGap(run,row,false,true))

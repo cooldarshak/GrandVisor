@@ -5,6 +5,39 @@ import app.grandvisor.tiled.ArchiveStartupClock
 import app.grandvisor.tiled.ArchiveTimelineSearch
 import java.util.concurrent.atomic.AtomicLong
 
+/** Both Rust decision and shadow event have room for 28 entries. The
+ * queues may be unordered or overlap. Scan both without materialising
+ * their union, keeping only the earliest distinct unread timestamps. */
+internal fun cameraEntryTimes(clock:ArchiveStartupClock,start:Long,end:Long,
+                              readyMs:Long = -1, speedMilli:Long = 0):LongArray {
+    // Use the same strict media fence as Rust before truncating the
+    // candidate list. An early, unread IDR can still be too soon to load.
+    val position=ArchiveTimelineSearch.msToUs(clock.positionMs)
+    val fence=if (readyMs in 0..300_000 && speedMilli in 1..8_000) {
+        val cost=readyMs*speedMilli
+        position.coerceAtMost(Long.MAX_VALUE-cost)+cost
+    } else -1L
+    val cuts=LongArray(28)
+    var count=0
+    fun include(times:List<Long>) {
+        for (time in times) {
+            if (time<start || time>=end || time<=fence || time<=clock.reservedThroughUs ||
+                !ArchiveCameraChange.unread(time,clock.rendererReadUs)) continue
+            if (count==cuts.size && time>=cuts.last()) continue
+            val index=cuts.binarySearch(time,0,count)
+            if (index>=0) continue
+            val slot=index.inv()
+            val last=minOf(count,cuts.lastIndex)
+            if (slot<last) cuts.copyInto(cuts,slot+1,slot,last)
+            cuts[slot]=time
+            if (count<cuts.size) count++
+        }
+    }
+    include(clock.queuedParentsUs)
+    include(clock.queuedCutsUs)
+    return if (count==cuts.size) cuts else cuts.copyOf(count)
+}
+
 /** Per playback owner. Selection is serialized by AppState. Media workers
  * can never revive a superseded edit or refresh its deadline on retry. */
 internal class CameraDecision {
@@ -54,26 +87,10 @@ internal class CameraDecision {
             val live=active ?: return null
             if (live!==request || epoch!=request.epoch || !authorised || !clock.advancing ||
                 clock.rendererReadUs<0 || clock.positionMs<0 || !clock.upcomingCameraChange) return null
-            // Merge the two queue snapshots into a fixed-size, ordered
-            // prefix. Do not allocate and sort an unbounded boxed union.
-            val cuts=LongArray(28)
-            var count=0
-            fun include(times:List<Long>) {
-                for (time in times) {
-                    if (time<start || time>=end || time<=clock.reservedThroughUs ||
-                        !ArchiveCameraChange.unread(time,clock.rendererReadUs)) continue
-                    val index=cuts.binarySearch(time,0,count)
-                    if (index>=0) continue
-                    val slot=index.inv()
-                    if (slot>=cuts.size) continue
-                    val last=minOf(count,cuts.lastIndex)
-                    if (slot<last) cuts.copyInto(cuts,slot+1,slot,last)
-                    cuts[slot]=time
-                    if (count<cuts.size) count++
-                }
-            }
-            include(clock.queuedParentsUs)
-            include(clock.queuedCutsUs)
+            val ready=if (estimate in 1..119650 || resident && estimate==0L)
+                estimate+ArchiveCameraChange.QUEUE_LEAD_MS else -1L
+            val speedMilli=kotlin.math.ceil(clock.speed.toDouble()*1000).toLong()
+            val cuts=cameraEntryTimes(clock,start,end,ready,speedMilli)
             val owner=request.id
             val mode=if (resident) 1L else 4L
             val input=longArrayOf(1,owner,request.epoch,request.id,owner,epoch,live.id,
@@ -81,13 +98,12 @@ internal class CameraDecision {
                 1,decoders.toLong(),clock.programmeBufferMs ?: -1L,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),
                 heat.toLong(),if (pressure) 0 else 1,workers.toLong(),mode,
                 ArchiveTimelineSearch.msToUs(clock.positionMs),clock.rendererReadUs,
-                if (estimate in 1..119650 || resident && estimate==0L) estimate+ArchiveCameraChange.QUEUE_LEAD_MS else -1,
-                kotlin.math.ceil(clock.speed.toDouble()*1000).toLong(),*cuts.copyOf(count))
+                ready,speedMilli,*cuts)
             val out=LongArray(8)
             val status=try { invoke(input,out) } catch (_:LinkageError) { return null }
             if (status!=0 || !request.current() || out[0]!=owner || out[1]!=epoch || out[2]!=request.id ||
                 out[3]!=request.deadline || out[4]!=request.priority.toLong() ||
-                out[5]!=0L && out[5]!=mode || out[6]!=-1L && (out[5]==0L || cuts.binarySearch(out[6],0,count)<0)) return null
+                out[5]!=0L && out[5]!=mode || out[6]!=-1L && (out[5]==0L || cuts.binarySearch(out[6])<0)) return null
             return Result(out[5],out[6],out[7])
         }
     }
@@ -143,6 +159,18 @@ internal class CameraDecision {
         private val native:(LongArray,LongArray)->Int = { input,out ->
             NativeSessionShadow.nativeCameraDecision(1,input,out)
         }
+        fun publishedSlots(reserve:Long?, constrained:Boolean, fast:Boolean, preparing:Int):Int =
+            policy(18,reserve ?: -1,if (constrained) 1 else 0,if (fast) 1 else 0,preparing.toLong())
+                ?.takeIf { it in 1..3 }?.toInt() ?: when {
+                    constrained -> 1
+                    fast && (reserve ?: 0L)>=8000L && preparing==0 -> 3
+                    else -> 2
+                }
+
+        fun measuredSlots(reserve:Long, readMs:Long, constrained:Boolean, thermal:Int):Int? =
+            policy(17,reserve,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),readMs,
+                if (constrained) 1 else 0,thermal.toLong())?.takeIf { it<=3 }?.toInt()
+
         fun slots(reserve:Long,constrained:Boolean,preparing:Int):Int? = try {
             NativeSessionShadow.nativeCameraSlots(1,reserve,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong(),
                 if (constrained) 1 else 0,preparing).takeIf { it in 0..3 }

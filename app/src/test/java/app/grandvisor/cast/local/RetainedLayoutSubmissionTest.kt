@@ -23,4 +23,25 @@ class RetainedLayoutSubmissionTest {
         assertEquals(8, RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 8))?.visibleWindows)
         assertNull(RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 9)))
     }
+
+    @Test fun receiptCountsFailuresBeforeLayoutSubmissionAndRejectsReplacedOwners() {
+        val peer=Any()
+        val counters=Any()
+        val begin=RetainedEditWindow(15L,peer,7,8L,4L,2L,counters,3)
+        assertEquals(true,begin.ownedBy(peer,7))
+        assertEquals(false,begin.ownedBy(Any(),7))
+        assertEquals(false,begin.ownedBy(peer,8))
+        val receipt=RetainedLayoutSubmission("load",1,2)
+        val packet=begin.addContinuity(receipt.packet(),4L,4L,counters,8)
+        assertEquals(2L,packet.getLong("underruns"))
+        assertEquals(5,packet.getInt("drops"))
+        assertEquals(true,packet.getBoolean("sameDecoder"))
+        val replacement=begin.addContinuity(receipt.packet(),5L,4L,counters,8)
+        assertEquals(false,replacement.getBoolean("sameDecoder"))
+        assertEquals(-1,replacement.getInt("drops"))
+        assertEquals(-1,begin.addContinuity(receipt.packet(),4L,4L,Any(),8).getInt("drops"))
+        val reset=begin.addContinuity(receipt.packet(),4L,1L,counters,0)
+        assertEquals(-1,reset.getInt("drops"))
+        assertEquals(-1L,reset.getLong("underruns"))
+    }
 }

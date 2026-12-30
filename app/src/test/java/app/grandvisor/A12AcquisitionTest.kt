@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A12AcquisitionTest {
+    @Test fun publishedWindowPolicyDoesNotSpendUnmeasuredOrBusyCapacity() {
+        assertEquals(1,CameraDecision.publishedSlots(12000,true,true,0))
+        assertEquals(2,CameraDecision.publishedSlots(null,false,true,0))
+        assertEquals(2,CameraDecision.publishedSlots(8000,false,true,1))
+        assertEquals(2,CameraDecision.publishedSlots(8000,false,false,0))
+        assertEquals(3,CameraDecision.publishedSlots(8000,false,true,0))
+        assertEquals(1,CameraDemand.measuredSlots(12000,0,false,3))
+        assertEquals(1,CameraDemand.measuredSlots(8000,100,false,-1))
+    }
+
     @Test fun forecastNeverBorrowsProgrammeOrExtraTvCapacity() {
         assertEquals(0,CameraDemand.measuredSlots(1000,80,false,0))
         assertEquals(1,CameraDemand.measuredSlots(8000,80,true,1))

@@ -38,9 +38,11 @@ internal object CameraDemand {
     // concurrent transfers when the measured read can complete twice
     // before replenishment. Never expand the broker or TV worker limit.
     fun measuredSlots(reserve:Long,readMs:Long,constrained:Boolean,thermal:Int):Int {
+        CameraDecision.measuredSlots(reserve,readMs,constrained,thermal)?.let { return it }
         val baseline=requestedSlots(reserve,constrained,0)
-        if (baseline==0 || constrained || readMs !in 1L..5_000L) return baseline
+        if (baseline==0 || constrained) return baseline
         if (thermal>=3) return 1
+        if (thermal<0 || readMs !in 1L..5_000L) return baseline
         val headroom=reserve-PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS-1_000L
         return when {
             headroom < readMs*2 -> 1

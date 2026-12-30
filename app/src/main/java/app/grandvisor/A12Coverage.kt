@@ -38,31 +38,35 @@ internal class A12Coverage(private val current: JSONObject) {
             val id = row.optLong("intent",-1)
             if (id <= 0 || report.optLong("intent",-1) != id || row.optString("evidence")=="INTENT_MISMATCH")
                 return false
+            val start = row.optLong("intentNs",-1)
             if (!local || report.has("receiver")) {
-                if (report.has("receiver") && row.optLong("upperBoundNs",-1) >= 0) receiverBounds++
+                val receipt = report.optJSONObject("receiver")?.optLong("senderReceiptNs",-1) ?: -1L
+                if (!local && start > 0 && receipt >= start && row.optLong("upperBoundNs",-1) == receipt-start)
+                    receiverBounds++
                 return false
             }
             val a7 = report.optJSONObject("a7") ?: return false
             if (a7.optLong("intent",-1) != id || a7.opt("senderOnly") != false) return false
             if (!broken && a7.opt("continuityObserved") == true) programmeObserved++
+            val end = report.optLong("confirmedMovingNs",-1)
+            if (start <= 0 || end <= start) return false
             val display = report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP" &&
-                (row.optLong("elapsedNs",-1)>0 || row.optString("evidence")=="INCOMPLETE_FEEDS")
+                (row.optLong("elapsedNs",-1)==end-start || row.optString("evidence")=="INCOMPLETE_FEEDS")
             val submission = report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION" &&
-                row.optLong("submissionNs",-1)>0
+                row.optLong("submissionNs",-1)==end-start
             if (!display && !submission) return false
             if (submission) submissions++
             if (!completeA12Feeds(report,row.optInt("feedCount"),row.optLong("intentNs",-1))) {
                 incompleteFeeds++
                 return false
             }
-            return display && row.optLong("elapsedNs",-1)>0
+            return display && row.optLong("elapsedNs",-1)==end-start && row.optString("evidence")!="INCOMPLETE_FEEDS"
         }
-
-
     }
     private val strata = linkedMapOf<Key, Counts>()
     private val runs = hashSetOf<String>()
-    private val intents = hashSetOf<Pair<String,Long>>()
+    private enum class Receipt { OBSERVED, GAP, FAILED }
+    private val intents = hashMapOf<Pair<String,Long>,Receipt>()
     private var firstFailure: String? = null
     private var worst: String? = null
     private var worstNs = -1L
@@ -105,26 +109,35 @@ internal class A12Coverage(private val current: JSONObject) {
             val count = strata.getOrPut(k) { Counts() }
             val state = row.optString("state")
             val label = "${k.cell} · ${k.experiment} ${k.operation} · ${k.candidate} · ${runId.take(8)} #${row.optInt("ordinal",i)}"
-            if (state=="FAIL" || row.optBoolean("missed")) {
-                count.failures++
-                if (firstFailure == null) firstFailure = label+" · "+row.optString("reason","DEADLINE")
-            }
-            if (state=="RUNNING") count.running = true
-            if (state!="OBSERVED") count.gaps++
-            count.runIds.add(runId)
-            if (!row.optBoolean("initiated")) {
-                if (row.optString("continuity")=="Fail") count.setupContinuityFailures++
-                continue
-            }
             val session = row.optString("session",run.optString("session"))
             val intent = row.optLong("intent",-1)
-            if (session.isNotEmpty() && intent > 0 && !intents.add(session to intent)) {
+            val identity = if (row.optBoolean("initiated") && session.isNotBlank() && intent > 0)
+                session to intent else null
+            val failed = A12Campaign.failure(row)
+            val prior = identity?.let { intents[it] }
+            // A later failure receipt is still binding. Repeated callbacks
+            // must not multiply failed attempts, gaps or session counts.
+            if (failed!=null && prior!=Receipt.FAILED) {
+                count.failures++
+                if (firstFailure == null) firstFailure = "$label · $failed"
+                if (prior==Receipt.OBSERVED) count.gaps++
+                if (identity!=null) intents[identity]=Receipt.FAILED
+            }
+            if (prior!=null) {
                 duplicateCallbacks++
                 continue
             }
+            if (state=="RUNNING") count.running = true
+            count.runIds.add(runId)
+            if (!row.optBoolean("initiated")) {
+                count.gaps++
+                if (row.optString("continuity")=="Fail") count.setupContinuityFailures++
+                continue
+            }
             count.initiated++
-            if (session.isNotEmpty()) count.sessions.add(session)
-            if (count.capture(row,local)) {
+            if (session.isNotBlank()) count.sessions.add(session)
+            val confirmed = count.capture(row,local)
+            if (confirmed) {
                 count.confirmed++
                 count.worstNs = maxOf(count.worstNs,row.optLong("elapsedNs"))
                 if (count.worstNs > worstNs) {
@@ -133,7 +146,18 @@ internal class A12Coverage(private val current: JSONObject) {
                 }
             }
             val phase = row.optInt("actualPhase",-1)
-            if (phase in 0 until k.phaseCount) count.phases.add(phase)
+            val indexed = k.experiment=="E6" && k.phaseCount in 2..512 && phase in 0 until k.phaseCount &&
+                row.optBoolean("phaseIndexed") && row.optBoolean("phaseReady") &&
+                row.optLong("entryUs",-1) >= 0 && row.optLong("offsetUs",-1) >= 0
+            if (indexed) count.phases.add(phase)
+            // A stored OBSERVED label alone cannot prove a complete display,
+            // a matched control, natural detection or a realised phase.
+            val gap = failed!=null || state!="OBSERVED" || !confirmed || k.arm=="MATCHED" ||
+                k.signal=="INJECTED" || k.signal=="UNVERIFIED" || k.experiment=="E6" && !indexed ||
+                row.optJSONObject("report")?.optJSONObject("a7")?.opt("continuityObserved")!=true ||
+                row.optJSONObject("report")?.optInt("dropped")!=0
+            if (gap) count.gaps++
+            if (identity!=null && failed==null) intents[identity]=if (gap) Receipt.GAP else Receipt.OBSERVED
         }
         if (run.optString("state")=="RUNNING") return true
         val plan = run.optJSONArray("plan") ?: JSONArray()
@@ -202,6 +226,7 @@ internal class A12Coverage(private val current: JSONObject) {
             val counts = entries.map { it.value }
             val started = counts.sumOf { it.initiated }
             val failed = counts.sumOf { it.failures }
+            val gaps = counts.sumOf { it.gaps }
             val remaining = counts.sumOf { (100-it.initiated).coerceAtLeast(0) }
             val floor = counts.minOf { it.sessions.size }
             val workload = if (current.optBoolean("qualification"))
@@ -211,7 +236,7 @@ internal class A12Coverage(private val current: JSONObject) {
             val pending = entries.filter { it.key.phaseCount > 0 }.sumOf { it.key.phaseCount-it.value.phases.size }
             val phase = if (pending>0) " · $pending missing phase samples" else ""
             val timing = if (confirmed>0) " · worst $worstMs ms" else ""
-            appendLine("$experiment · ${entries.size} strata · $started initiated · $confirmed timed · $failed failed$timing$phase$workload")
+            appendLine("$experiment · ${entries.size} strata · $started initiated · $confirmed timed · $failed failed · $gaps gaps$timing$phase$workload")
         }
     }
 }
@@ -228,7 +253,7 @@ internal fun completeA12Feeds(report: JSONObject, expected: Int, start: Long): B
     val sources = hashSetOf<String>()
     for (i in 0 until expected) {
         val feed = feeds.optJSONObject(i) ?: return false
-        val source = feed.optString("source")
+        val source = feed.opt("source") as? String ?: return false
         val first = feed.optLong("firstNs",-1)
         val second = feed.optLong("secondNs",-1)
         if (source.isBlank() || source=="REDACTED" || !sources.add(source) ||

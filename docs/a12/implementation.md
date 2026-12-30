@@ -120,3 +120,20 @@ The Android playback owner holds the current intent in `CameraDecision`. Registr
 `CameraCoordinator` still collects shadow observations on a bounded worker. Its SHADOW messages describe comparisons only. `CAMERA_DECISION` records the production forecast. A forecast, cached object, publication or first submission alone cannot certify physical motion. The admission, ordering and splice adapters retain a reference path for absent native support or an out-of-contract snapshot. A valid native splice rejection never enters the reference path.
 
 The local archive splice applies only to eligible media. Protected playback retains platform security and entitlement checks. Independent playback, secure owners and remote receivers cannot inherit an Android archive proof. No additional player, decoder or feed is created by these policy calls. Retain cold, resident, joined and injected classifications separately. Confirm delivery using the new APK and receiver against the same F1 programme before closing the physical matrix.
+
+## Follow-up after #203
+
+The A12 comparison now checks driver identity, requested and actual height, map and tower state, media origin, body history and readiness. An unverified row cannot establish the baseline. A missing clock, a wrong duration, a mismatched receiver bound, an incomplete feed pair or an unindexed phase leaves a gap. A later failure remains binding even when a callback repeats. Recovery and journal rotation retain failed outcomes.
+
+The Android coordinator now shares a bounded candidate list between forecast and comparison. The first 28 *feasible* timestamps are kept after the strict media-time fence, including playback rate. Policy 17 implements measured acquisition with a thermal cap. Policy 18 bounds manifest work on the publishing device. These changes do not authorize additional traffic on behalf of a remote decoder.
+
+### Coding scope used for progress reporting
+
+Count a work item once when its described mechanism is implemented for the owner that can execute it. Give no fractional credit. This is an engineering checklist, separate from physical qualification. Treat experimental code as implemented only where the item calls for an experiment. Do not extrapolate archive access to protected samples or CAF.
+
+| Checklist | Implemented for the specified scope | Partial or awaiting further integration |
+|---|---|---|
+| A11 build 193 follow-up | 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13 | 3 needs subscriber retention across all compatible owner transitions. 12 needs quality recovery beyond eligible Android-owned outputs. |
+| A12 section 07 | 07d bounded reuse, 07g safe queue control investigation | 07a single lifecycle, 07b universal subscription and cancellation, 07c incremental rebase, 07e shared versioned entry plan, 07f proof of prefix use on each capable owner, 07h full measured policy comparison, 07i remaining platform scheduling and receiver integration. |
+
+This table measures two specific lists. It gives no credit for timing results, device acceptance or the remaining whole-branch manual review. The independent review of the 24 playback cells remains open.

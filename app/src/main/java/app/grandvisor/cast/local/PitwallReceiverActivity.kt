@@ -90,9 +90,10 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pending by mutableStateOf<JSONObject?>(null)
     private var scene by mutableStateOf<VideoScene?>(null)
     private var installedScene: VideoScene? = null
-    private var retainedLayoutReceivedNs = 0L
+    private data class PendingLayout(val model:VideoScene, val receipt:RetainedLayoutSubmission,
+                                     val observation:RetainedEditWindow)
     private var retainedLayoutRevision = 0L
-    private var pendingRetainedLayout: Pair<VideoScene, RetainedLayoutSubmission>? = null
+    private var pendingRetainedLayout: PendingLayout? = null
     private var active by mutableStateOf(false)
     private var generation by mutableIntStateOf(0)
     private var player: ExoPlayer? by mutableStateOf(null)
@@ -860,9 +861,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 }
                             }
                             pendingRetainedLayout = revision?.let {
-                                retainedLayoutReceivedNs = receiptNs
+                                val issuer=connection ?: return
+                                val counters=player?.videoDecoderCounters
+                                val observation=RetainedEditWindow(receiptNs,issuer,generation,timingState.clockEpoch,
+                                    videoDecoderSerial,programmeUnderruns,counters,counters?.droppedBufferCount)
                                 retainedLayoutRevision = it
-                                next to RetainedLayoutSubmission(loadId, it, next.windows.size)
+                                PendingLayout(next,RetainedLayoutSubmission(loadId,it,next.windows.size),observation)
                             }
                             scene = next
                         }
@@ -2845,22 +2849,20 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun reportRetainedLayout(current: ExoPlayer, viewGeneration: Int, submitted: VideoScene) {
-        val (model, receipt) = pendingRetainedLayout ?: return
+        val (model, receipt, observation) = pendingRetainedLayout ?: return
         if (model !== submitted || scene !== model || player !== current || generation != viewGeneration ||
             !active || !renderingReported || pendingAuthorization != null || decoderCount != 1 ||
             receipt.playbackId != playbackId()) return
         val owner = connection?.takeIf { it.secureSession != null } ?: return
-        val acceptedNs = retainedLayoutReceivedNs
+        val acceptedNs = observation.receivedNs
         pendingRetainedLayout = null
+        if (!observation.ownedBy(owner,viewGeneration)) return
         owner.send(FcastProtocol.UI_CONTROL, receipt.packet()
             .put("bufferedMs", current.totalBufferedDuration.coerceIn(0L, 60_000L)))
         val correlation = sceneCodecCorrelation
         val generationAtDraw = correlation?.presentationGeneration
-        val serialAtDraw = videoDecoderSerial
-        val underrunsAtDraw = programmeUnderruns
-        val countersAtDraw = current.videoDecoderCounters
-        val dropsAtDraw = countersAtDraw?.droppedBufferCount
-        val epoch = timingState.clockEpoch
+        val epoch = observation.epoch
+        if (timingState.clockEpoch != epoch) return
         val baseline = correlation?.latestSubmittedFrame()?.latchNs ?: 0L
         if (correlation != null && current.isPlaying) lifecycleScope.launch {
             var first: Long? = null
@@ -2883,15 +2885,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                     first = frame.ptsUs
                     firstNs = System.nanoTime()
                 } else if (frame.ptsUs > before) {
-                    owner.send(FcastProtocol.UI_CONTROL, receipt.packet().put("action","retainedLayoutMoving")
+                    val counters=current.videoDecoderCounters
+                    val moving=observation.addContinuity(receipt.packet(),videoDecoderSerial,programmeUnderruns,
+                        counters,counters?.droppedBufferCount)
+                    owner.send(FcastProtocol.UI_CONTROL, moving.put("action","retainedLayoutMoving")
                         .put("receiverFirstNs",firstNs-acceptedNs)
                         .put("receiverMotionNs",System.nanoTime()-acceptedNs)
                         .put("lanes",app.grandvisor.cast.motionLanes(model))
                         .put("videoDecoders",decoderCount)
-                        .put("sameDecoder",serialAtDraw == videoDecoderSerial)
-                        .put("underruns",programmeUnderruns-underrunsAtDraw)
-                        .put("drops",if (countersAtDraw != null && dropsAtDraw != null &&
-                            countersAtDraw === current.videoDecoderCounters) countersAtDraw.droppedBufferCount-dropsAtDraw else -1)
                         .put("audioEnabled",current.volume > 0f && current.audioFormat != null)
                         .put("firstPtsUs",before).put("nextPtsUs",frame.ptsUs))
                     return@launch

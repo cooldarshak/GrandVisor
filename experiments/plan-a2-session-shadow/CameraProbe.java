@@ -11,6 +11,8 @@ public final class CameraProbe {
     }
 
     private static void decision() {
+        check(NativeSessionShadow.nativeCameraPolicy(1,17,8000,2000,410,0,1)==3);
+        check(NativeSessionShadow.nativeCameraPolicy(1,17,8000,2000,410,1,1)==1);
         check(NativeSessionShadow.nativeCameraPolicy(1,1,10,0,0,0,0)==769);
         check(NativeSessionShadow.nativeCameraPolicy(1,2,0,1,0,2,3)==2);
         long[] times = {10,8,6,6,4};

@@ -33,3 +33,26 @@ internal data class RetainedLayoutSubmission(val playbackId: String, val revisio
         }
     }
 }
+
+/** Receiver-local observation starts when SCENE is accepted, before the
+ * first layout draw. A draw is a prerequisite for a moving receipt, never
+ * a reason to discard faults that occurred while the edit was pending. */
+internal class RetainedEditWindow(
+    val receivedNs: Long, owner: Any, private val generation: Int, val epoch: Long,
+    private val decoderSerial: Long, private val underruns: Long, private val counters: Any?,
+    private val drops: Int?,
+) {
+    private val peer = java.lang.ref.WeakReference(owner)
+    fun ownedBy(owner: Any, generation: Int) = peer.get() === owner && this.generation == generation
+
+    fun addContinuity(packet: JSONObject, serial: Long, currentUnderruns: Long,
+                      currentCounters: Any?, currentDrops: Int?): JSONObject {
+        // A new counters instance (or a reset) has no comparable delta.
+        val delta = if (serial == decoderSerial && counters != null && counters === currentCounters &&
+            drops != null && drops >= 0 && currentDrops != null && currentDrops >= drops)
+            currentDrops - drops else -1
+        return packet.put("sameDecoder",serial == decoderSerial)
+            .put("underruns",if (currentUnderruns >= underruns) currentUnderruns-underruns else -1L)
+            .put("drops",delta)
+    }
+}

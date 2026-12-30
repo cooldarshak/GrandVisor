@@ -37,6 +37,56 @@ class CameraDecisionTest {
         assertEquals(1_800_000L,plan?.entryUs)
     }
 
+    @Test fun sharedQueueMatchesSortedUnionAcrossCapacityAndNativePlan() {
+        // Fill the prefix with late parents. Earlier cuts have to displace
+        // them even after the buffer is full. Include cross-queue duplicates.
+        for (size in listOf(0,1,27,28,29,4096)) {
+            val parents=List(size) { 1_900_000L-it }
+            val cuts=List(size) { 1_800_000L+it%35 } + parents.take(5)
+            val expected=(parents+cuts).distinct().sorted().take(28).toLongArray()
+            val mixed=clock.copy(queuedParentsUs=parents,queuedCutsUs=cuts)
+            assertArrayEquals(expected,cameraEntryTimes(mixed,1_000_000,2_000_000))
+            assertArrayEquals(expected,cameraEntryTimes(
+                mixed.copy(queuedParentsUs=cuts,queuedCutsUs=parents),1_000_000,2_000_000))
+            val plan=snapshot.plan(mixed,1_000_000,2_000_000,1,true,0) { input,out ->
+                assertArrayEquals(expected,input.copyOfRange(24,input.size))
+                reply(input,out)
+                out[6]=expected.firstOrNull() ?: -1L
+                0
+            }
+            assertEquals(expected.firstOrNull() ?: -1L,requireNotNull(plan).entryUs)
+        }
+    }
+
+    @Test fun sharedQueueHonoursHalfOpenIntervalReservationsAndStrictReadMargin() {
+        val mixed=clock.copy(queuedParentsUs=listOf(1_510_000L,1_510_001L,1_510_002L),
+            queuedCutsUs=listOf(1_510_003L,1_510_001L,1_510_000L))
+        assertArrayEquals(longArrayOf(1_510_001L,1_510_002L),cameraEntryTimes(mixed,0,1_510_003L))
+        assertArrayEquals(longArrayOf(1_510_002L),cameraEntryTimes(
+            mixed.copy(reservedThroughUs=1_510_001L),0,1_510_003L))
+        assertArrayEquals(longArrayOf(1_510_002L),cameraEntryTimes(mixed,1_510_002L,1_510_003L))
+        assertTrue(cameraEntryTimes(mixed,1_510_002L,1_510_002L).isEmpty())
+    }
+
+    @Test fun earlyUnreadCutsCannotCrowdOutTheFirstReachableEntry() {
+        val early=List(50) { 1_510_001L + it*1_000L }
+        val mixed=clock.copy(queuedParentsUs=early,queuedCutsUs=listOf(1_800_000L,1_700_000L))
+        val result=snapshot.plan(mixed,0,2_000_000,1,false,350) { input,out ->
+            assertArrayEquals(longArrayOf(1_800_000L),input.copyOfRange(24,input.size))
+            reply(input,out)
+        }
+        assertEquals(1_800_000L,result?.entryUs)
+        assertTrue(cameraEntryTimes(mixed,0,2_000_000,400,2000).isEmpty())
+        assertTrue(cameraEntryTimes(mixed.copy(positionMs=Long.MAX_VALUE),0,Long.MAX_VALUE,400,2000).isEmpty())
+    }
+
+    @Test fun shadowDeadlineUsesTheSameFirstChoiceAsProduction() {
+        assertEquals(100L,CameraCoordinator.pickerSignal(100L,300L,400L))
+        assertEquals(300L,CameraCoordinator.pickerSignal(350L,300L,400L))
+        assertEquals(100L,CameraCoordinator.pickerSignal(100L,null,400L))
+        assertNull(CameraCoordinator.pickerSignal(null,null,400L))
+    }
+
     @Test fun staleReturnAndSeekAreRejectedWithoutReissuing() {
         assertNull(owner.current(77,9))
         assertNull(snapshot.plan(clock,0,2_000_000,1,true,0) { input,out ->

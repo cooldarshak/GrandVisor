@@ -49,12 +49,36 @@ internal object A12Campaign {
         val at=row.optLong("positionMs",-1L)
         val anchor=run.optLong("matchedPosition",-1L)
         if (anchor<0 || at<0 || kotlin.math.abs(at-anchor)>50) return "UNPAIRED_POSITION"
-        val readiness=row.optJSONObject("report")?.optJSONObject("a7")?.optString("category").orEmpty()
-        if (readiness.isBlank() || readiness=="UNKNOWN" || row.optInt("actualHeight")<=0) return "UNPAIRED_READINESS"
-        val signature=listOf("driver","feedCount","actualHeight","requestedHeight","map","tower")
-            .joinToString("|") { row.optString(it) }+"|"+readiness
+        // An opaque A7 label or a different acquisition path cannot seed a
+        // comparison. In particular, two fresh transfers can have different
+        // cached prerequisites or one may be a refetch after the first arm.
+        val report=row.optJSONObject("report") ?: return "UNPAIRED_READINESS"
+        val a7=report.optJSONObject("a7") ?: return "UNPAIRED_READINESS"
+        val readiness=a7.optString("category")
+        val origin=row.optString("origin")
+        val history=a7.optString("bodyHistory")
+        val comparable=when (readiness) {
+            "MOVING" -> origin=="MOVING"
+            "PREPARED" -> origin=="BODY_RESIDENT"
+            "FRESH_NETWORK" -> when (origin) {
+                "REFETCH" -> history=="REFETCH"
+                "COLD","METADATA_AT_APPLY","PLAYLIST_AT_APPLY","MASTER_AT_APPLY","PREWORK","FRESH_BODY_ONLY" ->
+                    history=="UNSEEN_IN_EPOCH"
+                else -> false
+            }
+            else -> false
+        }
+        val driver=row.optString("driver")
+        val actual=row.optInt("actualHeight")
+        val requested=row.optInt("requestedHeight",-1)
+        if (!comparable || a7.opt("senderOnly")!=false || report.optInt("dropped")!=0 ||
+            row.optInt("feedCount")!=2 || !run.has("matchedDriver") || driver.toIntOrNull()!=run.optInt("matchedDriver",-1) ||
+            driver!=row.optString("actualDriver") || actual<=0 || requested<0 || requested>0 && actual!=requested ||
+            row.optString("map").isBlank() || row.opt("tower") !is Boolean) return "UNPAIRED_READINESS"
+        val signature=JSONArray(listOf(driver,actual,requested,row.optString("map"),row.getBoolean("tower"),
+            readiness,origin,history,a7.optString("missingAtApply"))).toString()
         if (!run.has("matchedInputs")) run.put("matchedInputs",signature)
-        return if (run.getString("matchedInputs")==signature) null else "UNPAIRED_READINESS"
+        return if (run.optString("matchedInputs")==signature) null else "UNPAIRED_READINESS"
     }
 
     fun naturalGap(expected:String,actual:String):String? {
@@ -156,6 +180,15 @@ internal object A12Campaign {
         return ordered
     }
 
+    // A receipt can reach disk before the final state transition. Keep an
+    // already recorded failure binding across recovery and journal rotation.
+    fun failure(row: JSONObject): String? = when {
+        row.optString("state")=="FAIL" -> row.optString("reason","FAILED")
+        row.optBoolean("missed") || row.optString("timing")=="Fail" -> "DEADLINE"
+        row.optString("continuity")=="Fail" -> "CONTINUITY_BREAK"
+        else -> null
+    }
+
     fun pending(run: JSONObject, retry: Boolean): List<Int> {
         val attempts = run.getJSONArray("attempts")
         val latest = mutableMapOf<Int,String>()
@@ -163,7 +196,7 @@ internal object A12Campaign {
         if (done!=null) for (key in done.keys()) latest[key.toInt()]=done.getString(key)
         for (i in 0 until attempts.length()) {
             val row = attempts.getJSONObject(i)
-            latest[row.getInt("index")] = row.getString("state")
+            latest[row.getInt("index")] = if (failure(row)!=null) "FAIL" else row.getString("state")
         }
         return (0 until run.getJSONArray("plan").length()).filter {
             latest[it] == null || latest[it] in setOf("INTERRUPTED","RUNNING") ||
@@ -175,10 +208,9 @@ internal object A12Campaign {
         val rows = run.getJSONArray("attempts")
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
-            if (row.optString("state") == "RUNNING") {
-                row.put("state",if (row.optBoolean("missed")) "FAIL" else "INTERRUPTED")
-                    .put("reason","INTERRUPTED")
-            }
+            val failed = failure(row)
+            if (failed!=null) row.put("state","FAIL").put("reason",failed)
+            else if (row.optString("state")=="RUNNING") row.put("state","INTERRUPTED").put("reason","INTERRUPTED")
         }
         if (run.optString("state")=="RUNNING") run.put("state","INTERRUPTED").put("restored",false)
     }
@@ -209,7 +241,7 @@ internal class A12Journal(private val folder: File) {
             val used=run.optString("used").split(",").filter { it.isNotBlank() }.toMutableSet()
             for(i in 0 until rows.length()) {
                 val row=rows.getJSONObject(i)
-                done.put(row.getInt("index").toString(),row.getString("state"))
+                done.put(row.getInt("index").toString(),if (A12Campaign.failure(row)!=null) "FAIL" else row.getString("state"))
                 used.addAll(row.optString("driver").split(",").filter { it.isNotBlank() })
             }
             run.put("done",done).put("part",part+1).put("used",used.joinToString(","))

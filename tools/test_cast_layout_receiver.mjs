@@ -96,6 +96,8 @@ assert.equal(channel.rendered(4),false); // same URL, previous generation
 mediaInfo={contentId:'replacement',customData:{playbackId:'load2'}};
 assert.equal(channel.rendered(4),true);
 assert.equal(messages.at(-1).playbackId,'load2');
+let droppedFrames=3;
+video.getVideoPlaybackQuality=()=>({droppedVideoFrames:droppedFrames});
 const changedLayout={type:'scene',playbackId:'load2',scene:moved,layoutRevision:5};
 custom({senderId:'controller',data:changedLayout});
 custom({senderId:'controller',data:{...changedLayout,layoutRevision:4,scene}});
@@ -103,8 +105,7 @@ assert.deepEqual(packCafTriangles(preparedGeometry),packCafTriangles(quads(moved
 assert.equal(accepted,moved);
 const beforeLayout=messages.length;
 video.readyState=3;video.paused=false;
-let droppedFrames=3;
-video.getVideoPlaybackQuality=()=>({droppedVideoFrames:droppedFrames});
+droppedFrames+=2; // validation-to-first-draw losses still belong to this edit
 video.volume=1;video.muted=false;
 channel.drawnFrame(1.0);channel.drawnFrame(1.0);
 droppedFrames++;
@@ -115,7 +116,7 @@ const {receiverFirstNs,receiverMotionNs,...motion}=messages.at(-1);
 assert.ok(Number.isSafeInteger(receiverFirstNs)&&receiverFirstNs>=0);
 assert.ok(Number.isSafeInteger(receiverMotionNs)&&receiverMotionNs>=receiverFirstNs);
 assert.deepEqual(motion,{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
-  lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000,drops:1,audioEnabled:true});
+  lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000,drops:3,audioEnabled:true});
 // A single picture from a previous revision, pause or replaced load can't
 // complete the pair. Duplicate messages don't clear the first good frame.
 const oldCount=messages.length;
@@ -153,6 +154,14 @@ try{
   if(nowDescriptor)Object.defineProperty(performance,'now',nowDescriptor);
   else delete performance.now;
 }
+// A counter reset or unavailable observation isn't a zero-loss measurement.
+edit(12);droppedFrames=0;channel.drawnFrame(7);channel.drawnFrame(7.04);
+assert.equal(messages.at(-1).layoutRevision,12);
+assert.equal('drops' in messages.at(-1),false);
+video.getVideoPlaybackQuality=()=>{throw Error("optional counter inaccessible");};
+edit(13);channel.drawnFrame(8);channel.drawnFrame(8.04);
+assert.equal(messages.at(-1).layoutRevision,13);
+assert.equal('drops' in messages.at(-1),false);
 delete video.getVideoPlaybackQuality;delete video.volume;delete video.muted;
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
