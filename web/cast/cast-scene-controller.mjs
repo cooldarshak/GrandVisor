@@ -132,17 +132,22 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         nextTiming.begin(id,request.senderId);
       }
       // No owner mutation until timing negotiation and mesh preparation pass.
+      // A transport retry of this load may reset the element, but cannot
+      // reopen an old edit, answer the same probe or roll back stats IDs.
+      const retry=!!id&&id===playbackId&&(request.senderId||null)===sceneSender&&
+        (request.media?.contentId??'')===contentId;
       onScene(next,true,geometry);
       atlas=next;
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
       preparedLayout=null;
       bakedClockId=clockId??'';
-      revision=0;pendingMotion=null;
+      if(!retry)revision=0;
+      pendingMotion=null;
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing=nextTiming;timingAck='';lastResync=-1;lastGoodTiming=-1;
-      clockProbeEpoch=-1;clockProbeSequence=0;
-      statsSequence=0;lastStatsMs=-1;lastAdoptionProbeMs=-1;
+      if(!retry){clockProbeEpoch=-1;clockProbeSequence=0;statsSequence=0;lastStatsMs=-1;}
+      lastAdoptionProbeMs=-1;
       if(staged)try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutPreparationUsed',playbackId:id});}catch{}
       return request;
     } catch(error){report(error.message,request.senderId,requestedId,sourceByWindow.size>0);return null;}
@@ -155,7 +160,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         typeof data.nonce==='string'&&data.nonce.length>0&&data.nonce.length<=64){
         if(!capabilities.has(event.senderId)&&capabilities.size>=4)capabilities.delete(capabilities.keys().next().value);
         capabilities.set(event.senderId,data.nonce);
-        context.sendCustomMessage(NAMESPACE,event.senderId,{type:'timingCapabilities',version:1,
+        sendObservation(event.senderId,{type:'timingCapabilities',version:1,
           nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true});
       }else if(data?.type==='prepareArchiveLayout'){
         if(!baked&&playbackId&&adopted()&&event.senderId===sceneSender&&data.previousId===playbackId&&
@@ -173,18 +178,20 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           }catch{/* Optional preparation cannot fail the incumbent. */}
         }
       }else if(data?.type==='bakedMotionProbe'){
-        if(bakedClockId&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
+        if(bakedClockId&&sceneSender&&adopted()&&!video.seeking&&!video.ended&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&Number.isSafeInteger(data.layoutRevision)&&data.layoutRevision>revision&&
           Number.isSafeInteger(data.targetUtcMs)&&data.targetUtcMs>=946684800000&&data.targetUtcMs<=4102444800000)
           beginMotion(received,data.layoutRevision,1,data.targetUtcMs);
       }else if(data?.type==='bakedClockProbe'){
-        if(bakedClockId&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
+        if(bakedClockId&&sceneSender&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&typeof data.ticket==='string'&&data.ticket.length>0&&data.ticket.length<=80&&
           video.readyState>=2&&!video.seeking&&Number.isFinite(video.currentTime)){
-          const absolute=manager.getAbsoluteTimeForMediaTime(video.currentTime),speed=video.playbackRate;
+          let absolute;
+          try{absolute=manager.getAbsoluteTimeForMediaTime(video.currentTime);}catch{return;}
+          const speed=video.playbackRate;
           if(Number.isFinite(absolute)&&absolute>=946684800&&absolute<=4102444800&&
             Number.isFinite(speed)&&speed>=.25&&speed<=4)
-            context.sendCustomMessage(NAMESPACE,sceneSender,{type:'bakedClockReply',playbackId,
+            sendObservation(sceneSender,{type:'bakedClockReply',playbackId,
               clockId:bakedClockId,ticket:data.ticket,positionUtcMs:Math.round(absolute*1000),
               running:!video.paused&&video.readyState>=3,speed});
         }
@@ -201,7 +208,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           // Consume only an eligible adopted sample; invalid or seeking samples
           // must not advance the high-water mark. Bound replay tracking to two scalars.
           clockProbeEpoch=data.clockEpoch;clockProbeSequence=data.probeSequence;
-          context.sendCustomMessage(NAMESPACE,timing.sender,{type:'clockReply',kind:'clockReply',
+          sendObservation(timing.sender,{type:'clockReply',kind:'clockReply',
             playbackId:timing.id,clockEpoch:data.clockEpoch,probeSequence:data.probeSequence,
             positionMs:position,running:!video.paused&&video.readyState>=3,speed});
         }
@@ -225,7 +232,10 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   });
   manager.addEventListener(framework.events.EventType.ERROR,()=>{invalidateMedia();timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
   for(const name of ['emptied','ended'])video.addEventListener?.(name,invalidateMedia);
-  video.addEventListener?.('pause',()=>{if(pendingMotion)pendingMotion.first=null;});
+  video.addEventListener?.('pause',()=>{
+    if(pendingMotion?.receipt)pendingMotion=null;
+    else if(pendingMotion)pendingMotion.first=null;
+  });
   video.addEventListener?.('seeking',()=>{
     invalidateMedia();
     if(!timing.id||!adopted())return;
@@ -273,30 +283,49 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if(!Number.isFinite(submittedAt)||submittedAt<proof.accepted||submittedAt>observed||
         (!baked&&(video.videoWidth!==atlas.atlasWidth||video.videoHeight!==atlas.atlasHeight))||
         !Number.isFinite(time)||time<0||time>604800||video.paused||video.readyState<2){
+        if(proof.receipt)pendingMotion=null;
         proof.first=null;return;
       }
       if(proof.targetUtcMs!==null){
         let absolute;
-        try{absolute=manager.getAbsoluteTimeForMediaTime(time);}catch{return;}
-        if(!Number.isFinite(absolute)||absolute*1000<proof.targetUtcMs||absolute*1000-proof.targetUtcMs>15000)return;
+        try{absolute=manager.getAbsoluteTimeForMediaTime(time);}catch{absolute=null;}
+        if(!Number.isFinite(absolute)||absolute*1000<proof.targetUtcMs||absolute*1000-proof.targetUtcMs>15000){
+          if(proof.receipt)pendingMotion=null;
+          proof.first=null;return;
+        }
       }
       const pts=Math.round(time*1e6);
+      if(proof.receipt){
+        // At most one retry, only on another advancing draw for the same
+        // revision. Keep the original timing, PTS, drop and audio samples.
+        if(pts===proof.receipt.nextPtsUs)return;
+        pendingMotion=null;
+        if(pts>proof.receipt.nextPtsUs&&pts-proof.receipt.nextPtsUs<=1e6)
+          sendObservation(sceneSender,proof.receipt);
+        return;
+      }
       if(proof.first===null||pts<proof.first||pts-proof.first>1e6){
         proof.first=pts;proof.firstAt=observed;return;
       }
       if(pts===proof.first)return;
-      pendingMotion=null;
       const dropped=droppedFrames();
-      try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutMoving',playbackId,layoutRevision:proof.id,
+      let audioEnabled;
+      try{
+        const {muted,volume}=video;
+        if(typeof muted==='boolean'&&Number.isFinite(volume))audioEnabled=!muted&&volume>0;
+      }catch{/* Optional status is unknown. */}
+      const receipt={type:'layoutMoving',playbackId,layoutRevision:proof.id,
         receiverFirstNs:Math.round((proof.firstAt-proof.accepted)*1e6),
         receiverMotionNs:Math.round((observed-proof.accepted)*1e6),
         ...(Number.isSafeInteger(dropped)&&Number.isSafeInteger(proof.dropped)&&dropped>=proof.dropped?
           {drops:dropped-proof.dropped}:{}),
-        ...(typeof video.muted==='boolean'&&Number.isFinite(video.volume)?
-          {audioEnabled:!video.muted&&video.volume>0}:{}),
-        visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes,...sampledAtlas()}:{}),firstPtsUs:proof.first,nextPtsUs:pts});}catch{/* Observations cannot fail video. */}
+        ...(audioEnabled===undefined?{}:{audioEnabled}),
+        visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes,...sampledAtlas()}:{}),firstPtsUs:proof.first,nextPtsUs:pts};
+      if(sendObservation(sceneSender,receipt)){
+        if(pendingMotion===proof)pendingMotion=null;
+      }else proof.receipt=receipt;
     },
-    rendered:(sources,frameMediaTime)=>{
+    rendered:(sources,frameMediaTime,onValidated)=>{
       // The CAF player must have adopted this exact media, not the previous
       // load whose final frame can remain visible during preparation.
       if(!atlas||sources!==atlas.sources||!adopted())return false;
@@ -325,6 +354,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         return [crop?.width??atlas.sourceDisplayWidth??atlas.sourceCodedWidth??atlas.atlasWidth/(atlas.atlasColumns??atlas.sources),
           crop?.height??atlas.sourceDisplayHeight??atlas.sourceCodedHeight??atlas.atlasHeight];
       });
+      // Delivery of an observation can fail independently of the draw.
+      // Only a fully validated, adopted picture can uncover the canvas.
+      onValidated?.();
       return sendObservation(bakedClock?sceneSender:undefined,{type:'rendering',sources,playbackId,
         ...(sourceCrops?{sourceCrops}:{}),
         ...(outputHandoff?{positionMs}:{}),...(bakedClock?{bakedClock}:{})});

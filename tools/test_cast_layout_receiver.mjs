@@ -175,9 +175,41 @@ assert.equal(load({senderId:'controller',media:{customData:{pitwallScene:scene,p
 assert.equal(channel.hasTiming(),false);
 assert.equal(accepted,moved);
 const publish=context.sendCustomMessage;
-context.sendCustomMessage=()=>{throw Error('sender left');};
-assert.equal(channel.rendered(4),false);
+let attempts=[],uncovered=0;
+context.sendCustomMessage=(_,sender,packet)=>{attempts.push(packet);throw Error('sender left');};
+assert.equal(channel.rendered(4,9,()=>uncovered++),false);
+assert.equal(uncovered,1);
+mediaInfo.customData.playbackId='old';
+assert.equal(channel.rendered(4,9,()=>uncovered++),false);
+assert.equal(uncovered,1);
+mediaInfo.customData.playbackId='load2';
+// An optional capability reply failure is not a playback error.
+const errorCount=errors.length;
+custom({senderId:'controller',data:{type:'timingHello',version:1,nonce:'temporary'}});
+assert.equal(errors.length,errorCount);
+attempts=[];
+edit(15);drawnFrame(9);drawnFrame(9.04);drawnFrame(9.04);
+assert.equal(attempts.length,1);
 context.sendCustomMessage=publish;
+const retryCount=messages.length;
+drawnFrame(9.08);drawnFrame(9.12);
+assert.equal(messages.length,retryCount+1);
+assert.deepEqual(messages.at(-1),attempts[0]);
+// A failed retry cannot spin, cross an edit, or acquire a later clock.
+context.sendCustomMessage=(_,sender,packet)=>{attempts.push(packet);throw Error('still disconnected');};
+edit(16);drawnFrame(10);drawnFrame(10.04);drawnFrame(10.08);drawnFrame(10.12);
+assert.equal(attempts.length,3);
+assert.deepEqual(attempts[1],attempts[2]);
+edit(17);drawnFrame(11);drawnFrame(11.04);
+context.sendCustomMessage=publish;
+edit(18);drawnFrame(12);drawnFrame(12.04);
+assert.equal(messages.length,retryCount+2);
+assert.equal(messages.at(-1).layoutRevision,18);
+assert.equal(load(nextRequest),nextRequest);
+edit(18);drawnFrame(13);drawnFrame(13.04);
+assert.equal(messages.length,retryCount+2);
+edit(19);drawnFrame(14);drawnFrame(14.04);
+assert.equal(messages.at(-1).layoutRevision,19);
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
 assert.equal(load(nativeLoad),null);
@@ -227,6 +259,10 @@ mediaInfo={contentId:'baked',customData:{playbackId:'baked4'}};
 assert.equal(channel.sampleStats(11249),false);
 assert.equal(channel.sampleStats(11250),true);
 assert.equal(messages.at(-1).seq,1);
+assert.equal(load(statsNext),statsNext);
+assert.equal(channel.sampleStats(11251),false);
+assert.equal(channel.sampleStats(16250),true);
+assert.equal(messages.at(-1).seq,2);
 // Malformed or sub-floor explicit crops are rejected before a new CAF load
 // replaces the currently adopted scene.
 const badCrop={...scene,sourceRects:Array.from({length:4},()=>({x:0,y:0,width:1280,height:540}))};
@@ -326,6 +362,16 @@ bakedAbsoluteTime=1700000011.24;drawnFrame(11.24);bakedAbsoluteTime=1700000010.5
 assert.equal(messages.at(-1).type,'layoutMoving');
 assert.equal(messages.at(-1).layoutRevision,7);
 assert.equal('sampledRects' in messages.at(-1),false);
+// A lost wall-clock mapping invalidates the first baked sample.
+custom({senderId:'controller',data:{type:'bakedMotionProbe',playbackId:'baked5',clockId:'producer',
+  layoutRevision:8,targetUtcMs:1700000011200}});
+bakedAbsoluteTime=1700000011.3;drawnFrame(11.3);
+bakedAbsoluteTime=NaN;drawnFrame(11.34);
+bakedAbsoluteTime=1700000011.38;drawnFrame(11.38);
+assert.equal(messages.at(-1).layoutRevision,7);
+bakedAbsoluteTime=1700000011.42;drawnFrame(11.42);
+assert.equal(messages.at(-1).firstPtsUs,11380000);
+bakedAbsoluteTime=1700000010.5;
 const bakedProbe={type:'bakedClockProbe',playbackId:'baked5',clockId:'producer',ticket:'probe1'};
 const beforeBakedProbe=messages.length;
 custom({senderId:'unexpected',data:bakedProbe});

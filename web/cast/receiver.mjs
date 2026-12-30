@@ -106,6 +106,7 @@ function renderTiming(fit){
   if(complete)channel?.timingDrawn({version:1,epoch:f.clockEpoch,sequence:f.sequence,geometry:f.geometry,tableId:f.tableId,rows,cars,towerDrawn,mapDrawn});
 }
 let scene=null,mesh=null,reported=false,failed=false,channel=null,loadReady=false;
+let nextReportAt=0;
 let loadEpoch=0, frameSerial=0, uploadedFrame=null, videoCallback=null;
 let layoutRevision=0, uploadedLayout=-1,triangleCount=0,textureWidth=0,textureHeight=0,subImageEnabled=true;
 let fitKey=null,cachedFit=null;
@@ -125,7 +126,7 @@ function watchVideoFrame(epoch){
   });
 }
 function resetFrameOwner(waitForData=true){
-  loadEpoch++;frameSerial=0;frameMediaTime=null;frameSubmittedAt=null;uploadedFrame=null;drawGate.invalidate();
+  loadEpoch++;nextReportAt=0;frameSerial=0;frameMediaTime=null;frameSubmittedAt=null;uploadedFrame=null;drawGate.invalidate();
   if(waitForData)loadReady=false;
   if(videoCallback!==null&&typeof video.cancelVideoFrameCallback==='function')
     video.cancelVideoFrameCallback(videoCallback);
@@ -210,7 +211,16 @@ function render(videoTick=false){
       }
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.
-      if(!reported&&channel?.rendered(scene.sources,frameMediaTime)){reported=true;canvas.hidden=false;message('');}
+      if(!reported&&performance.now()>=nextReportAt){
+        const epoch=loadEpoch;
+        const delivered=channel?.rendered(scene.sources,frameMediaTime,()=>{
+          if(epoch!==loadEpoch)return;
+          canvas.hidden=false;message('');
+          // A disconnected sender must not cause a message on every frame.
+          nextReportAt=performance.now()+250;
+        });
+        if(epoch===loadEpoch&&delivered)reported=true;
+      }
       // A missing optional timing surface cannot retire a working video owner.
       try{renderTiming(fit);}catch{hudPanels.forEach(hideHud);hideOvertakes();}
     }catch(error){failed=true;scheduler.cancel();canvas.hidden=true;hudPanels.forEach(hideHud);hideOvertakes();message(error.message);channel?.failed(error.message);}
@@ -227,9 +237,9 @@ channel=attachCastScene(context,cast.framework,video,(next,newLoad,geometry)=>{
   }
   if(newLoad){reported=false;canvas.hidden=true;resetFrameOwner();hudPanels.forEach(hideHud);hideOvertakes(true);}
   scene=next;
-  if(!reported)message('Loading video with the phone layout…');
+  if(!reported&&canvas.hidden)message('Loading video with the phone layout…');
   requestDraw();
-},(text,keepPicture)=>{if(!keepPicture||!reported)message(text);},requestDraw);
+},(text,keepPicture)=>{if(!keepPicture||canvas.hidden)message(text);},requestDraw);
 // Independent bounded wake for CAF adoption, timing expiry while paused and
 // stats. No raster loop while an idle or paused receiver has no timing work.
 setInterval(()=>{
