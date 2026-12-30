@@ -243,10 +243,80 @@ class AppState(
         clearProjection?.takeIf { atlas != null && it.generation == atlas.generation &&
             it.tileIds == tiles.map { tile -> tile.id }.toSet() && selectionMatchesInstalledAtlas(atlas) }
 
+    private var pendingLayoutSignal: Long? = null
+    private var solvedLayout: Pair<Long,CameraPublication>? = null
+    private var localRevisionObserver: Job? = null
+
+    private fun bindSolvedLayout(signal:Long, revision:Long) {
+        val content = tiles.firstOrNull()?.contentId ?: return
+        if (tiles.any { it.contentId != content } || externalDisplayActive || inPip ||
+            cameraDecisions.current(content,hudClockEpoch) != null) return
+        val remote = castPlaybackHandedOff
+        val route = when {
+            remote && receiverIdentity() != null -> 3L
+            protectedRollingSceneActive -> 2L
+            singleDecoderSceneActive -> 1L
+            else -> return
+        }
+        if (!cameraDecisions.begin(content,hudClockEpoch,signal,2,0L,route)) return
+        val request = cameraDecisions.current(content,hudClockEpoch) ?: return
+        val binding = CameraPublication(request,tiles.map { it.channel },if (remote) receiverIdentity() else null)
+        if (remote) cameraBinding = binding
+        else if (request.observeRevision(revision,remote=false,finished=false)) solvedLayout = revision to binding
+    }
+
+    private fun observeSolvedLayout(host:FeedPlayer,atlas:app.grandvisor.scene.InstalledAtlasDescriptor,scene:VideoScene) {
+        val (revision,binding) = solvedLayout ?: return
+        if (castLayoutRevision.value != revision || !binding.request.current()) {
+            solvedLayout = null
+            return
+        }
+        if (scene != videoScene(canvasW,canvasH,atlas)) return
+        solvedLayout = null
+        observeLocalRevision(binding,host,atlas,scene,revision)
+    }
+
+    // Scene callbacks report geometry changes only. Subsequent pictures
+    // arrive on the codec submission signal even when the layout is fixed.
+    private fun observeLocalRevision(binding:CameraPublication,host:FeedPlayer,
+                                     atlas:app.grandvisor.scene.InstalledAtlasDescriptor,
+                                     scene:VideoScene,revision:Long) {
+        val request = binding.request
+        val correlation = host.sceneCodecCorrelation
+        val generation = correlation.presentationGeneration
+        fun owns() = request.current() && !castPlaybackHandedOff &&
+            installedAtlasFor(host) === atlas && scene.sourceRevision == atlas.sourceRevision &&
+            correlation.presentationGeneration == generation && observedActiveVideoDecoders == 1 &&
+            (if (protectedRollingScene?.descriptor === atlas) protectedRollingScene?.submitted else submittedClearScene) === scene &&
+            binding.matches(request.content,hudClockEpoch,tiles.map { it.channel },null) &&
+            matchesPublishedLanes(scene,atlas.sourceLabels)
+        if (!owns()) return
+        localRevisionObserver?.cancel()
+        localRevisionObserver = scope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(1_440L) {
+                var after = maxOf(request.signal,correlation.latestSubmittedFrame()?.latchNs ?: 0L)
+                var prior: Long? = null
+                while (owns()) {
+                    val frame = correlation.awaitSubmissionAfter(after,generation) ?: break
+                    if (!owns() || frame.formatId != atlas.codecFormatId ||
+                        correlation.atlasFence.submittedDescriptor() !== atlas) break
+                    after = frame.latchNs
+                    val pts = prior
+                    if (pts != null && frame.ptsUs > pts) {
+                        request.observeRevision(revision,remote=false,finished=true)
+                        break
+                    }
+                    prior = frame.ptsUs
+                }
+            }
+        }
+    }
+
     internal fun onClearSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene) {
         val atlas = host.installedArchiveAtlas ?: return
         if (isInstalledClearSceneOwner(host, atlas) && scene.atlasGeneration == atlas.generation) {
             submittedClearScene = scene
+            observeSolvedLayout(host,atlas,scene)
             pickerLane?.takeIf { it.installed && scene.sourceRevision == atlas.sourceRevision }?.let { lane ->
                 host.sceneCodecCorrelation.atlasFence.installedSubmissionUs(atlas)?.let { lane.clock.observe(it, System.nanoTime()) }
             }
@@ -566,7 +636,6 @@ class AppState(
         var submitted: app.grandvisor.scene.VideoScene? = null
         var crop: RollingCrop? = null
         var publication: CameraPublication? = null
-        var firstSwap: app.grandvisor.scene.SceneCodecTimestampCorrelation.FrameIdentity? = null
         val publishedLayout get() = crop?.layout ?: layout
         val sourceLabels: List<String> get() = descriptor.sourceLabels
     }
@@ -641,25 +710,11 @@ class AppState(
         } else if (scene.sourceRevision != rolling.descriptor.sourceRevision) return
         rolling.submitted = scene
         rolling.publication?.let { binding ->
-            val revision = rolling.descriptor.sourceRevision
-            if (!binding.request.current() || revision != scene.sourceRevision ||
-                binding.request.epoch != hudClockEpoch) {
-                rolling.publication = null
-            } else if (observedActiveVideoDecoders == 1 && matchesPublishedLanes(scene, rolling.sourceLabels) &&
-                binding.matches(binding.request.content, hudClockEpoch, tiles.map { it.channel }, null)) {
-                val frame = host.sceneCodecCorrelation.latestSubmittedFrame()
-                val first = rolling.firstSwap
-                if (frame != null && frame.latchNs >= binding.request.signal &&
-                    frame.formatId == rolling.descriptor.codecFormatId) {
-                    if (first == null || first.generation != frame.generation || frame.ptsUs < first.ptsUs) {
-                        rolling.firstSwap = frame
-                    } else if (frame.ptsUs > first.ptsUs && frame.latchNs > first.latchNs) {
-                        binding.request.observeRevision(revision, remote=false, finished=true)
-                        rolling.publication = null
-                    }
-                }
-            } else rolling.firstSwap = null
+            rolling.publication = null
+            if (rolling.descriptor.sourceRevision == scene.sourceRevision)
+                observeLocalRevision(binding,host,rolling.descriptor,scene,scene.sourceRevision)
         }
+        observeSolvedLayout(host,rolling.descriptor,scene)
         if (directorCoverageFeeds.isNotEmpty() || directorPitFeeds.isNotEmpty())
             recordDirectorShotPicture { directorProtectedWindowSubmitted(it) }
         protectedDirectorSubmission?.let { (atlas, expected) ->
@@ -7499,6 +7554,10 @@ class AppState(
     private fun advanceHudClockEpoch(){
         retireCameraInputs()
         cameraBinding = null
+        localRevisionObserver?.cancel()
+        localRevisionObserver = null
+        pendingLayoutSignal = null
+        solvedLayout = null
         cameraDecisions.invalidate()
         directorCoverageNotice=null
         directorPitVisits=emptyList()
@@ -25097,6 +25156,7 @@ class AppState(
     }
 
     private fun applyLayoutChoice(mode: LayoutMode) {
+        val signal = System.nanoTime()
         mapGrabbed = false
         pendingNamedLayout = null
         activeNamedLayoutId = null
@@ -25174,6 +25234,7 @@ class AppState(
                 .putString(PREF_OVERLAY_LAYOUT, OverlayLayoutMode.DOCKED.name)
                 .apply()
         }
+        pendingLayoutSignal = signal
         handPlaced = false
         layoutRequest++
         showChrome()
@@ -25626,6 +25687,10 @@ class AppState(
                 finishNamedLayoutIfPending(width, height)
             }
             layoutDone = request
+            pendingLayoutSignal?.let { signal ->
+                pendingLayoutSignal = null
+                bindSolvedLayout(signal,castLayoutRevision.value+1L)
+            }
             castLayoutRevision.value++
             if (beforeMap != null) {
                 val after = activeMapPanel.let { Area(it.x, it.y, it.w, it.h) }
