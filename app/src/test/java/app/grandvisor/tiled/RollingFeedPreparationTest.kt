@@ -17,6 +17,50 @@ class RollingFeedPreparationTest {
     private fun staged(responseExpiry: Long = 2_500, snapshot: DefaultNetworkEpochReducer.Snapshot = network) =
         RollingFeedHandoff(programme, authority, snapshot, 1_000, responseExpiry, window, body)
 
+    @Test fun directorSharesManualPermitAndCannotRenameOrRetirePickerClaim() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1000L }
+        val picker = listOf(programme)
+        val duplicate = programme.copy(label = "director")
+        val extra = programme.copy(label = "other", manifestUrl = "https://example.test/other.mpd")
+        val owner = this
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var closed = 0
+        fun offer() = object : RollingFeedPreparation {
+            override val window = PublishedMediaWindow(7_000,10_000)
+            override fun reusable(nowMs: Long) = true
+            override fun close() { closed++ }
+        }
+        pool.retain(picker,1000)
+        val manual = async {
+            pool.acquire(owner,programme,2500) {
+                started.complete(Unit)
+                release.await()
+                offer()
+            }
+        }
+        withTimeout(2000) { started.await() }
+        val added = pool.retainAlongside(picker,listOf(duplicate,extra,extra),1000)
+        assertEquals(listOf(extra),added)
+        val director = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,added.single(),2500) {
+                check(release.isCompleted)
+                offer()
+            }
+        }
+        yield()
+        assertFalse(director.isCompleted)
+        release.complete(Unit)
+        assertNotNull(manual.await())
+        assertNotNull(director.await())
+        assertEquals(setOf(programme,extra),pool.ready.keys)
+        pool.retainAlongside(picker,emptyList(),1100)
+        assertEquals(setOf(programme),pool.ready.keys)
+        assertEquals(1,closed)
+        pool.close()
+        assertEquals(2,closed)
+    }
+
     @Test fun successorJoinsOnePendingReadWithoutInheritingOldPresentation() = runBlocking<Unit> {
         val pool=PublishedReadPool(1) { 1000L }
         // The real handoff registers its target before dispatching a waiter.

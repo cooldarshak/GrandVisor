@@ -1,5 +1,10 @@
 package app.grandvisor.cast.local
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,6 +99,33 @@ class PairedArchiveHandoffTest {
         body.put("handoffNativeWindow", JSONObject().put("startMs", 6_000L).put("endMs", 7_000L))
         staged.accept(packet)
         assertNull(staged.playingPosition(true, 1f, 2_000L))
+    }
+
+    @Test fun handoffWakesOnlyForEligibleClockAndDrawWithoutWaitingForWatchdog() = runBlocking<Unit> {
+        val staged = PairedArchiveHandoff("candidate") { 500L }
+        withTimeout(2_500L) {
+            val motion = async(start = CoroutineStart.UNDISPATCHED) {
+                staged.awaitEvidence(60_000L) { staged.playingPosition(true, 1f, 2_000L) != null }
+            }
+            staged.accept(status("candidate", epoch = 3L))
+            staged.accept(FcastProtocol.Packet(FcastProtocol.RENDERING, JSONObject().put("playbackId", "old")))
+            yield()
+            assertFalse(motion.isCompleted)
+            staged.accept(FcastProtocol.Packet(FcastProtocol.RENDERING, JSONObject().put("playbackId", "candidate")))
+            motion.await()
+            staged.timingSent(3L, 5L)
+            val panels = async(start = CoroutineStart.UNDISPATCHED) {
+                staged.awaitEvidence(60_000L) { staged.timingReady(true, true) }
+            }
+            staged.accept(drawn(3L, 5L, rows = 20, cars = 0))
+            staged.accept(drawn(2L, 5L, rows = 20, cars = 20))
+            yield()
+            assertFalse(panels.isCompleted)
+            staged.accept(drawn(3L, 5L, rows = 20, cars = 20))
+            panels.await()
+            // Evidence delivered before registration must be observed as well.
+            staged.awaitEvidence(60_000L) { staged.timingReady(true, true) }
+        }
     }
 
     private fun status(id: String, epoch: Long, state: Int = 1, buffering: Boolean = false) =

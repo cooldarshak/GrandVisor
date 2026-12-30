@@ -19,6 +19,25 @@ import org.robolectric.annotation.Config
 @Config(sdk=[36])
 @OptIn(UnstableApi::class)
 class PreparedTimelineAwaiterTest {
+    @Test fun playRequestWakesBeforeTheSilentOwnerWatchdog() = runBlocking {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+        try {
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+                PreparedTimelineAwaiter.awaitClock(player, 5000L, recheckMs = 4000L) { player.playWhenReady }
+            }
+            assertFalse(waiting.isCompleted)
+            player.playWhenReady = true
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(withTimeout(1500L) { waiting.await() })
+            var silent = false
+            val detached = async(start = CoroutineStart.UNDISPATCHED) {
+                PreparedTimelineAwaiter.awaitClock(player, 5000L, recheckMs = 10L) { silent }
+            }
+            silent = true
+            assertTrue(withTimeout(1500L) { detached.await() })
+        } finally { player.release() }
+    }
+
     @Test fun emptyRequiredSetNeverCertifiesTimeline() = runBlocking {
         assertFalse(PreparedTimelineAwaiter.await(emptyList(), 50, { true }, "empty"))
     }

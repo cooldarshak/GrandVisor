@@ -2,6 +2,10 @@ package app.grandvisor.cast.local
 
 import app.grandvisor.cast.CastRecoveryPolicy
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import java.util.UUID
 
@@ -38,6 +42,19 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
     private val issuedTiming = LinkedHashSet<Long>()
     private var timingEpoch = -1L
     private var timingDraw: Draw? = null
+
+    // Packet handling and the handoff both run on the controller dispatcher.
+    // StateFlow rechecks on subscription, including a packet that beat the waiter.
+    // A wake is never evidence of a clock, picture, or successful draw.
+    private val revisions = MutableStateFlow(0L)
+
+    suspend fun awaitEvidence(watchdogMs: Long, ready: () -> Boolean) {
+        if (ready()) return
+        if (withTimeoutOrNull(watchdogMs) { revisions.first { ready() } } != null) {
+            // Never commit a transfer inside the receiver's packet handler.
+            yield()
+        }
+    }
 
     fun timingSent(epoch: Long, sequence: Long) {
         if (timingEpoch != epoch) {
@@ -85,23 +102,36 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
         val body = packet.body ?: return
         if (body.optString("playbackId") != loadId) return
         when (packet.opcode) {
-            FcastProtocol.RENDERING -> rendered = true
-            FcastProtocol.PLAYBACK_UPDATE -> acceptStatus(body)
+            FcastProtocol.RENDERING -> {
+                if (rendered) return
+                rendered = true
+                revisions.value++
+            }
+            FcastProtocol.PLAYBACK_UPDATE -> {
+                val previous = status
+                acceptStatus(body)
+                if (previous !== status) revisions.value++
+            }
             FcastProtocol.TIMING -> if (body.optString("kind") == "handoffDrawn") {
                 val epoch = body.optLong("clockEpoch", -1L)
                 val sequence = body.optLong("sequence", -1L)
                 val rows = body.optInt("rows", -1)
                 val cars = body.optInt("cars", -1)
                 if (epoch == timingEpoch && sequence in issuedTiming &&
-                    sequence > 0L && rows in 0..24 && cars in 0..24)
+                    sequence > 0L && rows in 0..24 && cars in 0..24) {
                     timingDraw = Draw(epoch, sequence, rows, cars)
+                    revisions.value++
+                }
             }
             FcastProtocol.UI_CONTROL -> when (body.optString("action")) {
                 "outputHandoffAligned" -> {
                     val (ticket, beforeEpoch) = alignRequest ?: return
                     val epoch = body.optLong("clockEpoch", -1L)
                     if (body.optString("ticket") == ticket && epoch > beforeEpoch &&
-                        body.optLong("frameGeneration", -1L) > 0L) alignedEpoch = epoch
+                        body.optLong("frameGeneration", -1L) > 0L) {
+                        alignedEpoch = epoch
+                        revisions.value++
+                    }
                 }
                 "outputHandoffVolumeApplied" -> {
                     val (ticket, volume) = volumeRequest ?: return

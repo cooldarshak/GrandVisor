@@ -5,6 +5,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun obsoleteLayoutCannotRetireAnotherLayoutOrAZeroLaneCameraEdit() {
+        for (route in 1L..3L) {
+            val decision = CameraDecision { _,_ -> -1 }
+            fun layout() = decision.begin(77,8,System.nanoTime(),2,0L,route,layoutOnly=true)
+            assertTrue(layout())
+            val obsolete = requireNotNull(decision.current(77,8))
+            assertTrue(layout())
+            val replacement = requireNotNull(decision.current(77,8))
+            obsolete.retireLayout()
+            assertTrue(replacement.current())
+            replacement.retireLayout()
+            assertNull(decision.current(77,8))
+            assertTrue(layout())
+            val completed = requireNotNull(decision.current(77,8))
+            assertTrue(completed.observeRevision(3,route==3L,false))
+            assertTrue(completed.observeRevision(3,route==3L,true))
+            assertNull(decision.current(77,8))
+            for (priority in 2..3) {
+                assertTrue(layout())
+                val pending = requireNotNull(decision.current(77,8))
+                assertTrue(decision.begin(77,8,System.nanoTime(),priority,0L,route))
+                val camera = requireNotNull(decision.current(77,8))
+                pending.retireLayout()
+                camera.retireLayout()
+                assertFalse(layout())
+                assertTrue(camera.current())
+                decision.invalidate()
+            }
+        }
+    }
+
     @Test fun verifiedHandoffReplansEarlierParentWithoutLosingLaneOriginsOrRenewingIntent() {
         for (priority in 2..3) {
             val receipts=mutableListOf<List<Long>>()

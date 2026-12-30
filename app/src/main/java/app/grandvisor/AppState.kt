@@ -246,11 +246,22 @@ class AppState(
     private var pendingLayoutSignal: Long? = null
     private var solvedLayout: Pair<Long,CameraPublication>? = null
     private var localRevisionObserver: Job? = null
+    private var layoutExpiry: Job? = null
+
+    // Evidence watchdog only. It must never cancel a feed or block a new edit.
+    private fun expireLayout(binding: CameraPublication, afterMs: Long) {
+        layoutExpiry?.cancel()
+        layoutExpiry = scope.launch {
+            kotlinx.coroutines.delay(afterMs)
+            if (solvedLayout?.second === binding) solvedLayout = null
+            if (cameraBinding === binding) cameraBinding = null
+            binding.request.retireLayout()
+        }
+    }
 
     private fun bindSolvedLayout(signal:Long, revision:Long) {
         val content = tiles.firstOrNull()?.contentId ?: return
-        if (tiles.any { it.contentId != content } || externalDisplayActive || inPip ||
-            cameraDecisions.current(content,hudClockEpoch) != null) return
+        if (tiles.any { it.contentId != content } || externalDisplayActive || inPip) return
         val remote = castPlaybackHandedOff
         val route = when {
             remote && receiverIdentity() != null -> 3L
@@ -258,16 +269,23 @@ class AppState(
             singleDecoderSceneActive -> 1L
             else -> return
         }
-        if (!cameraDecisions.begin(content,hudClockEpoch,signal,2,0L,route)) return
+        if (!cameraDecisions.begin(content,hudClockEpoch,signal,2,0L,route,layoutOnly=true)) return
         val request = cameraDecisions.current(content,hudClockEpoch) ?: return
         val binding = CameraPublication(request,tiles.map { it.channel },if (remote) receiverIdentity() else null)
-        if (remote) cameraBinding = binding
-        else if (request.observeRevision(revision,remote=false,finished=false)) solvedLayout = revision to binding
+        solvedLayout = null
+        if (remote) {
+            cameraBinding = binding
+            expireLayout(binding,15_001L)
+        } else if (request.observeRevision(revision,remote=false,finished=false)) {
+            solvedLayout = revision to binding
+            expireLayout(binding,1_440L)
+        } else request.retireLayout()
     }
 
     private fun observeSolvedLayout(host:FeedPlayer,atlas:app.grandvisor.scene.InstalledAtlasDescriptor,scene:VideoScene) {
         val (revision,binding) = solvedLayout ?: return
         if (castLayoutRevision.value != revision || !binding.request.current()) {
+            binding.request.retireLayout()
             solvedLayout = null
             return
         }
@@ -290,7 +308,11 @@ class AppState(
             (if (protectedRollingScene?.descriptor === atlas) protectedRollingScene?.submitted else submittedClearScene) === scene &&
             binding.matches(request.content,hudClockEpoch,tiles.map { it.channel },null) &&
             matchesPublishedLanes(scene,atlas.sourceLabels)
-        if (!owns()) return
+        if (!owns()) {
+            request.retireLayout()
+            return
+        }
+        if (request.layoutOnly) layoutExpiry?.cancel()
         localRevisionObserver?.cancel()
         localRevisionObserver = scope.launch {
             kotlinx.coroutines.withTimeoutOrNull(1_440L) {
@@ -309,7 +331,7 @@ class AppState(
                     prior = frame.ptsUs
                 }
             }
-        }
+        }.also { job -> job.invokeOnCompletion { request.retireLayout() } }
     }
 
     internal fun onClearSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene) {
@@ -2662,8 +2684,11 @@ class AppState(
                                 if (relay.ready && relay.coversHandoffClock(incumbentPosition())) {
                                     val layout = awaitCastLayout { nativeCastScene(relay) }
                                     if (relay.coversHandoffClock(incumbentPosition())) scene = layout
+                                    // A successful publication aged out during layout. Rebase
+                                    // immediately. Only unsuccessful captures need retry pacing.
+                                    continue
                                 }
-                                if (scene == null) kotlinx.coroutines.delay(250L)
+                                kotlinx.coroutines.delay(250L)
                             }
                         }
                         val layout = scene ?: return@launch
@@ -2727,7 +2752,9 @@ class AppState(
                 val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                     var correction = 0L
                     repeat(3) { attempt ->
-                        while (current() && drift() == null) kotlinx.coroutines.delay(40L)
+                        while (current() && drift() == null) {
+                            candidate.awaitEvidence(40L) { !current() || drift() != null }
+                        }
                         if (!current()) return@withTimeoutOrNull false
                         if (aligned()) return@withTimeoutOrNull true
                         if (attempt == 2) return@withTimeoutOrNull false
@@ -2736,7 +2763,9 @@ class AppState(
                         val target = (alignedTarget + correction).takeIf { it < duration } ?: alignedTarget
                         val started = android.os.SystemClock.elapsedRealtime()
                         if (!candidate.requestAlignment(link, target)) return@withTimeoutOrNull false
-                        while (current() && drift() == null) kotlinx.coroutines.delay(40L)
+                        while (current() && drift() == null) {
+                            candidate.awaitEvidence(40L) { !current() || drift() != null }
+                        }
                         if (!current()) return@withTimeoutOrNull false
                         if (aligned()) return@withTimeoutOrNull true
                         val lag = drift() ?: return@withTimeoutOrNull false
@@ -2769,7 +2798,11 @@ class AppState(
                                     candidate.timingSent(packetEpoch, timing.lastIssuedSequence)
                                 else timing.requestFullRefresh()
                             }
-                            kotlinx.coroutines.delay(100L)
+                            // Re-evaluate on evidence without raising the 10 Hz resend cap.
+                            candidate.awaitEvidence(100L) {
+                                !current() || !aligned() ||
+                                    candidate.timingReady(requestedMap != MapMode.OFF, requestedTower)
+                            }
                         }
                         false
                     } == true
@@ -7556,6 +7589,8 @@ class AppState(
         cameraBinding = null
         localRevisionObserver?.cancel()
         localRevisionObserver = null
+        layoutExpiry?.cancel()
+        layoutExpiry = null
         pendingLayoutSignal = null
         solvedLayout = null
         cameraDecisions.invalidate()
@@ -12522,8 +12557,10 @@ class AppState(
         if (directed) return
         if (scene != null && labels != null) {
             if (tiles.size != windows || !matchesPublishedLanes(scene, labels)) return
-            matchingReceiverPublication()?.dispatch(if (localChosen) localLoadId else googleLoadId,
-                revision, System.nanoTime())
+            matchingReceiverPublication()?.let { binding ->
+                if (binding.dispatch(if (localChosen) localLoadId else googleLoadId,revision,System.nanoTime()) &&
+                    binding.request.layoutOnly) expireLayout(binding,15_001L)
+            }
         }
         val pending = receiverObservation ?: return
         if (selectionTrace === pending.trace && windows == pending.channels.size && receiverMatches(pending)) {
@@ -15483,35 +15520,36 @@ class AppState(
             if (!preserveProgramme || previousScene == null) return
             val player = host.feed.playerOrNull ?: return
             val start = android.os.SystemClock.elapsedRealtime()
-            while (true) {
+            PreparedTimelineAwaiter.awaitClock(player, recoveryLeftMs, recheckMs = 25L) {
                 validateSelection()
                 if (host.feed.archiveSceneSession !== previousScene || host.feed.playerOrNull !== player ||
-                    !playing || !player.playWhenReady || player.playerError != null) return
-                val stalled = player.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+                    !playing || !player.playWhenReady || player.playerError != null) return@awaitClock true
                 val elapsed = android.os.SystemClock.elapsedRealtime() - start
                 val reserve = mediaAdmission && elapsed < 750L && player.isPlaying &&
                     app.grandvisor.tiled.ArchiveCameraChange.yieldToProgramme(false,
                         player.totalBufferedDuration, previousScene.recentCameraReadMs())
-                if ((!stalled && !reserve) || elapsed >= recoveryLeftMs) {
-                    recoveryLeftMs = (recoveryLeftMs - elapsed).coerceAtLeast(0L)
-                    if (elapsed > 0L && DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                        "CAMERA_PROGRAMME_YIELD elapsedMs=$elapsed stalled=$stalled bufferedMs=${player.totalBufferedDuration}")
-                    if (stalled) throw IOException(CameraBlock.BUFFERING.detail)
-                    return
-                }
-                kotlinx.coroutines.delay(25L)
+                !reserve && player.playbackState != androidx.media3.common.Player.STATE_BUFFERING
             }
+            validateSelection()
+            if (host.feed.archiveSceneSession !== previousScene || host.feed.playerOrNull !== player ||
+                !playing || !player.playWhenReady || player.playerError != null) return
+            val elapsed = android.os.SystemClock.elapsedRealtime() - start
+            recoveryLeftMs = (recoveryLeftMs - elapsed).coerceAtLeast(0L)
+            val stalled = player.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+            if (elapsed > 0L && DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "CAMERA_PROGRAMME_YIELD elapsedMs=$elapsed stalled=$stalled bufferedMs=${player.totalBufferedDuration}")
+            if (stalled) throw IOException(CameraBlock.BUFFERING.detail)
         }
         suspend fun awaitActiveEdit() {
             if (!preserveProgramme || previousScene == null) return
             val player = host.feed.playerOrNull ?: return
             val start = android.os.SystemClock.elapsedRealtime()
-            while (app.grandvisor.tiled.ArchiveCameraChange.awaitResume(
+            PreparedTimelineAwaiter.awaitClock(player, 2_500L, recheckMs = 32L) {
+                validateSelection()
+                !app.grandvisor.tiled.ArchiveCameraChange.awaitResume(
                     host.feed.archiveSceneSession === previousScene && host.feed.playerOrNull === player,
                     player.playerError == null, playing && player.playWhenReady, player.isPlaying,
-                    android.os.SystemClock.elapsedRealtime() - start)) {
-                validateSelection()
-                kotlinx.coroutines.delay(32L)
+                    android.os.SystemClock.elapsedRealtime() - start)
             }
             validateSelection()
             if (!playing || !player.playWhenReady) {
@@ -23180,6 +23218,7 @@ class AppState(
     private fun prepareDirectorDemand(programme: Tile, visits: List<DirectorPitVisit>, shots: List<DirectorShot>) {
         if (settings.directorMode != DirectorMode.AUTO ||
             cameraRecovery.level < CameraLevel.METADATA) {
+            publishedFeedHandoff?.dropAttached()
             cancelDirectorReadWait()
             return
         }
@@ -23197,6 +23236,7 @@ class AppState(
                 (key.channel in demanded || directorCoverageRequests.publishing(
                     key.channel.racingNumber.toString(),key.copy(director=false),android.os.SystemClock.elapsedRealtime()))
         if (wanted.isEmpty()) {
+            publishedFeedHandoff?.dropAttached()
             cancelDirectorReadWait()
             priorCameraDemand = emptyList()
             selectedInputs.retain { keepInput(it,emptyList()) }
@@ -23300,6 +23340,7 @@ class AppState(
         if (automatic && programme != null) {
             prepareDirectorDemand(programme, activeVisits, detected)
         } else {
+            publishedFeedHandoff?.dropAttached()
             cancelDirectorReadWait()
             selectedInputs.retain { !it.director }
         }
@@ -23902,11 +23943,24 @@ class AppState(
         val receiver: Boolean,
         val transport: androidx.media3.datasource.DataSource.Factory?,
         val pool: app.grandvisor.tiled.PublishedReadPool,
+        val primary: List<F1DashFeedCapture.Feed>,
         val resourceCurrent: () -> Boolean,
         val authorized: () -> Boolean,
     ) {
         val probes get() = pool.ready
-        fun close() = pool.close()
+        var attached = emptyList<F1DashFeedCapture.Feed>()
+        var directorWork: Job? = null
+        fun dropAttached() {
+            if (attached.isEmpty()) return
+            attached = emptyList()
+            directorWork?.cancel()
+            directorWork = null
+            pool.retain(primary,android.os.SystemClock.elapsedRealtime())
+        }
+        fun close() {
+            directorWork?.cancel()
+            pool.close()
+        }
     }
     private var publishedFeedHandoff: PublishedFeedHandoff? = null
 
@@ -24052,11 +24106,11 @@ class AppState(
 
     /** Determine the published overlap and keep exact, fresh offer preparation
      * available to the next selection. The producer owns video and DRM. */
-    private fun preparePublishedWindows(programme: Tile, channels: List<Channel>, epoch: Long,
+    private fun preparePublishedWindows(programme: Tile, requested: List<Channel>, epoch: Long,
                                         shot: DirectorShot? = null, sheet: FeedPicker? = null,
                                         due: Map<Channel,Long> = emptyMap(),urgent:Boolean=false,eventDemand:Boolean=false) {
         if (a7Job?.isActive == true || PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running ||
-            cameraRecovery.level == CameraLevel.OFF || !isLive && !replayManifestOwner() || !PlanRProduction.prefetch || channels.isEmpty() || !api.hasMultiview ||
+            cameraRecovery.level == CameraLevel.OFF || !isLive && !replayManifestOwner() || !PlanRProduction.prefetch || requested.isEmpty() || !api.hasMultiview ||
             !directorLiveProgrammeHasReserve() || !playing || benchmarkSeekPending ||
             MediaOriginRecovery.programmeReads.get() != 0 || (!urgent && archiveCompositionStarting) ||
             protectedCompositionHost?.feed?.recoveringProgramme == true || castBusy || avcRetentionUnderPressure ||
@@ -24067,11 +24121,6 @@ class AppState(
         val now = android.os.SystemClock.elapsedRealtime()
         val fast=CameraCoordinator.acquisition(programme.contentId)
         val jitterMs=if (fast && a12Running) a12ReadJitterMs.coerceIn(0L,80L) else 0L
-        // Do not let an unrelated event invalidate an explicit user's
-        // already-admitted probe or the one-shot claim during Apply.
-        if (eventDemand && (picker != null || adoptedLiveSheet != null) &&
-            publishedFeedHandoff?.authorized?.invoke() == true &&
-            (livePreparation?.isActive == true || publishedFeedHandoff?.probes?.isNotEmpty()==true)) return
         if (!urgent && sheet == null && livePreparation?.isActive == true && livePreparedCurrent?.invoke() == true) return
         val principal = api
         val session = sessions[programme.contentId] ?: return
@@ -24086,9 +24135,19 @@ class AppState(
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
         val replay = !isLive
         val owners = tiles.map { it.id to it.feed }
-        val streams = tiles.map { it.feed.sourceStream } + channels.map { ch ->
-            runCatching { session.channelStream(ch,programme.contentId) }.getOrNull() ?: return
+        val incumbent = tiles.map { it.feed.sourceStream }
+        val labels = incumbent.mapTo(hashSetOf()) { it.profileLabel }
+        val offers = requested.mapNotNull { ch ->
+            val offer = runCatching { session.channelStream(ch,programme.contentId) }.getOrNull()
+                ?: return@mapNotNull null
+            if (Uri.parse(offer.url).scheme != "https" ||
+                offer.profileGroup != programme.feed.sourceStream.profileGroup ||
+                !labels.add(offer.profileLabel)) return@mapNotNull null
+            ch to offer
         }
+        if (offers.isEmpty()) return
+        val channels = offers.map { it.first }
+        val streams = incumbent + offers.map { it.second }
         // Candidate probes are independent offers, not an installed layout.
         // Permit replacement lookahead even with all ten slots occupied.
         if (streams.size !in 2..(if (eventDemand) 19 else 10) || streams.any { Uri.parse(it.url).scheme != "https" ||
@@ -24124,6 +24183,40 @@ class AppState(
             it.content==programme.contentId && it.receiver==receiver &&
                 it.resourceCurrent() && now-livePreparedAt in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }
+        // Preserve the manual claim, including its labels, clock, expiry
+        // and readiness. Acquire only unrelated manifests on the same pool.
+        if (eventDemand && (picker != null || adoptedLiveSheet != null) &&
+            previous != null && previous.authorized()) {
+            val pool = previous.pool
+            if (thermal >= 3 || isTv || pickerLowRam) pool.resize(1)
+            val extra = pool.retainAlongside(previous.primary,feeds.drop(owners.size),now)
+            if (previous.attached == extra && previous.directorWork?.isActive == true) return
+            previous.directorWork?.cancel()
+            previous.attached = extra
+            if (extra.isEmpty()) return
+            val deadline = livePreparedAt + PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+            previous.directorWork = scope.launch {
+                // Enqueue the picker's children first, including on a one-lane TV.
+                kotlinx.coroutines.yield()
+                for (feed in extra) launch probe@{
+                    val channel = channels[feeds.indexOf(feed) - owners.size]
+                    val left = deadline - android.os.SystemClock.elapsedRealtime()
+                    if (publishedFeedHandoff !== previous || !previous.authorized() ||
+                        !current() || channel !in priorCameraDemand || left <= 0L) return@probe
+                    pool.acquire(scope,feed,left) {
+                        if (publishedFeedHandoff !== previous || !previous.authorized() ||
+                            !current() || channel !in priorCameraDemand ||
+                            cameraRecovery.level < CameraLevel.METADATA ||
+                            !directorLiveProgrammeHasReserve() || MediaOriginRecovery.programmeReads.get() > 0)
+                            return@acquire null
+                        val capture = F1ArchiveFeedCapture(userAgent,token,entitlement,
+                            dataSourceFactory=previous.transport,recoveryPriority=OriginRecoveryPriority.PREPARATION)
+                        try { capture.preparePublishedFeed(feed,replay) } finally { capture.reset() }
+                    }
+                }
+            }
+            return
+        }
         if (previous!=null && previous.authorized() && livePreparedCurrent?.invoke()==true &&
             livePreparedChannels.containsAll(channels)) {
             // A completed request can have no usable input after an IO error,
@@ -24136,6 +24229,7 @@ class AppState(
             if (app.grandvisor.tiled.PublishedProbeReuse.skipLookup(
                     livePreparation?.isActive==true,now-livePreparedAt,complete)) return
         }
+        publishedFeedHandoff?.directorWork?.cancel()
         livePreparation?.cancel()
         val transport = if (receiver) {
             previous?.transport ?:
@@ -24153,7 +24247,7 @@ class AppState(
             ?: app.grandvisor.tiled.PublishedReadPool(concurrency)
         pool.retain(feeds,now)
         pool.resize(concurrency)
-        val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,::resourceCurrent) {
+        val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,feeds,::resourceCurrent) {
             (cameraRecovery.level>=CameraLevel.METADATA || urgent && cameraRecovery.reason=="INPUT") &&
                 authorized() && android.os.SystemClock.elapsedRealtime() - now in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }

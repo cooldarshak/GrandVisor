@@ -78,7 +78,7 @@ internal class CameraDecision(
     // cut. A delayed callback cannot consume an earlier reservation.
     private var armed: Transfer? = null
 
-    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long, val nativeActive:Boolean = false) {
+    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long, val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
         @Volatile private var committed=false
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
@@ -96,7 +96,10 @@ internal class CameraDecision(
         fun observeRevision(revision:Long, remote:Boolean, finished:Boolean):Boolean =
             synchronized(this@CameraDecision) {
                 if (!current() || revision<=0L) return@synchronized false
-                if (!nativeActive) return@synchronized true
+                if (!nativeActive) {
+                    if (finished) active = null
+                    return@synchronized true
+                }
                 val route=state[46]
                 if (if (remote) route!=3L else route !in 1L..2L) return@synchronized false
                 if (transition(if (finished) 10L else 9L,id,epoch,
@@ -108,6 +111,11 @@ internal class CameraDecision(
                 }
                 true
             }
+        // Layout observers can finish after an unrelated camera edit has begun.
+        // A zero lane mask alone is insufficient: removals can also have one.
+        fun retireLayout() = synchronized(this@CameraDecision) {
+            if (layoutOnly && current()) invalidate()
+        }
         fun current() = active === this
         fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
             Snapshot(this,epoch,authorised,decoders,heat,pressure)
@@ -115,7 +123,9 @@ internal class CameraDecision(
     fun higherPriorityPending(content:Long, epoch:Long, priority:Int, nowNs:Long = System.nanoTime()):Boolean =
         current(content,epoch)?.let { it.priority > priority && nowNs < it.deadline } == true
 
-    @Synchronized fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0):Boolean {
+    @Synchronized fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0,
+                            layoutOnly:Boolean=false):Boolean {
+        if (layoutOnly && (mask != 0L || priority != 2 || active?.layoutOnly == false)) return false
         if (higherPriorityPending(content,epoch,priority)) return false
         if (epoch<0 || signal<=0 || signal>System.nanoTime() || priority !in 2..3 ||
             mask !in 0L..1023L || route !in 0L..3L) return false
@@ -137,7 +147,7 @@ internal class CameraDecision(
         state=candidate
         candidate=retired
         active=Request(content,epoch,signal,priority,id,
-            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask,status==0)
+            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask,status==0,layoutOnly)
         return true
     }
     fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }

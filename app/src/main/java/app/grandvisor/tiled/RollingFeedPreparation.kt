@@ -190,6 +190,16 @@ internal class PublishedReadPool(limit: Int,
         return if (elapsed in 0L until budget) budget - elapsed else 0L
     }
 
+    // Secondary readers share the same permits. A manual label wins even
+    // when the same locator has a different label in the Director draft.
+    fun retainAlongside(primary: List<F1DashFeedCapture.Feed>, secondary: List<F1DashFeedCapture.Feed>,
+                        now: Long): List<F1DashFeedCapture.Feed> {
+        val claimed = primary.mapTo(hashSetOf(), ::identity)
+        val added = secondary.filter { claimed.add(identity(it)) }
+        retain(primary + added, now)
+        return added
+    }
+
     fun retain(feeds: List<F1DashFeedCapture.Feed>, now: Long) {
         val wanted = if (closed) emptyMap() else feeds.associateBy(::identity)
         retained = wanted
