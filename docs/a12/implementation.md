@@ -231,3 +231,26 @@ No component or test count establishes a sub-700 ms cold selection, physical pro
 - Run `python3 scripts/a12_qualification.py export1.zip export2.zip` to compare exported checkpoints. A legacy interrupted export without a part number can be superseded only by a restored final export with matching metadata and an exact longer event prefix. Keep the original files. Conflicting attempts retain all failure reasons and lose timing credit.
 - The pairedResources section groups observed runs by owner, build, experiment, operation, origin and workload. It pairs exact positions and conditions only within a session and run. Ambiguous or missing controls, incomplete resource samples, failures or missing restoration prevent comparison. Percentiles are across session medians. The paired median interval uses a two-sided sign test when enough sessions exist. The result cannot authorize adoption. No matched physical workload, JNI allocation profile or rollback result follows from a host fixture.
 - Physical items remain open for phone, Android TV, GrandVisor Cast and Google Cast, separately for live and replay, clear and authorized protected media. The comparisons cannot supply missing receiver audio clocks, per-lane baked presentation or an in-place secure source transition with incompatible geometry. Never replace a healthy protected player merely to force a quality upgrade. Keep the deliberate AVC multi-decoder configuration.
+
+### Integration checkpoint after build 204
+
+The 12/13 and 4/9 entries above describe earlier revisions. All thirteen A11 follow-ups and nine A12 §07 mechanisms now have implementation work. Coverage of a mechanism counts neither as universal support nor as a passed gate. In particular the following constraints apply.
+
+* A11 item 12 uses the continuity rules recorded at the end of A11.md. A receiver needing an incompatible initialization, decoder dimension or crop keeps the current picture. No forced reload.
+* A12 07a, 07c and 07i use af6b2c7, 7bf2c82 and 68d9577. A picker edit rebases against exact retained offers. Rolling and remote publications use their own revision identity. A layout may share an incumbent edit, but never displaces an active manual transfer. A receiver callback cannot be counted as a local frame.
+* A12 07e–f use af6b2c7 and 841dc15. Record the exact dispatch, accepted prefix lengths, parent and final cut for indexed clear playback. No prefix credit for an unsupported live, protected or receiver reader. A failed early offer must keep the full read available. Keep the original 07b, d, g and h safeguards on authorization, subscriber ownership, renderer fences and shadow comparisons.
+
+| A12.5 stage | Code to exercise | Required evidence |
+|---|---|---|
+| 01 | 32e2341, 841dc15 and fc31bbc | Reordered exports, loss counters and independent HUD controls per owner |
+| 02 | 9f955ac and ceaa027 | Invalidate an offer during prefix inspection and preserve incumbent video and audio |
+| 03 | 7bf2c82 and 68d9577 | Late revisions, disjoint layout changes and manual supersession with diagnostics off |
+| 04 | 1b53c87 | Partial shots, pit visits crossing a busy interval, forecast stalls and HUD frame deadlines |
+| 05 | 2545346 | Expire authorization and worker capacity between playlist and media, check one authorized body |
+| 06 | af6b2c7 and 160bc46 | Stalled socket, continuous priority traffic and receiver motion independent of ACK |
+| 07 | 841dc15 and 9f955ac | Missing or reordered prefix, stale ownership at claim, seek and PTS change |
+| 08 | b17348c, dbfde2f, 7e71faa and 03850c6 | Compatible promotion, incompatible refusal and clock readiness while the main programme continues |
+| 09 | 1cf7791, 2485ec2 and 5e3b556 | Locked workload and rollback, native allocation and contention, p95 and user-visible change |
+| 10 | 32e2341 and fc31bbc | Trace every attempt, exact removal identity, account for missing physical clocks and restored state |
+
+Keep reuse experimental until measured. A texture submission cannot certify display. Remote audio counters, baked per-window visibility and unsupported protected paths stay unknown without independent evidence. Each of the 24 route cells has its own acceptance record. This checkpoint records code only.
