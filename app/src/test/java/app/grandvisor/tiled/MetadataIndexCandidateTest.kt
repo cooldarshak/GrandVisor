@@ -60,6 +60,7 @@ class MetadataIndexCandidateTest {
     }
     private class OwnedBackend:MetadataIndexShadow.Backend {
         val entries=LinkedHashMap<Long,Long>()
+        val weights=mutableMapOf<Long,Long>()
         var ownedPuts=0
         var ownedPrunes=0
         var legacyPuts=0
@@ -77,7 +78,15 @@ class MetadataIndexCandidateTest {
             if(reject){out.fill(0);out[0]=1;out[1]=0;out[2]=Long.MAX_VALUE;out[3]=999999;return true}
             val before=entries.keys.toSet()
             when(op){
-                7->{ownedPuts++;entries.remove(key);entries[key]=at;while(entries.size>8)entries.remove(entries.keys.first())}
+                7->{
+                    assertEquals(38,out.size)
+                    ownedPuts++
+                    entries.remove(key)
+                    entries[key]=at
+                    weights[key]=weight
+                    while(entries.size>11 || entries.keys.sumOf { weights.getValue(it) } > 512*1024L)
+                        entries.remove(entries.keys.first())
+                }
                 8->{ownedPrunes++;entries.entries.removeAll{it.value<=at}}
                 else->error("unexpected mutation $op")
             }
@@ -86,6 +95,35 @@ class MetadataIndexCandidateTest {
             removed.forEachIndexed{i,id->out[3+i]=id};return true
         }
     }
+    @Test fun fullProgrammeAndTenVideoInitsUseRealBytesOnImportAndReplacement() {
+        for (native in listOf(false, true)) {
+            val backend=OwnedBackend()
+            var owner: Any? = null
+            val cache=FiniteArchiveMetadataReuse(indexMode={
+                if (owner == null) FiniteArchiveMetadataReuse.IndexMode.OFF else FiniteArchiveMetadataReuse.IndexMode.CANDIDATE
+            }, indexFactory={MetadataIndexShadow(backend)},ordinaryIndexOwner={owner},nowMs={100L})
+            val scope=cache.scope("ua","auth","entitlement")
+            val keys=(0..10).map { FiniteArchiveMetadataReuse.InitKey("stream-$it",0,1) }
+            // Seven 64 KiB video headers plus four 16 KiB headers occupy the old ceiling exactly.
+            for ((id,key) in keys.withIndex()) {
+                val size=(if (id < 7) 64 else 16)*1024
+                assertTrue(scope.rememberInit(key,ByteArray(size),100))
+            }
+            if (native) owner=Any()
+            for (key in keys) assertNotNull(scope.initialization(key))
+            assertEquals(512L*1024,cache.payloadOwnership()["logicalBytes"])
+            if(native) assertEquals(512L*1024,backend.weights.values.sum())
+            assertFalse(scope.rememberInit(keys.last(),ByteArray(65537),100))
+            assertEquals(16*1024,scope.initialization(keys.last())!!.size)
+            assertTrue(scope.rememberInit(keys.last(),ByteArray(16*1024+1),100))
+            assertNull(scope.initialization(keys.first()))
+            assertEquals(448L*1024+1,cache.payloadOwnership()["logicalBytes"])
+            keys.drop(1).forEach { assertNotNull(scope.initialization(it)) }
+            assertEquals(0L,cache.lookupTotals()["INDEX_CANDIDATE_FALLBACK"])
+            cache.clear()
+        }
+    }
+
     @Test fun ordinaryOwnerAdoptsAuthorizedWarmMetadataInAccessOrderOnce() {
         val backend=OwnedBackend()
         var owner: Any?=null
@@ -94,18 +132,18 @@ class MetadataIndexCandidateTest {
             if(owner==null)FiniteArchiveMetadataReuse.IndexMode.OFF else FiniteArchiveMetadataReuse.IndexMode.CANDIDATE
         },indexFactory={MetadataIndexShadow(backend)},ordinaryIndexOwner={owner},nowMs={now})
         val scope=cache.scope("ua","auth","entitlement")
-        val keys=(0L..8L).map{FiniteArchiveMetadataReuse.InitKey("fixture",it,1)}
-        for(i in 0..7)assertTrue(scope.rememberInit(keys[i],byteArrayOf(i.toByte()),100L+i))
+        val keys=(0L..11L).map{FiniteArchiveMetadataReuse.InitKey("fixture",it,1)}
+        for(i in 0..10)assertTrue(scope.rememberInit(keys[i],byteArrayOf(i.toByte()),100L+i))
         assertNotNull(scope.initialization(keys.first()))
         val original=cache.payloadOwnership()
         owner=Any()
         assertArrayEquals(byteArrayOf(0),scope.initialization(keys.first()))
         assertEquals(original,cache.payloadOwnership())
-        assertEquals(listOf(201L,202L,203L,204L,205L,206L,207L,200L),backend.entries.values.toList())
-        assertTrue(scope.rememberInit(keys[8],byteArrayOf(8),100))
+        assertEquals(listOf(201L,202L,203L,204L,205L,206L,207L,208L,209L,210L,200L),backend.entries.values.toList())
+        assertTrue(scope.rememberInit(keys[11],byteArrayOf(11),100))
         assertNull(scope.initialization(keys[1]))
         assertNotNull(scope.initialization(keys[0]))
-        assertEquals(9,backend.ownedPuts)
+        assertEquals(12,backend.ownedPuts)
         assertEquals(0,backend.legacyPuts)
         assertEquals(0L,cache.lookupTotals()["INDEX_CANDIDATE_FALLBACK"])
         now=200
@@ -144,11 +182,11 @@ class MetadataIndexCandidateTest {
         val cache=FiniteArchiveMetadataReuse(indexMode={FiniteArchiveMetadataReuse.IndexMode.CANDIDATE},
             indexFactory={MetadataIndexShadow(backend)},nowMs={now})
         val scope=cache.scope("ua","auth","entitlement")
-        val keys=(0L..8L).map{FiniteArchiveMetadataReuse.InitKey("fixture",it,1)}
+        val keys=(0L..11L).map{FiniteArchiveMetadataReuse.InitKey("fixture",it,1)}
         for(key in keys)assertTrue(scope.rememberInit(key,byteArrayOf(1),100))
-        assertEquals(9,backend.ownedPuts);assertEquals(0,backend.legacyPuts)
+        assertEquals(12,backend.ownedPuts);assertEquals(0,backend.legacyPuts)
         assertNull(scope.initialization(keys.first()));assertArrayEquals(byteArrayOf(1),scope.initialization(keys.last()))
-        assertEquals(8L,cache.payloadOwnership()["logicalBytes"])
+        assertEquals(11L,cache.payloadOwnership()["logicalBytes"])
         now=200
         assertNull(scope.initialization(keys.last()));assertEquals(1,backend.ownedPrunes)
         assertEquals(0L,cache.payloadOwnership()["logicalBytes"])
@@ -356,8 +394,8 @@ class MetadataIndexCandidateTest {
         assertTrue(scope.rememberPlaylistUntil(key,playlist,210,true,raw,"wifi"))
         cache.discardUnusedPickerWarmups()
         assertEquals(0L,bytes())
-        repeat(9){scope.rememberInit(init.copy(offset=it.toLong()),ByteArray(it+1),100)}
-        assertEquals((2..9).sum().toLong(),bytes())
+        repeat(12){scope.rememberInit(init.copy(offset=it.toLong()),ByteArray(it+1),100)}
+        assertEquals((2..12).sum().toLong(),bytes())
         cache.scope("ua","new","entitlement")
         assertEquals(0L,bytes())
         assertNull(scope.initialization(init))

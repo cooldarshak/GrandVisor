@@ -175,6 +175,10 @@ internal class SceneAtlasFrameFence {
         // A render thread can already have latched the abandoned image. A
         // delayed swap must never complete a later request on this surface.
         staged?.let { change ->
+            // Both representations share a generation. A cancelled swap must
+            // not become evidence for the incumbent's PTS after the stage drops.
+            submitted = 0L
+            invalidateSubmission?.invoke()
             for (slot in representations.indices) {
                 if (representations[slot] == change.target.codecFormatId) dimensionsMatch[slot] = false
             }

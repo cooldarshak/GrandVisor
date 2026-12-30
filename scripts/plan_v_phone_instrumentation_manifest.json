@@ -30,6 +30,7 @@
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest#controlReceiptsProveCallbackOutcomeOnTheActualBoundReducer",
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest#batchedNativeMapPoseMatchesActualKotlinDrawOwner",
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest#shadowChannelChecksVersionAndOwnerGeneration",
+    "app.grandvisor.PlanA2NativeSessionShadowAndroidTest#metadataIndexAcceptsFullMembershipAndReturnsEveryRetirementAcrossJni",
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest#metadataLookupCandidateUsesFreshExactMembershipAndRetiresOnMismatch",
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest#nativeArchiveLaneCandidateRunsActualFifoOwnerAndRetiresOnClose",
     "app.grandvisor.PlanA2SelectionShadowObserverAndroidTest#stoppingAndReopeningSameReplayRejectsPriorReceiptsAndSeekTargets",

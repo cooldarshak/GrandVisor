@@ -2504,8 +2504,8 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_deliv
         let result=env.byte_array_from_slice(&descriptor);
         descriptor.fill(0);
         match result{
-            Ok(value)=>Some(value.into_raw()),
-            Err(_)=>{crate::fragment_storage::release(id);None}
+            Ok(value) if stream.confirm_delivery(ordinal) => Some(value.into_raw()),
+            _ => {crate::fragment_storage::release(id);None}
         }
     }));
     match result{Ok(Some(array))=>array,_=>std::ptr::null_mut()}
@@ -2634,22 +2634,43 @@ pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_retire(_env:JNIEnv<'_
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_open(
     env:JNIEnv<'_>,_class:JClass<'_>,mode:jint,request:jni::objects::JByteArray<'_>,head:jboolean,start:jlong,length:jlong)->jlong{
-    media_http_open_jni(env,mode,request,head,start,length,false)
+    media_http_open_jni(env,mode,request,head,start,length,false,None)
 }
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_openWithRole(
     env:JNIEnv<'_>,_class:JClass<'_>,mode:jint,request:jni::objects::JByteArray<'_>,head:jboolean,start:jlong,length:jlong,speculative:jboolean)->jlong{
-    media_http_open_jni(env,mode,request,head,start,length,speculative!=0)
+    media_http_open_jni(env,mode,request,head,start,length,speculative!=0,None)
 }
-fn media_http_open_jni(mut env:JNIEnv<'_>,mode:jint,request:jni::objects::JByteArray<'_>,head:jboolean,start:jlong,length:jlong,speculative:bool)->jlong{
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_openTimed(
+    env:JNIEnv<'_>,_class:JClass<'_>,mode:jint,request:jni::objects::JByteArray<'_>,head:jboolean,start:jlong,length:jlong,
+    speculative:jboolean,out:JLongArray<'_>)->jlong{
+    media_http_open_jni(env,mode,request,head,start,length,speculative!=0,Some(out))
+}
+fn media_http_open_jni(mut env:JNIEnv<'_>,mode:jint,request:jni::objects::JByteArray<'_>,head:jboolean,start:jlong,length:jlong,
+    speculative:bool,out:Option<JLongArray<'_>>)->jlong{
     guarded(||{
+        if let Some(array)=out.as_ref(){
+            if array.is_null() || env.get_array_length(array).ok()!=Some(10){return -1;}
+        }
         let Ok(n)=env.get_array_length(&request)else{return -1;};
         if n<=0||n>128*1024{return -1;}
         let Ok(mut packet)=env.convert_byte_array(&request)else{return -1;};
         let Ok(thread)=env.call_static_method("java/lang/Thread","currentThread","()Ljava/lang/Thread;",&[]).and_then(|v|v.l())else{packet.fill(0);return -1;};
-        let result=crate::media_http::open(mode,&packet,head!=0,start,length,speculative,||
-            env.call_method(&thread,"isInterrupted","()Z",&[]).and_then(|v|v.z()).unwrap_or(true));
+        let mut cancelled=||env.call_method(&thread,"isInterrupted","()Z",&[]).and_then(|v|v.z()).unwrap_or(true);
+        let mut spans=[-1;6];
+        let result=if out.is_some(){
+            crate::media_http::open_timed(mode,&packet,head!=0,start,length,speculative,&mut cancelled,&mut spans,true)
+        }else{
+            crate::media_http::open(mode,&packet,head!=0,start,length,speculative,&mut cancelled)
+        };
         packet.fill(0);
+        if let Some(array)=out{
+            if env.set_long_array_region(&array,0,&spans).is_err(){
+                if let Ok(id)=result{crate::media_http::close(id);}
+                return -9;
+            }
+        }
         result.unwrap_or_else(|e|e)
     })
 }
@@ -2682,6 +2703,20 @@ pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_read(
         match result{Ok(n)=>n as i64,Err(e)=>e}
     });
     result as jint
+}
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_closeTimed(
+    env:JNIEnv<'_>,_class:JClass<'_>,id:jlong,out:JLongArray<'_>)->jboolean{
+    if guarded(||{
+        let mut waits=[-1;4];
+        if !crate::media_http::close_timed(id,&mut waits){return 0;}
+        // A missing diagnostic destination never strands a response or
+        // changes the true retirement result.
+        if !out.is_null() && env.get_array_length(&out).ok()==Some(10){
+            let _=env.set_long_array_region(&out,6,&waits);
+        }
+        1
+    })==1{1}else{0}
 }
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_NativePlanRHttp_close(
@@ -2820,8 +2855,8 @@ pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeMetadataInd
     catch_unwind(AssertUnwindSafe(||{
         if version!=1||keys.is_null(){return 0;}
         let Ok(count)=env.get_array_length(&keys)else{return 0;};
-        if !(0..=32).contains(&count){return 0;}
-        let mut ids=[0i64;32];
+        if !(0..=crate::metadata_index::MAX as i32).contains(&count){return 0;}
+        let mut ids=[0i64;crate::metadata_index::MAX];
         if env.get_long_array_region(&keys,0,&mut ids[..count as usize]).is_err(){return 0;}
         a2_metadata_index().command(h,op,kind,key,scope,at,weight,flags,&ids[..count as usize]).unwrap_or(0)
     })).unwrap_or(0)
@@ -2831,7 +2866,7 @@ pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeMetadataInd
     env:JNIEnv<'_>,_class:JClass<'_>,version:jint,handle:jlong,op:jint,kind:jint,key:jlong,scope:jlong,
     at:jlong,weight:jlong,flags:jint,out:JLongArray<'_>)->jint{
     catch_unwind(AssertUnwindSafe(||{
-        if version!=1||env.get_array_length(&out).ok()!=Some(35){return 0;}
+        if version!=1||env.get_array_length(&out).ok()!=Some(crate::metadata_index::RECEIPT_WORDS as i32){return 0;}
         let Some(receipt)=a2_metadata_index().mutate(handle,op,kind,key,scope,at,weight,flags)else{return 0;};
         i32::from(env.set_long_array_region(&out,0,&receipt).is_ok())
     })).unwrap_or(0)

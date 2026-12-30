@@ -20,8 +20,10 @@ public class HttpProbe {
         String key=(body?"body-":"headers-")+protocol;
         Path marker=Path.of(System.getenv("A31_STALL_FIXTURE"),key);
         var ready=new java.util.concurrent.CountDownLatch(1);
+        long[] stalled=new long[10];
+        Arrays.fill(stalled,-1);
         var probe=new java.util.concurrent.FutureTask<Long>(()->{
-            long handle=NativePlanRHttp.openWithRole(protocol,request(origin+"/fixture/hold/"+key),false,0,-1,true);
+            long handle=NativePlanRHttp.openTimed(protocol,request(origin+"/fixture/hold/"+key),false,0,-1,true,stalled);
             if(handle<=0)return handle;
             try{
                 check(body,"headers completed before cancellation");
@@ -29,7 +31,7 @@ public class HttpProbe {
                 check(NativePlanRHttp.read(handle,first,0,1)==1 && first[0]=='x',"body prefix");
                 ready.countDown();
                 return (long)NativePlanRHttp.read(handle,first,0,1);
-            }finally{check(NativePlanRHttp.close(handle),"cancelled response retirement");}
+            }finally{check(NativePlanRHttp.closeTimed(handle,stalled),"cancelled response retirement");}
         });
         Thread loader=new Thread(probe,"a31-optional");
         loader.setDaemon(true);
@@ -48,6 +50,13 @@ public class HttpProbe {
                 check(!probe.isDone(),"prefetch ended before cancellation");
                 loader.interrupt();
                 check(probe.get(2,java.util.concurrent.TimeUnit.SECONDS)==-6L,"wrong interrupt outcome "+key);
+                if(body){
+                    check(stalled[2]>=0 && stalled[3]==-1 && stalled[7]>=0 && stalled[8]>=2 &&
+                          stalled[9]>=0 && stalled[6]>=stalled[7]+stalled[9],"body cancellation "+Arrays.toString(stalled));
+                }else{
+                    check(stalled[2]==-1 && stalled[3]>=0 && stalled[4]==-1 && stalled[5]==-1 &&
+                          stalled[6]==-1,"send cancellation "+Arrays.toString(stalled));
+                }
                 byte[] bytes=new byte[2];
                 int at=0;
                 while(at<2){
@@ -79,7 +88,10 @@ public class HttpProbe {
                 held[i]=NativePlanRHttp.openWithRole(1,probe,false,0,-1,true);
                 check(held[i]>0,"optional slot "+i);
             }
-            check(NativePlanRHttp.openWithRole(1,probe,false,0,-1,true)==-4,"optional pressure");
+            long[] busy=new long[10];
+            Arrays.fill(busy,-1);
+            check(NativePlanRHttp.openTimed(1,probe,false,0,-1,true,busy)==-4,"optional pressure");
+            check(busy[0]>=0 && Arrays.stream(busy,1,10).allMatch(v->v==-1),"busy "+Arrays.toString(busy));
             for(int i=10;i<12;i++){
                 held[i]=NativePlanRHttp.openWithRole(1,probe,false,0,-1,false);
                 check(held[i]>0,"reserved selected slot "+i);
@@ -92,7 +104,9 @@ public class HttpProbe {
         System.out.println("PASS optional pressure preserves two mandatory native slots");
         for(int protocol=1;protocol<=3;protocol++){
             check(NativePlanRHttp.prepare(protocol,certs),"prepare "+protocol);
-            long h=NativePlanRHttp.open(protocol,request("https://127.0.0.1:"+Integer.parseInt(args[1])+"/fixture/per-stream"),false,0,-1);
+            long[] spans=new long[10];
+            Arrays.fill(spans,-1);
+            long h=NativePlanRHttp.openTimed(protocol,request("https://127.0.0.1:"+Integer.parseInt(args[1])+"/fixture/per-stream"),false,0,-1,false,spans);
             check(h>0,"open "+protocol+" handle="+h);
             var meta=new DataInputStream(new ByteArrayInputStream(NativePlanRHttp.metadata(h)));
             check(meta.readInt()==200,"status");
@@ -113,7 +127,11 @@ public class HttpProbe {
                     received+=n;
                 }
                 check(NativePlanRHttp.read(h,target,0,5)==-5,"EOF");
-            }finally{check(NativePlanRHttp.close(h),"close");}
+            }finally{check(NativePlanRHttp.closeTimed(h,spans),"close");}
+            check(spans[0]>=0 && spans[1]>=0 && spans[2]>=0 && spans[3]==-1 && spans[4]>=0 && spans[5]==200,
+                "header spans "+Arrays.toString(spans));
+            check(spans[6]>=spans[7] && spans[7]>=0 && spans[8]>0 && spans[9]==-1,
+                "body spans "+Arrays.toString(spans));
             check(NativePlanRHttp.metrics(protocol)[3]==total,"delivery count");
             String origin="https://127.0.0.1:"+Integer.parseInt(args[1]);
             preempt(protocol,origin,false);

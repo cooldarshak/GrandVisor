@@ -27,7 +27,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.grandvisor.scene.BakedLiveLayer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel as ForecastChannel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
@@ -130,8 +134,45 @@ private data class DirectorOvertakeSample(
     val shots: List<DirectorShot>,
     val pits: DirectorPitFrame?,
     val yellow: Boolean,
-    val preparation: DirectorShot?,
 )
+
+private data class ForecastRequest(val timing: SessionTiming, val displayed: Long, val through: Long,
+                                   val epoch: Long, val native: Boolean)
+
+/** Submit, invalidate and consume on the overlay's main scope. Only the
+ * prediction worker touches its private sampler and mutable projection scratch.
+ * Never cancel-and-restart a native call while it is still using that scratch. */
+internal class DirectorForecastWorker<T : Any, R>(
+    scope: CoroutineScope,
+    sample: (T) -> R,
+    deliver: (T, R) -> Unit,
+) {
+    private val pending = ForecastChannel<T>(ForecastChannel.CONFLATED)
+    private var latest: T? = null
+    private val job = scope.launch {
+        for (request in pending) {
+            if (latest !== request) continue
+            val result = withContext(Dispatchers.Default) { sample(request) }
+            if (latest === request) {
+                latest = null
+                deliver(request, result)
+            }
+        }
+    }
+
+    fun submit(request: T) {
+        latest = request
+        pending.trySend(request)
+    }
+
+    fun invalidate() { latest = null }
+
+    fun close() {
+        invalidate()
+        pending.cancel()
+        job.cancel()
+    }
+}
 
 /** A paired TV owns its decoder after handoff. The parked phone's
  * independent-player capability cannot qualify or veto that receiver. */
@@ -189,7 +230,39 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             val sampler = OvertakeFrameSampler()
             val coverage = DirectorCoverage()
             val signals = DirectorSignalLog()
-            val forecast = CameraPrediction(directorOptions)
+            val forecastViews = views.toSet()
+            val predictions = if (!pitDirector || !director) null else {
+                var forecast = CameraPrediction(directorOptions)
+                DirectorForecastWorker(this, sample = { request: ForecastRequest ->
+                    try {
+                        val shot = forecast.sample(request.timing, request.displayed, request.through,
+                            request.epoch, forecastViews, request.native)
+                        shot to forecast.others
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        // A failed hint must not stop actual event detection or
+                        // withdraw an existing warm transfer as a false correction.
+                        forecast = CameraPrediction(directorOptions)
+                        android.util.Log.w("PitwallOvertake", "Forecast skipped: " + failure.javaClass.simpleName)
+                        null
+                    }
+                }) { request, result ->
+                    val now = clock.value
+                    val current = app.timing
+                    if (result != null && current === request.timing &&
+                        currentTimingOverlayKey(app.timingOverlayOwner, current) == owner &&
+                        app.hudClockEpoch == request.epoch && app.overtakePlaybackReady() &&
+                        now - request.displayed in 0L until 300L && now < request.through &&
+                        app.settings.directorViews == forecastViews &&
+                        app.settings.activeOvertakeOptions.thresholdMs == directorOptions.thresholdMs &&
+                        app.settings.nativeRustStitching == request.native && app.predictionLeadMs(now) > 0L) {
+                        val (shot, others) = result
+                        if (shot == null || shot.preparationUtc > now)
+                            app.preparePredictedCamera(request.epoch,now,shot,others)
+                    }
+                }
+            }
             var epoch:Long?=null
             var lastSound:Long?=null
             var tone:ToneGenerator?=null
@@ -201,10 +274,13 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             var lastForecastUtc: Long? = null
             try{
                 snapshotFlow{OvertakeTick(app.timing,clock.value,app.hudClockEpoch,app.overtakePlaybackReady())}.collect{tick->
+                    if (!tick.ready || tick.timing == null || tick.utc <= 0 || epoch != tick.epoch)
+                        predictions?.invalidate()
                     // A transient stall is not a seek. Keep the same detector
                     // history until the clock resumes or the epoch changes.
                     if (!tick.ready && tick.timing != null && tick.utc > 0 && epoch == tick.epoch) {
                         visible = emptyList()
+                        lastTiming = null // process resume even if the displayed timestamp is unchanged
                         return@collect
                     }
                     if(!tick.ready||tick.timing==null||tick.utc<=0||epoch!=tick.epoch){
@@ -241,13 +317,8 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         return@collect
                     }
                     val priorDirectorUtc = directorUtc
-                    // Forecasting scans ahead of the displayed clock. Event
-                    // detection still runs at its existing cadence.
-                    val forecastDue = lastForecastUtc?.let { tick.utc - it !in 0L until 300L } ?: true
-                    val ahead = if (pitDirector && director && forecastDue) app.predictionLeadMs(tick.utc) else 0L
-                    if (ahead > 0L) lastForecastUtc = tick.utc
                     val held = if (directorPredictor) app.heldPredictionDrivers() else emptySet()
-                    val (batch, moments, shots, pits, yellow, preparation) = withContext(Dispatchers.Default) {
+                    val (batch, moments, shots, pits, yellow) = withContext(Dispatchers.Default) {
                         val result = if (alerts.enabled || directorEngine != null)
                             sampler.through(t, tick.utc, native, engine, directorEngine) else null
                         val events = if (!director) emptyList() else buildList {
@@ -264,11 +335,10 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         val pits = if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null
                         val yellow = (pitDirector || observeOnly && director && DirectorView.INCIDENT in views) &&
                             t.flags.at(tick.utc, native).yellow.isNotEmpty()
-                        val privateShot = if (ahead > 0) forecast.sample(t,tick.utc,tick.utc+ahead,
-                            tick.epoch,views,native) else null
-                        DirectorOvertakeSample(result, events, shots, pits, yellow, privateShot)
+                        DirectorOvertakeSample(result, events, shots, pits, yellow)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
+                        currentTimingOverlayKey(app.timingOverlayOwner, app.timing) != owner ||
                         currentViews!=views)return@collect
                     if (!baked && DiagnosticLogs.recording) app.recordDirectorSignals(tick.epoch,
                         batch?.events?.size ?: 0, moments.size, shots, pits, observeOnly, signals)
@@ -285,14 +355,19 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         if (shot != null) app.observeDirectorOnOutput(shot)
                     }
                     if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)
-                    // A masked edit can itself occupy the producer. Lack of a
-                    // new prediction sample is not a correction to the event.
-                    if (pitDirector && director && ahead > 0L)
-                        app.preparePredictedCamera(tick.epoch,tick.utc,preparation,forecast.others)
                     if(director){
                         directorUtc = tick.utc
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)
                             app.directorTick(tick.epoch,tick.utc,moments.filter { DirectorView.from(it.reason) in views })
+                    }
+                    // A forecast can never delay a real event, including the
+                    // next tick. Do not withdraw warm work on a skipped sample.
+                    if (predictions != null && lastForecastUtc?.let { tick.utc - it in 0L until 300L } != true) {
+                        val ahead = app.predictionLeadMs(tick.utc)
+                        if (ahead > 0L) {
+                            lastForecastUtc = tick.utc
+                            predictions.submit(ForecastRequest(t,tick.utc,tick.utc+ahead,tick.epoch,native))
+                        } else predictions.invalidate()
                     }
                     if(!alerts.enabled || alerts != currentAlerts || slots != currentCapacity)return@collect
                     if(batch==null||!engine.allowed(batch.frame.condition)){
@@ -307,7 +382,9 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         android.util.Log.i("PitwallOvertake","PLAN_O_PROOF predictor=${alerts.predictor} confirmedEnabled=${alerts.confirmed} hints=${t.overtakeHints.size} cars=${frame.cars.size} physical=${engine.physicalReversals} ranks=${engine.rankReversals} expiredEvidence=${engine.evidenceExpired} blockedEvidence=${engine.evidenceBlocked} pairChecks=${engine.pairChecks} confirmed=${engine.confirmations}")
                     }
                     val newly=next.filter{v->last.none{it.id==v.id}}
-                    if(next!=last){visible=next;last=next}
+                    // A stall hides active cells but preserves their sound history.
+                    if (next != visible) visible = next
+                    last = next
                     if(newly.isNotEmpty()){
                         android.util.Log.i("PitwallOvertake","PLAN_O shown="+newly.size+" predicted="+engine.predictions+
                             " confirmed="+engine.confirmations+" provider="+engine.providerMatches+
@@ -321,6 +398,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     }
                 }
             }finally{
+                predictions?.close()
                 if(director && !observeOnly)app.clearDirectorSuggestion()
                 tone?.release();visible=emptyList()
                 android.util.Log.i("PitwallOvertake","PLAN_O retire predicted="+engine.predictions+

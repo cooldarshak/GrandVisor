@@ -514,9 +514,10 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         }
     }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (released) return
+        if (released || this.holder !== holder || !holder.surface.isValid || width <= 0 || height <= 0) return
+        val lifetime = surfaceLifetime.generation()
         outputWidth = width; outputHeight = height; onOutputSize(width, height)
-        if (!released) gl.post { guarded { recordGraphicsOwner(); scheduleVideoFrame() } }
+        if (!released) gl.post { guarded(lifetime) { recordGraphicsOwner(); scheduleVideoFrame() } }
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         if (released) return

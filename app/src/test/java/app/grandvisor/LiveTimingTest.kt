@@ -19,6 +19,62 @@ import kotlin.math.sin
  * 7-digit fractional timestamps.
  */
 class LiveTimingTest {
+    @Test fun malformedControlSiblingAndOffsetCannotHideRedFlagInterval() {
+        val archive = LiveTimingArchive("fixture","fixture")
+        val stream = """00:00:01.000{"Messages":[{"Utc":"2026-01-01T01:01:00+01:00","Flag":"GREEN"},null,42,{"Utc":"2026-01-01T00:00:00","Flag":"RED"}]}"""
+        val start = Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()
+        assertEquals(listOf(start to start + 60000L), archive.parseRedFlags(stream, 0L))
+        assertEquals(start, timingInstantMs("2025-12-31T21:00:00-03:00"))
+    }
+
+    @Test fun malformedPositionCellsDoNotCreateEmptyTracksOrHideValidSiblings() {
+        val tracks = mutableMapOf<String,TrackBuilder>()
+        LiveTimingArchive("fixture","fixture").addPositions(org.json.JSONObject("""
+            {"Position":[null,{"Timestamp":"2026-01-01T00:00:00Z","Entries":{
+                "1":null,"2":{"X":1},"3":{"X":1,"Y":2}}}]}
+        """),tracks)
+        assertEquals(setOf("3"), tracks.keys)
+        val archive = LiveTimingArchive("fixture","fixture")
+        val geometry = TrackGeometry(floatArrayOf(0f,0f,0f,100f,100f,100f,100f,0f))
+        val corrupt = DriverTrack(longArrayOf(Long.MIN_VALUE,Long.MAX_VALUE), FloatArray(2), FloatArray(2),2)
+        assertNull(archive.findGrid(geometry,(1..20).associate { it.toString() to corrupt },null))
+    }
+
+    @Test fun optionalSubscriptionFailureAndReactivationRejectStaleReplies() {
+        val state = LiveOptionalSubscription()
+        val first = requireNotNull(state.begin(0))
+        assertNull(state.begin(1))
+        assertTrue(state.reply(first,false,2))
+        assertNull(state.begin(15001))
+        val next = requireNotNull(state.begin(15002))
+        state.withdraw()
+        val current = requireNotNull(state.begin(15003))
+        assertTrue(!state.reply(next, true, 15004))
+        assertTrue(state.reply(current, true, 15005))
+        assertNull(state.begin(100000))
+    }
+
+    @Test fun socketAndJournalRaceDoesNotDuplicateOrSkipLiveUpdates() {
+        val received = mutableListOf<Long>()
+        val cursor = LiveDeliveryCursor()
+        cursor.begin(3)
+        for (sequence in listOf(5L,4L,5L,6L,6L,3L,7L)) cursor.deliver(sequence) { received += sequence }
+        assertEquals(listOf(4L,5L,6L,7L),received)
+    }
+
+    @Test fun speedObserverFailureDoesNotRefetchSuccessfulRequest() = kotlinx.coroutines.runBlocking {
+        val coordinator = TimingWorkCoordinator()
+        coordinator.begin(1L)
+        var reads = 0
+        val error = kotlinx.coroutines.CompletableDeferred<Exception>()
+        coordinator.loadSpeeds(this,"race", {
+            reads++
+            mapOf("1" to SpeedBuilder().apply { add(100L,150,3) }.build())
+        }, { throw IllegalArgumentException("observer") }, { error.complete(it) })
+        assertTrue(kotlinx.coroutines.withTimeout(2000L) { error.await() } is IllegalArgumentException)
+        assertEquals(1, reads)
+        coordinator.close()
+    }
     @Test fun timingIndexDoesNotPublishAReplayFromAnAmbiguousSessionKey() {
         val archive = LiveTimingArchive("fixture","fixture")
         val index = org.json.JSONObject("""{"Meetings":[

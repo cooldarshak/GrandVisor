@@ -1927,7 +1927,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
         class RetiredPreview : RuntimeException()
         val restored = try {
             if (previewGeneration() != previewLease) null else
-                replayCache?.readPreview(previewTarget.positionMs, nativeRequested(), previewTarget) {
+                replayCache?.readPreview(previewTarget.positionMs, nativeRequested(), previewTarget, latestPlayhead = playhead) {
                     loadJob.ensureActive()
                     if (previewGeneration() != previewLease) throw RetiredPreview()
                 }

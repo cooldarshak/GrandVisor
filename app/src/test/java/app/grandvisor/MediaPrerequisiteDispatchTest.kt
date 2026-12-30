@@ -60,12 +60,19 @@ class MediaPrerequisiteDispatchTest {
             assertSame(ordinary, dispatch.select(request("https://fixture.invalid:4431/master")) { true })
             assertSame(ordinary, dispatch.select(request("https://another.invalid/master")) { true })
             assertSame(ordinary, dispatch.select(request("http://fixture.invalid/master")) { true })
-            val selected = dispatch.select(target) { true }
+            val claim = requireNotNull(dispatch.acquire(target) { true })
+            assertNull(dispatch.acquire(target) { true })
+            claim.submitted()
+            val next = requireNotNull(dispatch.acquire(target) { true })
+            claim.submitted() // stale release cannot free the next admission
+            assertNull(dispatch.acquire(target) { true })
+            val selected = next.client
             assertNotSame(ordinary, selected)
             assertSame(ordinary.connectionPool, selected.connectionPool)
             assertSame(ordinary.dispatcher.executorService, selected.dispatcher.executorService)
             assertEquals(1, selected.dispatcher.maxRequests)
             selected.newCall(target).enqueue(callback)
+            next.submitted()
             assertTrue(metadata.await(3, TimeUnit.SECONDS))
             assertEquals(5, ordinary.dispatcher.runningCallsCount())
             assertSame(ordinary, dispatch.select(target) { true })

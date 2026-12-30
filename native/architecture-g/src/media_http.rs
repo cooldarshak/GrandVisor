@@ -32,6 +32,9 @@ type Result<T>=std::result::Result<T,i64>;
 
 #[derive(Default)]
 struct ClientMetrics {
+    // One metrics owner per installed transport, including root-store changes
+    // that keep the same protocol. Open handles may drain after retirement.
+    superseded:AtomicBool, active:AtomicU64,
     tcp_connector_calls:AtomicU64, admissions:AtomicU64, peak_sessions:AtomicU64, peak_chunk:AtomicU64, delivered:AtomicU64,
     accepted:AtomicU64, discarded:AtomicU64, retired:AtomicU64,
 }
@@ -57,12 +60,65 @@ impl<S,R> tower::Service<R> for CountService<S> where S:tower::Service<R> {
         self.inner.call(request)
     }
 }
+type Transport=(i32,[u8;32],Client,Arc<ClientMetrics>);
+struct Slot{
+    metrics:Arc<ClientMetrics>,
+    body:Option<Arc<BodyOwner<Body>>>,
+}
+impl Drop for Slot{
+    fn drop(&mut self){self.metrics.active.fetch_sub(1,Ordering::Relaxed);}
+}
+#[derive(Default)]
 struct State{
     serial:i64,
-    client:Option<(i32,[u8;32],Client,Arc<ClientMetrics>)>,
-    active:HashMap<i64,Option<Arc<BodyOwner<Body>>>>,
+    // Identity, rather than a wrapping counter, prevents ABA after retire.
+    // Every prepare, including a cache hit, supersedes older builders.
+    latest:Option<Arc<()>>,
+    client:Option<Transport>,
+    active:HashMap<i64,Slot>,
+}
+impl State{
+    fn current(&self,ticket:&Arc<()>)->bool{
+        self.latest.as_ref().is_some_and(|latest|Arc::ptr_eq(latest,ticket))
+    }
+    fn detach(&mut self)->Option<Transport>{
+        let old=self.client.take();
+        if let Some((_,_,_,metrics))=&old{metrics.superseded.store(true,Ordering::Release);}
+        old
+    }
+}
+fn begin_prepare()->Result<Arc<()>>{
+    let ticket=Arc::new(());
+    state().lock().map_err(|_|RUNTIME_FAILURE)?.latest=Some(ticket.clone());
+    Ok(ticket)
+}
+fn install(ticket:&Arc<()>,transport:Transport)->Result<()>{
+    let previous={
+        let mut s=state().lock().map_err(|_|RUNTIME_FAILURE)?;
+        if !s.current(ticket){return Err(CANCELLED);}
+        let old=s.detach();
+        s.client=Some(transport);
+        old
+    };
+    SLOT_READY.notify_all();
+    drop(previous);
+    Ok(())
+}
+// Durations are monotonic nanoseconds. -1 means the phase was never
+// entered. Never report a failed send as observed response headers.
+pub(crate) type OpenSpans=[i64;6]; // admission, prepare, headers OR failure, validation, HTTP status
+pub(crate) type BodySpans=[i64;4]; // summed waits, first data wait, polls, last failed wait
+fn elapsed_ns(start:Instant)->i64{
+    i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+fn record_wait(spans:&mut BodySpans,wait:i64,data:bool,failed:bool){
+    spans[0]=spans[0].max(0).saturating_add(wait);
+    if data && spans[1]<0{spans[1]=spans[0];}
+    spans[2]=spans[2].max(0).saturating_add(1);
+    if failed{spans[3]=wait;}
 }
 struct Body{
+    waits:Option<BodySpans>,
     response:Response,
     metrics:Arc<ClientMetrics>,
     metadata:Vec<u8>,
@@ -97,7 +153,7 @@ static STATE:OnceLock<Mutex<State>>=OnceLock::new();
 static SLOT_READY:Condvar=Condvar::new();
 static RUNTIME:OnceLock<Option<tokio::runtime::Runtime>>=OnceLock::new();
 fn state()->&'static Mutex<State>{
-    STATE.get_or_init(||Mutex::new(State{serial:0,client:None,active:HashMap::new()}))
+    STATE.get_or_init(||Mutex::new(State::default()))
 }
 fn runtime()->Result<&'static tokio::runtime::Runtime>{
     RUNTIME.get_or_init(||tokio::runtime::Builder::new_multi_thread()
@@ -153,9 +209,11 @@ fn append(out:&mut Vec<u8>,bytes:&[u8])->Result<()>{
 pub(crate) fn prepare(mode:i32,roots:&[u8])->Result<()>{
     let version=protocol(mode)?;
     if roots.len()>MAX_CONFIG{return Err(INVALID);}
+    let ticket=begin_prepare()?;
     let hash:[u8;32]=Sha256::digest(roots).into();
     {
         let lock=state().lock().map_err(|_|RUNTIME_FAILURE)?;
+        if !lock.current(&ticket){return Err(CANCELLED);}
         if lock.client.as_ref().is_some_and(|(m,h,_,_)|*m==mode&&*h==hash){return Ok(());}
     }
     let mut reader=Reader::new(roots);
@@ -191,8 +249,7 @@ pub(crate) fn prepare(mode:i32,roots:&[u8])->Result<()>{
     let rt=runtime()?;
     let _guard=rt.enter();
     let client=builder.build().map_err(|_|RUNTIME_FAILURE)?;
-    state().lock().map_err(|_|RUNTIME_FAILURE)?.client=Some((mode,hash,client,metrics));
-    SLOT_READY.notify_all();Ok(())
+    install(&ticket,(mode,hash,client,metrics))
 }
 pub(crate) fn metrics(mode:i32)->Option<[i64;11]>{
     let s=state().lock().ok()?;
@@ -201,14 +258,21 @@ pub(crate) fn metrics(mode:i32)->Option<[i64;11]>{
         m.peak_chunk.load(Ordering::Relaxed) as i64,m.delivered.load(Ordering::Relaxed) as i64,MAX_SESSIONS as i64,MAX_PENDING as i64,
         if mode==3{-1}else{m.tcp_connector_calls.load(Ordering::Relaxed) as i64},
         m.accepted.load(Ordering::Relaxed) as i64,m.discarded.load(Ordering::Relaxed) as i64,
-        m.retired.load(Ordering::Acquire) as i64,s.active.len() as i64])
+        m.retired.load(Ordering::Acquire) as i64,m.active.load(Ordering::Relaxed) as i64])
 }
 pub(crate) fn active_counts() -> Option<[i64;2]> {
     let registry = state().try_lock().ok()?;
     Some([i64::from(registry.client.is_some()), registry.active.len() as i64])
 }
 
-pub(crate) fn retire(){if let Ok(mut s)=state().lock(){s.client=None;SLOT_READY.notify_all();}}
+pub(crate) fn retire(){
+    let previous=if let Ok(mut s)=state().lock(){
+        s.latest=None;
+        s.detach()
+    }else{return;};
+    SLOT_READY.notify_all();
+    drop(previous);
+}
 fn decode_request(packet:&[u8])->Result<(Url,HeaderMap)>{
     if packet.len()>MAX_REQUEST{return Err(INVALID);}
     let mut reader=Reader::new(packet);
@@ -257,7 +321,8 @@ fn strict_range(response:&Response,start:u64,length:Option<u64>)->Result<Option<
 fn version_name(version:Version)->&'static str{
     match version{Version::HTTP_11=>"http/1.1",Version::HTTP_2=>"h2",Version::HTTP_3=>"h3",_=>"unknown"}
 }
-fn make_body(client:Client,metrics:Arc<ClientMetrics>,mode:i32,packet:&[u8],head:bool,start:u64,length:Option<u64>,cancelled:impl FnMut()->bool)->Result<Body>{
+fn make_body(client:Client,metrics:Arc<ClientMetrics>,mode:i32,packet:&[u8],head:bool,start:u64,length:Option<u64>,cancelled:impl FnMut()->bool,spans:&mut OpenSpans,sampled:bool)->Result<Body>{
+    let preparing=Instant::now();
     let (url,headers)=decode_request(packet)?;
     let requested=protocol(mode)?;
     let mut request=if head{client.head(url)}else{client.get(url)}
@@ -272,24 +337,47 @@ fn make_body(client:Client,metrics:Arc<ClientMetrics>,mode:i32,packet:&[u8],head
     // reqwest constructs its read-timeout Sleep in send(),
     // before the returned future is polled. Defer construction into the
     // Tokio runtime: calling send() on the JNI loader thread panics.
-    let send_started = Instant::now();
-    let response=interruptible(async move {request.send().await},cancelled)?;
-    let headers_wait_ns = i64::try_from(send_started.elapsed().as_nanos()).unwrap_or(i64::MAX);
-    if response.version()!=requested{return Err(INVALID);}
-    let status=response.status().as_u16();
-    let remaining=if head{Some(0)}else{strict_range(&response,start,length)?};
-    let mut metadata=Vec::new();
-    metadata.extend_from_slice(&(status as u32).to_be_bytes());
-    metadata.extend_from_slice(&(remaining.and_then(|n|i64::try_from(n).ok()).unwrap_or(-1)).to_be_bytes());
-    append(&mut metadata,version_name(response.version()).as_bytes())?;
-    append(&mut metadata,response.url().as_str().as_bytes())?;
-    let count=response.headers().len();
-    if count>256{return Err(INVALID);}
-    metadata.extend_from_slice(&(count as u32).to_be_bytes());
-    for (name,value) in response.headers(){append(&mut metadata,name.as_str().as_bytes())?;append(&mut metadata,value.as_bytes())?;}
-    // Optional fixed timing suffix consumed by the matching Android adapter. All durations are monotonic.
-    metadata.extend_from_slice(&headers_wait_ns.to_be_bytes());
-    Ok(Body{response,metrics,metadata,pending:Vec::new(),offset:0,remaining})
+    // Timestamp actual reqwest invocation inside the runtime. Cancellation
+    // before first poll has no send and no response.
+    let mut sent=None;
+    let mut completed=None;
+    let result=interruptible(async {
+        let now=Instant::now();
+        spans[1]=i64::try_from(now.duration_since(preparing).as_nanos()).unwrap_or(i64::MAX);
+        sent=Some(now);
+        let response=request.send().await;
+        completed=Some(Instant::now());
+        response
+    },cancelled);
+    // The timeout/cancellation path may drop the future before completion.
+    let returned=completed.unwrap_or_else(Instant::now);
+    if let Some(start)=sent{
+        let wait=i64::try_from(returned.duration_since(start).as_nanos()).unwrap_or(i64::MAX);
+        spans[if result.is_ok(){2}else{3}]=wait;
+    }
+    let response=result?;
+    spans[5]=i64::from(response.status().as_u16());
+    let headers_wait_ns=spans[2];
+    let parsed=(||{
+        if response.version()!=requested{return Err(INVALID);}
+        let status=response.status().as_u16();
+        let remaining=if head{Some(0)}else{strict_range(&response,start,length)?};
+        let mut metadata=Vec::new();
+        metadata.extend_from_slice(&(status as u32).to_be_bytes());
+        metadata.extend_from_slice(&(remaining.and_then(|n|i64::try_from(n).ok()).unwrap_or(-1)).to_be_bytes());
+        append(&mut metadata,version_name(response.version()).as_bytes())?;
+        append(&mut metadata,response.url().as_str().as_bytes())?;
+        let count=response.headers().len();
+        if count>256{return Err(INVALID);}
+        metadata.extend_from_slice(&(count as u32).to_be_bytes());
+        for (name,value) in response.headers(){append(&mut metadata,name.as_str().as_bytes())?;append(&mut metadata,value.as_bytes())?;}
+        // Optional fixed timing suffix consumed by the matching Android adapter. All durations are monotonic.
+        metadata.extend_from_slice(&headers_wait_ns.to_be_bytes());
+        Ok(Body{response,metrics,metadata,pending:Vec::new(),offset:0,remaining,
+            waits:sampled.then_some([-1;4])})
+    })();
+    spans[4]=elapsed_ns(returned);
+    parsed
 }
 // A reserved slot must retire even on unwind, early validation failure,
 // timeout, cancellation or failure after response creation. An unfinished
@@ -305,18 +393,25 @@ impl Drop for Reservation{
 }
 fn reserve(mode:i32,speculative:bool,cancelled:&mut impl FnMut()->bool)->Result<(Reservation,Client,Arc<ClientMetrics>)>{
     let deadline=Instant::now()+ADMISSION_WAIT;
+    // Bind before the first callback and capacity wait. An old request must
+    // never migrate silently onto another client, even in the same mode.
+    let expected={
+        let s=state().lock().map_err(|_|RUNTIME_FAILURE)?;
+        s.client.as_ref().filter(|(m,_,_,_)|*m==mode).ok_or(CLIENT_MISSING)?.3.clone()
+    };
     loop{
-        // JNI cancellation callback runs outside the registry mutex.
         if cancelled(){return Err(CANCELLED);}
         let mut s=state().lock().map_err(|_|RUNTIME_FAILURE)?;
-        let (_,_,client,metrics)=s.client.as_ref().filter(|(m,_,_,_)|*m==mode).ok_or(CLIENT_MISSING)?;
-        let (client,metrics)=(client.clone(),metrics.clone());
+        if expected.superseded.load(Ordering::Acquire){return Err(CANCELLED);}
         if may_reserve(s.active.len(),speculative) {
-            let id=s.serial.checked_add(1).ok_or(INVALID)?;
-            s.serial=id;s.active.insert(id,None);
-            metrics.admissions.fetch_add(1,Ordering::Relaxed);
-            metrics.peak_sessions.fetch_max(s.active.len() as u64,Ordering::Relaxed);
-            return Ok((Reservation{id,committed:false},client,metrics));
+            let client=s.client.as_ref().ok_or(CLIENT_MISSING)?.2.clone();
+            let id=s.serial.checked_add(1).ok_or(RUNTIME_FAILURE)?;
+            let active=expected.active.fetch_add(1,Ordering::Relaxed)+1;
+            s.serial=id;
+            s.active.insert(id,Slot{metrics:expected.clone(),body:None});
+            expected.admissions.fetch_add(1,Ordering::Relaxed);
+            expected.peak_sessions.fetch_max(active,Ordering::Relaxed);
+            return Ok((Reservation{id,committed:false},client,expected));
         }
         if speculative{return Err(BUSY);}
         let remaining=deadline.saturating_duration_since(Instant::now());
@@ -325,25 +420,38 @@ fn reserve(mode:i32,speculative:bool,cancelled:&mut impl FnMut()->bool)->Result<
         drop(guard);
     }
 }
-pub(crate) fn open(mode:i32,packet:&[u8],head:bool,start:i64,length:i64,speculative:bool,mut cancelled:impl FnMut()->bool)->Result<i64>{
+pub(crate) fn open(mode:i32,packet:&[u8],head:bool,start:i64,length:i64,speculative:bool,cancelled:impl FnMut()->bool)->Result<i64>{
+    open_timed(mode,packet,head,start,length,speculative,cancelled,&mut [-1;6],false)
+}
+pub(crate) fn open_timed(mode:i32,packet:&[u8],head:bool,start:i64,length:i64,speculative:bool,
+    mut cancelled:impl FnMut()->bool,spans:&mut OpenSpans,sampled:bool)->Result<i64>{
+    spans.fill(-1);
     if start<0||length==0||length< -1{return Err(INVALID);}
     let admission_started = Instant::now();
-    let (mut reservation,client,metrics)=reserve(mode,speculative,&mut cancelled)?;
-    let admission_ns = i64::try_from(admission_started.elapsed().as_nanos()).unwrap_or(i64::MAX);
-    let mut response=catch_unwind(AssertUnwindSafe(||make_body(client,metrics,mode,packet,head,start as u64,
-        u64::try_from(length).ok(),&mut cancelled))).map_err(|_|PANIC)??;
+    let admitted=reserve(mode,speculative,&mut cancelled);
+    let admission_ns=elapsed_ns(admission_started);
+    spans[0]=admission_ns;
+    let (mut reservation,client,metrics)=admitted?;
+    let preparing=Instant::now();
+    let result=catch_unwind(AssertUnwindSafe(||make_body(client,metrics.clone(),mode,packet,head,start as u64,
+        u64::try_from(length).ok(),||metrics.superseded.load(Ordering::Acquire)||cancelled(),spans,sampled)));
+    if spans[1]<0{spans[1]=elapsed_ns(preparing);}
+    let result=result.map_err(|_|PANIC)?;
+    if metrics.superseded.load(Ordering::Acquire){return Err(CANCELLED);}
+    let mut response=result?;
     response.metadata.extend_from_slice(&admission_ns.to_be_bytes());
     if cancelled(){return Err(CANCELLED);}
     {
         let mut s=state().lock().map_err(|_|RUNTIME_FAILURE)?;
+        if metrics.superseded.load(Ordering::Acquire){return Err(CANCELLED);}
         let slot=s.active.get_mut(&reservation.id).ok_or(INVALID)?;
-        *slot=Some(Arc::new(BodyOwner{closing:AtomicBool::new(false),body:Mutex::new(Some(response))}));
+        slot.body=Some(Arc::new(BodyOwner{closing:AtomicBool::new(false),body:Mutex::new(Some(response))}));
     }
     reservation.committed=true;
     Ok(reservation.id)
 }
 fn body(id:i64)->Result<Arc<BodyOwner<Body>>>{
-    state().lock().map_err(|_|RUNTIME_FAILURE)?.active.get(&id).and_then(|x|x.clone()).ok_or(INVALID)
+    state().lock().map_err(|_|RUNTIME_FAILURE)?.active.get(&id).and_then(|x|x.body.clone()).ok_or(INVALID)
 }
 pub(crate) fn metadata(id:i64)->Result<Vec<u8>>{
     let owner=body(id)?;
@@ -365,8 +473,21 @@ pub(crate) fn read<C>(id:i64,maximum:usize,context:&mut C,
     if b.remaining==Some(0){return Err(EOF);}
     while b.offset==b.pending.len(){
         b.pending.fill(0);b.pending.clear();b.offset=0;
-        let chunk=catch_unwind(AssertUnwindSafe(||interruptible(async {b.response.chunk().await},||cancelled(context)))).map_err(|_|PANIC)??;
-        match chunk{
+        // Only charge waits for actual chunk requests. Slicing a pending
+        // buffer, Java delivery and gaps between consumer reads are excluded.
+        let started=b.waits.as_ref().map(|_|Instant::now());
+        let result=catch_unwind(AssertUnwindSafe(||interruptible(async {b.response.chunk().await},||cancelled(context))))
+            .unwrap_or(Err(PANIC));
+        if let (Some(start),Some(waits))=(started,b.waits.as_mut()){
+            let data=matches!(&result,Ok(Some(bytes)) if !bytes.is_empty());
+            let failed=match &result{
+                Err(_)=>true,
+                Ok(None)=>b.remaining.is_some(),
+                Ok(Some(bytes))=>bytes.len()>MAX_PENDING||b.remaining.is_some_and(|n|bytes.len() as u64>n),
+            };
+            record_wait(waits,elapsed_ns(start),data&&!failed,failed);
+        }
+        match result?{
             Some(bytes) if bytes.is_empty()=>continue,
             Some(bytes)=>{
                 if bytes.len()>MAX_PENDING||b.remaining.is_some_and(|n|bytes.len() as u64>n){return Err(INVALID);}
@@ -390,14 +511,16 @@ pub(crate) fn read<C>(id:i64,maximum:usize,context:&mut C,
     if let Some(n)=b.remaining.as_mut(){*n-=count as u64;}
     Ok(count)
 }
-pub(crate) fn close(id:i64)->bool{
+pub(crate) fn close(id:i64)->bool{close_timed(id,&mut [-1;4])}
+pub(crate) fn close_timed(id:i64,waits:&mut BodySpans)->bool{
+    waits.fill(-1);
     // Keep the slot reserved until the actual response and any active read
     // have retired. Close also cancels polling on a different loader thread.
     let owner=match state().lock(){
-        Ok(s)=>match s.active.get(&id){Some(Some(owner))=>owner.clone(),Some(None)=>return false,None=>return true},
+        Ok(s)=>match s.active.get(&id){Some(slot)=>match &slot.body{Some(owner)=>owner.clone(),None=>return false},None=>return true},
         Err(_)=>return false,
     };
-    owner.retire(drop);
+    owner.retire(|body|{if let Some(measured)=body.waits{*waits=measured;}});
     if let Ok(mut s)=state().lock(){s.active.remove(&id);}else{return false;}
     SLOT_READY.notify_all();
     true
@@ -447,8 +570,110 @@ mod admission_tests {
         assert_ne!(CONFIRMED_TRANSPORT_IO,IO);
         assert_ne!(CONFIRMED_TRANSPORT_IO,RUNTIME_FAILURE);
     }
+    static PROVIDER_TEST:Mutex<()>=Mutex::new(());
+    fn transport(mode:i32,root:u8)->Transport{
+        let _guard=runtime().unwrap().enter();
+        let client=Client::builder().https_only(true).no_proxy().build().unwrap();
+        (mode,[root;32],client,Arc::default())
+    }
+    #[test]
+    fn latest_prepare_wins_even_when_reconfirming_or_retiring(){
+        let _test=PROVIDER_TEST.lock().unwrap();
+        retire();
+        let first=begin_prepare().unwrap();
+        let old=transport(1,1);
+        install(&begin_prepare().unwrap(),transport(2,2)).unwrap();
+        assert_eq!(install(&first,old),Err(CANCELLED));
+        assert!(metrics(1).is_none());
+        assert_eq!(metrics(2).unwrap()[0],0);
+        let stale=begin_prepare().unwrap();
+        let roots=b"existing installed root hash";
+        let mut existing=transport(1,0);
+        existing.1=Sha256::digest(roots).into();
+        install(&stale,existing).unwrap();
+        let pending=begin_prepare().unwrap();
+        prepare(1,roots).unwrap();
+        assert_eq!(install(&pending,transport(2,2)),Err(CANCELLED));
+        assert!(metrics(1).is_some());
+        let retired=begin_prepare().unwrap();
+        retire();
+        assert_eq!(install(&retired,transport(1,0)),Err(CANCELLED));
+        assert_eq!(active_counts(),Some([0,0]));
+    }
+    #[test]
+    fn reservations_are_generation_local_but_capacity_is_global(){
+        let _test=PROVIDER_TEST.lock().unwrap();
+        retire();
+        install(&begin_prepare().unwrap(),transport(1,1)).unwrap();
+        let mut slots=Vec::new();
+        for _ in 0..10{slots.push(reserve(1,true,&mut ||false).unwrap());}
+        assert!(matches!(reserve(1,true,&mut ||false),Err(BUSY)));
+        for _ in 0..2{slots.push(reserve(1,false,&mut ||false).unwrap());}
+        let wait_for_slot=||{
+            let (ready,waiting)=std::sync::mpsc::sync_channel(1);
+            let blocked=std::thread::spawn(move||reserve(1,false,&mut ||{
+                let _=ready.try_send(());
+                false
+            }));
+            waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+            blocked
+        };
+        // Releasing a reservation wakes the mandatory thirteenth request.
+        let selected=wait_for_slot();
+        slots.pop();
+        slots.push(selected.join().unwrap().unwrap());
+        assert_eq!(metrics(1).unwrap()[1],12);
+        let blocked=wait_for_slot();
+        install(&begin_prepare().unwrap(),transport(1,2)).unwrap();
+        assert!(matches!(blocked.join().unwrap(),Err(CANCELLED)));
+        assert!(slots[0].2.superseded.load(Ordering::Acquire));
+        assert_eq!(metrics(1).unwrap()[10],0);
+        assert_eq!(active_counts(),Some([1,12]));
+        assert!(matches!(reserve(1,true,&mut ||false),Err(BUSY)));
+        slots.pop();
+        let fresh=reserve(1,false,&mut ||false).unwrap();
+        drop(slots);
+        let counters=metrics(1).unwrap();
+        assert_eq!((counters[0],counters[1],counters[10]),(1,1,1));
+        drop(fresh);
+        assert_eq!(metrics(1).unwrap()[10],0);
+        assert_eq!(open(1,&[],false,0,-1,false,||false),Err(INVALID));
+        assert_eq!(active_counts(),Some([1,0]));
+        retire();
+    }
+    #[test]
+    fn timing_distinguishes_no_send_from_failed_send_and_body_waits(){
+        let _test=PROVIDER_TEST.lock().unwrap();
+        retire();
+        let mut spans=[0;6];
+        assert_eq!(open_timed(1,&[],false,0,-1,false,||false,&mut spans,true),Err(CLIENT_MISSING));
+        assert!(spans[0]>=0);
+        assert_eq!(&spans[1..],&[-1;5]);
+        install(&begin_prepare().unwrap(),transport(1,2)).unwrap();
+        assert_eq!(open_timed(1,&[],false,0,-1,false,||false,&mut spans,true),Err(INVALID));
+        assert!(spans[0]>=0 && spans[1]>=0);
+        assert_eq!(&spans[2..],&[-1;4]);
+        // A loopback port with no listener exercises real reqwest failure.
+        let port=std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut request=Vec::new();
+        append(&mut request,format!("https://127.0.0.1:{port}/").as_bytes()).unwrap();
+        request.extend_from_slice(&0_u32.to_be_bytes());
+        assert!(matches!(open_timed(1,&request,false,0,-1,false,||false,&mut spans,true),
+            Err(CONFIRMED_TRANSPORT_IO|IO|TIMEOUT)));
+        assert!(spans[0]>=0 && spans[1]>=0 && spans[3]>=0);
+        assert_eq!((spans[2],spans[4],spans[5]),(-1,-1,-1));
+        assert_eq!(metrics(1).unwrap()[10],0);
+        retire();
+        let mut body=[-1;4];
+        record_wait(&mut body,2,false,false);
+        record_wait(&mut body,8,true,false);
+        record_wait(&mut body,5,true,false);
+        record_wait(&mut body,3,false,true);
+        assert_eq!(body,[18,10,4,3]);
+    }
     #[test]
     fn missing_provider_is_not_session_capacity_or_network_failure() {
+        let _test=PROVIDER_TEST.lock().unwrap();
         retire();
         assert_eq!(open(1, &[], false, 0, -1, false, || false), Err(CLIENT_MISSING));
         assert_ne!(CLIENT_MISSING, BUSY);

@@ -35,6 +35,7 @@ internal class NativePlanRMediaSource(
     private val mode:Int,private val userAgent:String,private val defaults:Map<String,String>,
     private val onFailure:(String)->Unit={},
     private val onNativeOpenTiming: ((Long,Long)->Unit)? = null,
+    private val nativeSpans: NativeRequestSpans? = null,
     private val onProtocol:(String)->Unit
 ):BaseDataSource(true),PlanRHttpStatus {
     companion object{
@@ -113,8 +114,13 @@ internal class NativePlanRMediaSource(
         checkInterrupted()
         transferInitializing(dataSpec)
         val request=packet(dataSpec)
-        val result=try{NativePlanRHttp.openWithRole(mode,request,dataSpec.httpMethod==DataSpec.HTTP_METHOD_HEAD,
-            dataSpec.position,dataSpec.length,MediaRequestRole.current()==PlanVRequestRole.SPECULATIVE)}finally{request.fill(0)}
+        val head=dataSpec.httpMethod==DataSpec.HTTP_METHOD_HEAD
+        val speculative=MediaRequestRole.current()==PlanVRequestRole.SPECULATIVE
+        val result=try{
+            if(nativeSpans==null) NativePlanRHttp.openWithRole(mode,request,head,dataSpec.position,dataSpec.length,speculative)
+            else NativePlanRHttp.openTimed(mode,request,head,dataSpec.position,dataSpec.length,speculative,nativeSpans.words)
+        }finally{request.fill(0)}
+        if(result<=0L)nativeSpans?.openError=result
         if(result<=0L)throw failure(result)
         handle=result
         try{
@@ -157,6 +163,9 @@ internal class NativePlanRMediaSource(
         if(length==0)return 0
         checkInterrupted()
         val count=NativePlanRHttp.read(handle,buffer,offset,minOf(length,64*1024))
+        // A cancelled JNI read can also leave the Java interrupt flag set.
+        // Preserve the native terminal code before propagating cancellation.
+        if(count<=0 && count!=-5) nativeSpans?.readError=count
         checkInterrupted()
         if(count==-5)return C.RESULT_END_OF_INPUT
         if(count<=0)throw failure(count.toLong())
@@ -165,7 +174,11 @@ internal class NativePlanRMediaSource(
     }
     override fun close(){
         val old=handle
-        if(old>0L&&!NativePlanRHttp.close(old))throw IOException("Native media retirement unconfirmed")
+        if(old>0L){
+            val retired=if(nativeSpans==null) NativePlanRHttp.close(old)
+                else NativePlanRHttp.closeTimed(old,nativeSpans.words)
+            if(!retired)throw IOException("Native media retirement unconfirmed")
+        }
         handle=0;currentUri=null;headers=emptyMap();code=-1
         if(opened){opened=false;transferEnded()}
     }

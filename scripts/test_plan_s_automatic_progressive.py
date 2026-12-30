@@ -9,6 +9,9 @@ class TestAutomaticProgressive(unittest.TestCase):
         probe = graph.split("var priorIndexed = false", 1)[1].split("prepareProbe(sample.positionMs", 1)[0]
         self.assertIn("localCameraInputs(spec.group - 1)", probe)
         self.assertIn("beforeSuccessor = spec.group", probe)
+        self.assertLess(probe.index("retainCurrentRecoveryParent("),probe.index("successorTransferring(spec.group)"))
+        self.assertLess(probe.index("if (localPrior && !priorIndexed && successorTransferring(spec.group))"),probe.index("withTimeoutOrNull("))
+        self.assertLess(probe.index("localPrior ->"),probe.index("launchPrior("))
         self.assertIn("pieces(spec.group - 1, parent).any { it.endUs == group.startUs }", probe)
         self.assertLess(probe.index("priorIndexed ->"), probe.index("launchPrior("))
         self.assertIn("CameraPriorIndex(target, epoch, beforeSuccessor, fragmentNetworkScope())", graph)
@@ -70,7 +73,11 @@ class TestAutomaticProgressive(unittest.TestCase):
         self.assertIn("archiveVodSession != null || protectedLiveDashSource != null",init)
         self.assertLess(init.index("firstFrameRendered = false"), init.index("videoOwners.start("))
         self.assertLess(init.index("videoOwners.start("), init.index("activeVideoDecoderCount = videoOwners.size"))
-        self.assertLess(callback.index("if (memoryOwnerRetired) return"), callback.index("acknowledgeOutput("))
+        for guard in ("if (memoryOwnerRetired || remotePlaybackSuspended) return",
+                      "val period = eventTime.mediaPeriodId ?: return",
+                      "period != eventTime.currentMediaPeriodId",
+                      "player.currentTimeline.getIndexOfPeriod(period.periodUid) == C.INDEX_UNSET) return"):
+            self.assertLess(callback.index(guard), callback.index("acknowledgeOutput("))
         owner = src("VideoCodecOwners.kt")
         self.assertIn("timeMs >= it.startedMs && timeMs >= it.lastOutputMs", owner)
         candidate = callback.index("val frameOwner = videoOwners.outputCandidate(renderTimeMs)")

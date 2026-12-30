@@ -1,6 +1,7 @@
 package app.grandvisor
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
@@ -32,6 +33,31 @@ class F1TvApiConnectionOwnershipTest {
         override fun getResponseCode() = 200
         override fun getInputStream(): InputStream = body
         override fun getContentLengthLong() = declaredLength
+    }
+
+    @Test fun oneDepartingSubscriberLeavesExactAccountRequestForAnother() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val api = F1TvApi("test", "0") { url ->
+            calls.incrementAndGet()
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            FakeConnection(url, """{"resultObj":{"containers":[{"metadata":{"title":"Race",
+              "additionalStreams":[null,{"channelId":"bad"},{"channelId":"21","default":true}]}}]}}""".byteInputStream())
+        }
+        try {
+            val first = async(start=CoroutineStart.UNDISPATCHED) { api.contentVideo(12L) }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            val second = async(start=CoroutineStart.UNDISPATCHED) { api.contentVideo(12L) }
+            first.cancelAndJoin()
+            release.countDown()
+            assertEquals(21,second.await().channels.single().channelId)
+            assertEquals(1,calls.get())
+            api.retireVideoRequests()
+            assertTrue(runCatching { api.contentVideo(12L) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertEquals(1,calls.get())
+        } finally { release.countDown() }
     }
 
     @Test fun cancellingOwningCoroutineDisconnectsTheBlockingRequest() = runBlocking {

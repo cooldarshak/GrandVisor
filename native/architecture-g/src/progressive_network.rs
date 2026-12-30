@@ -107,7 +107,7 @@ impl<'a> ProgressiveConfiguration<'a> {
         let initialization=atlas.initialization().to_vec();
         let stream=atlas.into_progressive(&self.lengths[..self.feeds],self.sequence,output_limit)?;
         Ok(NetworkProgressive { stream,output_limit,initialization,
-            verified_initialization:!self.expected.is_empty(),delivery_proof:None })
+            verified_initialization:!self.expected.is_empty(),delivery_proof:None,next_delivery:0 })
     }
 }
 
@@ -176,7 +176,8 @@ impl StagedNetworkProgressive {
         let incumbents=prepared.feeds-1;
         // The sequence only labels a packaged parent. The layout, owner
         // and the exact playback window still have to match.
-        if prepared.geometry[..8]!=actual.geometry[..8] ||
+        if prepared.feeds != actual.feeds || !(1..=96).contains(&self.incumbent_rows()) ||
+            prepared.geometry[..8]!=actual.geometry[..8] ||
             prepared.geometry[12..]!=actual.geometry[12..] ||
             prepared.inits[..incumbents]!=actual.inits[..incumbents] ||
             prepared.lengths[..incumbents]!=actual.lengths[..incumbents] ||
@@ -199,6 +200,7 @@ pub(crate) struct NetworkProgressive {
     initialization:Vec<u8>,
     verified_initialization:bool,
     delivery_proof:Option<(i64,i64,i64)>,
+    next_delivery:usize,
 }
 #[cfg_attr(not(target_os="android"),allow(dead_code))]
 impl NetworkProgressive {
@@ -231,6 +233,7 @@ impl NetworkProgressive {
     /// Subsequent units require the exact same qualified timeline request.
     pub(crate) fn delivery_unit(&mut self,ordinal:usize,max_bytes:usize,start:i64,duration:i64,step:i64)
         ->Result<(Vec<u8>,i64,&[u8]),DeliveryError>{
+        if ordinal != self.next_delivery { return Err(DeliveryError::General(Error::Metadata)); }
         if (start>=0)!=self.verified_initialization {return Err(DeliveryError::General(Error::Metadata));}
         if start < -1{return Err(DeliveryError::InvalidRequestTiming);}
         let proof=(start,duration,step);
@@ -244,6 +247,14 @@ impl NetworkProgressive {
         };
         let init=if ordinal==0 && !self.verified_initialization{self.initialization.as_slice()}else{&[]};
         Ok((unit,clock,init))
+    }
+    // Only a lease descriptor successfully transferred through JNI counts.
+    // On temporary arena pressure the same ordinal may be prepared again.
+    pub(crate) fn confirm_delivery(&mut self, ordinal: usize) -> bool {
+        if ordinal != self.next_delivery || self.delivery_proof.is_none() { return false; }
+        let Some(next) = ordinal.checked_add(1) else { return false; };
+        self.next_delivery = next;
+        true
     }
     pub(crate) fn finish(self)->Result<Vec<u8>,Error>{
         // Build the final JNI packet directly. Reserve its initialization
@@ -363,7 +374,10 @@ mod tests{
         let tfdt=wrong_clock.windows(4).position(|part|part==b"tfdt").unwrap();
         let last_byte=tfdt+if wrong_clock[tfdt+4]==1{15}else{11};
         wrong_clock[last_byte]^=1;
-        assert!(bound.push_with(incoming,wrong_clock.len(),|dst|{dst.copy_from_slice(&wrong_clock);true}).is_err());
+        let error = wrong_clock.chunks(4096).try_for_each(|chunk| {
+            bound.push_with(incoming,chunk.len(),|dst|{dst.copy_from_slice(chunk);true}).map(|_| ())
+        });
+        assert_eq!(error, Err(Error::Timing));
         assert!(bound.finish().is_err());
 
         let mut new_sequence=packet.to_vec();
@@ -429,6 +443,73 @@ mod tests{
                         bodies.len(),parsed.sequence,ns.len());
                 }
             }
+        }
+    }
+
+    /// Two independently encoded clear sources repeated in distinct tracker
+    /// lanes. Compare a non-tail requested insertion against the encoded-tail
+    /// binding, preserving the source at every output coordinate.
+    #[test]
+    #[ignore = "requires GRANDVISOR_PROGRESSIVE_FIXTURE_DIR"]
+    fn staged_non_tail_matches_requested_cells_through_ten_feeds() {
+        use crate::{cmaf_input::Initialization, hevc_parameters::Parameters};
+        use std::{env, fs, path::PathBuf};
+        let root = PathBuf::from(env::var_os("GRANDVISOR_PROGRESSIVE_FIXTURE_DIR").unwrap());
+        let inputs = [0,1].map(|n| fs::read(root.join(format!("feed-{n}-init.mp4"))).unwrap());
+        let media = [0,1].map(|n| fs::read(root.join(format!("feed-{n}-fragment-0.m4s"))).unwrap());
+        let init = Initialization::parse(&inputs[0]).unwrap();
+        let source = Parameters::parse(init.configuration.parameter_sets()).unwrap();
+        let cols = &source.tile_columns;
+        let rows = &source.tile_rows;
+        for count in [2usize,4,6,8,10] {
+            // A partial final CTB may only be on the canvas edge. In that
+            // case use a synthetic horizontal strip for composition parity;
+            // this does not qualify any particular hardware decoder width.
+            let integral_height = source.prefix.coded_height == source.prefix.height_in_ctbs << source.prefix.log2_ctb;
+            let across = if integral_height { match count { 2|4 => 2, 6 => 3, _ => 4 } } else { count };
+            assert!(cols.len() * across <= 20);
+            let down = count.div_ceil(across);
+            let packet = |encoded_to_requested: &[usize]| {
+                let mut data = b"GBS1".to_vec();
+                for n in [9,1,source.prefix.coded_width*across as u32,source.prefix.coded_height*down as u32,25,1] {
+                    data.extend_from_slice(&n.to_be_bytes());
+                }
+                for n in [count as u16,(cols.len()*across) as u16,(rows.len()*down) as u16,0x8000] {
+                    data.extend_from_slice(&n.to_be_bytes());
+                }
+                for n in cols.iter().cycle().take(cols.len()*across).chain(rows.iter().cycle().take(rows.len()*down)) {
+                    data.extend_from_slice(&n.to_be_bytes());
+                }
+                for r in 0..rows.len()*down {
+                    for c in 0..cols.len()*across {
+                        let cell = (r/rows.len()*across + c/cols.len()) % count;
+                        let lane = encoded_to_requested.iter().position(|&i| i == cell).unwrap();
+                        let tile = (r%rows.len()) * cols.len() + c%cols.len();
+                        data.extend_from_slice(&(lane as u16).to_be_bytes());
+                        data.extend_from_slice(&(tile as u16).to_be_bytes());
+                    }
+                }
+                data.extend_from_slice(&0u32.to_be_bytes());
+                for &i in encoded_to_requested {
+                    data.extend_from_slice(&(inputs[i%2].len() as u32).to_be_bytes());
+                    data.extend_from_slice(&(media[i%2].len() as u32).to_be_bytes());
+                    data.extend_from_slice(&inputs[i%2]);
+                }
+                data
+            };
+            let mut order:Vec<usize> = (0..count).collect();
+            let mut ordinary = NetworkProgressive::open(&packet(&order),MAX_ATLAS_BYTES,MAX_ATLAS_BYTES).unwrap();
+            for &lane in &order {
+                for chunk in media[lane%2].chunks(4096) {
+                    ordinary.push_with(lane,chunk.len(),|dst| {dst.copy_from_slice(chunk);true}).unwrap();
+                }
+            }
+            let expected = ordinary.finish().unwrap();
+            let selected = order.remove(1);
+            order.push(selected);
+            let bodies:Vec<_> = order.iter().map(|i| media[i%2].as_slice()).collect();
+            compare_staged(&packet(&order), &bodies, &expected);
+            println!("STAGED_ORDER feeds={count} requested=1 encoded={} parent_bytes={} parity=true",count-1,expected.len());
         }
     }
 
@@ -505,6 +586,10 @@ mod tests{
                                 else { assert!(cold_init.is_empty()); }
                                 let first = if ordinal == 0 { 0 } else { 1 + (ordinal - 1) * 8 };
                                 assert_eq!(clock, expected.samples[first].decode_time);
+                                assert!(capture.confirm_delivery(ordinal));
+                                assert!(!capture.confirm_delivery(ordinal));
+                                assert!(capture.delivery_unit(ordinal,2*1024*1024,-1,duration,step).is_err());
+                                assert!(capture.delivery_unit(ordinal+2,2*1024*1024,-1,duration,step).is_err());
                                 units.push(unit);
                             }
                         }

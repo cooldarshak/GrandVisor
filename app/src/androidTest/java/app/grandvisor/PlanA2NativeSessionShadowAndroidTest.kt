@@ -12,6 +12,29 @@ import org.junit.runner.RunWith
 /** The actual JNI ABI, not a Kotlin simulation. No real playback effects. */
 @RunWith(AndroidJUnit4::class)
 class PlanA2NativeSessionShadowAndroidTest {
+    @Test fun metadataIndexAcceptsFullMembershipAndReturnsEveryRetirementAcrossJni() {
+        MetadataIndexShadow().use { index ->
+            val lists = linkedSetOf<String>()
+            val inits = linkedSetOf<String>()
+            repeat(24) {
+                val key = "manifest-$it"
+                lists.add(key)
+                index.put(1, key, "scope", 100, 1, true, lists, inits)
+            }
+            repeat(11) {
+                val key = "init-$it"
+                inits.add(key)
+                index.put(2, key, "scope", 100, if (it < 7) 65536 else 16384, true, lists, inits)
+            }
+            assertTrue(index.ownedMutations)
+            val receipt = checkNotNull(index.pruneOwned(100))
+            assertEquals(35, receipt.retired.size)
+            assertEquals(lists + inits, receipt.retired.toSet())
+            assertEquals(0, receipt.survivors)
+            assertEquals(Long.MAX_VALUE, receipt.nextExpiry)
+        }
+    }
+
     @Test fun metadataLookupCandidateUsesFreshExactMembershipAndRetiresOnMismatch() {
         val none=emptySet<String>()
         val retained=setOf("manifest")

@@ -20,6 +20,41 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     }
     internal val atlasFence = SceneAtlasFrameFence()
     @Volatile internal var pickerPreview: PickerPreviewTarget? = null
+    // Installed by the playback owner after a verified splice. A swap can
+    // finish scheduling even with diagnostics disabled. This never certifies
+    // physical presentation or passes an A12 experiment.
+    private class PendingMotion(val request:app.grandvisor.CameraDecision.Request,
+                                val atlas:InstalledAtlasDescriptor,val windows:Map<Int,String>) {
+        private var firstNs=0L
+        private var generation=-1L
+        private var lastPts=-1L
+        fun observe(scene:VideoScene,identity:FrameIdentity?,swapNs:Long,attached:Boolean):Boolean {
+            if (!request.awaitingMotion()) return true
+            if (!attached || identity==null || identity.ptsUs<0 || identity.formatId==null || atlas.codecFormatId!=identity.formatId ||
+                identity.latchNs>swapNs || scene.atlasGeneration!=atlas.generation ||
+                scene.sourceRevision!=atlas.sourceRevision || scene.codecFormatId!=identity.formatId ||
+                scene.windows.size!=windows.size || scene.windows.any { w ->
+                    w.id !in windows || windows[w.id]!=atlas.sourceLabels.getOrNull(w.source) ||
+                        w.width<=0 || w.height<=0 || scene.windows.count { it.id==w.id }!=1
+                }) {
+                firstNs=0L
+                return false
+            }
+            if (firstNs==0L || generation!=identity.generation || identity.ptsUs<lastPts) {
+                firstNs=swapNs
+                generation=identity.generation
+                lastPts=identity.ptsUs
+                return false
+            }
+            return identity.ptsUs>lastPts && request.finishSubmission(firstNs,swapNs)
+        }
+    }
+    private val pendingMotion=java.util.concurrent.atomic.AtomicReference<PendingMotion?>()
+    @Synchronized fun watchCamera(request:app.grandvisor.CameraDecision.Request,atlas:InstalledAtlasDescriptor,
+                    windows:Map<Int,String>) {
+        if (active && !terminal && request.awaitingMotion() && windows.size in 1..10)
+            pendingMotion.set(PendingMotion(request,atlas,windows.toMap()))
+    }
     @Volatile internal var selectionTrace: app.grandvisor.SelectionPresentationTrace? = null
     @Volatile internal var exactPresentationObserver: ((FrameIdentity,Long)->Unit)? = null
     internal fun notifyExactPresentation(identity:FrameIdentity,observedElapsedMs:Long) {
@@ -223,8 +258,11 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (textureSwap && trackSwap) rememberTextureSubmission(scene,owner,latchNs,swapNs)
         val probe = selectionEvidence
         val trace = if (textureSwap) selectionTrace else null
-        if (probe == null && trace == null) return
+        val motion=pendingMotion.get()
+        if (probe == null && trace == null && motion==null) return
         val identity = frameIdentity(owner,latchNs)
+        if (motion!=null && motion.observe(scene,identity,swapNs,owner!=null &&
+                atlasFence.attachedTo(owner,motion.atlas))) pendingMotion.compareAndSet(motion,null)
         if (identity != null && scene.codecFormatId != null && identity.formatId != scene.codecFormatId) return
         probe?.observe(scene,surfaceEpoch,swapNs,identity)
         // TextureView has no compositor presentation receipt. Only a successful,
@@ -466,6 +504,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
 
     /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
     @Synchronized fun reset() {
+        pendingMotion.set(null)
         if (swapNs > 0L) outputBreaks++
         swapNs = 0L
         gapNs = 0L

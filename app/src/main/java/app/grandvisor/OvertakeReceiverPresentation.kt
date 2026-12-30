@@ -24,7 +24,9 @@ internal class OvertakeReceiverPresentation(capacity:Int) {
         }
         lastMedia=media
         if(!primed){
-            events.filter{it.utc<=media}.forEach{seen.add(it)}
+            // Pre-roll history must not replay on attachment. An event at the
+            // exact first displayed timestamp is due on this frame.
+            events.filter{it.utc<media}.forEach{seen.add(it)}
             primed=true
         }
         // A sender can withdraw a prediction that is no longer a battle.

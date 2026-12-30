@@ -25,10 +25,14 @@ internal class LoginRecovery(
                 return request()
             } catch (failure: java.io.IOException) {
                 currentCoroutineContext().ensureActive()
-                val again = retries < 2 && temporary(failure)
-                report(stage, attempt, (failure as? F1TvHttpException)?.status, again)
-                if (!again) throw failure
-                pause(if (retries++ == 0) 600L else 1800L)
+                // Config and entitlement may fail concurrently. Reserve one
+                // of the two shared retries before suspending for backoff.
+                val slot = synchronized(this) {
+                    if (retries < 2 && temporary(failure)) retries++ else null
+                }
+                report(stage, attempt, (failure as? F1TvHttpException)?.status, slot != null)
+                if (slot == null) throw failure
+                pause(if (slot == 0) 600L else 1800L)
             }
         }
     }

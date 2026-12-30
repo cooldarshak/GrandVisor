@@ -121,6 +121,7 @@ A4_ACTIVE_FIXTURES = {
         "actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder",
     },
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest": {
+        "metadataIndexAcceptsFullMembershipAndReturnsEveryRetirementAcrossJni",
         "metadataLookupCandidateUsesFreshExactMembershipAndRetiresOnMismatch",
         "nativeArchiveLaneCandidateRunsActualFifoOwnerAndRetiresOnClose",
         "schedulerShadowRetiresExactGroupAcrossSeekGeneration",

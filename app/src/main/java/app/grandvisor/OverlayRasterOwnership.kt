@@ -21,6 +21,8 @@ internal object OverlayRasterOwnership {
         }
     }
     private val entries=LinkedHashMap<Long,Entry>(128,.75f,true)
+    private var reservedBytes = 0L
+    private var reservedEntries = 0
     private var bytes=0L
     private var peak=0L
     private var pinned=0L
@@ -31,35 +33,56 @@ internal object OverlayRasterOwnership {
         override fun close(){if(closed.compareAndSet(false,true))release()}
     }
 
-    private fun pin(asset:OverlaySpriteAsset):Entry {
-        val key=asset.damageId
-        val entry=entries[key]?:run {
-            val need=asset.bytes
+    // The painter stays on its publishing owner. Only a duplicate request
+    // for the same immutable damage ID waits for it. A GL worker can return
+    // leases and unrelated assets can be pinned while the owner paints.
+    private fun pin(asset: OverlaySpriteAsset): Entry = synchronized(asset) {
+        val key = asset.damageId
+        val need = asset.bytes
+        synchronized(this) {
+            entries[key]?.let { return retain(it) }
             require(need in 1..OVERLAY_SPRITE_BYTE_BUDGET)
-            while(entries.size>=MAX_ENTRIES||need>MAX_BYTES-bytes){
-                val candidate=entries.entries.firstOrNull{it.value.readers==0}
+            while (entries.size + reservedEntries >= MAX_ENTRIES || need > MAX_BYTES - bytes - reservedBytes) {
+                val candidate = entries.entries.firstOrNull { it.value.readers == 0 }
                     ?: error("HUD raster budget pinned")
                 entries.remove(candidate.key)
-                bytes-=candidate.value.bytes
+                bytes -= candidate.value.bytes
                 candidate.value.recycle()
             }
-            // Raster painters are executed on the publishing UI owner.
-            // The GL worker sees only the retained immutable bitmap.
-            val bitmap=Bitmap.createBitmap(asset.width,asset.height,Bitmap.Config.ARGB_8888)
-            try{
-                val start = if(asset.isTowerAsset) PlanA2ActivationEvidence.boundaryStart() else 0L
-                asset.paintRaster(Canvas(bitmap))
-                if(start!=0L) PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_RASTER_PAINT_NS,System.nanoTime()-start)
-                val actual=bitmap.allocationByteCount.toLong()
-                check(actual<=MAX_BYTES-bytes)
-                Entry(bitmap,actual,asset.isTowerAsset).also {
-                    entries[key]=it
-                    bytes+=actual
-                    peak=maxOf(peak,bytes)
-                    it.record(PlanA2ActivationEvidence.Metric.TOWER_RASTER_CREATED_BYTES)
-                }
-            }catch(failure:Throwable){bitmap.recycle();throw failure}
+            reservedEntries++
+            reservedBytes += need
         }
+        var bitmap: Bitmap? = null
+        var published = false
+        try {
+            val raster = Bitmap.createBitmap(asset.width, asset.height, Bitmap.Config.ARGB_8888)
+            bitmap = raster
+            val start = if (asset.isTowerAsset) PlanA2ActivationEvidence.boundaryStart() else 0L
+            asset.paintRaster(Canvas(raster))
+            if (start != 0L) PlanA2ActivationEvidence.record(
+                PlanA2ActivationEvidence.Metric.TOWER_RASTER_PAINT_NS, System.nanoTime() - start)
+            val entry = Entry(raster, raster.allocationByteCount.toLong(), asset.isTowerAsset)
+            synchronized(this) {
+                check(asset.damageId == key && key !in entries)
+                check(entry.bytes <= MAX_BYTES - bytes - (reservedBytes - need))
+                entries[key] = entry
+                reservedEntries--
+                reservedBytes -= need
+                published = true
+                bytes += entry.bytes
+                peak = maxOf(peak, bytes)
+                entry.record(PlanA2ActivationEvidence.Metric.TOWER_RASTER_CREATED_BYTES)
+                retain(entry)
+            }
+        } finally {
+            if (!published) {
+                bitmap?.recycle()
+                synchronized(this) { reservedEntries--; reservedBytes -= need }
+            }
+        }
+    }
+
+    private fun retain(entry: Entry): Entry {
         if(entry.readers++==0){
             pinned+=entry.bytes
             peakPinned=maxOf(peakPinned,pinned)
@@ -74,13 +97,13 @@ internal object OverlayRasterOwnership {
             entry.record(PlanA2ActivationEvidence.Metric.TOWER_RASTER_UNPIN_BYTES)
         }
     }
-    @Synchronized fun acquire(asset:OverlaySpriteAsset):Lease {
+    fun acquire(asset:OverlaySpriteAsset):Lease {
         val entry=pin(asset)
         return Lease(entry.bitmap){synchronized(this){unpin(entry)}}
     }
     // One immutable frame lease instead of a lease, closure and atomic flag
-    // per glyph. Pin and release under a single cache monitor.
-    @Synchronized fun acquireFrame(frame:OverlaySpriteFrame):FrameLease {
+    // per glyph. The frame is visible only after every asset is pinned.
+    fun acquireFrame(frame:OverlaySpriteFrame):FrameLease {
         val owned=LinkedHashMap<Long,Entry>()
         var size=0L
         try{
@@ -94,7 +117,7 @@ internal object OverlayRasterOwnership {
             return FrameLease({asset->checkNotNull(owned[asset.damageId]).bitmap}){
                 synchronized(this){owned.values.forEach{unpin(it)}}
             }
-        }catch(error:Throwable){owned.values.forEach{unpin(it)};throw error}
+        }catch(error:Throwable){synchronized(this){owned.values.forEach{unpin(it)}};throw error}
     }
     class FrameLease internal constructor(private val lookup:(OverlaySpriteAsset)->Bitmap,
         private val release:()->Unit):AutoCloseable{
@@ -144,28 +167,38 @@ internal class OverlayRasterFrame private constructor(val frame:OverlaySpriteFra
         private var closed=false
         var rebuilds=0L
             private set
-        @Synchronized fun acquire(frame:OverlaySpriteFrame, surfaceRevision: Long = 0L):OverlayRasterFrame?{
-            if(closed)return null
-            check(frame.sprites.size<=ids.size)
+        private var revision = 0L
+        fun acquire(frame:OverlaySpriteFrame, surfaceRevision: Long = 0L):OverlayRasterFrame? {
+            check(frame.sprites.size <= ids.size)
             val nextTopology = OverlaySpriteTopology.of(frame.sprites)
-            val same = owner != null && (nextTopology != null && nextTopology === topology ||
-                count == frame.sprites.size && frame.sprites.indices.all { ids[it] == frame.sprites[it].asset.damageId })
-            if(!same){
-                // Retire only the cache's reference before admission. Active
-                // frames retain theirs; keep the original global byte limits.
-                owner?.release();owner=null;count=0
-                val next=Shared(OverlayRasterOwnership.acquireFrame(frame))
-                owner=next
-                count=frame.sprites.size
-                for(i in 0 until count)ids[i]=frame.sprites[i].asset.damageId
-                rebuilds++
+            val request = synchronized(this) {
+                if (closed) return null
+                val current = owner
+                if (current != null && (nextTopology != null && nextTopology === topology ||
+                    count == frame.sprites.size && frame.sprites.indices.all { ids[it] == frame.sprites[it].asset.damageId })) {
+                    topology = nextTopology
+                    current.retain()
+                    return OverlayRasterFrame(frame, current, surfaceRevision)
+                }
+                trim()
+                revision
             }
-            topology = nextTopology
-            val current=checkNotNull(owner)
-            current.retain()
-            return OverlayRasterFrame(frame,current,surfaceRevision)
+            val next = Shared(OverlayRasterOwnership.acquireFrame(frame))
+            synchronized(this) {
+                if (closed || revision != request) {
+                    next.release()
+                    return null
+                }
+                owner = next
+                count = frame.sprites.size
+                for (i in 0 until count) ids[i] = frame.sprites[i].asset.damageId
+                rebuilds++
+                topology = nextTopology
+                next.retain()
+                return OverlayRasterFrame(frame, next, surfaceRevision)
+            }
         }
-        @Synchronized fun trim(){owner?.release();owner=null;count=0;topology=null}
+        @Synchronized fun trim(){revision++;owner?.release();owner=null;count=0;topology=null}
         @Synchronized override fun close(){closed=true;trim()}
     }
     companion object {

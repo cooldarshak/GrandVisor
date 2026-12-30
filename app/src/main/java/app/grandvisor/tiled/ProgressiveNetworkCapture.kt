@@ -50,10 +50,12 @@ internal class ProgressiveNetworkCapture(
     private val buffers=arrayOfNulls<ByteArray>(inits.size)
     private val exactExtents=BooleanArray(inits.size)
     private val cacheOwners=arrayOfNulls<Any>(inits.size)
+    private val encodedLane = IntArray(inits.size) { it }
     private var prebaked: Pair<PrebuiltCameraCut, PrebuiltCameraCut.Window>? = null
 
     @Synchronized fun adoptPrebuilt(store: PrebuiltCameraCut, window: PrebuiltCameraCut.Window) {
-        if (trial == null && handle == 0L && !retired) prebaked = store to window
+        if (trial == null && handle == 0L && !retired && window.lanes.size == buffers.size)
+            prebaked = store to window
     }
 
     private val bodyEnds=IntArray(inits.size)
@@ -127,6 +129,18 @@ internal class ProgressiveNetworkCapture(
         indexed = true
     }
 
+    // HTTP arrival advances independently of the capture monitor. Recheck
+    // after JNI too: a unit prepared during EOF has no pre-EOF head start.
+    private fun completeResponse(): Boolean {
+        if (!buffers.indices.all { arrived.get(it) >= checkNotNull(buffers[it]).size }) return false
+        if (!receivedRecorded) {
+            receivedRecorded = true
+            val at = buffers.indices.maxOf { arrivalElapsed.get(it) }
+            if (at > 0L) deliveryReceived?.invoke(at)
+        }
+        return true
+    }
+
     private fun publishAvailable(){
         if (indexed) return
         val sink=deliverySink
@@ -152,14 +166,7 @@ internal class ProgressiveNetworkCapture(
             }
             report(longest, now)
         }
-        if(buffers.indices.all{arrived.get(it)>=checkNotNull(buffers[it]).size}){
-            if(!receivedRecorded){
-                receivedRecorded=true
-                val at=buffers.indices.maxOf{arrivalElapsed.get(it)}
-                if(at>0L)deliveryReceived?.invoke(at)
-            }
-            return
-        }
+        if (completeResponse()) return
         if (deliveryRejected) return
         // The native stream packages the IDR alone, then eight pictures
         // per continuation unit. The validated parent supplies a short tail.
@@ -228,8 +235,11 @@ internal class ProgressiveNetworkCapture(
                 val clock=header.long
                 val init=descriptor.copyOfRange(20,descriptor.size)
                 try{
-                    if (!isCurrent()) return
+                    if (!isCurrent() || completeResponse()) return
                     if (!sink(deliveryOrdinal,owned,clock,init)) {
+                        // This ordinal was already transferred by JNI. A refused
+                        // lease cannot be replayed or skipped on a later callback.
+                        deliveryRejected = true
                         recordDeliveryDecline("LOCAL_UNIT_HANDOFF_REJECTED")
                         return
                     }
@@ -326,14 +336,15 @@ internal class ProgressiveNetworkCapture(
                 arrived.get(index)<(buffers[index]?.size ?: 0) && isCurrent()
         }
         override fun singleBody(end:Int) = synchronized(this@ProgressiveNetworkCapture) {
-            if (!acceptsTail() || end <= 0 || tails[index]!=null) false else {
+            if (!acceptsTail() || end <= 0 || end > (buffers[index]?.size ?: 0) ||
+                tails[index]!=null || bodyEnds[index]!=0) false else {
                 bodyEnds[index]=end
                 // Opening lanes can complete out of order.
                 if (handle>0L && submitted[index]>=committed[index]) admitBody(index) else true
             }
         }
         override fun tail(bytes:ByteArray) = synchronized(this@ProgressiveNetworkCapture) {
-            if (bytes.size in 8..4096 && acceptsTail() && tails[index]==null) {
+            if (bytes.size in 8..4096 && acceptsTail() && tails[index]==null && bodyEnds[index]==0) {
                 tails[index]=bytes.copyOf()
                 // Another lane may still be opening. Its registration drains
                 // the prefix first, then applies this lane's proof.
@@ -361,6 +372,10 @@ internal class ProgressiveNetworkCapture(
             consume(bytes,offset,count,arrivedAt)
         }
         override fun arrived(offset:Int,count:Int) {
+            if (!contiguousArrival(arrived.get(index),offset,count)) {
+                reject("NONCONTIGUOUS_ARRIVAL")
+                return
+            }
             val now = android.os.SystemClock.elapsedRealtime()
             if (offset == 0) {
                 firstArrivalBytes.set(index, count)
@@ -433,25 +448,42 @@ internal class ProgressiveNetworkCapture(
             try {
                 val attempt = prebaked
                 prebaked = null
-                var adopted = false
-                if (attempt != null && isCurrent()) {
-                    val (store, window) = attempt
+                val binding = if (attempt != null && isCurrent()) attempt.first.resolve(attempt.second) else null
+                if (attempt != null && binding == null && app.grandvisor.DiagnosticLogs.recording)
+                    Log.i("PitwallPlanS", "A7_PREBUILD result=MISS sequence=$sequence feeds=${sizes.size} reason=NO_EXACT_WINDOW")
+                if (binding != null && attempt != null) {
+                    val store = attempt.first
+                    val window = binding.window
                     val start = System.nanoTime()
                     var reason: PrebuiltCameraCut.Miss? = null
-                    handle = store.adopt(window, cacheOwners.dropLast(1), { reason = it }) { staged ->
+                    val order = binding.encodedToRequested
+                    val owners = order.take(window.incumbents).map { cacheOwners[it] }
+                    handle = store.adopt(window, owners, { reason = it }) { staged ->
                         try {
-                            NativeProgressiveDownload.bindStaged(staged, packet, inputLimit, outputLimit,
-                                store.owner, window.startUs, window.durationUs)
+                            // Invert only the input labels. x/y, tile index,
+                            // renderer mapping, programme clock and audio stay fixed.
+                            val mapped = if (order.indices.all { order[it] == it }) packet
+                                else encodeProgressivePacket(track, sequence, rate, binding.cells(geometry),
+                                    order.map { inits[it] }, expectedInit, IntArray(order.size) { sizes[order[it]] })
+                            try {
+                                isCurrent() && NativeProgressiveDownload.bindStaged(staged, mapped, inputLimit, outputLimit,
+                                    store.owner, window.startUs, window.durationUs)
+                            } finally { if (mapped !== packet) mapped.fill(0) }
                         } catch (_: LinkageError) { false }
+                          catch (_: RuntimeException) { false }
                     }
-                    adopted = handle > 0L
-                    if (adopted) adoptedStage=handle
+                    val adopted = handle > 0L
                     if (app.grandvisor.DiagnosticLogs.recording)
                         Log.i("PitwallPlanS", "A7_PREBUILD result=${if (adopted) "ADOPTED" else "MISS"} " +
-                            "sequence=$sequence feeds=${sizes.size} bindUs=${(System.nanoTime()-start)/1_000} reason=${reason ?: "MATCH"} stage=$handle")
+                            "sequence=$sequence feeds=${sizes.size} slot=${binding.changed} encodedSlot=${window.vacantIndex} " +
+                            "reusedBytes=${if (adopted) total - sizes[binding.changed] else 0L} " +
+                            "bindUs=${(System.nanoTime()-start)/1_000} reason=${reason ?: "MATCH"} stage=$handle")
                 }
-                if (adopted) {
-                    for (i in 0 until sizes.lastIndex) {
+                if (handle > 0L && binding != null) {
+                    adoptedStage=handle
+                    binding.requestedToEncoded.copyInto(encodedLane)
+                    for (i in sizes.indices) {
+                        if (i == binding.changed) continue
                         submitted[i] = sizes[i]
                         submittedBytes += sizes[i]
                         completedSources++
@@ -481,7 +513,7 @@ internal class ProgressiveNetworkCapture(
         val end=bodyEnds[i]
         bodyEnds[i]=0
         if (end<=0 || !isCurrent() || retired || deliveryRejected) return false
-        val accepted=try { NativeProgressiveDownload.singleBody(handle,i,end)==1 }
+        val accepted=try { NativeProgressiveDownload.singleBody(handle,encodedLane[i],end)==1 }
             catch (_: LinkageError) { false }
         if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
             "A7_PREFIX sequence=$sequence lane=$i independent=$accepted pictures=$latestPictures")
@@ -495,7 +527,7 @@ internal class ProgressiveNetworkCapture(
     private fun attest(i:Int) {
         val bytes=tails[i] ?: return
         tails[i]=null
-        val ok=try { NativeProgressiveDownload.attestTail(handle,i,bytes)==1 }
+        val ok=try { NativeProgressiveDownload.attestTail(handle,encodedLane[i],bytes)==1 }
             catch (_:LinkageError) { false }
             finally { bytes.fill(0) }
         if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
@@ -514,7 +546,7 @@ internal class ProgressiveNetworkCapture(
             if(!isCurrent()||Thread.currentThread().isInterrupted){reject("CANCELLED_OR_STALE");return}
             val count=minOf(64*1024,committed[i]-submitted[i])
             val cpuStart=if(profilePrefix)android.os.Debug.threadCpuTimeNanos() else 0L
-            val pictures=NativeProgressiveDownload.push(handle,i,bytes,submitted[i],count)
+            val pictures=NativeProgressiveDownload.push(handle,encodedLane[i],bytes,submitted[i],count)
             if(profilePrefix)pushCpuNs+=(android.os.Debug.threadCpuTimeNanos()-cpuStart).coerceAtLeast(0L)
             pushCalls++
             if(pictures<0){reject("NATIVE_PUSH_REJECTED");return}
@@ -671,6 +703,9 @@ internal fun encodeProgressivePacket(track: Long, sequence: Long, rate: Pair<Int
 // packet's existing low bit for loop filtering.
 internal fun progressivePictureFlags(filter: Boolean, fullCanvas: Boolean): Short =
     ((if (fullCanvas) 0x8000 else 0) or (if (filter) 1 else 0)).toShort()
+
+internal fun contiguousArrival(previous: Int, offset: Int, count: Int): Boolean =
+    previous >= 0 && previous == offset && count > 0 && count <= Int.MAX_VALUE - previous
 
 internal fun progressiveUnitReady(ordinal: Int, stagedPictures: Int): Boolean =
     ordinal in 0..512 && stagedPictures >= 1 + ordinal * 8

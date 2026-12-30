@@ -34,7 +34,6 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.ConcurrentHashMap
 import java.io.IOException
 import java.io.Writer
-import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 /** A replay reads only bytes present at registration; appends belong to the live queue. */
@@ -121,7 +120,9 @@ object LiveConnection {
     @Volatile private var generation = 0L
     private var users = 0
     private val recordingLifetime = Mutex()
-    private data class RecordingActor(val owner: Long, val inbox: OrderedLiveRecordingInbox)
+    private class RecordingActor(val owner: Long, val inbox: OrderedLiveRecordingInbox) {
+        var committed = 0L // recording worker only
+    }
     @Volatile private var recordingActor: RecordingActor? = null
     private var recordingOwner = Long.MIN_VALUE
     private val subscribers = ConcurrentHashMap<Listener, Subscriber>()
@@ -215,6 +216,7 @@ object LiveConnection {
 
     private class Subscriber {
         val queue = LiveCatchupInbox()
+        val cursor = LiveDeliveryCursor()
         val invalid = AtomicBoolean(false)
         val moved = AtomicBoolean(false)
         val prefix = AtomicReference<ReplayPrefixInputStream?>(null)
@@ -268,12 +270,13 @@ object LiveConnection {
                             else {
                                 try {
                                     writer?.flush()
-                                    val file = recording?.takeIf { it.exists() }
-                                    val stream = file?.let { ReplayPrefixInputStream(FileInputStream(it), it.length()) }
+                                    val file = recording?.takeIf { it.isFile } ?: throw IOException("Live timing journal disappeared")
+                                    val stream = file.let { ReplayPrefixInputStream(FileInputStream(it), it.length()) }
                                     if (actor.owner != generation || !ready) {
                                         runCatching { stream?.close() }
                                         false
                                     } else if (!subscriber.install(stream)) false else {
+                                        subscriber.cursor.begin(actor.committed)
                                         subscriber.owner = actor.owner
                                         subscriber.status(status)
                                         true
@@ -435,38 +438,52 @@ object LiveConnection {
         val overloaded = AtomicBoolean(false)
         val stateReceived = AtomicBoolean(false)
         val prefs = context.getSharedPreferences("f1mv", Context.MODE_PRIVATE)
-        val optionalRequested = AtomicBoolean(false)
-        val optionalEnabled = AtomicBoolean(prefs.getBoolean("overtakePredictor",true) ||
-            prefs.getBoolean("overtakeConfirmed",true))
-        // Optional topic failure must never invalidate the core subscription
-        // or tear down the shared timing/recording connection.
+        val subscription = LiveOptionalSubscription()
+        val optionalEnabled = AtomicBoolean(needsOvertakeTiming(prefs))
         fun requestOvertakes() {
-            if (!stateReceived.get() || !optionalEnabled.get() || !optionalRequested.compareAndSet(false,true)) return
-            val request = JSONObject().put("type",1).put("invocationId","plan-o")
+            if (!stateReceived.get() || !optionalEnabled.get()) return
+            val id = subscription.begin(android.os.SystemClock.elapsedRealtime()) ?: return
+            val request = JSONObject().put("type",1).put("invocationId", id)
                 .put("target","Subscribe").put("arguments",JSONArray().put(JSONArray(listOf("OvertakeSeries"))))
-            if(!socket.send(request.toString()+RS)) Log.w(TAG,"optional overtake subscription unavailable")
+            if (!socket.send(request.toString()+RS)) {
+                subscription.reply(id, false, android.os.SystemClock.elapsedRealtime())
+                Log.w(TAG,"optional overtake subscription unavailable")
+            }
         }
         val optionListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if(key=="overtakePredictor"||key=="overtakeConfirmed"){
-                optionalEnabled.set(prefs.getBoolean("overtakePredictor",true)||prefs.getBoolean("overtakeConfirmed",true))
-                requestOvertakes()
+            if (key == "overtakePredictor" || key == "overtakeConfirmed" || key == "smartDirectorMode" || key == null) {
+                val enabled = needsOvertakeTiming(prefs)
+                optionalEnabled.set(enabled)
+                if (!enabled) subscription.withdraw() else requestOvertakes()
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(optionListener)
         // Flush commands share the same FIFO as append and registration.
         // A disk failure invalidates subscribers and forces a new snapshot.
+        val handshake = launch {
+            delay(15_000L)
+            if (!stateReceived.get()) {
+                inbox.close(IOException("Live timing handshake timeout"))
+                socket.cancel()
+            }
+        }
         val flusher = launch {
             while (true) {
                 delay(FLUSH_MS)
+                requestOvertakes()
                 if (stateReceived.get()) actor.inbox.call(0L) {
                     if (recordingBroken) throw IOException("Live recording invalidated")
-                    try { writer?.flush() }
+                    try {
+                        if (recording?.isFile != true) throw IOException("Live timing journal disappeared")
+                        writer?.flush()
+                    }
                     catch (failure: Exception) { recordingFailed(owner); throw failure }
                 }
             }
         }
         try {
             var subscribed = false
+            var admitted = 0L
             for (frame in inbox.frames) {
                 try {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -483,7 +500,7 @@ object LiveConnection {
                                     .put("invocationId", "0")
                                     .put("target", "Subscribe")
                                     .put("arguments", JSONArray().put(JSONArray(TOPICS)))
-                                socket.send(subscribe.toString() + RS)
+                                if (!socket.send(subscribe.toString() + RS)) throw IOException("Live timing subscription refused")
                             }
                             // Changes from before the first state are in it.
                             1 -> if (stateReceived.get() && message.optString("target") == "feed") {
@@ -491,8 +508,18 @@ object LiveConnection {
                                 val data = args.opt(1) ?: continue
                                 if(args.optString(0)=="OvertakeSeries"&&!optionalEnabled.get())continue
                                 val update = Message(args.optString(0), data, parseUtc(args.optString(2)), false)
+                                val sequence = ++admitted
+                                // Freeze the journal entry before data becomes visible.
+                                // A subscriber may merge nested JSON on another worker.
+                                val record = recordLine(update)
                                 if (!actor.inbox.offer(update.catchupChars) {
-                                    if (!failed.get()) try { deliver(update, owner) }
+                                    if (!failed.get()) try {
+                                        if (record != null) (writer ?: throw IOException("Missing journal writer")).write(record)
+                                        actor.committed = sequence
+                                        if (owner == generation) activeSubscribers(owner).forEach { subscriber ->
+                                            subscriber.cursor.deliver(sequence) { subscriber.message(update) }
+                                        }
+                                    }
                                     catch (failure: Exception) {
                                         failed.set(true)
                                         recordingFailed(owner)
@@ -506,10 +533,18 @@ object LiveConnection {
                                     socket.cancel()
                                     throw LiveRecordingAdmissionException()
                                 }
+                                // Admission is the handoff. Readers still replaying a
+                                // prefix fill any gap through the ordered worker above.
+                                if (owner == generation) activeSubscribers(owner).forEach { subscriber ->
+                                    subscriber.cursor.deliver(sequence) { subscriber.message(update) }
+                                }
                             }
                             3 -> {
-                                if(message.optString("invocationId")=="plan-o"){
-                                    if(message.optString("error").isNotEmpty()){
+                                val invocation = message.optString("invocationId")
+                                if(invocation.startsWith("plan-o-")){
+                                    val success = message.optString("error").isEmpty()
+                                    if (!subscription.reply(invocation, success, android.os.SystemClock.elapsedRealtime())) continue
+                                    if (!success){
                                         Log.i(TAG,"optional overtake topic unavailable; retaining core timing")
                                         continue
                                     }
@@ -523,11 +558,15 @@ object LiveConnection {
                                     }
                                     continue
                                 }
+                                if (invocation != "0" || stateReceived.get()) continue
                                 message.optString("error").takeIf { it.isNotEmpty() }?.let { throw IOException(it) }
                                 val state = message.optJSONObject("result") ?: continue
                                 Log.i(TAG, "subscribed: " + state.keys().asSequence().joinToString())
                                 actor.inbox.call(state.toString().length.toLong() + 32L) {
-                                    try { subscribedTo(state, owner) }
+                                    try {
+                                        subscribedTo(state, owner)
+                                        admitted = actor.committed
+                                    }
                                     catch (failure: Exception) { recordingFailed(owner); throw failure }
                                 }
                                 stateReceived.set(true)
@@ -546,6 +585,7 @@ object LiveConnection {
             }
         } finally {
             prefs.unregisterOnSharedPreferenceChangeListener(optionListener)
+            handshake.cancel()
             flusher.cancel()
             inbox.cancel()
             socket.cancel()
@@ -667,18 +707,20 @@ object LiveConnection {
         }
     }
 
+    private fun recordLine(message: Message): String? {
+        val payload = when (message.topic) {
+            "CarData.z", "Heartbeat" -> return null
+            "OvertakeSeries" -> (message.data as? JSONObject)?.let(OvertakeProvider::normalized) ?: return null
+            else -> message.data
+        }
+        val kind = if (message.opening) '1' else if (message.subscriptionSnapshot) '2' else '0'
+        return "${message.topic}\t${message.utc}\t$kind\t$payload\n"
+    }
+
     private fun deliver(message: Message, owner: Long) {
         if (recordingOwner != owner) return
         if (recordingBroken) throw IOException("Live recording invalidated")
-        if (message.topic == "OvertakeSeries") {
-            (message.data as? JSONObject)?.let(OvertakeProvider::normalized)?.let{
-                val out=writer?:throw IOException("Live recording writer unavailable")
-                writeRecord(out,Message(message.topic,it,message.utc,message.opening))
-            }
-        }else if (message.topic != "CarData.z" && message.topic != "Heartbeat") {
-            val out = writer ?: throw IOException("Live recording writer unavailable")
-            writeRecord(out,message)
-        }
+        recordLine(message)?.let { (writer ?: throw IOException("Live recording writer unavailable")).write(it) }
         if (owner == generation) activeSubscribers(owner).forEach { it.message(message) }
     }
 
@@ -711,7 +753,7 @@ object LiveConnection {
     }
 
     private fun parseUtc(text: String): Long =
-        runCatching { Instant.parse(if (text.endsWith("Z")) text else text + "Z").toEpochMilli() }.getOrDefault(System.currentTimeMillis())
+        timingInstantMs(text) ?: System.currentTimeMillis()
 
     private const val TAG = "GrandVisorLive"
     private const val HUB = "https://livetiming.formula1.com/signalrcore"
@@ -775,4 +817,46 @@ internal class LiveCatchupInbox(private val maxItems: Int = 8192, private val ma
     }
     @Synchronized fun close(error: IOException) { closed = true; events.close(error) }
     @Synchronized fun cancel() { closed = true; events.cancel(); chars = 0L; items = 0 }
+}
+
+/** One record may be offered on the socket and again after the journal
+ * commit. Only the next contiguous sequence reaches each subscriber. */
+internal class LiveDeliveryCursor {
+    private var delivered = 0L
+    @Synchronized fun begin(prefix: Long) { delivered = prefix }
+    @Synchronized fun deliver(sequence: Long, accept: () -> Unit) {
+        if (sequence != delivered + 1) return
+        delivered = sequence
+        accept()
+    }
+}
+
+internal fun needsOvertakeTiming(prefs: android.content.SharedPreferences): Boolean =
+    prefs.getBoolean("overtakePredictor", true) || prefs.getBoolean("overtakeConfirmed", true) ||
+        prefs.getString("smartDirectorMode", null) in setOf("AUTO", "SHADOW", "SUGGEST")
+
+/** One optional subscription attempt per socket, with stale reply rejection. */
+internal class LiveOptionalSubscription {
+    private var sequence = 0L
+    private var pending: String? = null
+    private var subscribed = false
+    private var retryAt = 0L
+
+    @Synchronized fun begin(now: Long): String? {
+        if (subscribed || now < retryAt) return null
+        retryAt = now + 15_000L
+        return "plan-o-${++sequence}".also { pending = it }
+    }
+    @Synchronized fun reply(id: String, success: Boolean, now: Long): Boolean {
+        if (pending != id) return false
+        pending = null
+        subscribed = success
+        retryAt = now + 15_000L
+        return true
+    }
+    @Synchronized fun withdraw() {
+        pending = null
+        subscribed = false
+        retryAt = 0L
+    }
 }

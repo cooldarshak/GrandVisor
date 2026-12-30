@@ -21,6 +21,28 @@ import rikka.shizuku.Shizuku
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** A verified publication is final even if its optional metadata cannot be read. */
+internal fun <T> publishVerifiedTrace(
+    requestedName: String,
+    publish: () -> Boolean,
+    discardPending: () -> Unit,
+    queryName: () -> String?,
+    writeAndVerify: () -> T,
+): Pair<String, T> {
+    val proof = try {
+        val verified = writeAndVerify()
+        check(publish()) { "Trace publication failed" }
+        verified
+    } catch (failure: Exception) {
+        try { discardPending() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+        throw failure
+    }
+    // MediaStore may permit writes but deny metadata queries. An empty
+    // cursor or cursor close failure also leaves the published bytes valid.
+    val name = try { queryName()?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
+    return (name ?: requestedName) to proof
+}
+
 /** Explicit local opt-in; permission is never requested by a background capture.
  * Shell snapshots run only outside timed measurement windows. */
 internal object ShizukuDiagnostics{
@@ -232,7 +254,18 @@ internal object ShizukuDiagnostics{
                         put(MediaStore.MediaColumns.RELATIVE_PATH,profile?.let{"Download/Pitwall/Benchmark/$it/"}?:"Download/Pitwall/")
                         put(MediaStore.MediaColumns.IS_PENDING,1)
                     })){"Could not create trace file"}
-                    try{
+                    val (publishedName,proof)=publishVerifiedTrace(name,
+                        publish={
+                            check(!traceCancelled.get()){"Trace cancelled before publication"}
+                            resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)>0
+                        },
+                        discardPending={resolver.delete(uri,null,null)},
+                        queryName={
+                            resolver.query(uri,arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),null,null,null)?.use{
+                                if(it.moveToFirst())it.getString(0) else null
+                            }
+                        },
+                    ){
                         checkNotNull(resolver.openOutputStream(uri,"w")).use{output->
                             if(gzip)PlanJDiagnosticCompression.gzip(output).use{copyRaw(it)}
                             else copyRaw(output)
@@ -258,21 +291,16 @@ internal object ShizukuDiagnostics{
                             }
                             check(actual==rawProof){"Raw fallback hash mismatch"};null
                         }
-                        check(!traceCancelled.get()){"Trace cancelled before publication"}
-                        check(resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)>0)
-                        savedFile=checkNotNull(resolver.query(uri,arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),null,null,null)).use{
-                            check(it.moveToFirst());it.getString(0)
-                        }
-                        savedHash=expectedHash;savedBytes=expectedBytes;savedDuration=end-start
-                        savedCompressedBytes=compressed?.bytes?:0L;savedCompressedHash=compressed?.sha256
-                    }catch(e:Exception){
-                        runCatching{resolver.delete(uri,null,null)}
-                        throw e
+                        compressed
                     }
+                    savedFile=publishedName
+                    savedHash=expectedHash;savedBytes=expectedBytes;savedDuration=end-start
+                    savedCompressedBytes=proof?.bytes?:0L;savedCompressedHash=proof?.sha256
                 }
                 val preflightOnly=mode==TraceMode.PREFLIGHT&&qualified
                 run{
                     try{export(true)}catch(e:Exception){
+                        if(savedFile!=null)throw e
                         check(!traceCancelled.get()){"Trace cancelled during compression"}
                         // One bounded raw fallback if gzip export fails. Keep
                         // the shell original until a verified publication exists.
@@ -317,6 +345,8 @@ internal object ShizukuDiagnostics{
                 lastTraceOutcome=TraceOutcome(mode,result.isSuccess,detail,savedFile,savedHash,savedBytes,savedDuration,savedCompressedBytes,savedCompressedHash)
                 status=if(result.isSuccess) {
                     if(mode==TraceMode.PREFLIGHT)detail else "${mode.label} saved; target packet coverage passed; host review required"
+                } else if(savedFile!=null) {
+                    "${mode.label} trace saved but not qualified · $savedFile"
                 } else "${mode.label} trace failed: ${detail.take(180)}"
                 if(mode!=TraceMode.PREFLIGHT)Toast.makeText(c,status,Toast.LENGTH_LONG).show()
                 if(disablePending||(started&&!released))disable()

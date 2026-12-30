@@ -34,7 +34,11 @@ class A2AuthLifetimeWiringTest(unittest.TestCase):
         self.assertIn('loadCataloguePage("classic:$year", { it.seasonVideos(year) })', calendar)
         self.assertIn("if (year != season) loadCatalogueSeason(year)", calendar)
         search = (ROOT / "app/src/main/java/app/grandvisor/CatalogueSearchScreen.kt").read_text()
-        self.assertIn("batch.mapNotNull(app::loadCatalogueSeason).joinAll()", search)
+        self.assertIn("loadSearchYears(years)", search)
+        self.assertLess(search.index("app.catalogueEpoch == epoch"), search.index("app.loadCatalogueSeason(year)?.join()"))
+        self.assertIn("app.submittedCatalogueQuery == queryText", search)
+        self.assertNotIn("years.chunked", search)
+        self.assertIn("cleanup.run { api.retireVideoRequests() }", self.source)
         channels = self.source.split("private suspend fun channelsOf(", 1)[1].split("// Saving and resuming.", 1)[0]
         self.assertIn("val owner=api", channels)
         self.assertIn("val generation=catalogueGeneration", channels)

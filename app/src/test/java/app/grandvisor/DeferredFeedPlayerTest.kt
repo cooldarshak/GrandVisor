@@ -188,6 +188,7 @@ class DeferredFeedPlayerTest {
     @Test fun parkedDescriptorDoesNotAllocateAndReleaseIsTerminal() {
         val feed = descriptor()
         assertTrue(feed.isDescriptorOnly)
+        assertFalse(feed.hasSourceResources)
         assertNull(feed.playerOrNull)
         feed.setAudible(false)
         feed.setProtectedCompositionVideoRole(false, 1, 1)
@@ -199,6 +200,7 @@ class DeferredFeedPlayerTest {
         assertNull(feed.playerOrNull)
         feed.release()
         feed.release()
+        assertFalse(feed.hasSourceResources)
         assertNull(feed.playerOrNull)
         assertFalse(feed.isDescriptorOnly)
     }
@@ -284,6 +286,7 @@ class DeferredFeedPlayerTest {
             feed.setBaseSpeed(1.25f)
             assertNull(feed.playerOrNull)
             feed.materializeDeferredSource(500L, playWhenReady = false, enableVideo = false)
+            assertTrue(feed.hasSourceResources)
             val player = requireNotNull(feed.playerOrNull)
             assertEquals(listOf("fr"), player.trackSelectionParameters.preferredTextLanguages)
             assertFalse(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)

@@ -19,6 +19,24 @@ internal class MediaPrerequisiteDispatch(private val ordinary: OkHttpClient) {
         ordinary.newBuilder().dispatcher(slot).build()
     }
 
+    private var reserved = false
+    internal class Admission(val client: OkHttpClient, val submitted: () -> Unit)
+    @Synchronized fun acquire(request: Request, multiplexed: (Call) -> Boolean): Admission? {
+        if (reserved) return null
+        val candidate = select(request, multiplexed)
+        if (candidate === ordinary) return null
+        reserved = true
+        var released = false
+        return Admission(candidate) {
+            synchronized(this) {
+                if (!released) {
+                    released = true
+                    reserved = false
+                }
+            }
+        }
+    }
+
     fun select(request: Request, multiplexed: (Call) -> Boolean): OkHttpClient {
         val dispatcher = ordinary.dispatcher
         if (request.method != "GET" || request.body != null || !request.url.isHttps ||

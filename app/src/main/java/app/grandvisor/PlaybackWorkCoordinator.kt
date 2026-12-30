@@ -320,7 +320,8 @@ internal class PlaybackWorkCoordinator(
         pendingQualityRestart = restart
         if (qualityRestartJob?.isActive == true) return
         qualityRestartJob = scope.launch(start = CoroutineStart.LAZY) {
-            delay(150L)
+            // Drain same-turn UI changes. No fixed timer before validation.
+            kotlinx.coroutines.yield()
             val latest = pendingQualityRestart
             pendingQualityRestart = null
             qualityRestartJob = null

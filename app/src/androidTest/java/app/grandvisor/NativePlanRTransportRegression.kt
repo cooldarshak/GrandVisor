@@ -30,9 +30,13 @@ internal object NativePlanRTransportRegression {
                 // the configured read timeout. More than the full slot cap
                 // failed opens catches the old leaked reservations.
                 if(mode!=3)repeat(13){
-                    val code=NativePlanRHttp.open(mode,packet,false,0L,-1L)
-                    if(code>0L)NativePlanRHttp.close(code)
+                    val spans=LongArray(10){-1}
+                    val code=NativePlanRHttp.openTimed(mode,packet,false,0L,-1L,false,spans)
+                    if(code>0L)NativePlanRHttp.closeTimed(code,spans)
                     assertTrue("Expected ordinary connection failure, mode=$mode code=$code",ordinaryFailure(code))
+                    assertTrue(spans[0]>=0 && spans[1]>=0 && spans[3]>=0)
+                    assertEquals(-1L,spans[2])
+                    assertTrue(spans.drop(4).all{it == -1L})
                 }
                 // QUIC may have no server. Interrupt the initiating JNI thread
                 // after send has been polled; cancellation must release it.

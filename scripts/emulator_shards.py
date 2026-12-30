@@ -36,7 +36,7 @@ def matrix(layout, proof):
                              device=device, ram=ram, mode=mode, artifact_id=artifact))
     # Schedule the previously slowest measured and longest new blocks first.
     # This is a scheduling hint, never a substitute for any mandatory gate.
-    priority = {"full": 1000, "minified": 100, "route-soak": 90, "full50-BOTH": 35, "full25-BOTH": 35, "long50": 14, "smoke25": 10,
+    priority = {"full": 1000, "minified": 100, "route-soak": 90, "full50-both": 35, "full25-both": 35, "long50": 14, "smoke25": 10,
                 "integration": 8, "tls-only": 4}
     rows.sort(key=lambda r: -priority.get(r["mode"], 2 + len(expected_trials(r["mode"]))))
     return {"include": rows}
@@ -51,7 +51,7 @@ def expected_gates(mode, proof):
     g0 = [gate("ArchitectureG0AndroidTest",4), gate("ArchitectureGAAndroidTest",2),
           gate("ArchitectureGBAndroidTest",15),
           gate("NativePlanVTimingAndroidTest",4),gate("NativePlanVPrefixDigestAndroidTest",1),
-          gate("PlanA2NativeSessionShadowAndroidTest",7),gate("PlanA2SelectionShadowObserverAndroidTest",4)]
+          gate("PlanA2NativeSessionShadowAndroidTest",8),gate("PlanA2SelectionShadowObserverAndroidTest",4)]
     sprite = gate("OverlaySpriteRendererAndroidTest",21)
     tls = gate("PitwallTlsAndroidTest",2)
     plan_j = gate("PlanJProductionAndroidTest",7)

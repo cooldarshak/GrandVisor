@@ -6,7 +6,15 @@ import app.grandvisor.NativeSessionShadow
 /** One bounded independently modeled LRU/expiry membership index. Never
  * retains a media body, raw authorization or any source ID outside Kotlin. */
 internal class MetadataIndexShadow(private val backend:Backend=JniBackend):AutoCloseable {
-    companion object { @Volatile var candidateEnabled=false }
+    companion object {
+        @Volatile var candidateEnabled=false
+        // JNI wire limits mirror metadata_index.rs. Init weights are bytes.
+        const val MAX_PLAYLISTS = 24
+        const val MAX_INITS = 11
+        const val MAX_INIT_ENTRY_BYTES = 64 * 1024
+        const val MAX_INIT_BYTES = 8 * MAX_INIT_ENTRY_BYTES
+        private const val MAX_MEMBERS = MAX_PLAYLISTS + MAX_INITS
+    }
     internal interface Backend {
         fun open():Long
         fun command(handle:Long,op:Int,kind:Int,key:Long,scope:Long,at:Long,weight:Long,flags:Int,ids:LongArray):Int
@@ -53,7 +61,7 @@ internal class MetadataIndexShadow(private val backend:Backend=JniBackend):AutoC
     }
     data class Mutation(val retired:List<Any>,val survivors:Int,val nextExpiry:Long)
     val ownedMutations get()=handle>0&&backend.supportsOwnedMutations
-    private val mutationOut=LongArray(35)
+    private val mutationOut=LongArray(3 + MAX_MEMBERS)
     fun putOwned(kind:Int,key:Any,scope:Any?,expires:Long,weight:Int,warm:Boolean):Mutation? {
         if(!ownedMutations)return null
         val id=keys.getOrPut(key){++serial}
@@ -67,9 +75,9 @@ internal class MetadataIndexShadow(private val backend:Backend=JniBackend):AutoC
         val accepted=try{backend.mutate(handle,op,kind,key,scope,at,weight,flags,mutationOut)}
             catch(_:Exception){false}catch(_:LinkageError){false}
         val removed=mutationOut[0];val survivors=mutationOut[1];val expires=mutationOut[2]
-        val ids=if(accepted&&removed in 0L..32L)mutationOut.copyOfRange(3,3+removed.toInt())else LongArray(0)
+        val ids=if(accepted&&removed in 0L..MAX_MEMBERS.toLong())mutationOut.copyOfRange(3,3+removed.toInt())else LongArray(0)
         val mapped=if(accepted)ids.asSequence().mapNotNull{id->keys.entries.firstOrNull{it.value==id}?.key}.toList()else emptyList()
-        if(!accepted||removed !in 0L..32L||survivors !in 0L..32L||expires<=0||
+        if(!accepted||removed !in 0L..MAX_MEMBERS.toLong()||survivors !in 0L..MAX_MEMBERS.toLong()||expires<=0||
             mapped.size!=removed.toInt()||mapped.distinct().size!=mapped.size||keys.size-removed.toInt()!=survivors.toInt()||
             (survivors==0L)!=(expires==Long.MAX_VALUE)||op==7&&key in ids){
             trace.invalidate();note("UNQUALIFIED_OWNED_MUTATION",op);close();return null

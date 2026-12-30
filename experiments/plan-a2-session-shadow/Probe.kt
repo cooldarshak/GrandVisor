@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import app.grandvisor.tiled.MetadataIndexShadow
 import java.io.File
 import kotlin.random.Random
 
@@ -134,7 +135,7 @@ private fun replayModels(lines:Sequence<String>):Int {
                 "INDEX"->{
                     check(kind=="INDEX")
                     val keys=fields.getValue("keys").let{if(it=="-")LongArray(0) else it.split(',').map(String::toLong).toLongArray()}
-                    check(keys.size<=32&&keys.all{it>0}&&keys.toSet().size==keys.size)
+                    check(keys.size<=MetadataIndexShadow.MAX_PLAYLISTS+MetadataIndexShadow.MAX_INITS&&keys.all{it>0}&&keys.toSet().size==keys.size)
                     val result=NativeSessionShadow.nativeMetadataIndexCommand(version,h,int("op"),int("kind"),n("key"),n("scope"),n("at"),n("weight"),int("flags"),keys)
                     if(fields["expected"]=="NATIVE")check(result==int("actual")&&result in 2..3)
                     else check(result==int("expected"))
@@ -866,6 +867,14 @@ private fun probeOwnedMetadataMutation(){
         val d=checkNotNull(index.pruneOwned(200));check(d.retired==listOf("b")&&d.nextExpiry==300L)
         val e=checkNotNull(index.discardOwned());check(e.retired.isEmpty()&&e.survivors==1)
         val f=checkNotNull(index.pruneOwned(300));check(f.retired==listOf("c")&&f.survivors==0&&f.nextExpiry==Long.MAX_VALUE)
+    }
+    MetadataIndexShadow().use { index ->
+        repeat(24) { i -> check(index.putOwned(1,"manifest-$i","scope",100,1,true)?.survivors == i+1) }
+        repeat(11) { i ->
+            val bytes = if(i < 7) 65536 else 16384
+            check(index.putOwned(2,"init-$i","scope",100,bytes,true)?.survivors == 25+i)
+        }
+        check(index.discardOwned()?.retired?.size == 35)
     }
     val trace=android.util.Log.events.drop(start).filter{"A2_MODEL_TRACE" in it}
     check(replayModels(trace.asSequence())==trace.size)

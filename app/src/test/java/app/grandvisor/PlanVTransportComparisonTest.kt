@@ -7,6 +7,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanVTransportComparisonTest {
+    @Test fun nativePhasesArePerAttemptAndFailuresDoNotInventHeaders(){
+        val a=PlanVTransportAttempt(0,PlanVTransportArm.RUST_H2,0,1,"run-secret",AtomicLong())
+        a.phase=PlanVTransportAttempt.Phase.COLD_START
+        fun record(spans:NativeRequestSpans,status:Int,outcome:String){
+            val request=a.issue(1,"https://example.invalid/path?private","part.m4s","GET",0,10)
+            request.nativeSpans=spans
+            a.finish(request,"h2",0,status,outcome,10,20)
+        }
+        record(NativeRequestSpans().apply { words[0]=0;openError=-4 },-1,"BUSY")
+        record(NativeRequestSpans().apply {
+            longArrayOf(1,2,-1,7,-1,-1).copyInto(words)
+            openError=-2
+        },-1,"TIMEOUT")
+        record(NativeRequestSpans().apply {
+            longArrayOf(1,2,3,-1,4,206,50,11,3,19).copyInto(words)
+            readError=-6
+        },206,"CANCELLED")
+        val rows=a.snapshot().getJSONArray("requests")
+        val busy=rows.getJSONObject(0)
+        assertEquals(0L,busy.getLong("nativeAdmissionNs"))
+        assertTrue(busy.isNull("nativeRequestPreparationNs"))
+        assertTrue(busy.isNull("nativeSendToFailureNs"))
+        val timeout=rows.getJSONObject(1)
+        assertEquals(7L,timeout.getLong("nativeSendToFailureNs"))
+        assertEquals(-2L,timeout.getLong("nativeOpenError"))
+        assertTrue(timeout.isNull("nativeHttpStatus"))
+        assertTrue(timeout.isNull("nativeSendToHeadersNs"))
+        assertTrue(timeout.isNull("nativeBodyWaitNs"))
+        val body=rows.getJSONObject(2)
+        assertEquals(206,body.getInt("nativeHttpStatus"))
+        assertEquals(3L,body.getLong("nativeSendToHeadersNs"))
+        assertEquals(4L,body.getLong("nativeHeaderValidationNs"))
+        assertTrue(body.isNull("nativeSendToFailureNs"))
+        assertEquals(50L,body.getLong("nativeBodyWaitNs"))
+        assertEquals(11L,body.getLong("nativeFirstChunkWaitNs"))
+        assertEquals(3L,body.getLong("nativeChunkRequests"))
+        assertEquals(19L,body.getLong("nativeLastFailedChunkWaitNs"))
+        assertEquals(-6,body.getInt("nativeReadError"))
+        assertFalse(rows.toString().contains("example.invalid"))
+    }
+
     @Test fun restorationNeverAdmitsNewWorkBeyondCampaignDeadline() {
         assertTrue(PlanVTransportRunPolicy.mayRestore(true,true,true,true,0,3,true))
         assertFalse(PlanVTransportRunPolicy.mayRestore(true,true,true,true,0,3,false))

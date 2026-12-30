@@ -90,6 +90,15 @@ class ReplayCoreCacheTest {
             playhead = ReplayPlayhead(140_000L, 141_000L, 0L)) {})
         assertEquals(track.at(141_000L), preview.tracks.getValue("1").at(141_000L))
         assertEquals(1, preview.laps.getValue("1").at(141_000L)?.position)
+        val original = ReplayPlayhead(140_000L, 141_000L, 0L)
+        var hits = 0
+        val reader = ReplayCoreCache(temporary.root, 805) { if ("result=hit" in it) hits++ }
+        val corrected = requireNotNull(reader.readPreview(140_000L, playhead = original,
+            latestPlayhead = { if (hits == 2) original.copy(videoUtcMs = 181_000L) else original }) {})
+        assertTrue(corrected.tracks.isEmpty())
+        assertTrue(corrected.laps.isNotEmpty())
+        assertNull(reader.readPreview(140_000L, playhead = original,
+            latestPlayhead = { original.copy(previewGeneration = 1L) }) {})
         // The same saved result must discard only the map after a later seek.
         val afterSeek = requireNotNull(preview.previewAt(181_000L))
         assertTrue(afterSeek.tracks.isEmpty())
@@ -255,10 +264,12 @@ class ReplayCoreCacheTest {
         fun core(times: LongArray, xs: FloatArray) = ReplayCore("2026/Race/", "Race", driver,
             mapOf("1" to DriverTrack(times, xs, FloatArray(times.size), times.size)), emptyMap(),
             outline, true, 1000L, mapOf("1" to DriverLaps(longArrayOf(1000L), listOf(row), longArrayOf())), emptyList())
-        assertTrue(cache.write(core(longArrayOf(1000, 2000), floatArrayOf(Float.NaN, 2f))) {})
-        assertNull(cache.read {})
-        assertTrue(cache.write(core(longArrayOf(2000, 1000), floatArrayOf(1f, 2f))) {})
-        assertNull(cache.read {})
+        assertTrue(cache.write(core(longArrayOf(1000, 2000), floatArrayOf(1f, 2f))) {})
+        assertTrue(!cache.write(core(longArrayOf(1000, 2000), floatArrayOf(Float.NaN, 2f))) {})
+        assertTrue(!cache.write(core(longArrayOf(2000, 1000), floatArrayOf(1f, 2f))) {})
+        val reversal = LongArray(4097) { if (it == 4096) 0L else it.toLong() }
+        assertTrue(!cache.write(core(reversal, FloatArray(reversal.size))) {})
+        assertEquals(2, requireNotNull(cache.read {}).tracks.getValue("1").n)
     }
 
     @Test
@@ -445,6 +456,33 @@ class ReplayCoreCacheTest {
         val full = ReplayCore(map.path, map.type, drivers, map.tracks, emptyMap(), map.outline,
             false, 1000L, tower, emptyList())
         assertTrue(!cache.writeMap(full) {})
+        // Force primary replacement to fail after retiring the checkpoint.
+        val obstructed = java.io.File(temporary.root, "replay-timing/42.bin")
+        assertTrue(obstructed.mkdir())
+        assertTrue(!cache.write(full) {})
+        assertTrue(obstructed.delete())
+        assertNotNull(cache.readMap {})
+        val competing = ReplayCoreCache(temporary.root, 42)
+        val reading = ReplayCoreCache(temporary.root, 42) {
+            if ("result=hit" in it) {
+                var challenged = false
+                assertTrue(cache.write(full) {
+                    if (!challenged && java.io.File(temporary.root,"replay-timing")
+                            .listFiles().orEmpty().any { entry -> entry.extension == "tmp" }) {
+                        challenged = true
+                        val contender = java.util.concurrent.FutureTask { competing.writeMap(map) {} }
+                        Thread(contender).start()
+                        assertTrue(!contender.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                })
+                assertTrue(challenged)
+            }
+        }
+        // A map read from the old inode must not escape after a full commit.
+        assertNull(reading.readMap {})
+        assertNull(cache.readMap {})
+        assertTrue(competing.writeMap(map) {})
+        assertNotNull(cache.readMap {})
         assertTrue(cache.write(full) {})
         assertNull(cache.readMap {})
         assertEquals(4, cache.read {}?.laps?.get("16")?.at(1500L)?.position)

@@ -71,8 +71,12 @@ internal class AvcHandoffEvidence {
 
     private var lateRows: java.util.concurrent.atomic.AtomicLong? = null
 
+    private var lateBase = 0L
     fun observeDrops(owner: Any, late: java.util.concurrent.atomic.AtomicLong) {
-        if (owner === token) lateRows = late
+        if (owner === token && lateRows !== late) {
+            lateRows = late
+            lateBase = late.get()
+        }
     }
 
     data class Window(val updates: Long, val dropped: Long, val gaps: Long, val feeds: Int)
@@ -87,7 +91,9 @@ internal class AvcHandoffEvidence {
 
     fun resourceWindow(): Window? {
         if (phase != Phase.SINGLE_ACTIVE || movingUpdates < 2) return null
-        return Window(movingUpdates, lateRows?.get() ?: return null, gaps, channels.size)
+        val count=lateRows?.get() ?: return null
+        if (lateBase<0 || count<lateBase) return null
+        return Window(movingUpdates, count-lateBase, gaps, channels.size)
     }
 
     private var channels = emptyList<Int>()
@@ -396,6 +402,7 @@ internal class AvcHandoffEvidence {
         firstMotionNs = 0L
         lastMotionNs = 0L
         movingUpdates = 0L
+        lateBase = lateRows?.get() ?: 0L
         gaps = 0L
     }
 

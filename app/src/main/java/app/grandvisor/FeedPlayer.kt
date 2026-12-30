@@ -805,7 +805,7 @@ class FeedPlayer(
     // Media3 can recreate a codec inside one stream without another first-frame
     // callback. A fresh, matching EGL swap is stronger evidence for this frame.
     internal fun restoreSpliceFrameReadiness(graph: HevcArchiveVodSession, candidate: HevcArchiveVodSession) {
-        if (firstFrameRendered || graph !== archiveVodSession || activeVideoDecoderCount != 1 ||
+        if (memoryOwnerRetired || remotePlaybackSuspended || firstFrameRendered || graph !== archiveVodSession || activeVideoDecoderCount != 1 ||
             player.playerError != null || player.videoFormat?.id != candidate.codecFormatId) return
         val atlas = installedArchiveAtlas ?: return
         val pts = graph.localVideoSplice.firstSubmission(candidate) ?: return
@@ -979,7 +979,7 @@ class FeedPlayer(
     private var firstFrameRendered by mutableStateOf(false)
     private val diagnosticId = System.identityHashCode(this)
     private val planA31OwnerId = PlanA31PlaybackEndpoint.nextOwner.incrementAndGet()
-    private val playbackAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+    private lateinit var playbackAllocator: DefaultAllocator
     private val sourceAllocations = Media3SourceAllocationLedger()
     private val archiveForwardBuffers = ArchiveForwardBufferPolicy(initialArchiveInFlightGuardTrial)
     private val archiveOptionalSoftBudgetBytes = initialArchiveSoftBudgetMiB.toLong() * 1024L * 1024L
@@ -988,7 +988,7 @@ class FeedPlayer(
      * optional upstream prefetch uses this separate conservative forecast. */
     internal fun archiveOptionalDemand(speed: Float): Triple<Long, Long, Long> {
         val highUs = archiveForwardBuffers.optionalTarget(android.os.SystemClock.elapsedRealtime(), speed)?.highUs ?: 0L
-        val allocated = playbackAllocator.totalBytesAllocated.toLong() + playbackAllocator.unusedBytesAllocated.toLong()
+        val allocated = if (!::playbackAllocator.isInitialized) 0L else playbackAllocator.totalBytesAllocated.toLong() + playbackAllocator.unusedBytesAllocated.toLong()
         return Triple(allocated, archiveOptionalSoftBudgetBytes, (highUs + 999L) / 1000L)
     }
     private var archiveBufferSourceToken: Any? = null
@@ -1603,7 +1603,9 @@ class FeedPlayer(
     }
 
     private var externalQualityFloor = false
-    private val sourceTrackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context, TileFitSelectionFactory(fit))
+    private lateinit var sourceTrackSelector: androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+    internal val hasSourceResources: Boolean
+        get() = ::playbackAllocator.isInitialized || ::sourceTrackSelector.isInitialized
     private var audioTrackEnabled = false
 
     // Written on the playback thread when the DRM session opens.
@@ -1749,6 +1751,10 @@ class FeedPlayer(
         // for the next one too.
         val renderers = ThinningRenderersFactory(context, outputCadence, programmeTrace, archiveRenderer)
         val bandwidth = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(context)
+        // Descriptors may never become players. Allocate these Media3
+        // resources only when their actual owner is being constructed.
+        playbackAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+        sourceTrackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context, TileFitSelectionFactory(fit))
         ownedPlayer = if (directPreloadOnly) {
             // Only one source-prepared candidate, no separate active player.
             // Preserve the normal factory, per-feed allocator and track policy.
@@ -1839,7 +1845,8 @@ class FeedPlayer(
             .setPreferredAudioLanguage(commentary)
             .setPreferredTextLanguage(CaptionPolicy.textLanguage(captionLanguage, commentary))
             .setSelectUndeterminedTextLanguage(subtitles)
-            .setMaxVideoSize(qualityWidth(videoQuality), qualityHeight(videoQuality))
+            .setMinVideoSize(1, CameraReadPolicy.externalFloor(externalQualityFloor,selectedVideoQuality))
+            .setMaxVideoSize(qualityWidth(selectedVideoQuality), qualityHeight(selectedVideoQuality))
             .setForceHighestSupportedBitrate(stableTvResolution)
             .apply { if (stableTvResolution) setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264) }
             .build()
@@ -2262,7 +2269,13 @@ class FeedPlayer(
                 output: Any,
                 renderTimeMs: Long,
             ) {
-                if (memoryOwnerRetired) return
+                if (memoryOwnerRetired || remotePlaybackSuspended) return
+                // A queued event carries its own timeline snapshot. Even if
+                // both period IDs in that snapshot agree, the installed item
+                // may have changed before the application looper caught up.
+                val period = eventTime.mediaPeriodId ?: return
+                if (period != eventTime.currentMediaPeriodId ||
+                    player.currentTimeline.getIndexOfPeriod(period.periodUid) == C.INDEX_UNSET) return
                 val frameOwner = videoOwners.outputCandidate(renderTimeMs)
                 if (frameOwner == null) {
                     val latest = videoOwners.latest
@@ -2585,8 +2598,7 @@ class FeedPlayer(
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()
             }
             stopProtectedComposedPlayback(positionMs, playWhenReady, enableVideo)
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setMaxVideoSize(qualityWidth(selectedVideoQuality), qualityHeight(selectedVideoQuality)).build()
+            applySourceQuality(selectedVideoQuality)
             player.setPlaybackSpeed(baseSpeed * speed)
             if (!programmeTimelineOnly) {
                 setCaptions(captionsSelected, selectedCaptionLanguage)
@@ -2726,7 +2738,6 @@ class FeedPlayer(
                 if (preflight != null) {
                     val attached = installed && kotlinx.coroutines.withTimeoutOrNull(1_500L) {
                         preflight.playerAttached.await()
-                        true
                     } == true
                     val retired = kotlinx.coroutines.withTimeoutOrNull(1_500L) { preflight.retire().await() } == true
                     Log.i("PitwallPlayback", "PROTECTED_TIMELINE_PREFLIGHT_RETIRED attached=$attached retired=$retired")
@@ -2818,7 +2829,7 @@ class FeedPlayer(
             videoSuppressedByProtectedComposition=false
             videoOn=!remotePlaybackSuspended
             player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
-                .setMaxVideoSize(Int.MAX_VALUE,Int.MAX_VALUE)
+                .setMinVideoSize(0,0).setMaxVideoSize(Int.MAX_VALUE,Int.MAX_VALUE)
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,remotePlaybackSuspended).build()
             sceneCodecCorrelation.atlasFence.install(null)
             // The prior rolling window may have been catching up to its clock.
@@ -3215,7 +3226,7 @@ class FeedPlayer(
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, remotePlaybackSuspended).build()
+                .setMinVideoSize(0,0).setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, remotePlaybackSuspended).build()
             // Keep the audio child indexes stable for native TrackSelectionOverride.
             val children = audioSources + captionChildren
             val token = Any()
@@ -3762,8 +3773,10 @@ class FeedPlayer(
                 player.setMediaItem(originalMediaItem, restorePositionMs)
             }
             videoOn = enableVideo && !remotePlaybackSuspended
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            sourceTrackSelector.parameters = sourceTrackSelector.buildUponParameters()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setMinVideoSize(1, CameraReadPolicy.externalFloor(externalQualityFloor,selectedVideoQuality))
+                .setExceedVideoConstraintsIfNecessary(!externalQualityFloor)
                 .setMaxVideoSize(qualityWidth(selectedVideoQuality), qualityHeight(selectedVideoQuality))
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enableVideo || remotePlaybackSuspended)
                 .build()
@@ -3803,7 +3816,7 @@ class FeedPlayer(
     fun setVideoQuality(value: VideoQuality) {
         if (selectedVideoQuality == value) return
         selectedVideoQuality = value
-        fit.qualityHeight = if (externalQualityFloor) maxOf(720, value.targetHeight) else value.targetHeight
+        fit.qualityHeight = maxOf(CameraReadPolicy.externalFloor(externalQualityFloor,value), value.targetHeight)
         if (isDescriptorOnly) return
         refreshMissingQualityNotice()
         // The manual preference describes a source feed, not the composed atlas.
@@ -3811,24 +3824,27 @@ class FeedPlayer(
         if (archiveVodSession != null || protectedLiveDashSource != null) return
         bufferEpisodes.onQualityIntent(android.os.SystemClock.elapsedRealtime(), nativeSourceRendition?.second, value.targetHeight)
         playbackEvent("quality-intent", "requestedCap=${value.label} previousHeight=${nativeSourceRendition?.second ?: -1}")
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setMaxVideoSize(if (externalQualityFloor) maxOf(1280, qualityWidth(value)) else qualityWidth(value), if (externalQualityFloor) maxOf(720, qualityHeight(value)) else qualityHeight(value))
-            .build()
+        applySourceQuality(value)
         refresh()
     }
 
-    /** External output requires a real HD rendition; never relabel an upscaled SD feed. */
+    private fun applySourceQuality(q:VideoQuality) {
+        val minimum=CameraReadPolicy.externalFloor(externalQualityFloor,q)
+        sourceTrackSelector.parameters = sourceTrackSelector.buildUponParameters()
+            .setMinVideoSize(1,minimum)
+            .setMaxVideoSize(qualityWidth(q),qualityHeight(q))
+            .setExceedVideoConstraintsIfNecessary(!externalQualityFloor)
+            .build()
+    }
+
+    /** Prefer HD externally only when it fits the viewer's requested ceiling. */
     internal fun setExternalQualityFloor(enabled: Boolean) {
         if (enabled == externalQualityFloor) return
         externalQualityFloor = enabled
         val q = selectedVideoQuality
-        fit.qualityHeight = if (enabled) maxOf(720, q.targetHeight) else q.targetHeight
-        sourceTrackSelector.parameters = sourceTrackSelector.buildUponParameters()
-            .setMinVideoSize(1, if (enabled) 720 else 0)
-            .setMaxVideoSize(if (enabled) maxOf(1280, qualityWidth(q)) else qualityWidth(q),
-                if (enabled) maxOf(720, qualityHeight(q)) else qualityHeight(q))
-            .setExceedVideoConstraintsIfNecessary(!enabled)
-            .build()
+        fit.qualityHeight = maxOf(CameraReadPolicy.externalFloor(enabled,q),q.targetHeight)
+        if (isDescriptorOnly || archiveVodSession!=null || protectedLiveDashSource!=null) return
+        applySourceQuality(q)
     }
 
     /** Keeps the picture going at the size it already has, whatever size its window is now. */
@@ -3942,7 +3958,7 @@ class FeedPlayer(
         videoOn=true
         firstFrameRendered=false
         player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,false).setMaxVideoSize(Int.MAX_VALUE,Int.MAX_VALUE)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,false).setMinVideoSize(0,0).setMaxVideoSize(Int.MAX_VALUE,Int.MAX_VALUE)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO,true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()
         archiveForwardBuffers.bindProduction(session.bufferProduction)
         val video=sourceAllocations.source(DashMediaSource.Factory(session.dataSourceFactory())
@@ -3977,6 +3993,16 @@ class FeedPlayer(
             check(playerReleaseConfirmed){"Previous player release was not confirmed"}
             return
         }
+        try {
+            releaseOwnedResources()
+        } finally {
+            // A later source/observer failure must not strand a confirmed
+            // decoder owner, nor disguise a failed player release as success.
+            if (playerReleaseConfirmed) onTerminalRelease?.invoke(this)
+        }
+    }
+
+    private fun releaseOwnedResources() {
         avcLease = null
         pausedRollbackUid = null
         if (isDescriptorOnly) {
@@ -3984,11 +4010,15 @@ class FeedPlayer(
             deferredClearOrdinarySource = false
             memoryOwnerRetired = true
             playerReleaseConfirmed = true
-            sceneCodecCorrelation.shutdown()
+            try {
+                sceneCodecCorrelation.shutdown()
+            } finally {
+                // Construction may have failed before ownership transferred.
+                if (::sourceTrackSelector.isInitialized) sourceTrackSelector.release()
+            }
             try { retireMediaObserver?.invoke() } catch (error: Exception) {
                 Log.w("PitwallPlayback", "RELEASE_MEDIA_OBSERVER_FAILED type=${error.javaClass.simpleName}")
             }
-            onTerminalRelease?.invoke(this)
             return
         }
         // A finite replay cache observer is auxiliary to the decoder.
@@ -4079,7 +4109,6 @@ class FeedPlayer(
                 } finally { protectedSource?.release() }
             }
         }
-        onTerminalRelease?.invoke(this)
     }
 
     /**

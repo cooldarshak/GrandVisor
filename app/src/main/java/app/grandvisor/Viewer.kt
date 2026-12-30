@@ -1903,11 +1903,24 @@ private fun Messages(app: AppState, modifier: Modifier) {
     }
     if(text=="Updating selected feeds...")PlanA22PresentationVisibility("UPDATING_SELECTED_FEEDS_CENTER")
     val epoch = app.hudClockEpoch
-    LaunchedEffect(text, pictureFailed, epoch) {
-        if (!pictureFailed && !text.endsWith("...")) {
+    val revision = app.messageRevision
+    val owner = app.timingOverlayOwner
+    val progress = !pictureFailed && app.progressMessageRevision == revision
+    val origin = remember(revision) { owner to epoch }
+    if (!progress && !pictureFailed && (origin.first !== owner || origin.second != epoch)) {
+        LaunchedEffect(revision) {
+            if (app.messageRevision == revision) app.dismissMessage()
+        }
+        return
+    }
+    fun dismissCurrent() {
+        if (!pictureFailed && app.hudClockEpoch == epoch && app.messageRevision == revision &&
+            app.timingOverlayOwner === owner && sharedPicture?.problem == null) app.dismissMessage()
+    }
+    LaunchedEffect(revision, pictureFailed, epoch, owner, progress) {
+        if (!pictureFailed && !progress) {
             delay(6_000)
-            if (app.hudClockEpoch == epoch && app.message == text && sharedPicture?.problem == null)
-                app.dismissMessage()
+            dismissCurrent()
         }
     }
     Text(
@@ -1917,7 +1930,8 @@ private fun Messages(app: AppState, modifier: Modifier) {
             .widthIn(max = 420.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.Black.copy(alpha = 0.7f))
-            .pressable(onClick = app::dismissMessage)
+            .semantics { liveRegion = if (pictureFailed) LiveRegionMode.Assertive else LiveRegionMode.Polite }
+            .then(if (pictureFailed) Modifier else Modifier.pressable(onClick = ::dismissCurrent))
             .padding(horizontal = 18.dp, vertical = 12.dp),
     )
 }
@@ -2146,23 +2160,31 @@ internal fun PlaybackVideoCanvas(
             androidx.compose.runtime.key(app.protectedRollingSceneActive, secureRolling, independentClearSurface) {
                 AndroidView(factory = { context ->
                     ProtectedDecoderSceneView(context, protectedOutput = secureRolling,
-                        independentLatchEnabled = app.settings.independentTextureLatch && !(preferTvSurface && independentClearSurface)).apply {
-                        onDisplaySelected = { displayId -> host.setComposedOutputDisplay(this, displayId) }
-                        onFailure = { error ->
+                        independentLatchEnabled = app.settings.independentTextureLatch && !(preferTvSurface && independentClearSurface))
+                }, update = {
+                    val target = it
+                    fun currentOwner(): Boolean = atlas != null && app.installedAtlasFor(host) === atlas &&
+                        if (protectedScene) app.protectedRollingScenePlayer === host
+                        else app.isInstalledClearSceneOwner(host, atlas)
+                    target.onDisplaySelected = { displayId ->
+                        if (displayId == null || currentOwner()) host.setComposedOutputDisplay(target, displayId)
+                    }
+                    target.onFailure = { error ->
+                        if (currentOwner()) {
                             if (independentClearSurface && !app.protectedRollingSceneActive) {
-                                // On an unsupported clear EGL SurfaceView, restore the
-                                // original path. Never fallback to MULTIPLE/less secure DRM.
+                                // A clear SurfaceView can revert to the original clear path only.
                                 android.util.Log.e("GrandVisorSingleDecoder",
                                     "CLEAR_SURFACE_AB_REVERT reason=$error")
                                 tvSurfaceFailed = true
                                 app.settings.updateClearSceneSurfaceExperiment(false)
                             } else app.failSingleDecoderScene(error)
                         }
-                        onOutputSize = app::reportSceneOutputSize
-                        onOutputLost = { composedGlReady = false; viewerOutput?.invalidate(presentationOwner) }
-                        onFirstFrame = { composedGlReady = true }
                     }
-                }, update = {
+                    target.onOutputSize = { w, h -> if (currentOwner()) app.reportSceneOutputSize(w, h) }
+                    target.onOutputLost = {
+                        if (currentOwner()) { composedGlReady = false; viewerOutput?.invalidate(presentationOwner) }
+                    }
+                    target.onFirstFrame = { if (currentOwner()) composedGlReady = true }
                     it.onSceneSubmitted=submitScene
                     it.bind(host.player, outputScene, app.playbackSpeed, host.sceneCodecCorrelation)
                 }, onRelease = { viewerOutput?.invalidate(presentationOwner); it.release() }, modifier = outputModifier)

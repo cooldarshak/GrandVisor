@@ -6,6 +6,17 @@ import org.junit.Test
 
 class OvertakeLiveHistoryTest {
     private fun delta(s:String)=JSONObject("""{"Lines":{"1":$s}}""")
+    @Test fun pitAndStopWakeOnlyOnTransitionsAfterOpening() {
+        val history = OvertakeLiveHistory()
+        history.accept(delta("""{"InPit":false}"""),1000,true,true)
+        assertEquals(0L,history.incidentRevision)
+        history.accept(delta("""{"InPit":true}"""),1010,false,true)
+        history.accept(delta("""{"InPit":true}"""),1020,false,true)
+        assertEquals(1L,history.incidentRevision)
+        history.accept(delta("""{"PitOut":true}"""),1030,false,true)
+        assertEquals(2L,history.incidentRevision)
+        assertEquals(true,OvertakeLiveHistory.at(history.snapshot()["1"],1025)?.inPit)
+    }
     @Test fun classificationWakeAndUnchangedDriverPublication(){
         val h=OvertakeLiveHistory()
         assertFalse(h.accept(JSONObject("""{"Lines":{"1":{"Position":"4"},"2":{"Position":"3"}}}"""),1000,true,true))
@@ -19,6 +30,15 @@ class OvertakeLiveHistoryTest {
         assertEquals(4,first["1"]!!.last().rank)
     }
 
+    @Test fun configuredGapCrossingWakesOnceAndPrimaryWinsTheSameUtc() {
+        val h = OvertakeLiveHistory().apply { thresholdMs = 450 }
+        assertFalse(h.accept(delta("""{"TimeDiffToPositionAhead":"+0.800"}"""),1000,true,true))
+        assertTrue(h.accept(delta("""{"TimeDiffToPositionAhead":"+0.400"}"""),1200,false,true))
+        assertFalse(h.accept(delta("""{"TimeDiffToPositionAhead":"+0.900"}"""),1200,false,false))
+        assertEquals(400, h.snapshot()["1"]?.last()?.gap)
+        assertFalse(h.accept(delta("""{"TimeDiffToPositionAhead":"+0.300"}"""),1300,false,true))
+        assertTrue(h.accept(delta("""{"TimeDiffToPositionAhead":"+0.900"}"""),1400,false,true))
+    }
     @Test fun rawGapTimestampDoesNotMoveOnUnrelatedUpdate(){
         val h=OvertakeLiveHistory()
         h.accept(delta("""{"Position":"4","NumberOfLaps":5,"InPit":false,"IntervalToPositionAhead":{"Value":"+0.200"}}"""),1000,false,true)

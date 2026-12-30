@@ -421,6 +421,7 @@ internal class OverlayFrameTicker(private val view: View,
             // A shared display tick and a local wake can land on one vsync.
             // Structural invalidation still has priority over motion coalescing.
             if (!dirty && frameTimeNanos==lastFrameNs && current?.contentRevision?.invoke()==lastRevision &&
+                (current?.frameClock?.epoch?.longValue ?: Long.MIN_VALUE) == lastEpoch &&
                 motionAdmission==null && coordinated) return
             if (current != null && view.width > 0 && view.height > 0 && view.isShown &&
                 view.windowVisibility == View.VISIBLE) {
@@ -428,7 +429,8 @@ internal class OverlayFrameTicker(private val view: View,
                 val revision=current.contentRevision()
                 val revised=revision!=lastRevision
                 val epoch=current.frameClock?.epoch?.longValue ?: Long.MIN_VALUE
-                val epochChanged=motionAdmission != null && epoch!=lastEpoch
+                val epochChanged = epoch != lastEpoch
+                if (epochChanged) submissions.invalidate()
                 val changedClock=now!=lastTime
                 unchangedFrames = if (dirty || revised || changedClock) 0 else (unchangedFrames + 1).coerceAtMost(4)
                 if (dirty || revised || epochChanged || (changedClock && isOverlayDrawFrameDue(frameTimeNanos, lastFrameNs))) {
@@ -454,6 +456,13 @@ internal class OverlayFrameTicker(private val view: View,
                             ?: if(structural||motionAdmission==null)current.build(now,view.width,view.height)
                             else {deferMotion();return}
                     try {
+                        // A builder may trigger a re-entrant source or timeline update.
+                        // Do not let the retired frame consume that new dirty state.
+                        if (!attached || !visible || source !== current ||
+                            (current.frameClock?.epoch?.longValue ?: Long.MIN_VALUE) != epoch) {
+                            dirty = true
+                            return
+                        }
                         // Exact dedup still checks ordered immutable placements;
                         // validate only frames that can actually enter a producer.
                         if (!readiness.observe(frame.ready, android.os.SystemClock.uptimeMillis())) {
@@ -923,9 +932,13 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
         override fun run(){
             if(closed.get()||failureReported.get())return
             val renderer=gl?:return
-            renderer.pollPresentation()
-            proof.set(proof.get()+renderer.takePresentationProof())
-            if(renderer.hasPendingPresentation())handler.postDelayed(this,48L)
+            try {
+                renderer.pollPresentation()
+                proof.set(proof.get()+renderer.takePresentationProof())
+                if(renderer.hasPendingPresentation())handler.postDelayed(this,48L)
+            } catch (error:Exception) {
+                Log.w("PitwallOverlayPerf","HUD_PRESENTATION_POLL_FAILED type=${error.javaClass.simpleName}")
+            }
         }
     }
     private val probe = OverlayPerformanceProbe("$role-gl-render-swap")
@@ -956,12 +969,18 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
         if (!frame.ready || closed.get() || failureReported.get()) return false
         submittedRevision.incrementAndGet()
         val revision = proofRevision.get()
+        val requestedGeneration = generation.current()
         val retained=try { rasterCache.acquire(frame, revision) ?: return false } catch(error:Exception) {
             Log.w("PitwallOverlayPerf","HUD_RASTER_ADMISSION_FAILED",error)
             if(failureReported.compareAndSet(false,true)){mailbox.close();rasterCache.close();main.post{if(!closed.get())failed()}}
             return false
         }
-        val submitted: Any = if (motionAdmission) PendingFrame(generation.current(), retained) else retained
+        if (closed.get() || failureReported.get() || proofRevision.get() != revision ||
+            motionAdmission && !generation.isCurrent(requestedGeneration)) {
+            retained.close()
+            return false
+        }
+        val submitted: Any = if (motionAdmission) PendingFrame(requestedGeneration, retained) else retained
         when(mailbox.offer(submitted)){
             OverlayLatestFrame.Offer.CLOSED->return false
             OverlayLatestFrame.Offer.ACCEPTED_REPLACED->overwritten.incrementAndGet()
@@ -1113,7 +1132,13 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
             var safe=!initializationRetirementFailed
             handler.removeCallbacks(pollPresentation)
             try {
-                if(recording) gl?.let{proof.set(proof.get()+it.finishPresentationProof())}
+                if(recording) try {
+                    gl?.let{proof.set(proof.get()+it.finishPresentationProof())}
+                } catch (error:Exception) {
+                    // Diagnostic failure cannot strand an EGL owner. The
+                    // renderer independently verifies every release step.
+                    Log.w("PitwallOverlayPerf","HUD_PRESENTATION_FINISH_FAILED type=${error.javaClass.simpleName}")
+                }
                 gl?.close()
             } catch (error: Exception) {
                 safe=false

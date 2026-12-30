@@ -34,12 +34,16 @@ internal interface PlanRHttpStatus {
 }
 
 /** Media3 can leave its response future on interruption before it takes ownership of the body. */
-internal class MediaResponseCall(private val delegate: Call) : Call by delegate {
+internal class MediaResponseCall(private val delegate: Call,
+    private val admission: MediaPrerequisiteDispatch.Admission? = null) : Call by delegate {
     private val lock = Any()
     private var pendingBody: okhttp3.ResponseBody? = null
     private var handedOff = false
 
-    override fun enqueue(callback: Callback) = delegate.enqueue(object : Callback {
+    override fun enqueue(callback: Callback) {
+        try { delegate.enqueue(wrap(callback)) } finally { admission?.submitted?.invoke() }
+    }
+    private fun wrap(callback: Callback) = object : Callback {
         override fun onFailure(call: Call, e: IOException) {
             callback.onFailure(this@MediaResponseCall, e)
         }
@@ -55,14 +59,16 @@ internal class MediaResponseCall(private val delegate: Call) : Call by delegate 
                 callback.onResponse(this@MediaResponseCall, response)
             }
         }
-    })
+    }
 
     override fun cancel() {
+        admission?.submitted?.invoke()
         delegate.cancel()
         synchronized(lock) { pendingBody.also { pendingBody = null } }?.close()
     }
 
     fun endOpen() = synchronized(lock) {
+        admission?.submitted?.invoke()
         handedOff = true
         pendingBody = null
     }
@@ -507,16 +513,21 @@ internal object PlanRMediaTransport {
             fun okHttpSource(client: OkHttpClient): DataSource {
                 val requestMarker = marker
                 val calls = Call.Factory { request ->
-                    val selected = if (trial == null && comparison == null &&
+                    val admission = if (trial == null && comparison == null &&
                         profile == PlanRProductionProfile.STANDARD && role == PlanVRequestRole.MANDATORY &&
                         MediaRequestRole.prerequisiteOpen()) {
-                        pools.prerequisites.select(request) {
+                        pools.prerequisites.acquire(request) {
                             it.request().tag(Marker::class.java)?.activeHttp2 == true
                         }
-                    } else client
-                    requestMarker.prerequisiteSlot = selected !== client
-                    val call = MediaResponseCall(selected.newCall(request.newBuilder()
-                        .tag(Marker::class.java, requestMarker).build()))
+                    } else null
+                    requestMarker.prerequisiteSlot = admission != null
+                    val call = try {
+                        MediaResponseCall((admission?.client ?: client).newCall(request.newBuilder()
+                            .tag(Marker::class.java, requestMarker).build()), admission)
+                    } catch (failure: Throwable) {
+                        admission?.submitted?.invoke()
+                        throw failure
+                    }
                     mediaCall = call
                     PickerReadCancellation.attach(call)
                 }
@@ -551,11 +562,15 @@ internal object PlanRMediaTransport {
                             request?.let { it.provider="RUST_REQWEST";it.actualProviderVersion="0.13.2" }
                             NativePlanRMediaSource(profile.rustProtocol,userAgent,headers,
                                 onFailure={reason->requestTrial?.nativeTransportFailure(reason)},
+                                nativeSpans=requestMarker.sample?.let{ sample ->
+                                    NativeRequestSpans().also{ sample.nativeSpans=it }
+                                },
                                 onNativeOpenTiming={admission,headersWait->
                                     requestMarker.sample?.nativeAdmissionNs=admission
                                     requestMarker.sample?.nativeHeadersWaitNs=headersWait
                                 }){actual->requestMarker.protocol=actual;requestMarker.responseHeadersSeen=true
-                                    requestMarker.responseObservedNs=SystemClock.elapsedRealtimeNanos();requestMarker.responseEvidence="NATIVE_METADATA"}
+                                    requestMarker.responseObservedNs=SystemClock.elapsedRealtimeNanos();requestMarker.responseEvidence="NATIVE_METADATA"
+                                    requestMarker.sample?.headersNs=requestMarker.responseObservedNs}
                         }
                     }
                     PlanRProductionProfile.CRONET_HTTP2,PlanRProductionProfile.HTTP3->{
@@ -657,7 +672,11 @@ internal object PlanRMediaTransport {
                     }
                     bytes+=count
                 }
-                else if(count==C.RESULT_END_OF_INPUT)eof=true
+                else if(count==C.RESULT_END_OF_INPUT) {
+                    if (expected >= 0 && bytes < expected)
+                        throw java.io.EOFException("Media response ended before its declared length")
+                    eof=true
+                }
                 return count
             }catch(error:Exception){recordFailure(error);throw error}
         }

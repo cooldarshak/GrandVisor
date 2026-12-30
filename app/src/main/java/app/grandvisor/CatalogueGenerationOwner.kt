@@ -79,3 +79,12 @@ internal class CatalogueGenerationOwner<K, V>(private val maxFlights: Int = 4) {
 
     internal fun pendingCount(): Int = synchronized(lock) { flights.size }
 }
+
+/** F1 calendar keys use the Gregorian year even on devices with another civil calendar. */
+internal fun catalogueYear(nowMs: Long = System.currentTimeMillis(),
+                           zone: java.util.TimeZone = java.util.TimeZone.getDefault()): Int =
+    java.util.GregorianCalendar(zone, java.util.Locale.ROOT).apply { timeInMillis = nowMs }
+        .get(java.util.Calendar.YEAR)
+
+internal fun rolledCalendarSelection(previous:Int, current:Int, selected:Int) =
+    if (selected == previous || selected > current) current else selected

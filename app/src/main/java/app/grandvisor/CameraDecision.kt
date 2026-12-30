@@ -92,9 +92,11 @@ internal class CameraDecision(
         fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
             Snapshot(this,epoch,authorised,decoders,heat,pressure)
     }
+    fun higherPriorityPending(content:Long, epoch:Long, priority:Int, nowNs:Long = System.nanoTime()):Boolean =
+        current(content,epoch)?.let { it.priority > priority && nowNs < it.deadline } == true
+
     @Synchronized fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0):Boolean {
-        val previous=current(content,epoch)
-        if (previous!=null && previous.priority>priority && System.nanoTime()<previous.deadline) return false
+        if (higherPriorityPending(content,epoch,priority)) return false
         if (epoch<0 || signal<=0 || signal>System.nanoTime() || priority !in 2..3 ||
             mask !in 0L..1023L || route !in 0L..3L) return false
         // Prepare on an unowned row. A rejected BEGIN must not retire the

@@ -54,6 +54,7 @@ class Media3TimelinePreflightTest {
             assertFalse("Source-only preparation must not create a player period",lease.playerAttached.isCompleted)
             player.setMediaSource(lease.source,1500);player.prepare()
             await { lease.playerAttached.isCompleted }
+            assertTrue(kotlinx.coroutines.runBlocking { lease.playerAttached.await() })
             val retired=lease.retire()
             await { retired.isCompleted && player.currentMediaItem==candidate.mediaItem && prior.released.get()==1 }
             assertTrue(kotlinx.coroutines.runBlocking { retired.await() })
@@ -77,6 +78,8 @@ class Media3TimelinePreflightTest {
             assertTrue(kotlinx.coroutines.runBlocking { retired.await() })
             assertEquals(1,candidate.prepared.get())
             assertEquals(1,candidate.released.get())
+            assertTrue(lease.playerAttached.isCompleted)
+            assertFalse(kotlinx.coroutines.runBlocking { lease.playerAttached.await() })
             assertEquals(0,player.mediaItemCount)
             // Reprepare the exact object after confirmed source-only retirement,
             // not a second constructed Media3 child graph.

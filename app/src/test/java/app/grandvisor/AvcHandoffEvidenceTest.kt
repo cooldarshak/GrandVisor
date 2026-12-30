@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcHandoffEvidenceTest {
+    @Test fun activeWindowCountsOnlyDropsSinceItsOwnBaseline() {
+        val owner=Any()
+        val late=java.util.concurrent.atomic.AtomicLong(100)
+        with(AvcHandoffEvidence()) {
+            assertTrue(begin(owner,listOf(1,2),1L))
+            observeDrops(owner,late)
+            assertTrue(move(owner,Phase.OVERLAP))
+            assertTrue(move(owner,Phase.HANDOFF))
+            assertTrue(move(owner,Phase.SINGLE_ACTIVE))
+            updated(owner,10,100,50,20000)
+            late.incrementAndGet()
+            observeDrops(owner,late)
+            updated(owner,20,200,60,20000)
+            assertEquals(1L,resourceWindow()?.dropped)
+            late.set(0)
+            assertNull(resourceWindow())
+        }
+    }
+
     @Test fun supersessionAndIdrClaimCannotBothWin() {
         val unclaimed = AvcExpansionFence()
         assertTrue(unclaimed.discardUnclaimed())

@@ -22,14 +22,14 @@ class LoginRecoveryTest {
     }
 
     @Test fun gatewayTimeoutRetriesOnlyEntitlementAndVerifiesLocation() = runBlocking<Unit> {
-        val calls = mutableListOf<String>()
-        val waits = mutableListOf<Long>()
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val waits = java.util.concurrent.CopyOnWriteArrayList<Long>()
         val api = F1TvApi("test","0") { url ->
             val name = url.path.substringAfterLast('/')
             calls += name
             when (name) {
                 "config" -> response(url,200,"{}")
-                "ENTITLEMENT" -> if (calls.size == 2)
+                "ENTITLEMENT" -> if (calls.count { it == "ENTITLEMENT" } == 1)
                     response(url,504,"""{"errorDescription":"ACN_1007"}""")
                 else response(url,200,"""{"resultObj":{"entitlementToken":"verified"}}""")
                 "LOCATION" -> response(url,200,
@@ -38,15 +38,64 @@ class LoginRecoveryTest {
             }
         }
         api.login("test-account", LoginRecovery(pause = { waits += it }))
-        assertEquals(listOf("config","ENTITLEMENT","ENTITLEMENT","LOCATION"), calls)
+        assertEquals(1, calls.count { it == "config" })
+        assertEquals(listOf("ENTITLEMENT","ENTITLEMENT","LOCATION"), calls.filterNot { it == "config" })
         assertEquals(listOf(600L),waits)
         assertEquals("test-account",api.ascendon)
         assertEquals("verified",api.entitlement)
         assertEquals("PRO",api.tier)
     }
 
+    @Test fun configAndEntitlementOverlapButLocationUsesVerifiedEntitlement() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(2)
+        val api = F1TvApi("test", "0") { url ->
+            if (!url.path.endsWith("LOCATION")) {
+                entered.countDown()
+                assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            when (url.path.substringAfterLast('/')) {
+                "config" -> response(url,200,"{}")
+                "ENTITLEMENT" -> response(url,200,"""{"resultObj":{"entitlementToken":"verified"}}""")
+                else -> response(url,200,"""{"resultObj":{"userLocation":[{"entitlement":"PRO","groupId":7}]}}""")
+            }
+        }
+        api.login("test")
+        assertEquals("PRO", api.tier)
+    }
+
+    @Test fun privateCopyWinsInterruptedMigrationAndLegacyGetsRemoved() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val old = context.getSharedPreferences("f1mv",0)
+        try {
+            old.edit().putString("ascendon","legacy").commit()
+            assertEquals("legacy",TokenStore.load(context))
+            assertFalse(old.contains("ascendon"))
+            old.edit().putString("ascendon","obsolete").commit()
+            TokenStore.save(context,"new")
+            assertEquals("new",TokenStore.load(context))
+            assertFalse(old.contains("ascendon"))
+        } finally { TokenStore.clear(context) }
+    }
+
+    @Test fun failedConcurrentReadsShareTwoRetriesAcrossStages() = runBlocking {
+        val waits = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val recovery = LoginRecovery(pause = { waits += it; yield() })
+        listOf(LoginRecovery.Stage.CONFIG, LoginRecovery.Stage.ENTITLEMENT).map { stage ->
+            async(Dispatchers.IO) {
+                val outcome = runCatching { recovery.read<Unit>(stage) {
+                    attempts.incrementAndGet()
+                    throw java.net.SocketTimeoutException()
+                } }
+                assertTrue(outcome.exceptionOrNull() is java.net.SocketTimeoutException)
+            }
+        }.awaitAll()
+        assertEquals(4, attempts.get())
+        assertEquals(listOf(600L,1800L), waits.sorted())
+    }
+
     @Test fun persistentLocationFailureNeverPublishesPartialAccount() = runBlocking<Unit> {
-        val waits = mutableListOf<Long>()
+        val waits = java.util.concurrent.CopyOnWriteArrayList<Long>()
         val api = F1TvApi("test","0") { url ->
             when (url.path.substringAfterLast('/')) {
                 "config" -> response(url,200,"{}")

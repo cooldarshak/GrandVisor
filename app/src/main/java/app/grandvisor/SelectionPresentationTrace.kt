@@ -168,6 +168,7 @@ internal class SelectionPresentationTrace(
     private var pickerDelivery:JSONObject?=null
 
     fun requests(label:String) = label in requested
+    fun requestedLane(label:String) = requested.indexOf(label)
 
     @Synchronized fun recordPickerPublication(proof:app.grandvisor.tiled.PickerReadProof, label:String) {
         if (label in requested && proof.action == id && proof.tapNs == startNs && pickerOutput == null)
@@ -258,7 +259,7 @@ internal class SelectionPresentationTrace(
     private var checkedScene: VideoScene? = null
     private var requestedVisible = false
     private data class WindowFrame(val atlas: InstalledAtlasDescriptor, val epoch: Long, val ptsUs: Long,
-                                   val elapsedNs: Long, val confirmedNs: Long? = null)
+                                   val elapsedNs: Long, val confirmedNs: Long? = null, var latestPtsUs: Long = ptsUs)
     private var matchedWindows: Set<String> = emptySet()
     private val windowCandidates = mutableMapOf<String, WindowFrame>()
     private val firstAdvancingWindows = mutableMapOf<String, WindowFrame>()
@@ -312,6 +313,7 @@ internal class SelectionPresentationTrace(
                 expected[window.id]?.takeIf { it == atlas.sourceLabels.getOrNull(window.source) }
             }.toSet()
             windowCandidates.keys.retainAll(matchedWindows)
+            if (firstMovingNs==null) firstAdvancingWindows.keys.retainAll(matchedWindows)
             checkedScene = scene
         }
         if (requestedVisible && firstLayoutNs == null) firstLayoutNs = nowNs
@@ -322,14 +324,18 @@ internal class SelectionPresentationTrace(
             val confirmed=firstAdvancingWindows[label]
             if (confirmed != null) {
                 if (confirmed.atlas === atlas && confirmed.epoch == identity.generation &&
-                    confirmed.ptsUs <= identity.ptsUs) continue
+                    confirmed.latestPtsUs <= identity.ptsUs) {
+                    confirmed.latestPtsUs=identity.ptsUs
+                    continue
+                }
                 firstAdvancingWindows.remove(label)
+                windowCandidates.remove(label)
             }
             val prior = windowCandidates[label]
             if (prior == null || prior.atlas !== atlas || prior.epoch != identity.generation || identity.ptsUs < prior.ptsUs)
                 windowCandidates[label] = WindowFrame(atlas, identity.generation, identity.ptsUs, nowNs)
             else if (identity.ptsUs > prior.ptsUs && nowNs >= prior.elapsedNs)
-                firstAdvancingWindows[label] = prior.copy(confirmedNs = nowNs)
+                firstAdvancingWindows[label] = prior.copy(confirmedNs = nowNs, latestPtsUs=identity.ptsUs)
         }
         if (!requestedVisible) {
             candidateAtlas = null

@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object PreparedTimelineAwaiter {
     suspend fun await(candidates:List<Player>,timeoutMs:Long,owns:()->Boolean,stage:String):Boolean {
         if(!owns())throw CancellationException("$stage superseded")
+        if (candidates.isEmpty()) return false
         val window=Timeline.Window()
         val wake=EventChannel<Unit>(EventChannel.CONFLATED)
         val listener=object:Player.Listener {

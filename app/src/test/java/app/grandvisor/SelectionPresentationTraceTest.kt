@@ -9,6 +9,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelectionPresentationTraceTest {
+    @Test fun lostOrRegressedLaneMustAdvanceAgainBeforeFinalScene() {
+        val atlas=InstalledAtlasDescriptor(Any(),listOf("main","onboard"),128,64,128,64,
+            2,64,64,64,64,emptyList(),50.0,"format")
+        val windows=(0..1).map { VideoWindow(it,it,it*64f,0f,64f,64f,0f) }
+        val trace=SelectionPresentationTrace(1,42,100,setOf("main","onboard"),null)
+        trace.bindWindowIdentities(mapOf(0 to "main",1 to "onboard"))
+        fun show(lane:Int,time:Long,pts:Long) {
+            val scene=atlas.scene(128f,64f,listOf(windows[lane]))
+            trace.presented(atlas,scene,FrameIdentity(1,time,pts,time,"format"),time)
+        }
+        fun receipts()=trace.report("IN_PROGRESS").getJSONObject("firstMovingFrameByFeed")
+        show(1,101,10)
+        show(1,102,30)
+        assertTrue(receipts().has("onboard"))
+        show(1,103,20)
+        assertFalse(receipts().has("onboard"))
+        show(1,104,40)
+        assertEquals(103L,receipts().getJSONObject("onboard").getLong("firstNs"))
+        show(0,105,50)
+        show(1,106,60)
+        assertFalse(receipts().has("onboard"))
+        show(1,107,70)
+        assertEquals(106L,receipts().getJSONObject("onboard").getLong("firstNs"))
+    }
+
     @Test fun singleAvcRequiresRetainedProjectionAndFreshSwaps() {
         val labels = setOf("programme")
         val trace = SelectionPresentationTrace(7, 42, 100_000_000L, labels, null)

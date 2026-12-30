@@ -12,17 +12,20 @@ internal data class OvertakeLiveRow(
     val gapKnown:Boolean=false,val subscriptionUtc:Long?=null,
     val primaryLapUtc:Long?=null,val primaryPitUtc:Long?=null,
     val primaryStoppedUtc:Long?=null,val primaryRetiredUtc:Long?=null,
-    val primaryRankUtc:Long?=null,
+    val primaryRankUtc:Long?=null,val primaryGapUtc:Long?=null,
 )
 internal class OvertakeLiveHistory {
     private val rows=HashMap<String,ArrayDeque<OvertakeLiveRow>>()
     private val driverId=Regex("[0-9]{1,3}")
     private var latest=Long.MIN_VALUE
+    var thresholdMs = 200
+    var incidentRevision=0L
+        private set
     private var cached:Map<String,List<OvertakeLiveRow>>?=null
     private val publishedRows=HashMap<String,List<OvertakeLiveRow>>()
     private val dirty=HashSet<String>()
     fun clear(){rows.clear();publishedRows.clear();dirty.clear();latest=Long.MIN_VALUE;cached=null}
-    /** True only for a real classification change, not an opening snapshot. */
+    /** Wake on a classification or gap threshold crossing, never on opening. */
     fun accept(data:JSONObject,utc:Long,opening:Boolean,primary:Boolean):Boolean{
         if(utc<=0)return false
         if(latest!=Long.MIN_VALUE&&utc<latest-WINDOW_MS)return false
@@ -43,7 +46,8 @@ internal class OvertakeLiveHistory {
             if(staleLap)continue
             val lap=rawLap.takeIf{primary||old?.primaryLapUtc!=utc}
             val interval=d.optJSONObject("IntervalToPositionAhead")
-            val gapPresent=interval?.has("Value")==true||d.has("TimeDiffToPositionAhead")
+            val gapPresent=(interval?.has("Value")==true || d.has("TimeDiffToPositionAhead")) &&
+                (primary || old?.primaryGapUtc != utc)
             val rawGap=if(d.has("TimeDiffToPositionAhead"))d.optString("TimeDiffToPositionAhead")else interval?.optString("Value")
             val pitPresent=(d.has("InPit")||d.has("PitOut"))&&(primary||old?.primaryPitUtc!=utc)
             val stoppedPresent=d.has("Stopped")&&(primary||old?.primaryStoppedUtc!=utc)
@@ -64,12 +68,21 @@ internal class OvertakeLiveHistory {
                 if(primary&&pitPresent)utc else old?.primaryPitUtc,
                 if(primary&&stoppedPresent)utc else old?.primaryStoppedUtc,
                 if(primary&&retiredPresent)utc else old?.primaryRetiredUtc,
-                if(primary&&rank!=null)utc else old?.primaryRankUtc)
+                if(primary&&rank!=null)utc else old?.primaryRankUtc,
+                if(primary&&gapPresent)utc else old?.primaryGapUtc)
             val list=existing?:ArrayDeque<OvertakeLiveRow>().also{rows[id]=it}
             if(list.lastOrNull()?.utc==utc)list.removeLast()
             list.addLast(row)
             while(list.size>MAX_ROWS||list.size>1&&list.first().utc<latest-WINDOW_MS)list.removeFirst()
             if(!opening&&old?.rank!=null&&row.rank!=old.rank)classificationChanged=true
+            if (!opening && gapPresent) {
+                val wasClose = old?.gapUtc?.let { utc-it in 0..2500L && old.gap?.let { gap -> gap in 0..thresholdMs } == true } == true
+                val close = row.gap?.let { it in 0..thresholdMs } == true
+                if (wasClose != close) classificationChanged = true
+            }
+            if (!opening && ((row.inPit == true) != (old?.inPit == true) ||
+                    (row.stopped == true) != (old?.stopped == true) ||
+                    (row.retired == true) != (old?.retired == true))) incidentRevision++
             dirty.add(id)
             cached=null
         }

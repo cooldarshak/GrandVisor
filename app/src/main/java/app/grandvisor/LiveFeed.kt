@@ -5,6 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,7 +74,7 @@ class LiveTimingFeed(
     private val overtakeHistory = OvertakeLiveHistory()
     private val urgentOvertake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val overtakePrefs = context.getSharedPreferences("f1mv",android.content.Context.MODE_PRIVATE)
-    private fun overtakesEnabled() = overtakePrefs.getBoolean("overtakePredictor",true)||overtakePrefs.getBoolean("overtakeConfirmed",true)
+    private fun overtakesEnabled() = needsOvertakeTiming(overtakePrefs)
     private val timingLines = StreamText()
     private val timingF1Lines = StreamText()
     private val tyreLines = StreamText()
@@ -138,6 +143,7 @@ class LiveTimingFeed(
                     // immutable snapshot; no separate parser or worker.
                     urgentOvertake.tryReceive()
                     val timing = withContext(Dispatchers.Default) { snapshot() }
+                    if (moved.isCompleted) return@launch
                     lastSnapshotFinished = android.os.SystemClock.elapsedRealtime()
                     first = timing == null
                     if (timing != null) {
@@ -183,56 +189,71 @@ class LiveTimingFeed(
     }
 
     /** One topic's change (or its state on subscribing). */
-    @Synchronized
     private fun receive(topic: String, data: Any?, utc: Long, opening: Boolean, subscriptionSnapshot: Boolean,
                         inflater: LiveTimingArchive.ArchiveInflater) {
         if (data == null) return
-        val seen = (topicCounts[topic] ?: 0) + 1
-        topicCounts[topic] = seen
-        if (seen == 1 || seen % 500 == 0) Log.i(TAG, "$topic x$seen, ${tracks.size} cars tracked")
-        val start = streamStart ?: (utc - HEAD_START_MS).also { streamStart = it }
-        when (topic) {
-            "Position.z" -> runCatching { inflater.decode(data.toString()) }.getOrNull()?.let { decoded ->
-                val requested=nativeRequested()
-                if(!requested||nativePositionDecoder.apply(decoded,tracks,true)==null)
-                    runCatching{JSONObject(decoded)}.getOrNull()?.let{
-                        archive.addPositions(it,tracks,requested)
-                        referencePositionRecords++
-                    }
+        // One listener consumes the ordered inbox. Inflate outside the
+        // shared monitor so snapshots can capture the previous revision.
+        val decoded = if (topic == "Position.z" || topic == "CarData.z")
+            runCatching { inflater.decode(data.toString()) }.getOrNull() ?: return else null
+        val carData = if (topic == "CarData.z") runCatching { JSONObject(requireNotNull(decoded)) }.getOrNull() else null
+        synchronized(this) {
+            val seen = (topicCounts[topic] ?: 0) + 1
+            topicCounts[topic] = seen
+            val incidentBefore = overtakeHistory.incidentRevision
+            if (topic == "TimingData" || topic == "TimingDataF1") {
+                overtakeHistory.thresholdMs = overtakePrefs.getInt("overtakeThresholdMs", 200)
+                    .takeIf { it in 1..5000 } ?: 200
             }
-            "CarData.z" -> runCatching { JSONObject(inflater.decode(data.toString())) }.getOrNull()
-                ?.let { archive.addCarData(it, speeds, nativeRequested()) }
-            "DriverList" -> (data as? JSONObject)?.let { merge(driverList, it) }
-            "SessionInfo" -> (data as? JSONObject)?.let { info ->
-                info.optString("Type").takeIf { it.isNotEmpty() }?.let { sessionType = it }
-                info.optString("Name").takeIf { it.isNotEmpty() }?.let { sessionName = it }
-                info.optString("Path").takeIf { it.isNotEmpty() }?.let { sessionPath = it }
-                info.optString("GmtOffset").takeIf { it.isNotEmpty() }?.let { gmtOffset = it }
+            if (seen == 1 || seen % 500 == 0) Log.i(TAG, "$topic x$seen, ${tracks.size} cars tracked")
+            val start = streamStart ?: (utc - HEAD_START_MS).also { streamStart = it }
+            when (topic) {
+                "Position.z" -> decoded?.let { payload ->
+                    val requested=nativeRequested()
+                    if(!requested||nativePositionDecoder.apply(payload,tracks,true)==null)
+                        runCatching{JSONObject(payload)}.getOrNull()?.let{
+                            archive.addPositions(it,tracks,requested)
+                            referencePositionRecords++
+                        }
+                }
+                "CarData.z" -> carData?.let { archive.addCarData(it, speeds, nativeRequested()) }
+                "DriverList" -> (data as? JSONObject)?.let { merge(driverList, it) }
+                "SessionInfo" -> (data as? JSONObject)?.let { info ->
+                    info.optString("Type").takeIf { it.isNotEmpty() }?.let { sessionType = it }
+                    info.optString("Name").takeIf { it.isNotEmpty() }?.let { sessionName = it }
+                    info.optString("Path").takeIf { it.isNotEmpty() }?.let { sessionPath = it }
+                    info.optString("GmtOffset").takeIf { it.isNotEmpty() }?.let { gmtOffset = it }
+                }
+                "TeamRadio" -> (data as? JSONObject)?.let { archive.addRadio(it, radio) }
+                "LapCount" -> (data as? JSONObject)?.let { count ->
+                    if (count.has("CurrentLap")) currentLap = count.optInt("CurrentLap")
+                    if (count.has("TotalLaps")) totalLaps = count.optInt("TotalLaps")
+                }
+                "OvertakeSeries" -> if (overtakesEnabled()&&data is JSONObject) {
+                    if(overtakeHints.add(data)&&!subscriptionSnapshot)urgentOvertake.trySend(Unit)
+                }
+                "TimingData" -> {
+                    append(timingLines, start, utc, data, opening)
+                    if(overtakesEnabled()&&data is JSONObject&&
+                        overtakeHistory.accept(data,utc,subscriptionSnapshot,true))urgentOvertake.trySend(Unit)
+                }
+                "TimingDataF1" -> {
+                    append(timingF1Lines, start, utc, data, opening)
+                    if(overtakesEnabled()&&data is JSONObject&&
+                        overtakeHistory.accept(data,utc,subscriptionSnapshot,false))urgentOvertake.trySend(Unit)
+                }
+                "TimingAppData" -> append(tyreLines, start, utc, data, opening)
+                "WeatherData" -> append(weatherLines, start, utc, data, opening)
+                "SessionStatus" -> append(statusLines, start, utc, data, opening)
+                "RaceControlMessages" -> append(controlLines, start, utc, data, opening)
+                "TrackStatus" -> append(trackStatusLines, start, utc, data, opening)
+                "ExtrapolatedClock" -> append(clockLines, start, utc, data, opening)
             }
-            "TeamRadio" -> (data as? JSONObject)?.let { archive.addRadio(it, radio) }
-            "LapCount" -> (data as? JSONObject)?.let { count ->
-                if (count.has("CurrentLap")) currentLap = count.optInt("CurrentLap")
-                if (count.has("TotalLaps")) totalLaps = count.optInt("TotalLaps")
+            if (incidentBefore != overtakeHistory.incidentRevision) {
+                parsedAt = 0L
+                urgentOvertake.trySend(Unit)
             }
-            "OvertakeSeries" -> if (overtakesEnabled()&&data is JSONObject) {
-                if(overtakeHints.add(data)&&!subscriptionSnapshot)urgentOvertake.trySend(Unit)
-            }
-            "TimingData" -> {
-                append(timingLines, start, utc, data, opening)
-                if(overtakesEnabled()&&data is JSONObject&&
-                    overtakeHistory.accept(data,utc,subscriptionSnapshot,true))urgentOvertake.trySend(Unit)
-            }
-            "TimingDataF1" -> {
-                append(timingF1Lines, start, utc, data, opening)
-                if(overtakesEnabled()&&data is JSONObject&&
-                    overtakeHistory.accept(data,utc,subscriptionSnapshot,false))urgentOvertake.trySend(Unit)
-            }
-            "TimingAppData" -> append(tyreLines, start, utc, data, opening)
-            "WeatherData" -> append(weatherLines, start, utc, data, opening)
-            "SessionStatus" -> append(statusLines, start, utc, data, opening)
-            "RaceControlMessages" -> append(controlLines, start, utc, data, opening)
-            "TrackStatus" -> append(trackStatusLines, start, utc, data, opening)
-            "ExtrapolatedClock" -> append(clockLines, start, utc, data, opening)
+            if (!subscriptionSnapshot && (topic == "RaceControlMessages" || topic == "TrackStatus")) urgentOvertake.trySend(Unit)
         }
     }
 
@@ -297,31 +318,43 @@ class LiveTimingFeed(
                 val positions = archive.fetchStream(path + "Position.z.jsonStream")
                 val archiveStart = archive.streamStart(archive.fetchStream(path + "Heartbeat.jsonStream"), positions)
                 val cars = archive.parsePositions(positions,nativeRequested())
-                fun past(file: String) = runCatching { rebaseStream(archive.fetchStream(path + file), archiveStart, joined - HEAD_START_MS, joined) }
-                    .onFailure { Log.w(TAG, "archive $file: ${it.message}") }.getOrNull()
-                val timing = past("TimingData.jsonStream")
-                val timingF1 = past("TimingDataF1.jsonStream")
-                val tyre = past("TimingAppData.jsonStream")
-                val weather = past("WeatherData.jsonStream")
-                val status = past("SessionStatus.jsonStream")
-                val control = past("RaceControlMessages.jsonStream")
-                val trackStatus = past("TrackStatus.jsonStream")
-                val clock = past("ExtrapolatedClock.jsonStream")
+                val topics = listOf("TimingData" to timingLines, "TimingDataF1" to timingF1Lines,
+                    "RaceControlMessages" to controlLines, "TrackStatus" to trackStatusLines,
+                    "TimingAppData" to tyreLines, "SessionStatus" to statusLines,
+                    "WeatherData" to weatherLines, "ExtrapolatedClock" to clockLines)
+                val throttled = java.util.concurrent.atomic.AtomicBoolean()
+                val limit = Semaphore(3)
+                val updates = coroutineScope {
+                    topics.map { (topic, target) -> async {
+                        limit.withPermit {
+                            if (throttled.get()) return@withPermit null
+                            try {
+                                val raw = archive.fetchStream("$path$topic.jsonStream")
+                                coroutineContext.ensureActive()
+                                target to rebaseStream(raw, archiveStart, joined - HEAD_START_MS, joined)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                if (failure is TimingArchiveHttpException && failure.status == 429) throttled.set(true)
+                                Log.w(TAG, "archive topic=$topic failed type=${failure.javaClass.simpleName}")
+                                null
+                            }
+                        }
+                    } }.awaitAll().filterNotNull()
+                }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val reaches = cars.values.maxOfOrNull { it.build().endMs } ?: 0L
                 synchronized(this) {
-                    pastTracks = cars
-                    timingLines.past = timing
-                    timingF1Lines.past = timingF1
-                    tyreLines.past = tyre
-                    weatherLines.past = weather
-                    statusLines.past = status
-                    controlLines.past = control
-                    trackStatusLines.past = trackStatus
-                    clockLines.past = clock
+                    if (path != sessionPath || streamStart != joined - HEAD_START_MS) return
+                    if (cars.isNotEmpty()) pastTracks = cars
+                    // A partial retry cannot erase a previously valid topic.
+                    for ((target, history) in updates) {
+                        if (history.isNotBlank() && target.past != history) target.past = history
+                    }
                     parsedAt = 0L
                 }
                 Log.i(TAG, "archive backfill: ${cars.size} cars, reaching ${(joined - reaches) / 1000}s before connecting")
-                if (joined - reaches < BACKFILL_GAP_MS) return
+                if (joined - reaches < BACKFILL_GAP_MS && !throttled.get()) return
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -457,7 +490,7 @@ class LiveTimingFeed(
                 tracks[number]?.build(pastTracks[number],native) ?: pastTracks.getValue(number).build(null,native)
             } to speeds.mapValues { it.value.build(native) }
         }
-        val drivers = synchronized(this) { archive.parseDrivers(driverList) }
+        val drivers = archive.parseDrivers(JSONObject(synchronized(this) { driverList.toString() }))
         val includeRestrictions = overtakesEnabled()
         val meta = synchronized(this) {
             val key = ControlKey(controlLines.revision, start, gmtOffset, includeRestrictions)
@@ -471,11 +504,10 @@ class LiveTimingFeed(
                 lastControl = meta.controlKey to it
             }
         } ?: checkNotNull(lastControl).second
-        // Tracing still needs the mutable track builders. Only do it at the existing
-        // interval; start/finish matching and all other geometry work happen unlocked.
+        // The published coordinate prefix is immutable until its last reader leaves.
         if (traced == null && now - tracedAt > TRACE_MS) {
             tracedAt = now
-            val loop = synchronized(this) { archive.traceOutline(tracks.values.toList()) }
+            val loop = archive.tracePublished(built.values)
             if (loop.isNotEmpty()) {
                 val line = archive.findStartFinish(loop, states.crossings, built)
                 traced = SavedOutline(if (line != null) archive.startAt(loop, line) else loop, line != null)
@@ -557,8 +589,9 @@ class LiveTimingFeed(
     companion object {
         private const val TAG = "GrandVisorLive"
         private const val REFRESH_MS = 2_000L
-        // Only a real rank/hint change can accelerate the next existing snapshot.
-        private const val OVERTAKE_MIN_REFRESH_MS = 500L
+        // Conflate simultaneous pit, incident, rank and gap changes. Limit
+        // urgent snapshots to four per second even during a multi-car wave.
+        private const val OVERTAKE_MIN_REFRESH_MS = 250L
         /**
          * How far before connecting the stream counts from: more than the picture can be behind,
          * and room for the session so far from the archive.
@@ -569,8 +602,7 @@ class LiveTimingFeed(
         private const val BACKFILL_RETRY_MS = 120_000L
         /** The archive is close enough to the live timing once it reaches this near. */
         private const val BACKFILL_GAP_MS = 30_000L
-        // Lap states and timing cards are re-read every 10 s: the picture runs far enough behind
-        // the timing that they're never late.
+        // Routine card updates only. Pit and incident transitions reset parsedAt immediately.
         private const val PARSE_MS = 10_000L
         private const val TRACE_MS = 20_000L
     }

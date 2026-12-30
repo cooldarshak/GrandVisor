@@ -124,6 +124,40 @@ class FiniteArchiveMetadataReuseTest{
         assertEquals(1,receipt.consumedInitializations())
     }
 
+    @Test fun slowInitStorageDoesNotBlockReadersOrSurviveAuthorityChange() {
+        val blocked=java.util.concurrent.CountDownLatch(1)
+        val resume=java.util.concurrent.CountDownLatch(1)
+        val pause=java.util.concurrent.atomic.AtomicBoolean()
+        lateinit var cache:FiniteArchiveMetadataReuse
+        cache=FiniteArchiveMetadataReuse(indexMode={
+            if (!Thread.holdsLock(cache) && pause.compareAndSet(true,false)) {
+                blocked.countDown()
+                check(resume.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            }
+            FiniteArchiveMetadataReuse.IndexMode.OFF
+        },nowMs={100L})
+        val scope=cache.scope("ua","token","entitlement")
+        val key=FiniteArchiveMetadataReuse.InitKey("fixture",0,1)
+        assertTrue(scope.rememberInit(key,byteArrayOf(1),1000L))
+        val executor=java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            pause.set(true)
+            val copy=executor.submit<Boolean> { scope.rememberInit(key,byteArrayOf(2),1000L) }
+            assertTrue(blocked.await(3,java.util.concurrent.TimeUnit.SECONDS))
+            assertArrayEquals(byteArrayOf(1),scope.initialization(key))
+            assertFalse(scope.rememberInit(key,byteArrayOf(3),1000L))
+            val replacement=cache.scope("ua","next-token","entitlement")
+            resume.countDown()
+            assertFalse(copy.get(3,java.util.concurrent.TimeUnit.SECONDS))
+            assertNull(replacement.initialization(key))
+            assertTrue(replacement.rememberInit(key,byteArrayOf(4),1000L))
+            assertArrayEquals(byteArrayOf(4),replacement.initialization(key))
+        } finally {
+            resume.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun initializationMustRemainFreshThroughThePrivateCopy() {
         var now = 100L
         var advance = false
@@ -473,10 +507,10 @@ class FiniteArchiveMetadataReuseTest{
         val cache=FiniteArchiveMetadataReuse{100L}
         val scope=cache.scope("ua","token","entitlement")
         val (warm,receipt)=scope.withWarmReceipt()
-        val keys=(0..8).map { FiniteArchiveMetadataReuse.InitKey("fixture",it.toLong(),1) }
-        keys.take(8).forEach { warm.rememberInit(it,byteArrayOf(1),1000,true,"wifi") }
+        val keys=(0..11).map { FiniteArchiveMetadataReuse.InitKey("fixture",it.toLong(),1) }
+        keys.take(11).forEach { warm.rememberInit(it,byteArrayOf(1),1000,true,"wifi") }
         val hit=scope.expectingReceipt(receipt).initializationHit(keys.first(),networkScope="wifi")!!
-        keys.subList(1,8).forEach { assertNotNull(scope.initialization(it)) }
+        keys.subList(1,11).forEach { assertNotNull(scope.initialization(it)) }
         hit.confirmValidated("wifi")
         assertEquals(1,receipt.consumedInitializations())
         scope.rememberInit(keys.last(),byteArrayOf(2),1000)
@@ -487,11 +521,11 @@ class FiniteArchiveMetadataReuseTest{
     @Test fun delayedDirectProofDoesNotRefreshInitEvictionOrder() {
         val cache=FiniteArchiveMetadataReuse{100L}
         val scope=cache.scope("ua","token","entitlement")
-        val keys=(0..8).map { FiniteArchiveMetadataReuse.InitKey("fixture",it.toLong(),1) }
-        keys.take(8).forEach { scope.rememberInit(it,byteArrayOf(1),1000) }
+        val keys=(0..11).map { FiniteArchiveMetadataReuse.InitKey("fixture",it.toLong(),1) }
+        keys.take(11).forEach { scope.rememberInit(it,byteArrayOf(1),1000) }
         val report=CmafBoxInspector.Report(null,emptyList(),emptyList(),emptyList(),emptyList(),false,emptyList())
         assertNotNull(scope.directInitProof(keys.first()) {
-            keys.subList(1,8).forEach { assertNotNull(scope.initialization(it)) }
+            keys.subList(1,11).forEach { assertNotNull(scope.initialization(it)) }
             FiniteArchiveMetadataReuse.DirectInitProof(report,"proof")
         })
         scope.rememberInit(keys.last(),byteArrayOf(2),1000)

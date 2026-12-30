@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,7 +96,31 @@ internal object PlaybackLifetime {
         val attached get() = controller.attached
         fun ownsController(token: Any): Boolean = controller.owns(token)
         val app = AppState(context, scope, userAgent, chromeMajor) { login?.invoke() }
-        private val castContext = runCatching { CastContext.getSharedInstance(context) }.getOrNull()
+        private val application = context.applicationContext
+        private var castContext: CastContext? = null
+        private var initialising = false
+        private var closed = false
+        private fun initializeCast() {
+            if (closed || initialising || castContext != null || !attached) return
+            initialising = true
+            try {
+                // Invoke on main. Cast's own asynchronous API does the module
+                // load on IO and posts its completion back to main.
+                CastContext.getSharedInstance(application, Dispatchers.IO.asExecutor()).addOnCompleteListener { task ->
+                    initialising = false
+                    if (closed || !attached || !task.isSuccessful) return@addOnCompleteListener
+                    val ready = task.result ?: return@addOnCompleteListener
+                    try {
+                        ready.sessionManager.addSessionManagerListener(castSessionListener, CastSession::class.java)
+                    } catch (_: Exception) { return@addOnCompleteListener }
+                    castContext = ready
+                    app.updateGoogleCastAvailability(true)
+                    if (!closed && attached) refreshCastSession()
+                }
+            } catch (_: Exception) {
+                initialising = false
+            }
+        }
     private val castSessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) = app.onGoogleCastSessionStarting(session)
         override fun onSessionStarted(session: CastSession, sessionId: String) {
@@ -129,11 +154,11 @@ internal object PlaybackLifetime {
             if (!ownsController(token)) return
             if (!started) {
                 started = true
-                app.updateGoogleCastAvailability(castContext != null)
-                castContext?.sessionManager?.addSessionManagerListener(castSessionListener, CastSession::class.java)
+                app.updateGoogleCastAvailability(false)
                 app.restore()
                 app.updater.checkOnLaunch()
             }
+            initializeCast()
             reconcileCastWatchdog()
         }
         fun setControllerVisible(token: Any, visible: Boolean) {
@@ -151,6 +176,7 @@ internal object PlaybackLifetime {
                 castWatchdog = scope.launch {
                     while (!controllerVisible && app.retainForCast()) {
                         delay(500L)
+                        if (closed || controllerVisible || !app.retainForCast()) break
                         // Private baked presentation has its own tick; remote
                         // routes still need a clock when the Activity is stopped.
                         if (app.bakedCastSession == null) app.syncTick()
@@ -169,9 +195,14 @@ internal object PlaybackLifetime {
             return true
         }
         fun refreshCastSession() {
+            if (closed || !attached) return
+            DefaultNetworkEpoch.configure(application)
+            initializeCast()
             castContext?.sessionManager?.currentCastSession?.let(app::onGoogleCastSessionAvailable)
         }
         override fun close() {
+            if (closed) return
+            closed = true
             val retireController = controller.clear()
             controllerVisible = false
             castWatchdog?.cancel(); castWatchdog = null

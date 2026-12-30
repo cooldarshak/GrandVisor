@@ -47,33 +47,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun CatalogueSearchScreen(app: AppState) {
+    val epoch = app.catalogueEpoch
     val queryText = app.submittedCatalogueQuery
-    val query = remember(queryText) { CatalogueSearch(queryText) }
+    val query = remember(epoch, queryText) { CatalogueSearch(queryText) }
     val years = if (query.years.isEmpty()) app.archiveSeasons else app.archiveSeasons.filter { it in query.years }
-    var loading by remember(queryText) { mutableStateOf(!query.empty) }
-    var retry by remember(queryText) { mutableIntStateOf(0) }
+    var loading by remember(epoch, queryText) { mutableStateOf(!query.empty) }
+    var retry by remember(epoch, queryText) { mutableIntStateOf(0) }
     val firstAction = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val list = rememberLazyListState()
 
     LaunchedEffect(Unit) { if (app.isTv) firstAction.requestFocus() }
-    LaunchedEffect(queryText, retry) {
+    LaunchedEffect(epoch, queryText, years, retry) {
         if (query.empty) return@LaunchedEffect
         loading = true
         // Newest seasons show up first. Keep catalogue requests bounded and reuse the
         // account-scoped Calendar cache and its in-flight requests.
-        for (batch in years.chunked(3)) batch.mapNotNull(app::loadCatalogueSeason).joinAll()
+        loadSearchYears(years) { year ->
+            if (app.catalogueEpoch == epoch && app.submittedCatalogueQuery == queryText)
+                app.loadCatalogueSeason(year)?.join()
+        }
         loading = false
     }
 
-    var matches by remember(queryText) { mutableStateOf(emptyList<SearchResult>()) }
-    LaunchedEffect(queryText) {
+    var matches by remember(epoch, queryText) { mutableStateOf(emptyList<SearchResult>()) }
+    LaunchedEffect(epoch, queryText, years) {
         if (query.empty) return@LaunchedEffect
+        val perYear = mutableMapOf<Int, Pair<List<*>, List<SearchResult>>>()
         snapshotFlow {
             val weekends = years.filter { it >= AppState.FIRST_WEEKEND_SEASON }.map { year ->
                 year to if (year == app.season && app.weekends.isNotEmpty()) app.weekends.toList()
@@ -85,22 +89,27 @@ internal fun CatalogueSearchScreen(app: AppState) {
         }.collectLatest { (weekends, classic) ->
             matches = withContext(Dispatchers.Default) {
                 val owner = currentCoroutineContext()
+                fun results(year: Int, source: List<*>, match: () -> List<SearchResult>): List<SearchResult> {
+                    val cached = perYear[year]
+                    if (cached != null && cached.first == source) return cached.second
+                    return match().also { perYear[year] = source to it }
+                }
                 buildList {
-                    for ((year, events) in weekends) {
-                        for (event in events.asReversed()) {
+                    for ((year, events) in weekends) addAll(results(year, events) {
+                        events.asReversed().mapNotNull { event ->
                             owner.ensureActive()
-                            if (query.matches(year,event)) add(SearchResult("$year:${event.meetingKey}",event.name,
+                            if (!query.matches(year,event)) null else SearchResult("$year:${event.meetingKey}",event.name,
                                 listOf(year.toString(),event.place).filter(String::isNotBlank).joinToString(" · "),
-                                Screen.Weekend(event),null))
+                                Screen.Weekend(event),null)
                         }
-                    }
-                    for ((year, videos) in classic) {
-                        for (video in videos) {
+                    })
+                    for ((year, videos) in classic) addAll(results(year, videos) {
+                        videos.mapNotNull { video ->
                             owner.ensureActive()
-                            if (query.matches(video)) add(SearchResult("video:${video.contentId}",video.title,
-                                listOfNotNull(year.toString(),video.subtitle).joinToString(" · "),null,video))
+                            if (!query.matches(video)) null else SearchResult("video:${video.contentId}",video.title,
+                                listOfNotNull(year.toString(),video.subtitle).joinToString(" · "),null,video)
                         }
-                    }
+                    })
                 }.distinctBy { it.key }
             }
         }

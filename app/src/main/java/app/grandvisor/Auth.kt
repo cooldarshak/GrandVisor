@@ -15,19 +15,31 @@ object TokenStore {
     private fun prefs(context: Context) = context.getSharedPreferences("auth", Context.MODE_PRIVATE)
     private fun legacy(context: Context) = context.getSharedPreferences("f1mv", Context.MODE_PRIVATE)
 
-    fun load(context: Context): String? = prefs(context).getString(KEY, null)
-        ?: legacy(context).getString(KEY, null)?.also { token ->
-            save(context, token)
-            legacy(context).edit().remove(KEY).apply()
+    @Synchronized fun load(context: Context): String? {
+        val privateStore = prefs(context)
+        val old = legacy(context)
+        val existing = privateStore.getString(KEY, null)
+        val token = existing ?: old.getString(KEY, null) ?: return null
+        if (old.contains(KEY)) {
+            // A process death after the commit leaves two copies. Prefer the
+            // private one and finish the deletion on the next read.
+            // A failed commit may already have updated the in-memory map.
+            // Toggle a private marker to force a real retry in that process.
+            val marker = !privateStore.getBoolean(MIGRATION, false)
+            if (privateStore.edit().putString(KEY, token).putBoolean(MIGRATION, marker).commit() &&
+                privateStore.getString(KEY, null) == token) old.edit().remove(KEY).apply()
         }
+        return token
+    }
 
-    fun save(context: Context, token: String) = prefs(context).edit().putString(KEY, token).apply()
+    @Synchronized fun save(context: Context, token: String) = prefs(context).edit().putString(KEY, token).apply()
 
-    fun clear(context: Context) {
+    @Synchronized fun clear(context: Context) {
         prefs(context).edit().remove(KEY).apply()
         legacy(context).edit().remove(KEY).apply()
     }
 
+    private const val MIGRATION = "migration_write"
     private const val KEY = "ascendon"
 }
 

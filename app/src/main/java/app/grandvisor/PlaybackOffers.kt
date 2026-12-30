@@ -57,9 +57,9 @@ internal object PlaybackOffers {
             val containers = listOf("offers", "variants", "sources", "streams", "urls")
             // Visit named entries only after validating their parent channel and
             // inheriting its licence. Never treat metadata as a playback variant.
-            if (named) node.keys().forEach { name ->
+            if (named) node.keys().asSequence().forEachIndexed { index, name ->
                 if (name !in containers && name != "metadata") {
-                    node.optJSONObject(name)?.let { visit(it, "$path.variant", type, license, depth + 1) }
+                    node.optJSONObject(name)?.let { visit(it, "$path.variant[$index]", type, license, depth + 1) }
                 }
             }
             for (key in containers) {
@@ -72,7 +72,11 @@ internal object PlaybackOffers {
             }
         }
         visit(channel, "feed", streamType, licenseUrl, 0)
-        return offers.distinctBy { it.url }
+        // A URL can name several independent licence/representation
+        // contexts. Only collapse aliases within the same response object.
+        return offers.distinctBy {
+            listOf(it.url, it.streamType, it.licenseUrl, it.field.substringBeforeLast('.'))
+        }
     }
 
     /** A successful shared PLAY can explicitly return only an ordinary offer.

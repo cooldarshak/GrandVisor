@@ -6,6 +6,16 @@ from collections import Counter
 from emulator_shards import matrix, expected_gates, expected_trials, shards, seal, verify, route_soak_evidence, gate
 
 class ShardsTest(unittest.TestCase):
+    def test_full_overlay_comparisons_are_prioritized_on_phone_and_tv(self):
+        for proof in (False, True):
+            rows = matrix("parallel", proof)["include"]
+            for profile in ("phone31", "tv31-lowram"):
+                modes = [row["mode"] for row in rows if row["profile_id"] == profile]
+                for mode in ("full50-both", "full25-both"):
+                    self.assertLess(modes.index(mode), modes.index("long50"))
+                if not proof:
+                    self.assertEqual(set(modes[:2]), {"full50-both", "full25-both"})
+
     def test_gles_instrumentation_count_matches_runner_and_source(self):
         root=Path(__file__).resolve().parents[1]
         source=(root/"app/src/androidTest/java/app/grandvisor/OverlaySpriteRendererAndroidTest.kt").read_text()

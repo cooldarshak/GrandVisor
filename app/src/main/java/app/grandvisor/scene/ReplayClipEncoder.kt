@@ -255,9 +255,21 @@ internal class ReplayClipEncoder(
         }
     }
 
-    fun finish(): String {
-        check(castSample == null) { "Live Cast does not produce a recording" }
+    private var graphicsDetached = false
+    private var graphicsFailures = 0
+
+    /** The GL owner stops submitting pictures and relinquishes its context
+     * objects before handing the codec and pending MP4 to the IO worker. */
+    fun detachForSave() {
+        check(castSample == null && !closed && !graphicsDetached)
         checkNotNull(codec).signalEndOfInputStream()
+        releaseGraphics()
+        recordGraphicsOwner()
+        SceneGraphicsOwners.process.beginRetirement(graphicsOwnerId)
+    }
+
+    fun finish(): String {
+        check(castSample == null && graphicsDetached && !closed)
         drain(end = true)
         check(track >= 0 && framesWritten > 0) { "No video frames were encoded" }
         checkNotNull(muxer).stop()
@@ -272,9 +284,9 @@ internal class ReplayClipEncoder(
         return "Saved $name in Movies/Pitwall"
     }
 
-    fun close() {
-        if (closed) return
-        closed = true
+    private fun releaseGraphics() {
+        if (graphicsDetached) return
+        graphicsDetached = true
         // The owning GL thread may currently have the preview or encoder bound.
         // Never delete names in a foreign context. Restore the caller's binding
         // before destroying the encoder window whenever it is a different window.
@@ -284,19 +296,8 @@ internal class ReplayClipEncoder(
         val oldEgl = egl
         val oldProgram = program
         val oldTexture = texture
-        val oldCodec = codec
-        val oldInput = input
-        val oldMuxer = muxer
-        val oldTrack = track
-        val oldDestination = destination
         egl = EGL14.EGL_NO_SURFACE
         program = 0; texture = 0; textureAllocated = false
-        codec = null; input = null; muxer = null; track = -1; destination = null
-        pictures?.close()
-        codecHeaders = ByteArray(0)
-        // PixelCopy's request holds its own bitmap reference. Dropping our
-        // reference is safe even when its callback has not run; recycling is not.
-        synchronized(bitmapLock) { bitmap = null }
         steps.run("gl-objects") {
             val current = EGL14.eglGetCurrentContext() == glContext &&
                 EGL14.eglGetCurrentDisplay() == display
@@ -319,6 +320,27 @@ internal class ReplayClipEncoder(
         steps.run("egl-window") {
             if (oldEgl != EGL14.EGL_NO_SURFACE) check(EGL14.eglDestroySurface(display, oldEgl))
         }
+        graphicsFailures = steps.failedCount
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        releaseGraphics()
+        val steps = SceneReleaseSteps { step, error ->
+            Log.w("GrandVisorSingleDecoder", "REPLAY_ENCODER_RELEASE_FAILED step=$step", error)
+        }
+        val oldCodec = codec
+        val oldInput = input
+        val oldMuxer = muxer
+        val oldTrack = track
+        val oldDestination = destination
+        codec = null; input = null; muxer = null; track = -1; destination = null
+        pictures?.close()
+        codecHeaders = ByteArray(0)
+        // PixelCopy's request holds its own bitmap reference. Dropping our
+        // reference is safe even when its callback has not run; recycling is not.
+        synchronized(bitmapLock) { bitmap = null }
         steps.run("codec") { oldCodec?.release() }
         steps.run("input-surface") { oldInput?.release() }
         steps.run("muxer-stop") { if (oldTrack >= 0) oldMuxer?.stop() }
@@ -326,7 +348,7 @@ internal class ReplayClipEncoder(
         steps.run("pending-file") {
             if (!published) oldDestination?.let { resolver.delete(it, null, null) }
         }
-        SceneGraphicsOwners.process.remove(graphicsOwnerId, steps.failedCount)
+        SceneGraphicsOwners.process.remove(graphicsOwnerId, graphicsFailures + steps.failedCount)
     }
 
     /** Live sessions never publish a MediaStore file; stop without finalizing an MP4. */

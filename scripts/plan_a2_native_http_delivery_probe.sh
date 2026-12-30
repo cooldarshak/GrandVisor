@@ -19,7 +19,7 @@ cat > "$work/src/lib.rs" <<'RS'
 mod bmff;
 mod media_http;
 mod media_delivery;
-use jni::{objects::JClass,sys::{jlong,jint,jboolean},JNIEnv};
+use jni::{objects::{JClass,JLongArray},sys::{jlong,jint,jboolean},JNIEnv};
 use std::{panic::{catch_unwind,AssertUnwindSafe},slice};
 RS
 grep '^const PANIC: jint' "$native/src/jni_bridge.rs" >> "$work/src/lib.rs"

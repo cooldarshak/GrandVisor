@@ -24,6 +24,7 @@ import android.view.Surface
 import android.view.TextureView
 import app.grandvisor.cast.BakedCastLiveSession
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.asExecutor
 
 /**
  * One codec output texture, one visible output view. No per-window players or decoders.
@@ -374,8 +375,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 }
                 val independent=asyncInput
+                var sampledScene = model
                 val sampledAt=if(independent!=null){
-                    val sampled=independent.trySample(transform, { timestamp, latch -> atlasSampleAllowed(model, timestamp, latch) }){clearTarget();drawVideoGl(model)}
+                    val sampled=independent.trySample(transform, { timestamp, latch -> atlasSampleAllowed(model, timestamp, latch) }){clearTarget();sampledScene = drawVideoGl(model)}
                     if(sampled==null||sampled<=0L){
                         // A new decoder image owns priority. Do not post a
                         // cleared buffer or extend the old GPU sampling fence.
@@ -388,10 +390,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     sampled
                 }else{
                     check(atlasSampleAllowed(model, decoderTexture?.timestamp ?: 0L, lastSyncLatchNs)) { "Cast atlas frame not qualified" }
-                    clearTarget();drawVideoGl(model);0L
+                    clearTarget();sampledScene = drawVideoGl(model);0L
                 }
                 check(outputReadiness.matches(renderEpoch) && atlasCurrent(model) && (independent==null||sampledAt>0L))
-                castSession?.drawingScene(model)
+                castSession?.drawingScene(sampledScene)
                 check(EGL14.eglSwapBuffers(display, output)) { "Clear Cast video output swap failed" }
                 if (model.atlasGeneration != 0L && codecCorrelation?.atlasFence?.recordSubmission(input,
                         model.atlasGeneration, if (independent != null) sampledAt else lastSyncLatchNs) != true) return@post
@@ -494,12 +496,28 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
 
     private fun saveClip() {
         val encoder = clip ?: return
-        val message = try {
-            encoder.finish()
+        val result = clipResult
+        clip = null
+        clipResult = null
+        try {
+            encoder.detachForSave()
+            // No EGL calls after dispatch. A drain may wait for EOS for up
+            // to three seconds, even when the display is already retiring.
+            kotlinx.coroutines.Dispatchers.IO.asExecutor().execute {
+                val message = try {
+                    encoder.finish()
+                } catch (error: Exception) {
+                    "Could not save replay recording: ${error.message ?: error.javaClass.simpleName}"
+                } finally {
+                    encoder.close()
+                }
+                main.post { result?.invoke(message) }
+            }
         } catch (error: Exception) {
-            "Could not save replay recording: ${error.message ?: error.javaClass.simpleName}"
+            try { encoder.close() } finally {
+                main.post { result?.invoke("Could not save replay recording: ${error.message ?: error.javaClass.simpleName}") }
+            }
         }
-        stopClip(message)
     }
 
     private fun stopClip(message: String) {

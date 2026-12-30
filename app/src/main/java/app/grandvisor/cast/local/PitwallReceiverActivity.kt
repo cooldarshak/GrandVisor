@@ -2362,8 +2362,9 @@ class PitwallReceiverActivity : ComponentActivity() {
     private suspend fun retireReceiverTimeline(prepared: PreparedReplayTimeline, attachedToPlayer: Boolean): Boolean =
         withContext(kotlinx.coroutines.NonCancellable) {
             val attached = attachedToPlayer && kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                prepared.preflight.playerAttached.await()
-                true
+                prepared.preflight.playerAttached.await() && player === prepared.owner &&
+                    !prepared.owner.isReleased && prepared.owner.playerError == null &&
+                    !prepared.owner.currentTimeline.isEmpty
             } == true
             val retired = kotlinx.coroutines.withTimeoutOrNull(1_500L) { prepared.preflight.retire().await() } == true
             if (!retired && player === prepared.owner) unretiredTimelineOwner = prepared.owner

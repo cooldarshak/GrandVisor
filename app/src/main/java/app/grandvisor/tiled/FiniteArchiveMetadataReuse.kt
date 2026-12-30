@@ -83,8 +83,8 @@ internal class FiniteArchiveMetadataReuse(
             masterRead.retire()
             variantRead.retire()
             initRead.retire()
-            media?.retire()
-            media = null
+            mediaLanes.forEach { it.retire() }
+            mediaLanes.clear()
         }
         // The first source has published its parents and is reading video.
         // Reset only the single-use metadata handles. Never detach a reader
@@ -102,17 +102,23 @@ internal class FiniteArchiveMetadataReuse(
         }
         @Synchronized internal fun promoteActive() = masterRead.promoteActive() ||
             variantRead.promoteActive() || initRead.promoteActive()
-        // A receipt may prepare several onboards serially. Each transfer
-        // has its own completion signal and carries its original media epoch.
-        @Volatile internal var media: PickerFragmentTransfer? = null
-            private set
+        // Apply may arrive while companion reads still overlap. Keep each
+        // already-reserved source reachable by its exact identity until
+        // delivery, without creating another read or holding a second body.
+        private val mediaLanes = mutableListOf<PickerFragmentTransfer>()
+        internal val media: PickerFragmentTransfer?
+            @Synchronized get() = mediaLanes.lastOrNull()
+        @Synchronized internal fun transferFor(source: PickerFragmentTransfer.Source, ticket: Long) =
+            mediaLanes.lastOrNull { it.matches(source, ticket) }
         internal fun mediaCurrent(ticket: Long) = !closed && isCurrent() &&
             owner.mediaAllowed && owner.mediaEpoch == ticket
 
         @Synchronized internal fun beginMedia(source: PickerFragmentTransfer.Source, ticket: Long,
                                                untilMs: Long): PickerFragmentTransfer? {
             if (!mediaCurrent(ticket) || untilMs <= owner.nowMs()) return null
-            return PickerFragmentTransfer(this, source, ticket, untilMs, owner.nowMs).also { media = it }
+            mediaLanes.removeAll { it.drained() }
+            if (mediaLanes.size >= 10 || mediaLanes.any { it.matches(source, ticket) }) return null
+            return PickerFragmentTransfer(this, source, ticket, untilMs, owner.nowMs).also { mediaLanes.add(it) }
         }
         private val consumed = java.util.concurrent.atomic.AtomicInteger()
         private val consumedInit = java.util.concurrent.atomic.AtomicInteger()
@@ -303,7 +309,7 @@ internal class FiniteArchiveMetadataReuse(
         fun confirmValidated(currentNetworkScope:Any?) { confirm?.invoke(currentNetworkScope) }
     }
     private val playlists=LinkedHashMap<PlaylistKey,PlaylistEntry>(16,.75f,true)
-    private val inits=LinkedHashMap<InitKey,InitEntry>(8,.75f,true)
+    private val inits=LinkedHashMap<InitKey,InitEntry>(16,.75f,true)
     // Offscreen metadata has a separate, smaller-priority lifetime. It may
     // never evict programme/selected entries in the Rust-owned playback LRU.
     // Only validated finite parsed objects and clear init bytes, no raw HTTP
@@ -516,7 +522,7 @@ internal class FiniteArchiveMetadataReuse(
                         entry.expires)) return
             }
             for ((key, entry) in inits) {
-                if (!accepts(index.putOwned(2,key,entry.networkScope,entry.expires,1,entry.unusedWarmup),
+                if (!accepts(index.putOwned(2,key,entry.networkScope,entry.expires,entry.bytes.size,entry.unusedWarmup),
                         entry.expires)) return
             }
             if (owner !== ordinaryIndexOwner() || indexMode() != IndexMode.CANDIDATE) return
@@ -564,7 +570,10 @@ internal class FiniteArchiveMetadataReuse(
             playlists.size+inits.size-retired.size!=result.survivors||
             requiredNextAfter!=null&&result.nextExpiry<=requiredNextAfter)return fail()
         val removedWeight=lists.sumOf{key->playlists.entries.first{it.key==key}.value.weight}
-        if(playlists.size-lists.size>24||playlistWeight-removedWeight>MAX_PLAYLIST_WEIGHT||inits.size-init.size>8)return fail()
+        // Iterate without access-order get() so a refused receipt cannot promote a victim.
+        val removedInitBytes = init.sumOf { key -> inits.entries.first { it.key == key }.value.bytes.size.toLong() }
+        if (playlists.size-lists.size > MetadataIndexShadow.MAX_PLAYLISTS || playlistWeight-removedWeight > MAX_PLAYLIST_WEIGHT ||
+            inits.size-init.size > MAX_INIT_ENTRIES || initBytes-removedInitBytes > MAX_INIT_BYTES) return fail()
         if (requiredNextAfter != null) {
             repeat(lists.size) { count(Lookup.PLAYLIST_EXPIRED) }
             repeat(init.size) { count(Lookup.INIT_EXPIRED) }
@@ -785,10 +794,12 @@ internal class FiniteArchiveMetadataReuse(
         deferredGroups=0L
         flights.clear()
         flights = ArchiveFragmentFlights()
+        originRunway=ArchiveOriginRunway()
         mediaEpoch++
         fragments.values.forEach(::retireFragment)
         fragments.clear();fragmentBytes=0L;accountFragments()
     }
+    @Volatile private var originRunway=ArchiveOriginRunway()
     private val programmeProofs = ArchiveProgrammeProofs()
     private var metadataFlights = ArchiveMetadataFlights()
     private var auth:ByteArray?=null
@@ -1223,7 +1234,7 @@ internal class FiniteArchiveMetadataReuse(
         internal fun beginPicker(source: PickerFragmentTransfer.Source, ticket: Long, untilMs: Long) =
             warmReceipt?.beginMedia(source, ticket, untilMs)
         internal fun pickerTransfer(source: PickerFragmentTransfer.Source, ticket: Long) =
-            selectedReads?.media?.takeIf { it.matches(source,ticket) }
+            selectedReads?.transferFor(source, ticket)
         fun sourceStats() = synchronized(owner) {
             with(owner) {
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
@@ -1354,10 +1365,28 @@ internal class FiniteArchiveMetadataReuse(
                 WarmAdmission.ALLOW
             }
         }
+        internal fun runway(ticket:Long):ArchiveOriginRunway? = synchronized(owner) {
+            owner.originRunway.takeIf { owner.generation==epoch && owner.mediaEpoch==ticket && owner.mediaAllowed }
+        }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
         internal fun prebuiltCut(): PrebuiltCameraCut? = synchronized(owner) {
             if (snapshotsEnabled() && fragmentTicket() != null) owner.prebuiltCameraCut else null
         }
+
+        // Retry hint only. Identity changes bypass a prior miss, but do not
+        // confer authority. prebuiltInputs still pins and rechecks every body.
+        internal fun prebuiltOwners(keys: List<FragmentKey>, window: PrebuiltCameraCut.Window): List<Any>? =
+            synchronized(owner) {
+                if (!snapshotsEnabled() || window.scope != fragmentTicket() ||
+                    keys.size != window.incumbents) return@synchronized null
+                val now = owner.nowMs()
+                keys.map { key ->
+                    owner.fragments.entries.firstOrNull { it.key == key }?.value?.takeIf {
+                        it.expires > now && it.networkScope == window.network &&
+                            !it.retired && it.warmReceipt == null
+                    }?.usage ?: return@synchronized null
+                }
+            }
 
         // Take only already resident, independently inspected clear bytes.
         // This lookup does not extend leases or record a foreground cache hit.
@@ -2394,7 +2423,7 @@ internal class FiniteArchiveMetadataReuse(
         val admittedSize = playlists.size
         val owned=ownedMutation({it.putOwned(1,key,rawScope,expires,weight,warmup)})
         if(!owned){
-            while(playlists.size>24||playlistWeight>MAX_PLAYLIST_WEIGHT){
+            while(playlists.size>MetadataIndexShadow.MAX_PLAYLISTS||playlistWeight>MAX_PLAYLIST_WEIGHT){
                 val i=playlists.entries.iterator()
                 val old=i.next().value
                 retirePlaylist(old);i.remove()
@@ -2406,52 +2435,88 @@ internal class FiniteArchiveMetadataReuse(
         if (warmup) count(Lookup.WARMED_PLAYLIST_STORED)
         return true
     }
-    @Synchronized private fun rememberInit(epoch:Long,key:InitKey,bytes:ByteArray,ttl:Long,warmup:Boolean,proof:DirectInitProof?=null,
+    // Only the owner of a reservation may publish. Limit transient work
+    // independently of installed entries and retain the incumbent on failure.
+    private val copyingInit = mutableSetOf<InitKey>()
+    private var copyingInitBytes = 0L
+    private fun rememberInit(epoch:Long,key:InitKey,bytes:ByteArray,ttl:Long,warmup:Boolean,proof:DirectInitProof?=null,
             receipt:WarmReceipt?=null,networkScope:Any?=null,expiresAtMs:Long?=null): Boolean {
-        if(epoch!=generation||(expiresAtMs==null&&ttl<=0)||bytes.size !in 1..64*1024)return false
-        // Fail closed even if protection metadata was outside the parsed track.
-        if((0..bytes.size-4).any{i->bytes[i]==112.toByte()&&bytes[i+1]==115.toByte()&&
-            bytes[i+2]==115.toByte()&&bytes[i+3]==104.toByte()})return false
-        prune()
-        val now=nowMs()
-        val expires = metadataExpiry(now, ttl, expiresAtMs)
-        if(expires<=now)return false
-        val digest = if (replaySnapshots && networkScope != null) ClearMediaDigest.digest(bytes) else null
-        val limit = receipt?.headerLimit ?: 0
-        if (limit > 0) {
-            if (!mediaAllowed || !warmup || digest == null || key in inits || key in idleInits ||
-                idleInits.size >= limit || nowMs() >= expires) return false
-            idleInits[key] = InitEntry(HeapPayload(bytes.copyOf()),expires,true,
-                networkScope=networkScope,scopedDigest=digest)
-            accountIdle()
-            return true
+        if ((expiresAtMs==null && ttl<=0) || bytes.size !in 1..MAX_INIT_ENTRY_BYTES) return false
+        val limit=receipt?.headerLimit ?: 0
+        val previous:InitEntry?
+        val expires:Long
+        val ticket:Long
+        val charge=Any()
+        synchronized(this) {
+            if (epoch!=generation || copyingInit.size>=4 || copyingInitBytes+bytes.size>256L*1024 ||
+                key in copyingInit) return false
+            prune()
+            val now=nowMs()
+            expires=metadataExpiry(now,ttl,expiresAtMs)
+            if (expires<=now) return false
+            previous=currentInitEntry(key)
+            if (limit>0 && (!mediaAllowed || !warmup || !replaySnapshots || networkScope==null ||
+                    previous!=null || idleInits.size>=limit)) return false
+            ticket=mediaEpoch
+            copyingInit.add(key)
+            copyingInitBytes+=bytes.size
+            memoryLedger.record(charge,app.grandvisor.MediaMemoryAccounting.Kind.ARCHIVE_CACHE,bytes.size.toLong())
         }
-        val payload=storePayload(bytes)
-        if (nowMs() >= expires) {
-            payload.retire()
-            return false
-        }
-        inits.put(key,InitEntry(payload,expires,warmup,proof,
-            receipt.takeIf{warmup},networkScope,digest))?.let(::retireInit)
-        initBytes+=payload.size
-        chargePayload(payload,1)
-        nextMetadataExpiry=minOf(nextMetadataExpiry,expires)
-        val admittedSize = inits.size
-        val owned=ownedMutation({it.putOwned(2,key,networkScope,expires,1,warmup)})
-        if(!owned){
-            while(inits.size>8){
-                val i=inits.entries.iterator();val old=i.next().value
-                retireInit(old);i.remove()
+        var staged:MetadataPayload?=null
+        try {
+            // Keep the scan, digest and JNI/storage allocation off the cache lock.
+            if ((0..bytes.size-4).any { i -> bytes[i]==112.toByte() && bytes[i+1]==115.toByte() &&
+                    bytes[i+2]==115.toByte() && bytes[i+3]==104.toByte() }) return false
+            val digest=if (replaySnapshots && networkScope!=null) ClearMediaDigest.digest(bytes) else null
+            val payload=if (limit>0) HeapPayload(bytes.copyOf()) else storePayload(bytes)
+            staged=payload
+            synchronized(this) {
+                if (epoch!=generation || ticket!=mediaEpoch || previous!==currentInitEntry(key) ||
+                    nowMs()>=expires) return false
+                if (limit>0) {
+                    if (!mediaAllowed || idleInits.size>=limit) return false
+                    idleInits[key]=InitEntry(payload,expires,true,networkScope=networkScope,scopedDigest=digest)
+                    staged=null
+                    accountIdle()
+                    return true
+                }
+                val removed=inits.put(key,InitEntry(payload,expires,warmup,proof,
+                    receipt.takeIf{warmup},networkScope,digest))
+                staged=null
+                removed?.let(::retireInit)
+                initBytes+=payload.size
+                chargePayload(payload,1)
+                nextMetadataExpiry=minOf(nextMetadataExpiry,expires)
+                val admittedSize = inits.size
+                val owned=ownedMutation({it.putOwned(2,key,networkScope,expires,payload.size,warmup)})
+                if(!owned){
+                    while(inits.size > MAX_INIT_ENTRIES || initBytes > MAX_INIT_BYTES){
+                        val i=inits.entries.iterator();val old=i.next().value
+                        retireInit(old);i.remove()
+                    }
+                    accountMetadata()
+                    indexObserver()?.put(2,key,networkScope,expires,payload.size,warmup,playlists.keys,inits.keys)
+                }
+                repeat(admittedSize - inits.size) { count(Lookup.INIT_CAPACITY_EVICTED) }
+                if (warmup) count(Lookup.WARMED_INIT_STORED)
+                return true
             }
-            accountMetadata()
-            indexObserver()?.put(2,key,networkScope,expires,1,warmup,playlists.keys,inits.keys)
+        } finally {
+            try { staged?.retire() } finally {
+                synchronized(this) {
+                    copyingInit.remove(key)
+                    copyingInitBytes-=bytes.size
+                    memoryLedger.record(charge,app.grandvisor.MediaMemoryAccounting.Kind.ARCHIVE_CACHE,0L)
+                }
+            }
         }
-        repeat(admittedSize - inits.size) { count(Lookup.INIT_CAPACITY_EVICTED) }
-        if (warmup) count(Lookup.WARMED_INIT_STORED)
-        return true
     }
     companion object {
         private val traceIds = java.util.concurrent.atomic.AtomicLong()
+        // Ten video init segments plus programme audio, within the previous byte ceiling.
+        const val MAX_INIT_ENTRIES = MetadataIndexShadow.MAX_INITS
+        const val MAX_INIT_ENTRY_BYTES = MetadataIndexShadow.MAX_INIT_ENTRY_BYTES
+        const val MAX_INIT_BYTES = MetadataIndexShadow.MAX_INIT_BYTES
         // Match metadata_index.rs. Eight 1396-segment cameras, their masters,
         // commentary and two subtitle tracks must fit together after retirement.
         private const val MAX_SINGLE_WEIGHT=12_000

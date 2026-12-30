@@ -481,7 +481,7 @@ internal fun ArtPage(
             maxWidth.value, screenHeight.value, density.fontScale, portrait = compactPortrait).dp
         val heroPx = with(density) { heroHeight.toPx() }
         // How far the page has scrolled, capped once the artwork is fully covered.
-        val scrolled by remember(heroPx) {
+        val scrolled by remember(listState, heroPx) {
             derivedStateOf {
                 if (listState.firstVisibleItemIndex > 0) heroPx
                 else listState.firstVisibleItemScrollOffset.toFloat().coerceAtMost(heroPx)
@@ -492,7 +492,7 @@ internal fun ArtPage(
             if (backdrop != null) backdrop()
             else AsyncImage(
                 // The card's smaller image, already in memory, stands in until this size loads.
-                model = remember(image, reducedMotion) {
+                model = remember(context, image, reducedMotion) {
                     ImageRequest.Builder(context)
                         .data(F1TvApi.picture(image, 1920, 1080))
                         // Full-size hero belongs to the visible painter, not the global memory cache.
@@ -589,8 +589,11 @@ private fun WeekendSchedule(
     title: String,
     action: Pair<String, () -> Unit>? = null,
 ) {
-    val days = remember(events) {
-        events.filter { it.startMs > 0 }.groupBy { DAY.format(java.util.Date(it.startMs)) }.toList()
+    val locale = LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
+    val zone = java.time.ZoneId.systemDefault()
+    fun date(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    val days = remember(events, zone) {
+        events.filter { it.startMs > 0 }.groupBy { date(it.startMs) }.toList()
     }
     if (days.isEmpty()) return
     val state = rememberScrollState()
@@ -604,12 +607,12 @@ private fun WeekendSchedule(
         }.coerceAtMost(days.size.toFloat())
         val dayWidth = ((maxWidth - SidePadding * 2 - gap * (perRow.toInt() - 1).coerceAtLeast(0)) / perRow).coerceAtLeast(225.dp)
         // Opens with the day to watch first in the row.
-        LaunchedEffect(weekend.meetingKey, perRow) {
+        LaunchedEffect(weekend.meetingKey, perRow, days, zone) {
             if (state.value == 0) {
                 val now = System.currentTimeMillis()
                 val starts = events.filter { it.startMs > 0 }.map { it.startMs }
                 val inWeekend = now in (starts.min() - DAY_MS)..(starts.max() + DAY_MS)
-                val today = if (inWeekend) days.indexOfFirst { it.first == DAY.format(java.util.Date(now)) } else -1
+                val today = if (inWeekend) days.indexOfFirst { it.first == date(now) } else -1
                 val first = scheduleDayToOpen(days.map { it.second }, today, now, sessions.map { it.contentId }.toSet()) { app.history[it]?.finished == true }
                 if (first > 0) state.scrollTo(with(density) { ((dayWidth + gap) * first).roundToPx() })
             }
@@ -629,11 +632,11 @@ private fun WeekendSchedule(
             ) {
                 days.forEach { (day, list) ->
                     Column(Modifier.width(dayWidth)) {
-                        Text(day.uppercase(), style = UiType.footnote.copy(color = UiInk.primary, fontWeight = FontWeight.Bold), modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
+                        Text(day.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, locale).uppercase(locale), style = UiType.footnote.copy(color = UiInk.primary, fontWeight = FontWeight.Bold), modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
                         Box(Modifier.fillMaxWidth().height(1.dp).background(UiInk.tertiary))
                         Spacer(Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            list.forEach { ScheduleRow(app, it) }
+                            list.forEach { ScheduleRow(app, it, zone, locale) }
                         }
                     }
                 }
@@ -659,10 +662,13 @@ private fun HeaderAction(label: String, onClick: () -> Unit) {
 
 /** One event as a button, the way F1 TV draws them: series tab, title, then its time or how to watch. */
 @Composable
-private fun ScheduleRow(app: AppState, item: CatalogItem) {
+private fun ScheduleRow(app: AppState, item: CatalogItem, zone: java.time.ZoneId, locale: java.util.Locale) {
     // Ended but not up as a replay yet: still its time, and a tap says so.
     val playable = item.live || (!item.upcoming && item.kind != "LIVE_EVENT")
-    val time = CLOCK.format(java.util.Date(item.startMs))
+    val time = remember(item.startMs, zone, locale) {
+        java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT)
+            .withLocale(locale).withZone(zone).format(java.time.Instant.ofEpochMilli(item.startMs))
+    }
     val context = LocalContext.current
     Row(
         Modifier
@@ -720,8 +726,6 @@ private val ScheduleTab = Color(0xFF8A0F0A)
 private val ScheduleReady = Color(0xFF3A3A3C)
 
 private const val DAY_MS = 24 * 60 * 60 * 1000L
-private val DAY = java.text.SimpleDateFormat("EEEE", java.util.Locale.getDefault())
-private val CLOCK = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
 
 private fun roundLabel(w: WeekendInfo) = w.round?.let { "Round $it" } ?: "Testing"
 
@@ -851,7 +855,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
     val heroVisible by remember(app.homeList) {
         derivedStateOf { app.homeList.layoutInfo.visibleItemsInfo.any { it.key == "home-hero" } }
     }
-    val carouselMayWork = homeVisible && (!app.isTv || heroVisible && !app.homeList.isScrollInProgress)
+    val carouselMayWork = homeVisible && heroVisible && (!app.isTv || !app.homeList.isScrollInProgress)
     // Turns on its own, and waits a full turn again after you swipe.
     LaunchedEffect(pager, pager.settledPage, dragged, heroFocused, reducedMotion, carouselMayWork) {
         // The automatic carousel is nonessential movement. Android's Remove
@@ -1028,10 +1032,10 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                 val weekendRows = f1Rows.filter { r ->
                     r.tag == CatalogRow.WEEKEND || (r.tag != CatalogRow.ARCHIVE && !r.posters && r.items.any { it.meeting.isNotEmpty() && it.meeting == latest?.name })
                 }.sortedBy { it.tag == CatalogRow.WEEKEND }
-                weekendRows.forEach { row ->
+                weekendRows.forEachIndexed { index, row ->
                     val items = unique(row)
                     val title = if (row.tag == CatalogRow.WEEKEND) "More from the weekend" else rowTitle(row.title)
-                    item { VideoShelf(app, title, items) }
+                    item { VideoShelf(app, title, items, key = "home-weekend-${latest?.meetingKey}-$index") }
                 }
 
                 if (app.liveNow.isEmpty()) continueWatching()
@@ -1066,9 +1070,9 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                     BrowseSectionGap()
                 }
 
-                (f1Rows.filter { it.posters } + f1Rows.filter { !it.posters && it.tag != CatalogRow.ARCHIVE && it !in weekendRows }).forEach { row ->
+                (f1Rows.filter { it.posters } + f1Rows.filter { !it.posters && it.tag != CatalogRow.ARCHIVE && it !in weekendRows }).forEachIndexed { index, row ->
                     val items = unique(row)
-                    item { VideoShelf(app, rowTitle(row.title), items, posters = row.posters) }
+                    item { VideoShelf(app, rowTitle(row.title), items, key = "home-shelf-${row.tag}-$index", posters = row.posters) }
                 }
             }
         }
@@ -1463,19 +1467,19 @@ fun WeekendScreen(app: AppState, weekend: WeekendInfo, artKey: String?) {
                         contentType = "video-shelf",
                     ) {
                         VideoShelf(app, rowTitle(row.title), row.items,
-                            key = "w${weekend.meetingKey}-${row.title}")
+                            key = "w${weekend.meetingKey}-shelf-$index")
                     }
                 }
             } else {
                 val sessionsShelf: @Composable () -> Unit = {
-                    Shelf(app, "Sessions", content.sessions) { item, width ->
+                    Shelf(app, "Sessions", content.sessions, key = "w${weekend.meetingKey}-sessions") { item, width ->
                         ArtCard(item.image, item.title, sessionLine(item), width, live = item.live, upcoming = item.upcoming) {
                             app.watch(item)
                         }
                     }
                 }
                 val videosShelf: @Composable () -> Unit = {
-                    Shelf(app, "Highlights and shows", content.videos) { item, width ->
+                    Shelf(app, "Highlights and shows", content.videos, key = "w${weekend.meetingKey}-shows") { item, width ->
                         ArtCard(item.image, item.title, sessionLine(item), width, live = item.live, upcoming = item.upcoming) {
                             app.watch(item)
                         }
@@ -1515,7 +1519,7 @@ fun CollectionScreen(app: AppState, pageId: Int, title: String) {
         if (page == null) item { Text("Loading…", style = UiType.subhead, modifier = Modifier.padding(horizontal = SidePadding)) }
         page?.rows?.forEachIndexed { index, row ->
             item(key = "collection-$pageId-shelf-${row.title}-$index", contentType = "video-shelf") {
-                VideoShelf(app, row.title, row.items, key = "c$pageId-${row.title}")
+                VideoShelf(app, row.title, row.items, key = "c$pageId-shelf-$index")
             }
         }
     }

@@ -48,7 +48,6 @@ internal class A7SessionEvidence {
         private set
 
     fun observe(row: Sample, emit: (String) -> Unit) {
-        if (row.submittedOnly) submittedSamples++
         var old = last
         if (old != null && (row.output != old.output || row.video !== old.video || row.audio !== old.audio || row.clock != old.clock ||
                 row.now < old.now || row.under < old.under || row.breaks < old.breaks ||
@@ -56,6 +55,7 @@ internal class A7SessionEvidence {
             finish("NEW_EPOCH", emit)
             old = null
         }
+        if (row.submittedOnly) submittedSamples++
         if (old == null) {
             started = row.now
             logged = row.now

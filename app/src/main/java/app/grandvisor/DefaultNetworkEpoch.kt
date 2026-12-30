@@ -40,26 +40,24 @@ internal object DefaultNetworkEpoch {
     private val lock = Any()
     private var manager: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
-    private var attempted = false
 
     fun configure(context: Context?) {
         if (context == null) return
         synchronized(lock) {
-            if (attempted) return
-            attempted = true
+            if (callback != null) return
             val service = runCatching { context.applicationContext.getSystemService(ConnectivityManager::class.java) }.getOrNull()
                 ?: return
             val observer = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    synchronized(lock) { reducer.observed(read(service)) }
+                    synchronized(lock) { if (callback !== this) return; reducer.observed(read(service)) }
                     MediaOriginRecovery.networkChanged(reducer.observe())
                 }
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                    synchronized(lock) { reducer.observed(read(service)) }
+                    synchronized(lock) { if (callback !== this) return; reducer.observed(read(service)) }
                     MediaOriginRecovery.networkChanged(reducer.observe())
                 }
                 override fun onLost(network: Network) {
-                    synchronized(lock) { reducer.lost(network.networkHandle, read(service)) }
+                    synchronized(lock) { if (callback !== this) return; reducer.lost(network.networkHandle, read(service)) }
                     MediaOriginRecovery.networkChanged(reducer.observe())
                 }
             }

@@ -58,6 +58,30 @@ internal object PlanVTransportSchedule {
 /** Issuing intent only; SPECULATIVE is not proof that an owner was retired. */
 internal enum class PlanVRequestRole { MANDATORY, SPECULATIVE, UNCLASSIFIED }
 
+/** Per request. The open result and body retirement write disjoint portions.
+ * No handle, origin, headers or raw bytes are exported. Unentered phases stay null.
+ * Durations cannot be compared as absolute timestamps against Android clocks. */
+internal class NativeRequestSpans {
+    val words=LongArray(10){-1L}
+    var openError:Long?=null
+    var readError:Int?=null
+    fun writeTo(row:JSONObject){
+        fun measured(index:Int):Any=words[index].takeIf{it>=0L} ?: JSONObject.NULL
+        row.put("nativeAdmissionNs",measured(0))
+            .put("nativeRequestPreparationNs",measured(1))
+            .put("nativeSendToHeadersNs",measured(2))
+            .put("nativeSendToFailureNs",measured(3))
+            .put("nativeHeaderValidationNs",measured(4))
+            .put("nativeHttpStatus",measured(5))
+            .put("nativeBodyWaitNs",measured(6))
+            .put("nativeFirstChunkWaitNs",measured(7))
+            .put("nativeChunkRequests",measured(8))
+            .put("nativeLastFailedChunkWaitNs",measured(9))
+            .put("nativeOpenError",openError ?: JSONObject.NULL)
+            .put("nativeReadError",readError ?: JSONObject.NULL)
+    }
+}
+
 /** Only lives during the explicit comparison. Close and headers always belong to the issuing phase. */
 internal class PlanVTransportAttempt(
     val block: Int, val arm: PlanVTransportArm, val attempt: Int, val seed: Long,
@@ -88,6 +112,7 @@ internal class PlanVTransportAttempt(
         @Volatile var tlsStartNs = 0L
         @Volatile var tlsEndNs = 0L
         @Volatile var acquiredConnectionWithoutConnect: Boolean? = null
+        var nativeSpans:NativeRequestSpans?=null
         var nativeAdmissionNs: Long? = null
         var nativeHeadersWaitNs: Long? = null
         @Volatile var headersNs = 0L
@@ -248,6 +273,7 @@ internal class PlanVTransportAttempt(
                         .put("tlsStartNs",stamp(tlsStartNs)).put("tlsEndNs",stamp(tlsEndNs))
                         .put("acquisitionWithoutConnect",acquiredConnectionWithoutConnect ?: JSONObject.NULL)
                         .put("nativeAdmissionNs",nativeAdmissionNs ?: JSONObject.NULL).put("nativeSendToHeadersNs",nativeHeadersWaitNs ?: JSONObject.NULL)
+                        .also { nativeSpans?.writeTo(it) }
                         .put("responseHeadersNs",stamp(headersNs)).put("openEndNs",stamp(openEndNs))
                         .put("firstConsumerReadNs",stamp(firstReadNs)).put("lastConsumerReadNs",stamp(lastReadNs))
                         .put("closedNs",row.closeNs).put("provider",provider).put("actualProviderVersion",actualProviderVersion ?: JSONObject.NULL).put("actualProtocol",row.protocol)

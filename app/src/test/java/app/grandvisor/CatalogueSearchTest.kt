@@ -3,8 +3,38 @@ package app.grandvisor
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.*
 
 class CatalogueSearchTest {
+    @Test fun firstReadySeasonStartsAnotherBeforeSlowSiblings() = runBlocking {
+        val starts = kotlinx.coroutines.channels.Channel<Int>(4)
+        val gates = List(4) { CompletableDeferred<Unit>() }
+        val work = launch { loadSearchYears(listOf(0,1,2,3)) { year ->
+            starts.send(year)
+            gates[year].await()
+        } }
+        withTimeout(3000) {
+            repeat(3) { assertTrue(starts.receive() == it) }
+            assertTrue(starts.tryReceive().isFailure)
+            gates[2].complete(Unit)
+            assertTrue(starts.receive() == 3)
+            gates[0].complete(Unit)
+            gates[1].complete(Unit)
+            gates[3].complete(Unit)
+            work.join()
+        }
+    }
+    @Test fun cancelledSearchDoesNotStartAnotherSeason() = runBlocking {
+        val started = mutableListOf<Int>()
+        val ready = CompletableDeferred<Unit>()
+        val work = launch { loadSearchYears((0..6).toList()) { year ->
+            started.add(year)
+            if (started.size == 3) ready.complete(Unit)
+            awaitCancellation()
+        } }
+        withTimeout(3000) { ready.await(); work.cancelAndJoin() }
+        assertTrue(started.size == 3)
+    }
     @Test fun namesCircuitsCitiesAndCountriesCombineWithSeasonInAnyOrder() {
         val british = weekend("British Grand Prix", "Silverstone")
         val dutch = weekend("Dutch Grand Prix", "Circuit Zandvoort")

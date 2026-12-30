@@ -2,6 +2,26 @@ package app.grandvisor
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel as WorkQueue
+
+/** Keep at most three account-owned page subscriptions. The next year
+ * starts as soon as any one is available. Cancellation leaves any shared
+ * calendar request with its independent owner. */
+internal suspend fun loadSearchYears(years: List<Int>, load: suspend (Int) -> Unit) = coroutineScope {
+    val complete = WorkQueue<Unit>(3)
+    try {
+        var pending = 0
+        for (year in years) {
+            if (pending == 3) complete.receive() else pending++
+            launch { try { load(year) } finally { complete.trySend(Unit) } }
+        }
+        repeat(pending) { complete.receive() }
+    } finally {
+        complete.cancel()
+    }
+}
 
 internal class CatalogueSearch(query: String) {
     private val queryWords = words(Regex("""\bformula\s*1\b""", RegexOption.IGNORE_CASE).replace(query, "f1"))

@@ -187,6 +187,25 @@ internal fun historyWindowRange(size: Int, from: Long, until: Long, at: (Int) ->
     return floor(from).coerceAtLeast(0)..floor(until)
 }
 
+/** Copy-on-transition index. Historical snapshots retain their own final
+ * interval when the next publication closes or corrects a pit entry. */
+internal class PitSpells(val completed: List<Pair<Long, Long>> = emptyList(), val open: Long? = null) {
+    fun update(utc: Long, inPit: Boolean): PitSpells = when {
+        inPit && open == null -> PitSpells(completed, utc)
+        !inPit && open != null -> PitSpells(completed + (open to utc))
+        else -> this
+    }
+    companion object {
+        fun from(times: TimingTimestamps, snapshots: List<DriverLaps.Snapshot>): PitSpells {
+            var spans = PitSpells()
+            snapshots.forEachIndexed { index, snapshot ->
+                if ((spans.open != null) != snapshot.inPit) spans = spans.update(times[index], snapshot.inPit)
+            }
+            return spans
+        }
+    }
+}
+
 class DriverLaps internal constructor(
     internal val snapshotTimeline: TimingTimestamps,
     internal val states: List<Snapshot>,
@@ -195,6 +214,7 @@ class DriverLaps internal constructor(
     internal val lapTimeline: TimingTimestamps,
     internal val lapCounts: IntArray = IntArray(0),
     internal val initialPosition: Int? = states.firstOrNull()?.position,
+    private val pitSpells: PitSpells = PitSpells.from(snapshotTimeline, states),
 ) {
     constructor(times: LongArray, states: List<Snapshot>, crossings: LongArray,
                 lapTimes: LongArray = LongArray(0), lapCounts: IntArray = IntArray(0),
@@ -208,7 +228,7 @@ class DriverLaps internal constructor(
     internal val lapTimes: LongArray get() = lapTimeline.legacyArray()
     internal fun compact(pool: SpeedTimestampPool): DriverLaps =
         DriverLaps(snapshotTimeline.compact(pool), pool.freezeDriverSnapshots(states), crossingTimeline.compact(pool),
-            lapTimeline.compact(pool), lapCounts, initialPosition)
+            lapTimeline.compact(pool), lapCounts, initialPosition, pitSpells)
 
     internal fun shiftedBy(offsetMs: Long) = DriverLaps(
         snapshotTimeline.shiftedBy(offsetMs), states, crossingTimeline.shiftedBy(offsetMs), lapTimeline.shiftedBy(offsetMs), lapCounts, initialPosition,
@@ -219,7 +239,10 @@ class DriverLaps internal constructor(
     internal fun previewWindow(from: Long, until: Long): DriverLaps? {
         val range = historyWindowRange(snapshotTimeline.size, from, until) { snapshotTimeline[it] } ?: return null
         var first = range.first
-        if (states[first].inPit) while (first > 0 && states[first - 1].inPit) first--
+        if (states[first].inPit) {
+            while (first > 0 && states[first - 1].inPit) first--
+            if (first > 0) first-- // carry the last non-pit rank into the preview
+        }
         val end = range.last + 1
         val crossingRange = historyWindowRange(crossingTimeline.size, from, until) { crossingTimeline[it] }
         val lapRange = historyWindowRange(lapTimeline.size, from, until) { lapTimeline[it] }
@@ -236,7 +259,7 @@ class DriverLaps internal constructor(
     }
 
     internal fun withInitialPosition(position: Int?): DriverLaps =
-        DriverLaps(snapshotTimeline, states, crossingTimeline, lapTimeline, lapCounts, position)
+        DriverLaps(snapshotTimeline, states, crossingTimeline, lapTimeline, lapCounts, position, pitSpells)
 
     class Snapshot(
         val position: Int?,
@@ -264,16 +287,6 @@ class DriverLaps internal constructor(
     }
 
     /** Each trip down the pit lane that came back out, as (in, out) UTC ms, from F1's InPit/PitOut. */
-    private class PitSpells(val completed: List<Pair<Long, Long>>, val open: Long?)
-    private val pitSpells: PitSpells by lazy {
-        val stops = mutableListOf<Pair<Long, Long>>()
-        var inAt: Long? = null
-        states.forEachIndexed { i, s ->
-            if (s.inPit && inAt == null) inAt = snapshotTimeline[i]
-            if (!s.inPit) inAt?.let { stops += it to snapshotTimeline[i]; inAt = null }
-        }
-        PitSpells(stops, inAt)
-    }
     val pitStops: List<Pair<Long, Long>> get() = pitSpells.completed
 
     /**
@@ -489,6 +502,9 @@ object DriverTimingParser {
                 sameCell(previous.lastLap, lastLap) && sameCell(previous.bestLap, bestLap) &&
                 sector.indices.all { sameCell(previous.sectors[it], sector[it]) && sameCell(previous.lapSectors[it], lapSectors[it]) }
 
+        private var beforeLast = PitSpells()
+        var pitIndex = beforeLast
+            private set
         private var snapshotRevision = 0L
         private var publishedRevision = -1L
         private var publishedCrossings = -1
@@ -499,7 +515,7 @@ object DriverTimingParser {
             if (publishedRevision == snapshotRevision && publishedCrossings == crossings.size &&
                 publishedLapCount == lapTimes.size) published?.let { return it }
             return DriverLaps(times.freeze(pool), snaps.snapshot(), crossings.freeze(pool),
-                lapTimes.freeze(pool), lapCounts.toIntArray()).also {
+                lapTimes.freeze(pool), lapCounts.toIntArray(), pitSpells = pitIndex).also {
                 published = it
                 publishedRevision = snapshotRevision
                 publishedCrossings = crossings.size
@@ -521,7 +537,8 @@ object DriverTimingParser {
             val copy = DriverLaps.Snapshot(position, currentSectors, completedSectors, lastLap, gap, inPit, toLeader, ahead, retired, bestLap, stopped)
             snapshotRevision++
             if (times.lastOrNull() == t) snaps.replaceLast(copy)
-            else { times += t; snaps.append(copy) }
+            else { beforeLast = pitIndex; times += t; snaps.append(copy) }
+            pitIndex = beforeLast.update(t, inPit)
         }
 
     }
@@ -716,7 +733,7 @@ object DriverTimingParser {
         return drivers.mapValues { (_, driver) ->
             checkActive()
             DriverLaps(driver.times.freeze(pool), driver.snaps.snapshot(),
-                driver.crossings.freeze(pool), driver.lapTimes.freeze(pool), driver.lapCounts.toIntArray())
+                driver.crossings.freeze(pool), driver.lapTimes.freeze(pool), driver.lapCounts.toIntArray(), pitSpells = driver.pitIndex)
         }
     }
 
@@ -730,9 +747,12 @@ object DriverTimingParser {
             checkActive()
             val range = driver.times.window(from, until) ?: return@mapNotNull null
             var first = range.first
-            if (driver.snaps[first].inPit) while (first > 0 && driver.snaps[first - 1].inPit) {
-                if (first % 1024 == 0) checkActive()
-                first--
+            if (driver.snaps[first].inPit) {
+                while (first > 0 && driver.snaps[first - 1].inPit) {
+                    if (first % 1024 == 0) checkActive()
+                    first--
+                }
+                if (first > 0) first--
             }
             val end = range.last + 1
             val crossings = driver.crossings.window(from, until)
@@ -1254,9 +1274,13 @@ object TyreParser {
         val stints = mutableMapOf<String, MutableMap<Int, Pair<String, Int>>>()
         val times = mutableMapOf<String, MutableList<Long>>()
         val tyres = mutableMapOf<String, MutableList<Tyre>>()
-        stream.lineSequence().forEachIndexed { lineIndex, line ->
+        // Sort deltas before carrying partial stint fields forward. Sorting
+        // the resulting samples instead can carry future laps into the past.
+        val rows = stream.lineSequence().filter { it.length > streamPrefixLength(it) }
+        val ordered = if (timingStreamIsChronological(stream, checkActive)) rows else
+            rows.onEach { checkActive() }.sortedBy { offsetMs(it) }
+        ordered.forEachIndexed { lineIndex, line ->
             if (lineIndex % 1024 == 0) checkActive()
-            if (line.length <= streamPrefixLength(line)) return@forEachIndexed
             val lines = runCatching { org.json.JSONObject(line.substring(streamPrefixLength(line))).optJSONObject("Lines") }.getOrNull() ?: return@forEachIndexed
             val t = streamStart + offsetMs(line)
             lines.keys().forEach { number ->

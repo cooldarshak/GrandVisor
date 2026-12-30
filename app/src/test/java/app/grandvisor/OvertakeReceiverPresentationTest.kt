@@ -20,13 +20,16 @@ class OvertakeReceiverPresentationTest {
     @Test fun initialPauseSeekAndWithdrawal(){
         val p=OvertakeReceiverPresentation(3)
         val e=event(1200)
-        assertTrue(p.update(listOf(e),1200,0,1,true).isEmpty())
+        assertEquals(e, p.update(listOf(event(1199,"2"),e),1200,0,1,true).single().event)
+        p.update(null,1200,50,1,false)
         val future=event(1400)
         assertTrue(p.update(listOf(future),1300,100,1,true).isEmpty())
         assertTrue(p.update(emptyList(),1400,200,1,true).isEmpty())
         assertTrue(p.update(listOf(future),1400,300,1,false).isEmpty())
-        assertTrue(p.update(listOf(future),1400,400,1,true).isEmpty())
-        assertTrue(p.update(listOf(future),1400,500,2,true).isEmpty())
+        assertEquals(future, p.update(listOf(future),1400,400,1,true).single().event)
+        p.update(null,1400,450,1,false)
+        assertTrue(p.update(listOf(future),1400,460,1,true).isEmpty())
+        assertTrue(p.update(listOf(future),1401,500,2,true).isEmpty())
     }
     @Test fun simultaneousPriorityAndIndependentExpiry(){
         val p=OvertakeReceiverPresentation(2)

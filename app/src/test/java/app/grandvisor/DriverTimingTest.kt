@@ -7,6 +7,31 @@ import org.junit.Test
 
 /** TimingData shaped like F1's: a list-style snapshot first, then index-keyed updates. */
 class DriverTimingTest {
+    @Test fun outOfOrderTyreDeltasCarryOnlyPriorFields() {
+        val tyres = TyreParser.parse(listOf(
+            """00:00:02.000{"Lines":{"1":{"Stints":{"0":{"TotalLaps":7}}}}}""",
+            """00:00:01.000{"Lines":{"1":{"Stints":[{"Compound":"SOFT","TotalLaps":1}]}}}""",
+            """00:00:02.000{"Lines":{"1":{"Stints":{"0":{"TotalLaps":8}}}}}"""
+        ).joinToString("\n"), t0).getValue("1")
+        assertEquals(1, tyres.at(t0+1500)?.laps)
+        assertEquals(8, tyres.at(t0+2000)?.laps)
+        assertEquals("SOFT", tyres.at(t0+2000)?.compound)
+    }
+
+    @Test fun sameTimePitCorrectionAndTruncatedRank() {
+        val history = DriverTimingParser.parse(listOf(
+            """00:00:01.000{"Lines":{"16":{"Position":"3","InPit":false}}}""",
+            """00:00:02.000{"Lines":{"16":{"Position":"5","InPit":true}}}""",
+            """00:00:02.000{"Lines":{"16":{"Position":"4","InPit":false}}}""",
+            """00:00:03.000{"Lines":{"16":{"InPit":true,"Position":"8"}}}""",
+            """00:00:04.000{"Lines":{"16":{"PitOut":true,"InPit":false}}}"""
+        ).joinToString("\n"), t0).getValue("16")
+        val preview = requireNotNull(history.previewWindow(t0+3500, t0+4500))
+        assertEquals(listOf((t0+3000) to (t0+4000)), history.pitStops)
+        assertEquals(history.pitStops, preview.pitStops)
+        assertEquals(4, preview.at(t0+2999)?.position)
+    }
+
     @Test fun reverseLapSamplesMatchReferenceAfterSeekAndElapsedBoundaries() {
         val crossings = longArrayOf(0, 80_000, 80_000, 165_000, 500_000, 581_000,
             665_000, 748_000, 829_000, 911_000, 992_000)

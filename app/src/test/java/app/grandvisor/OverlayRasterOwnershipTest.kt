@@ -12,6 +12,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class OverlayRasterOwnershipTest {
+    @Test fun failedPaintReturnsReservationAndOldGenerationCannotOverwriteNewCache() {
+        OverlayRasterOwnership.trimIdle()
+        val broken = OverlaySpriteAsset(8,8,Density(1f),LayoutDirection.Ltr) {
+            assertFalse(Thread.holdsLock(OverlayRasterOwnership))
+            error("paint")
+        }
+        repeat(513) {
+            val failure = runCatching { broken.rasterLease().use {} }.exceptionOrNull()
+            assertEquals("paint", failure?.message)
+        }
+        OverlayRasterFrame.Cache().use { cache ->
+            val stale = OverlaySpriteAsset(8,8,Density(1f),LayoutDirection.Ltr) {
+                assertFalse(Thread.holdsLock(cache))
+                cache.trim()
+            }
+            fun frame(asset: OverlaySpriteAsset) = OverlaySpriteFrame(8, 8, listOf(OverlaySpritePlacement(asset,0f,0f)))
+            assertNull(cache.acquire(frame(stale)))
+            assertEquals(0L, cache.rebuilds)
+            val valid = OverlaySpriteAsset(8,8,Density(1f),LayoutDirection.Ltr) {}
+            requireNotNull(cache.acquire(frame(valid))).use {
+                assertFalse(it.bitmap(valid).isRecycled)
+                assertEquals(1L, cache.rebuilds)
+            }
+        }
+        OverlayRasterOwnership.trimIdle()
+    }
+
     @Test fun sharedTowerPixelsCountOnceFromFirstPinToLastReleaseAndTrim() {
         OverlayRasterOwnership.trimIdle()
         val session = PlanA2ActivationEvidence.begin()

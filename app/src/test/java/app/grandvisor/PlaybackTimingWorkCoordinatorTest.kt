@@ -280,7 +280,8 @@ class PlaybackTimingWorkCoordinatorTest {
         work.coalesceQualityRestart(this) { committed += 1080 }
         work.coalesceQualityRestart(this) { committed += 540 }
         work.coalesceQualityRestart(this) { committed += 720; result.complete(Unit) }
-        withTimeout(1500) { result.await() }
+        repeat(3) { kotlinx.coroutines.yield() }
+        assertTrue(result.isCompleted)
         assertEquals(listOf(720), committed)
         work.coalesceQualityRestart(this) { committed += 360 }
         work.cancelQualityRestart()

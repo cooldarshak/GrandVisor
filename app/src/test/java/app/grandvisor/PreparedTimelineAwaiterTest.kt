@@ -19,6 +19,9 @@ import org.robolectric.annotation.Config
 @Config(sdk=[36])
 @OptIn(UnstableApi::class)
 class PreparedTimelineAwaiterTest {
+    @Test fun emptyRequiredSetNeverCertifiesTimeline() = runBlocking {
+        assertFalse(PreparedTimelineAwaiter.await(emptyList(), 50, { true }, "empty"))
+    }
     @Test fun actualSilentCandidateWaitsForTimelineAndCannotCommitSupersededOwner()=runBlocking {
         val player=ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
         try {

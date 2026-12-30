@@ -155,18 +155,21 @@ internal class TimingWorkCoordinator {
                 var lastFailure: Exception? = null
                 for (attempt in 0..3) {
                     if (speedRequest !== request || !owns(request.session)) return@launch
-                    try {
-                        val loaded = fetch()
-                        if (loaded.isNotEmpty()) {
-                            if (completeSpeed(request, loaded)) publish(loaded)
-                            return@launch
+                    val loaded = try {
+                        fetch().takeIf { it.isNotEmpty() }.also {
+                            if (it == null) lastFailure = IllegalStateException("Car data archive is empty")
                         }
-                        lastFailure = IllegalStateException("Car data archive is empty")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
                         lastFailure = error
                         if (error is TimingArchiveHttpException && !transientHttp(error.status)) break
+                        null
+                    }
+                    if (loaded != null) {
+                        // A throwing observer must not trigger another HTTP read.
+                        if (completeSpeed(request, loaded)) publish(loaded)
+                        return@launch
                     }
                     if (attempt < 3) delay(retryDelayMs(attempt))
                 }

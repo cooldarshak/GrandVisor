@@ -11,6 +11,9 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
     private val texturePresence = ByteBuffer.allocateDirect(MAX_PLACEMENTS * Int.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
     private val owner = NativeHotPath.createHudGl(width, height)
     private var closed = false
+    // JNI requires the exact pixel count. Keep one bounded scratch per EGL
+    // owner and drop it on trim and retirement.
+    private var fallbackPixels: IntArray? = null
     private var retainedTopology:OverlaySpriteTopology?=null
     private var retainedWidth=0
     private var retainedHeight=0
@@ -102,7 +105,9 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
                 val directUpload=NativeHotPath.hudGlUploadBitmap(owner,id,bitmap)
                 PlanA2ActivationEvidence.boundaryFinish(PlanA2ActivationEvidence.BoundaryOp.HUD_GL_UPLOAD_JNI,start,directUpload,0,0)
                 val uploaded = HudFramePath.upload(directUpload) {
-                    val pixels = IntArray(asset.width * asset.height)
+                    val count = asset.width * asset.height
+                    val pixels = fallbackPixels?.takeIf { it.size == count }
+                        ?: IntArray(count).also { fallbackPixels = it }
                     val bytes = pixels.size.toLong() * Int.SIZE_BYTES
                     PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.HUD_UPLOAD_PIXEL_COPY_BYTES, bytes)
                     bitmap.getPixels(pixels, 0, asset.width, 0, 0, asset.width, asset.height)
@@ -160,6 +165,7 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
     fun trimHidden() {
         check(!closed)
         retainedTopology=null
+        fallbackPixels = null
         check(NativeHotPath.hudGlTrim(owner)) { "Native GLES trim failed" }
     }
 
@@ -172,6 +178,7 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
         if (closed) return true
         val metrics=LongArray(5).takeIf{NativeHotPath.hudGlMetrics(owner,it)}
         if (!NativeHotPath.destroyHudGl(owner)) return false
+        fallbackPixels = null
         closed = true
         android.util.Log.i(TAG, "HUD_GLES requested=RUST actual=RUST_GLES2_SPRITE_LAYER role=$role retirement=RELEASED frames=$frames " +
             "uploadedAssets=$uploadedAssets uploadedBytes=$uploadedBytes geometryUploadBytes=${metrics?.get(2) ?: -1L}")
@@ -182,6 +189,7 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
     fun abandonAfterContextDestroyed(): Boolean {
         if (closed) return true
         if (!NativeHotPath.abandonHudGlAfterContextDestroyed(owner)) return false
+        fallbackPixels = null
         closed = true
         android.util.Log.w(TAG, "HUD_GLES requested=RUST actual=RUST_GLES2_SPRITE_LAYER role=$role retirement=EGL_CONTEXT_DESTROYED frames=$frames")
         return true

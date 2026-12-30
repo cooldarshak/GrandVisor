@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackOffersTest {
+    @Test fun sameUrlDistinctRepresentationsAndLicencesSurviveWithoutLeaking() {
+        val response = JSONObject("""{"variants":[
+            {"url":"https://fixture.test/video?secret","laUrl":"licenceA","representationId":1},
+            {"url":"https://fixture.test/video?secret","laUrl":"licenceB","representationId":1},
+            {"url":"https://fixture.test/video?secret","laUrl":"licenceA","representationId":2}
+        ]}""")
+        val offers = PlaybackOffers.read(response,"HLS",null)
+        assertEquals(3,offers.size)
+        val summary = MultiPlay(mapOf(1 to offers.first().url), "licenceA","HLS").toString()
+        assertFalse(summary.contains("licence"))
+        assertFalse(summary.contains("secret"))
+    }
     @Test fun namedVariantsInheritParentChannelAndLicence() {
         val offers = PlaybackOffers.read(JSONObject("""{
             "channelId":1, "url":"https://example.test/main.m3u8",

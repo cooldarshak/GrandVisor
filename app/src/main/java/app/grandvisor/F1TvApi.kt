@@ -2,6 +2,9 @@ package app.grandvisor
 
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
@@ -196,6 +199,7 @@ data class MultiPlay(
     val feeds: Map<Int, String>, val licenseUrl: String?, val streamType: String,
     val streamsByChannel: Map<Int, PlayInfo> = emptyMap(),
 ) {
+    override fun toString() = "MultiPlay(feeds=${feeds.size}, streams=${streamsByChannel.size}, protected=${licenseUrl != null})"
     internal var previewGrid: PreviewGridOffer = PreviewGridOffer.UNKNOWN
         private set
 
@@ -230,7 +234,28 @@ class F1TvApi internal constructor(
     constructor(userAgent: String, chromeMajor: String) : this(userAgent, chromeMajor, { url ->
         url.openConnection() as HttpURLConnection
     })
-    var platform = "WEB_DASH"
+    private val authorization = Mutex()
+    private val videoLock = Any()
+    private var videoGeneration = Any()
+    private var videoRetired = false
+    private data class VideoKey(val generation: Any, val contentId: Long, val platform: String)
+    private class VideoFlight(val result: kotlinx.coroutines.Deferred<VideoInfo>, var subscribers: Int = 0)
+    private val videoRequests = mutableMapOf<VideoKey, VideoFlight>()
+
+    private fun rotateVideoGeneration(retire: Boolean = false, publish: () -> Unit) {
+        val outstanding = synchronized(videoLock) {
+            if (!retire && videoRetired) throw kotlinx.coroutines.CancellationException("Account retired")
+            publish()
+            videoGeneration = Any()
+            videoRetired = retire
+            videoRequests.values.toList().also { videoRequests.clear() }
+        }
+        outstanding.forEach { it.result.cancel() }
+    }
+
+    internal fun retireVideoRequests() = rotateVideoGeneration(retire = true) {}
+
+    @Volatile var platform = "WEB_DASH"
     var ascendon: String? = null
         private set
     var entitlement: String? = null
@@ -257,40 +282,61 @@ class F1TvApi internal constructor(
         suspend fun <T> stage(name: LoginRecovery.Stage, request: suspend () -> T): T =
             if (recovery == null) request() else recovery.read(name, request)
 
-        stage(LoginRecovery.Stage.CONFIG) { loadConfig() }
-        val result = stage(LoginRecovery.Stage.ENTITLEMENT) {
-            get("$BASE/2.0/R/$LANGUAGE/$platform/ALL/USER/ENTITLEMENT",
-                mapOf("ascendontoken" to token)).getJSONObject("resultObj")
+        val requested = synchronized(videoLock) { videoGeneration }
+        authorization.withLock {
+            if (synchronized(videoLock) { !videoRetired && requested !== videoGeneration && ascendon == token })
+                return@withLock
+            // Neither read mutates the active account. Only publish versions and
+            // credentials after both reads and the dependent location succeed.
+            val versions = async { stage(LoginRecovery.Stage.CONFIG) { loadConfig() } }
+            val result = stage(LoginRecovery.Stage.ENTITLEMENT) {
+                get("$BASE/2.0/R/$LANGUAGE/$platform/ALL/USER/ENTITLEMENT",
+                    mapOf("ascendontoken" to token)).getJSONObject("resultObj")
+            }
+            val verified = (result.opt("entitlementToken") as? String)
+                ?.takeIf { it.isNotBlank() && it != "null" } ?: throw IOException("Missing entitlement")
+            val location = stage(LoginRecovery.Stage.LOCATION) {
+                get("$BASE/1.0/R/$LANGUAGE/$platform/ALL/USER/LOCATION",
+                    mapOf("entitlementtoken" to verified)).getJSONObject("resultObj")
+                    .getJSONArray("userLocation").getJSONObject(0)
+            }
+            val verifiedTier = location.getString("entitlement")
+            val verifiedGroup = location.getInt("groupId")
+            val config = versions.await()
+            currentCoroutineContext().ensureActive()
+            rotateVideoGeneration {
+                publishConfig(config)
+                entitlement = verified
+                ascendon = token
+                tier = verifiedTier
+                groupId = verifiedGroup
+                prepared = true
+            }
         }
-        val verified = (result.opt("entitlementToken") as? String)
-            ?.takeIf { it.isNotBlank() && it != "null" } ?: throw IOException("Missing entitlement")
-        val location = stage(LoginRecovery.Stage.LOCATION) {
-            get("$BASE/1.0/R/$LANGUAGE/$platform/ALL/USER/LOCATION",
-                mapOf("entitlementtoken" to verified)).getJSONObject("resultObj")
-                .getJSONArray("userLocation").getJSONObject(0)
-        }
-        val verifiedTier = location.getString("entitlement")
-        val verifiedGroup = location.getInt("groupId")
-        currentCoroutineContext().ensureActive()
-        entitlement = verified
-        ascendon = token
-        tier = verifiedTier
-        groupId = verifiedGroup
-        prepared = true
     }
 
     /** Config and location without signing in, so the catalog can be browsed before login. */
     suspend fun prepare() = withContext(Dispatchers.IO) {
-        if (prepared) return@withContext
-        loadConfig()
-        refreshLocation()
-        prepared = true
+        authorization.withLock {
+            if (prepared) return@withLock
+            val config = loadConfig()
+            val (locationTier, locationGroup) = refreshLocation()
+            currentCoroutineContext().ensureActive()
+            rotateVideoGeneration {
+                publishConfig(config)
+                tier = locationTier
+                groupId = locationGroup
+                prepared = true
+            }
+        }
     }
 
     private var prepared = false
 
-    private suspend fun loadConfig() {
-        get("$BASE/config").optJSONObject("apiConfig")?.let { config ->
+    private suspend fun loadConfig() = get("$BASE/config").optJSONObject("apiConfig")
+
+    private fun publishConfig(value: JSONObject?) {
+        value?.let { config ->
             config.optString("playAPIVersion").trim().takeIf(API_VERSION::matches)?.let { playVersion = it }
             config.optString("videoAPIVersion").trim().takeIf(API_VERSION::matches)?.let { videoVersion = it }
         }
@@ -611,8 +657,44 @@ class F1TvApi internal constructor(
     private fun parseDate(iso: String): Long =
         runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrDefault(0L)
 
-    suspend fun contentVideo(contentId: Long): VideoInfo = withContext(Dispatchers.IO) {
-        val containers = get(url(videoVersion, "CONTENT/VIDEO/$contentId/$tier/$groupId"), entitlementHeader())
+    suspend fun contentVideo(contentId: Long): VideoInfo {
+        currentCoroutineContext().ensureActive()
+        val (key, flight) = synchronized(videoLock) {
+            if (videoRetired) throw kotlinx.coroutines.CancellationException("Account retired")
+            val key = VideoKey(videoGeneration, contentId, platform)
+            val flight = videoRequests[key]?.takeUnless { it.result.isCompleted } ?: run {
+                val endpoint = "$BASE/$videoVersion/$loginStatus/$LANGUAGE/${key.platform}/ALL/CONTENT/VIDEO/$contentId/$tier/$groupId"
+                val headers = entitlementHeader()
+                // The request belongs to its subscribers collectively. The
+                // final one cancels the read, even if the first has left.
+                val work = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.LAZY) {
+                    readVideo(contentId, endpoint, headers)
+                }
+                VideoFlight(work).also { videoRequests[key] = it }
+            }
+            flight.subscribers++
+            key to flight
+        }
+        try {
+            val video = flight.result.await()
+            currentCoroutineContext().ensureActive()
+            synchronized(videoLock) {
+                if (key.generation !== videoGeneration || key.platform != platform)
+                    throw kotlinx.coroutines.CancellationException("Video request superseded")
+            }
+            return video
+        } finally {
+            val last = synchronized(videoLock) {
+                flight.subscribers--
+                if (flight.subscribers == 0) videoRequests.remove(key, flight)
+                flight.subscribers == 0
+            }
+            if (last) flight.result.cancel()
+        }
+    }
+
+    private suspend fun readVideo(contentId: Long, endpoint: String, headers: Map<String, String>): VideoInfo {
+        val containers = get(endpoint, headers)
             .getJSONObject("resultObj")
             .getJSONArray("containers")
         if (containers.length() == 0) throw IOException("F1 TV has no video for $contentId")
@@ -620,12 +702,17 @@ class F1TvApi internal constructor(
         val container = containers.getJSONObject(0)
         val meta = container.getJSONObject("metadata")
         val streams = meta.optJSONArray("additionalStreams")
-        val channels = (0 until (streams?.length() ?: 0)).map { i ->
-            val stream = streams!!.getJSONObject(i)
+        val channels = (0 until (streams?.length() ?: 0)).mapNotNull { i ->
+            val stream = streams!!.optJSONObject(i) ?: return@mapNotNull null
+            val id = text(stream,"channelId").toIntOrNull()?.takeIf { it >= 0 }
+            if (id == null) {
+                if (stream.optBoolean("default")) throw IOException("Invalid default channel")
+                return@mapNotNull null
+            }
             val onboard = text(stream, "type") == "obc"
             Channel(
                 title = channelTitle(stream),
-                channelId = stream.getInt("channelId"),
+                channelId = id,
                 isDefault = stream.optBoolean("default"),
                 racingNumber = stream.optInt("racingNumber", 0).takeIf { onboard && it > 0 },
                 tla = text(stream, "title").takeIf { onboard },
@@ -639,7 +726,7 @@ class F1TvApi internal constructor(
         // As on the weekend page: sessions sit in a live package; shows filed as sessions don't.
         val isSession = meta.optJSONObject("emfAttributes")?.optString("VideoType") == "meetingSession" &&
             packageNames(container).any { it.endsWith("_Live") }
-        VideoInfo(title, channels, sessionRef(meta, title), isSession)
+        return VideoInfo(title, channels, sessionRef(meta, title), isSession)
     }
 
     /** The keys F1's timing archive files this session under, from the video's event metadata. */
@@ -745,13 +832,12 @@ class F1TvApi internal constructor(
             playbackEvidence = "content=$contentId channel=${channelId ?: -1}").getJSONObject("resultObj")
     }
 
-    private suspend fun refreshLocation() {
+    private suspend fun refreshLocation(): Pair<String,Int> {
         val location = get(url("1.0", "USER/LOCATION"), entitlementHeader())
             .getJSONObject("resultObj")
             .getJSONArray("userLocation")
             .getJSONObject(0)
-        tier = location.getString("entitlement")
-        groupId = location.getInt("groupId")
+        return location.getString("entitlement") to location.getInt("groupId")
     }
 
     /** Mirrors the web app's `x-f1-device-info` header (see f1tv-api's device-info.ts). */
@@ -799,12 +885,16 @@ class F1TvApi internal constructor(
             try { awaitCancellation() } finally { disconnectOwned() }
         }
         try {
+            // The API origin is fixed. Never forward account headers through
+            // an automatic redirect to a different service.
+            if (headers.isNotEmpty()) conn.instanceFollowRedirects = false
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
             conn.setRequestProperty("User-Agent", userAgent)
             headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
 
             val code = conn.responseCode
+            if (code in 300..399 && headers.isNotEmpty()) throw IOException("Unexpected authenticated API redirect")
             val headersNs = if (traceEpoch != null) System.nanoTime() else 0L
             val body = (if (code < 400) conn.inputStream else conn.errorStream)?.use { input ->
                 val declared = conn.contentLengthLong
@@ -819,6 +909,8 @@ class F1TvApi internal constructor(
                     out.write(buffer, 0, count)
                 }
                 currentCoroutineContext().ensureActive()
+                if (declared >= 0L && conn.contentEncoding.isNullOrBlank() && out.size().toLong() < declared)
+                    throw java.io.EOFException("Incomplete catalogue response")
                 out.toString(Charsets.UTF_8.name())
             }.orEmpty()
             app.grandvisor.tiled.HevcArchiveTrace.emit("CONTENT_PLAY_HTTP", traceEpoch) {
@@ -827,7 +919,12 @@ class F1TvApi internal constructor(
                     "response{${app.grandvisor.tiled.HevcArchiveTrace.headers(conn.headerFields)}}"
             }
             if (code >= 400) {
-                val path = conn.url.path.substringAfter("/ALL/", conn.url.path)
+                val path = when (URL(url).path.substringAfter("/ALL/", "")) {
+                    "CONTENT/PLAY" -> "CONTENT/PLAY"
+                    "USER/ENTITLEMENT" -> "USER/ENTITLEMENT"
+                    "USER/LOCATION" -> "USER/LOCATION"
+                    else -> "catalogue"
+                }
                 val providerCode = runCatching { JSONObject(body).optString("errorDescription") }.getOrNull()
                     ?.takeIf { F1_PROVIDER_ERROR_CODE.matches(it) }
                 throw F1TvHttpException(code, path, providerCode)
@@ -863,7 +960,7 @@ class F1TvApi internal constructor(
         /** F1 TV's home page. */
         private const val HOME_PAGE = 395
         // The date as well as the weekday: "Sun 2:00 PM" alone didn't say which Sunday.
-        private val SESSION_TIME = java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", java.util.Locale.getDefault())
+        private val SESSION_TIME get() = java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a", java.util.Locale.getDefault())
         internal const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
         /** F1's image resizer, as the web app and eXViewer call it. */

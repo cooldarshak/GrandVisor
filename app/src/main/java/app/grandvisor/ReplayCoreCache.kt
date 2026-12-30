@@ -80,8 +80,21 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
 
     fun read(nativeStorage: Boolean = false, checkActive: () -> Unit): ReplayCore? = readFile(file, null, nativeStorage, checkActive)
 
-    fun readMap(nativeStorage: Boolean = false, checkActive: () -> Unit): ReplayCore? =
-        readFile(mapFile, null, nativeStorage, checkActive, mapOnly = true)
+    fun readMap(nativeStorage: Boolean = false, checkActive: () -> Unit): ReplayCore? {
+        // An open file descriptor can still decode the old inode after a rename.
+        // Register only for the duration of the read, without holding the commit
+        // lock through deserialization or accumulating per-race generation keys.
+        val ticket = Any()
+        synchronized(commitLock) { mapReads[ticket] = mapFile }
+        try {
+            val restored = readFile(mapFile, null, nativeStorage, checkActive, mapOnly = true)
+            checkActive()
+            return synchronized(commitLock) { if (mapReads.remove(ticket) != null) restored else null }
+        } catch (failure: Throwable) {
+            synchronized(commitLock) { mapReads.remove(ticket) }
+            throw failure
+        }
+    }
 
     fun writeMap(core: ReplayCore, checkActive: () -> Unit): Boolean =
         writeFile(mapFile, core, null, checkActive, mapOnly = true)
@@ -106,6 +119,7 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
     fun readPreview(positionMs: Long, nativeStorage: Boolean = false,
                     playhead: ReplayPlayhead? = null, expectedSource: ReplayPreviewSource? = null,
                     expectedDrivers: Map<String, DriverInfo>? = null,
+                    latestPlayhead: (() -> ReplayPlayhead?)? = null,
                     checkActive: () -> Unit): ReplayCore? {
         if (positionMs < 0L) return null
         // Small header scan; the existing global 16MiB/12-file budget still applies.
@@ -142,19 +156,27 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
         }
         checkActive()
         val anchor = first ?: return null
+        // A manifest correction can change the clock without changing the
+        // preview generation. Revalidate both panels after all disk I/O.
+        val original = playhead ?: return null
+        val latest = latestPlayhead?.invoke() ?: original
+        if (latest.previewGeneration != original.previewGeneration) return null
+        val utc = latest.utcAt(anchor.startUtc)
+        fun covered(core: ReplayCore): ReplayCore? =
+            if (utc == original.utcAt(anchor.startUtc)) core else core.previewAt(utc)
         val mapCore = map
         val towerCore = tower
-        if (mapCore == null || towerCore == null) return mapCore ?: towerCore ?: anchor
-        if (mapCore === towerCore) return mapCore
-        if (!mapCore.compatiblePreview(towerCore)) return anchor
+        if (mapCore == null || towerCore == null) return covered(mapCore ?: towerCore ?: anchor)
+        if (mapCore === towerCore) return covered(mapCore)
+        if (!mapCore.compatiblePreview(towerCore)) return covered(anchor)
         // Candidate order is nearest first, independently for each panel. The
         // selected result retains at most one decoded owner for each panel.
         val drivers = LinkedHashMap(anchor.drivers)
         for ((number, driver) in mapCore.drivers + towerCore.drivers) drivers.putIfAbsent(number, driver)
         checkActive()
-        return ReplayCore(anchor.path, anchor.type, drivers, mapCore.tracks, towerCore.states,
+        return covered(ReplayCore(anchor.path, anchor.type, drivers, mapCore.tracks, towerCore.states,
             mapCore.outline, mapCore.hasStartFinish, anchor.startUtc, towerCore.laps, emptyList(),
-            towerCore.previewTowerFromUtc, towerCore.previewTowerThroughUtc)
+            towerCore.previewTowerFromUtc, towerCore.previewTowerThroughUtc))
     }
 
     private fun readFile(file: File, previewPositionMs: Long?, nativeStorage: Boolean, checkActive: () -> Unit,
@@ -323,13 +345,13 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
     }
 
     fun write(core: ReplayCore, checkActive: () -> Unit): Boolean =
-        writeFile(file, core, null, checkActive).also { if (it) mapFile.delete() }
+        writeFile(file, core, null, checkActive)
 
     fun writePreview(session: SessionTiming, positionMs: Long, utcMs: Long, checkActive: () -> Unit): Boolean {
         // Acquire the family permit before constructing any sliced histories,
         // and hold it through atomic publication of the staged preview.
         checkActive()
-        if (!previewWriter.tryLock()) return false
+        if (previewWriter.isHeldByCurrentThread || !previewWriter.tryLock()) return false
         try { return writePreviewReserved(session, positionMs, utcMs, checkActive) }
         finally { previewWriter.unlock() }
     }
@@ -375,7 +397,7 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
         // empty index. Do not decode an old snapshot when both panels are ready.
         val prior = if ((!hasMap && !session.positionsIndexed) || (!hasTower && !session.towerIndexed))
             readPreview(positionMs, false, ReplayPlayhead(positionMs, utcMs, 0L),
-                ReplayPreviewSource(path, session.type, session.startUtcMs), session.drivers, checkActive) else null
+                ReplayPreviewSource(path, session.type, session.startUtcMs), session.drivers, checkActive = checkActive) else null
         val priorMap = prior?.takeIf { !hasMap && !session.positionsIndexed &&
             it.outline.size >= 8 && it.tracks.values.any { track -> track.hasPositionAt(utcMs) } }
         val priorTower = prior?.takeIf { !hasTower && !session.towerIndexed &&
@@ -395,7 +417,7 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
                           mapOnly: Boolean = false): Boolean {
         checkActive()
         val gate = if (previewPositionMs == null) coreWriter else previewWriter
-        if (!gate.tryLock()) {
+        if (gate.isHeldByCurrentThread || !gate.tryLock()) {
             diagnostic("Replay cache content=$contentId write=staging-busy")
             return false
         }
@@ -487,13 +509,20 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
                 output.writeByDriver(participantTracks) { track ->
                     val range = trackRanges[track] ?: (0 until track.n)
                     writeCount(range.last - range.first + 1)
+                    var previousTime = Long.MIN_VALUE
                     for (first in range step TRACK_BLOCK_SAMPLES) {
                         checkActive()
                         samples.clear()
                         for (i in first until minOf(first + TRACK_BLOCK_SAMPLES, range.last + 1)) {
-                            samples.putLong(track.timeline[i])
-                            samples.putFloat(track.xAt(i))
-                            samples.putFloat(track.yAt(i))
+                            val time = track.timeline[i]
+                            val x = track.xAt(i)
+                            val y = track.yAt(i)
+                            if (time < previousTime || !x.isFinite() || !y.isFinite())
+                                throw IOException("Invalid replay position")
+                            previousTime = time
+                            samples.putLong(time)
+                            samples.putFloat(x)
+                            samples.putFloat(y)
                         }
                         write(samples.array(), 0, samples.position())
                     }
@@ -501,9 +530,13 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
                 output.writeByDriver(core.states) { state ->
                     val range = stateRanges[state] ?: state.timeline.indices
                     writeCount(range.last - range.first + 1)
+                    var previousTime = Long.MIN_VALUE
                     for ((offset, index) in range.withIndex()) {
                         if (offset % 1024 == 0) checkActive()
-                        writeLong(state.timeline[index])
+                        val time = state.timeline[index]
+                        if (time < previousTime) throw IOException("Unordered replay timestamps")
+                        previousTime = time
+                        writeLong(time)
                     }
                     for ((offset, index) in range.withIndex()) {
                         if (offset % 1024 == 0) checkActive()
@@ -582,7 +615,8 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
                     kotlin.math.abs(oldCenter - requireNotNull(previewPositionMs)) > PREVIEW_REUSE_MS)
                     File(destination, "$contentId-$oldCenter.bin") else null
                 val inventory = destination.listFiles { entry -> entry.extension == "bin" } ?: return false
-                val candidates = inventory.filter { it != file && it != older }.toMutableList()
+                val fullCore = previewPositionMs == null && !mapOnly
+                val candidates = inventory.filter { it != file && it != older && !(fullCore && it == mapFile) }.toMutableList()
                 if (older != null && file.exists()) candidates += file
                 candidates.sortWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
                 var bytes = temporary.length()
@@ -595,9 +629,12 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
                         bytes += length
                         kept++
                         if (entry == file) retainPrevious = true
-                    } else if (entry != file && !entry.delete() && entry.exists()) {
-                        diagnostic("Replay cache eviction failed content=$contentId")
-                        return false
+                    } else if (entry != file) {
+                        if (!entry.delete() && entry.exists()) {
+                            diagnostic("Replay cache eviction failed content=$contentId")
+                            return false
+                        }
+                        if (previewPositionMs == null) mapReads.values.removeAll { it == entry }
                     }
                 }
                 checkActive()
@@ -609,9 +646,25 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
                         java.nio.file.StandardCopyOption.ATOMIC_MOVE,
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 } else if (older != null && older.exists() && !older.delete()) return false
-                java.nio.file.Files.move(temporary.toPath(), file.toPath(),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                // Keep both the family writer and the commit lock until the
+                // dependent checkpoint is retired. Stage it next to the primary
+                // so a failed primary rename can restore the old checkpoint.
+                val retired = if (fullCore && mapFile.isFile)
+                    File.createTempFile("timing-stage-", ".tmp", destination) else null
+                fun replace(from: File, to: File) {
+                    java.nio.file.Files.move(from.toPath(), to.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+                if (retired != null) replace(mapFile, retired)
+                try {
+                    replace(temporary, file)
+                } catch (failure: IOException) {
+                    if (retired != null) replace(retired, mapFile)
+                    throw failure
+                }
+                if (previewPositionMs == null) mapReads.values.removeAll { it == mapFile }
+                retired?.delete()
             }
             return true
         } catch (failure: IOException) {
@@ -646,9 +699,13 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
 
     private fun DataOutputStream.writeTimes(times: TimingTimestamps, checkActive: () -> Unit) {
         writeCount(times.size)
+        var previousTime = Long.MIN_VALUE
         for (i in times.indices) {
             if (i % 1024 == 0) checkActive()
-            writeLong(times[i])
+            val time = times[i]
+            if (time < previousTime) throw IOException("Unordered replay timestamps")
+            previousTime = time
+            writeLong(time)
         }
     }
 
@@ -698,6 +755,7 @@ internal class ReplayCoreCache(directory: File, private val contentId: Long,
 
     private companion object {
         val commitLock = Any()
+        val mapReads = HashMap<Any, File>()
         val coreWriter = java.util.concurrent.locks.ReentrantLock()
         val previewWriter = java.util.concurrent.locks.ReentrantLock()
         const val MAX_PREVIEW_BYTES = 16L * 1024 * 1024

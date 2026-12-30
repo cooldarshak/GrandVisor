@@ -425,7 +425,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("progressive?.let { load ->", session)
         self.assertIn("productionEpoch==epoch", session)
         self.assertIn("view.matches(ordinal,proof.size,proof.digest)", stream)
-        self.assertIn("ordinal!=proofs.size",stream)
+        self.assertIn("eligible()=accepts() && ordinal==proofs.size",stream)
+        self.assertLess(stream.index("val proof=ProgressiveUnitProof(unit.size,digestLease(unit))"),stream.index("if (!eligible() || ordinal==0"))
         self.assertIn("queuedBytes",stream)
         self.assertIn("unit.lease.close()",stream)
         self.assertIn("Progressive parent failed after early publication", stream)
@@ -984,12 +985,12 @@ class ProductionWiringTests(unittest.TestCase):
         # Merely compiling a delegated property does not catch an early setter
         # dereferencing its not-yet-initialized delegate when startup is warm.
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
-        self.assertLess(app.index("var message by mutableStateOf<String?>(null)"),
+        self.assertLess(app.index("var announcement by mutableStateOf<Pair<Long,String?>>(0L to null)"),
                         app.index("power?.addThermalStatusListener(context.mainExecutor, thermalListener)"))
-        self.assertLess(app.index("var message by mutableStateOf<String?>(null)"),
+        self.assertLess(app.index("var announcement by mutableStateOf<Pair<Long,String?>>(0L to null)"),
                         app.index("VideoThermalBudget.startupNotice(thermal)?.let { message = it }"))
         self.assertIn("VideoThermalBudget.transitionNotice(status, before)?.let { message = it }", app)
-        self.assertEqual(app.count("var message by mutableStateOf<String?>(null)"), 1)
+        self.assertEqual(app.count("var announcement by mutableStateOf<Pair<Long,String?>>(0L to null)"), 1)
 
     def test_mixed_atlas_checks_real_decoder_support_before_publishing(self):
         session = contents("app/src/main/java/app/grandvisor/tiled/HevcArchiveVodSession.kt")
@@ -1103,7 +1104,9 @@ class ProductionWiringTests(unittest.TestCase):
         delivery = contents("app/src/main/java/app/grandvisor/tiled/ArchiveSegmentDelivery.kt")
         self.assertIn("private val cache = BoundedArchiveFragmentCache()", session)
         self.assertIn("private val production = ArchiveSegmentSingleFlight()", session)
-        self.assertIn("production.run(number, owner,generation)", delivery)
+        self.assertIn("production.runCurrent(number, owner, generation, ::currentGeneration,", delivery)
+        self.assertIn("ArchiveFetchDeadline.remainingNs(requestedAt, nowNs())", delivery)
+        self.assertIn("if (!flight.finished.isDone)", policy)
         self.assertIn("generationOf()==generation",delivery)
         self.assertIn("composeAndPublishScoped.invoke(number,requestedAt,owner,generation)",delivery)
         self.assertIn("private val delivery = ArchiveSegmentDelivery(", session)
@@ -1730,14 +1733,26 @@ class ProductionWiringTests(unittest.TestCase):
         batch=protected.split("fun recordAlignedMediaGroup(",1)[1].split("fun status(",1)[0]
         self.assertEqual(batch.count("tryCompose(session,isCurrent=isCurrent)"),1)
         self.assertIn("catch(cancelled:kotlinx.coroutines.CancellationException)",batch)
-        self.assertLess(batch.index("requireCaptureCurrent(isCurrent)"),batch.index("prepared.forEach{it.commit(session)}"))
+        publish=batch.index("publishPrepared(session,prepared)")
+        revision="requireCaptureCurrent { current() && sessions[group]===session && session.coldOwner==null }"
+        self.assertLess(batch.index(revision),batch.index("snapshots+=state.inputSnapshot()"))
+        self.assertIn("sourceRevision == it.sourceRevision",batch)
+        self.assertLess(batch.index("prepared+=prepareMediaFragment"),batch.rindex(revision))
+        self.assertLess(batch.rindex(revision),publish)
         compose=protected.split("private fun tryCompose(",1)[1].split("private fun deriveFrameRate(",1)[0]
         self.assertGreaterEqual(compose.count("requireCaptureCurrent(isCurrent)"),5)
         self.assertIn('unpublished = ownedFragment\n            check(!session.retired){"Protected composition selection retired"}\n            requireCaptureCurrent(isCurrent)',compose)
         self.assertLess(compose.rindex("requireCaptureCurrent(isCurrent)"),compose.index("session.outputHistory += newOutput"))
-        self.assertLess(batch.index("prepared+=prepareMediaFragment"),batch.index("prepared.forEach{it.commit(session)}"))
+        self.assertLess(batch.index("prepared+=prepareMediaFragment"),publish)
         self.assertIn("prepared.forEach(PreparedWindow::close)",batch)
-        self.assertIn("session.feeds.values.forEach(FeedState::clearWindow)",batch)
+        self.assertIn("snapshots.forEach(FeedState::clearAll)",batch)
+        transaction=protected.split("private inline fun publishPrepared(",1)[1].split("private fun captureMediaFragment(",1)[0]
+        self.assertLess(transaction.index("windows.forEach { it.stage(session) }"),transaction.index("compose()"))
+        self.assertLess(transaction.index("compose()"),transaction.index(
+            "if(session.composedFragments!=before) windows.forEach { it.advance(session) }"))
+        self.assertIn("else session.feeds.values.forEach(FeedState::clearWindow)",transaction)
+        self.assertLess(compose.index("session.nativeEpoch.get()==nativeEpoch }"),compose.index("session.outputHistory += newOutput"))
+        self.assertLess(compose.index("session.outputHistory += newOutput"),compose.index("oldHistory.forEach(OutputFragment::zero)"))
         for name in ("F1DashFeedCapture.kt","F1HlsFeedCapture.kt"):
             self.assertIn("ProtectedHevcLiveComposition.recordAlignedMediaGroup(group,alignedMedia)",contents(prefix+"tiled/"+name))
         settings=contents(prefix+"Settings.kt")
@@ -1777,7 +1792,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("it.retired=true",retire)
         self.assertIn("sessions[group]===old",retire)
         self.assertIn("current[label]===old",retire)
-        self.assertIn("!session.retired&&isCurrent()",protected)
+        self.assertRegex(protected,r"fun current\(\)\s*=\s*!session\.retired\s*&&\s*isCurrent\(\)\s*&&\s*snapshots\.all")
         state=contents(prefix+"AppState.kt")
         clear=state.split("private fun clearLocalHevcComposition()",1)[1].split("fun stopProtectedCompositionPresentation",1)[0]
         self.assertIn("playbackWork.retireDetached(retire)",clear)
@@ -2035,7 +2050,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val pureRollingAddition = single && protectedRollingSceneActive",app)
         self.assertIn("!fromStart && changed.isEmpty() && stagedAdds.isNotEmpty()",app)
         self.assertIn("if (!pureRollingAddition) playbackWork.cancelCapture()",app)
-        self.assertIn("val overlap = (pendingRemoval || additive) &&",rolling)
+        self.assertIn("val overlap = (pendingRemoval || additive || qualityRefresh) &&",rolling)
+        self.assertIn("val retainUntilInstall = directorEdit != null || qualityRefresh",rolling)
+        self.assertIn("if (!retainUntilInstall) playbackWork.drainRollingRefresh(captureTicket)",release)
+        self.assertIn("if (draining.await()) playbackWork.allowRollingRefresh(captureTicket)",rolling)
+        self.assertIn("if(!intactDraft && !retainRollingFallback()",rolling)
         self.assertIn("if (directorEdit == null) canOverlapProtectedCapture() else hasProtectedCaptureSlot()",rolling)
         self.assertIn("geometryChanged && playbackWork.refreshing(capture)",rolling)
         self.assertLess(release.index("playbackWork.drainRollingRefresh(captureTicket)"),
@@ -2304,7 +2323,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("state.initializationReport !== initializations[i]",early)
         self.assertIn("sourceRevision == revisions[i]",early)
         self.assertIn("candidate.bytes === item.bytes && candidate.report === item.report",early)
-        self.assertLess(early.index("prepareMediaFragment(state, item.bytes, item.report, ::current)"),early.index("prepared.getValue(it).window.commit(session)"))
+        extraction=early.index("prepareMediaFragment(requireNotNull(snapshot), item.bytes, item.report)")
+        self.assertLess(early.index("snapshot=state.inputSnapshot()"),extraction)
+        self.assertLess(extraction,early.index("prepared[item.label] = Candidate(item, window)"))
+        commit=early.index("publishPrepared(session,session.labels.map { prepared.getValue(it).window })")
+        self.assertLess(early.index("candidate.bytes === item.bytes && candidate.report === item.report"),commit)
+        self.assertLess(extraction,commit)
+        self.assertLess(commit,early.index("tryCompose(session, earlyNative="))
+        self.assertIn("coldCommitted=session.composedFragments!=version",early)
+        self.assertIn("snapshot?.clearAll()",early)
         self.assertLess(early.index("prepared.keys == session.labels.toSet()"),early.index("tryCompose(session, earlyNative="))
         self.assertIn("prepared.values.forEach { it.window.close() }",early)
         for name in ("F1DashFeedCapture.kt","F1HlsFeedCapture.kt"):
@@ -3446,7 +3473,10 @@ class ProductionWiringTests(unittest.TestCase):
         protected = contents(base + "ProtectedHevcLiveComposition.kt")
         helper = contents(base + "HevcFrameRate.kt")
         self.assertIn("reducePositiveHevcFrameRate(timescale, sampleDuration)", rolling)
-        self.assertIn("reducePositiveHevcFrameRate(numerator, denominator)", protected)
+        self.assertIn("reducePositiveHevcFrameRate(n,d)", protected)
+        self.assertIn("val vps=valid(vpsN,vpsD)", protected)
+        self.assertIn("val vui=valid(vuiN,vuiD)", protected)
+        self.assertIn("require(vps==null || vui==null || vps==vui)", protected)
         self.assertNotIn(".longValueExact()", rolling)
         self.assertNotIn(".intValueExact()", protected)
         self.assertIn("Math.toIntExact(numerator / a)", helper)
@@ -3799,9 +3829,11 @@ class ProductionWiringTests(unittest.TestCase):
             "private fun hasProtectedCaptureSlot(", 1)[0]
         release = rolling.split("releaseSources = {", 1)[1].split("replaceHost = {", 1)[0]
         self.assertLess(release.index("stillOwnsRollingVideo()"), release.index("drainRollingRefresh(captureTicket)"))
-        self.assertLess(release.index("Protected Director candidate lost its moving programme window"), release.index("freezeCoveredPosition("))
+        self.assertLess(release.index("Rolling candidate lost its moving programme window"), release.index("freezeCoveredPosition("))
         swap = rolling.split("replaceHost = {", 1)[1].split("restoreSources = ::restoreRollingAttempt", 1)[0]
-        self.assertLess(swap.index("installPreparedProtectedPlayback"), swap.index("directorDraft.forEach { tile -> tiles.add(tile)"))
+        self.assertLess(swap.index("installPreparedProtectedPlayback"),swap.index("claimCameraHandoff(captureTicket)"))
+        self.assertLess(swap.index("claimCameraHandoff(captureTicket)"),swap.index("beginRollingRefreshRetirement(captureTicket)"))
+        self.assertLess(swap.index("beginRollingRefreshRetirement(captureTicket)"), swap.index("directorDraft.forEach { tile -> tiles.add(tile)"))
         self.assertIn("retireDirectorDraft()", rolling)
 
     def test_protected_live_director_keeps_staged_cameras_offscreen_until_install(self):

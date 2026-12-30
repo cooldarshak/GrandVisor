@@ -4,6 +4,108 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrebuiltCameraCutTest {
+    @Test fun onlyNewestEligibleWakeRunsAndFailureDoesNotStrandWorker() {
+        val scheduled = mutableListOf<Runnable>()
+        val calls = mutableListOf<Int>()
+        val worker = LatestCutWorker { scheduled.add(it) }
+        assertEquals(0L, worker.submit { calls.add(1); error("optional build failed") })
+        assertEquals(1L, worker.submit { calls.add(2) })
+        assertEquals(1L, worker.submit { calls.add(3) })
+        scheduled.single().run()
+        assertEquals(listOf(1, 3), calls)
+        assertEquals(0L, worker.submit { calls.add(4) })
+        scheduled.last().run()
+        assertEquals(listOf(1, 3, 4), calls)
+    }
+
+    @Test fun onlyIdenticalFailedInputsAreThrottled() {
+        val retry = CutRetry()
+        val owner = Any()
+        retry.result(owner, 100L, false)
+        assertTrue(retry.deferred(owner, 499L))
+        assertFalse(retry.deferred(Any(), 101L))
+        assertFalse(retry.deferred(owner, 500L))
+        retry.result(owner, 501L, true)
+        assertFalse(retry.deferred(owner, 502L))
+    }
+
+    @Test fun stagingNeedsOneEncodedTailAndNeverMovesProgramme() {
+        val lane = PrebuiltCameraCut.Lane("main", "init", 1, 540, 960, 90000L)
+        val w = PrebuiltCameraCut.Window(1L,"net",0L,1920000L,1,listOf(lane),"main")
+        assertTrue(w.compatible(2))
+        assertFalse(w.compatible(3))
+        assertFalse(w.copy(vacantIndex=0).compatible(2))
+        assertFalse(w.copy(programme="other").compatible(2))
+        assertNotEquals(w, w.copy(lanes=listOf(lane.copy(mediaSequence=1L))))
+        assertNotEquals(w, w.copy(lanes=listOf(lane.copy(timescale=1L))))
+    }
+
+    @Test fun revocationDuringBindDefersNativeCloseUntilFinalBorrowOutsideLock() {
+        val token = Any()
+        val w = PrebuiltCameraCut.Window(1L, "net", 0L, 1920000L)
+        var retired = 0
+        lateinit var store: PrebuiltCameraCut
+        store = PrebuiltCameraCut({ 100L }) {
+            assertFalse(Thread.holdsLock(store))
+            retired++
+            true
+        }
+        fun stage() = store.prepare(w) {
+            Triple(12L, listOf(PrebuiltCameraCut.Input(ByteArray(1),token,2000L)), AutoCloseable {})
+        }
+        assertTrue(stage())
+        assertEquals(0L,store.adopt(w,listOf(token)) {
+            store.clear()
+            assertEquals(0,retired)
+            true
+        })
+        assertEquals(1,retired)
+        assertTrue(stage())
+        store.clear()
+        assertEquals(2,retired)
+    }
+
+    @Test fun nonTailArrivalPreservesEveryOutputCellAndNeverAcceptsTwoNewDrivers() {
+        for (count in listOf(2,4,6,8,10)) {
+            val store = PrebuiltCameraCut({ 100L }) { true }
+            val lanes = List(count) { PrebuiltCameraCut.Lane("driver-$it","digest-$it",1,540) }
+            val stage = PrebuiltCameraCut.Window(1L,"network",0L,1920000L,count-1,lanes.dropLast(1),"driver-0")
+            try {
+                assertTrue(store.prepare(stage) { Triple(1L,stage.lanes.map {
+                    PrebuiltCameraCut.Input(byteArrayOf(1),Any(),2000L)
+                },AutoCloseable {}) })
+                for (insert in lanes.indices) {
+                    val order = stage.lanes.toMutableList().apply { add(insert, lanes.last()) }
+                    val requested = stage.copy(incumbents=count, lanes=order, vacantIndex=count)
+                    val binding = requireNotNull(store.resolve(requested))
+                    assertEquals(insert,binding.changed)
+                    assertEquals(lanes,binding.encodedToRequested.map { order[it] })
+                    val geometry = NativeClearArchiveJob.Geometry(960,540,listOf(1),listOf(1),
+                        order.indices.map { HevcTizenGridComposer.CellSelection(it,2,it,0) })
+                    val remapped = binding.cells(geometry)
+                    remapped.cells.forEachIndexed { index, cell ->
+                        assertEquals(order[index], lanes[cell.feedIndex])
+                        assertEquals(index,cell.outputColumn)
+                        assertEquals(2,cell.sourceTileIndex)
+                    }
+                    assertNull(store.resolve(requested.copy(lanes=order.map {
+                        if (it == lanes.first()) it.copy(label="other") else it
+                    })))
+                    assertNull(store.resolve(requested.copy(outputWidthLimit=123)))
+                    assertNull(store.resolve(requested.copy(startUs=1L)))
+                }
+            } finally { store.clear() }
+        }
+    }
+
+    @Test fun arrivalCursorRejectsGapsDuplicatesAndOverflow() {
+        assertTrue(contiguousArrival(7,7,3))
+        assertFalse(contiguousArrival(7,6,3))
+        assertFalse(contiguousArrival(7,8,3))
+        assertFalse(contiguousArrival(7,7,0))
+        assertFalse(contiguousArrival(Int.MAX_VALUE,Int.MAX_VALUE,1))
+    }
+
     @Test fun rejectedBuildKeepsBothVerifiedWindows() {
         val store = PrebuiltCameraCut({ 100L }) { true }
         val token = Any()

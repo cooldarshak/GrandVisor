@@ -9,6 +9,17 @@ import org.junit.Test
 import java.util.concurrent.CancellationException
 
 class CatalogueGenerationOwnerTest {
+    @Test fun localNewYearPreservesHistoricalSelection() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val midnight = 1_767_225_600_000L
+        assertEquals(2025, catalogueYear(midnight - 1, utc))
+        assertEquals(2026, catalogueYear(midnight, utc))
+        assertEquals(2025, catalogueYear(midnight, java.util.TimeZone.getTimeZone("America/New_York")))
+        assertEquals(2026, rolledCalendarSelection(2025, 2026, 2025))
+        assertEquals(2021, rolledCalendarSelection(2025, 2026, 2021))
+        assertEquals(2025, rolledCalendarSelection(2026, 2025, 2026))
+    }
+
     @Test fun synchronousCancellationHandlerMayBeginNewGenerationWithoutLosingFlight() {
         val owner = CatalogueGenerationOwner<String, String>(maxFlights = 2)
         val old = owner.begin("home") as CatalogueGenerationOwner.Admission.Leader<String,String>
