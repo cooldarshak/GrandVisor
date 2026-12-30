@@ -2456,9 +2456,55 @@ internal class HevcArchiveVodSession(
     /** A static DASH source hashes its own representation ID and publishes a
      * fixed segment timeline. Reuse its video loader only for exact media
      * times, coded layout, programme, and complete initialization bytes. */
-    internal fun spliceCompatible(next: HevcArchiveVodSession, programme: String): Boolean {
+    internal fun spliceCompatible(next: HevcArchiveVodSession, programme: String): Boolean =
+        owners.get() == 1 && next.owners.get() == 1 && sameSpliceMedia(next, programme)
+
+    /** The relay already owns a lease and cannot change its published layout,
+     * playlists or initialization. Only a declared bitrate improvement within
+     * that exact geometry is eligible. Check all seekable parents on IO. */
+    internal fun relayBitrateImproves(next: HevcArchiveVodSession, programme: String,
+                                     target: Int, boundaryUs: Long): Boolean {
+        if (this === next || next.owners.get() != 1 || next.baseReleased.get() ||
+            !adaptiveVideoEligible || !next.adaptiveVideoEligible ||
+            clockLabel != next.clockLabel || clockLabel !in sourceLabels || programme !in sourceLabels ||
+            sourceLabels != next.sourceLabels || actualSourceDimensions != next.actualSourceDimensions ||
+            atlasRows != next.atlasRows || timescale <= 0 || presentationOffsetTicks == null ||
+            !samePeriodAsPrevious(target) || !next.samePeriodAsPrevious(target) ||
+            groups[target].startUs != boundaryUs || groups[target-1].let { it.startUs + it.durationUs } != boundaryUs)
+            return false
+        var improved = false
+        for (lane in sourceInputs.indices) {
+            val before = sourceInputs[lane]
+            val after = next.sourceInputs[lane]
+            val a = before.format ?: return false
+            val b = after.format ?: return false
+            if (a.averageBitrate <= 0 || b.averageBitrate < a.averageBitrate ||
+                a.peakBitrate > 0 && b.peakBitrate < a.peakBitrate) return false
+            if (b.averageBitrate > a.averageBitrate) improved = true
+            val left = before.playlist
+            val right = after.playlist
+            if (!left.hasEndTag || !right.hasEndTag || !left.hasProgramDateTime || !right.hasProgramDateTime ||
+                left.startTimeUs != right.startTimeUs || left.discontinuitySequence != right.discontinuitySequence ||
+                left.mediaSequence != right.mediaSequence) return false
+        }
+        if (!improved || !sameSpliceMedia(next, programme)) return false
+        for (number in groups.indices) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+            for (lane in sourceInputs.indices) {
+                val before = sourceUnit(number, lane)
+                val after = next.sourceUnit(number, lane)
+                if (before.hasGapTag || after.hasGapTag || before.relativeStartTimeUs != after.relativeStartTimeUs ||
+                    before.durationUs != after.durationUs ||
+                    before.relativeDiscontinuitySequence != after.relativeDiscontinuitySequence) return false
+            }
+        }
+        next.checkRelayTimeline(0L)
+        return true
+    }
+
+    private fun sameSpliceMedia(next: HevcArchiveVodSession, programme: String): Boolean {
         val primary = audioUris[programme] ?: return false
-        if (closed || next.closed || owners.get() != 1 || next.owners.get() != 1 ||
+        if (closed || next.closed ||
             localProgressiveEnabled || next.localProgressiveEnabled || compactTrialActive || next.compactTrialActive ||
             reservedAtlasSlots != next.reservedAtlasSlots ||
             archiveStartTimeMs == null || archiveStartTimeMs != next.archiveStartTimeMs ||

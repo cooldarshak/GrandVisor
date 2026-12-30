@@ -563,8 +563,59 @@ class AppState(
     ) {
         // Retain submitted geometry only, never capture secure surface pixels.
         var submitted: app.grandvisor.scene.VideoScene? = null
+        var crop: RollingCrop? = null
+        val publishedLayout get() = crop?.layout ?: layout
         val sourceLabels: List<String> get() = descriptor.sourceLabels
     }
+    private class RollingCrop(
+        val target: app.grandvisor.scene.InstalledAtlasDescriptor,
+        val layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout,
+        val originalSizes: Map<String, Pair<Int,Int>>,
+    )
+
+    // Keep the installed descriptor as the UI/surface owner. The crop map
+    // alone changes at the first validated sample in the appended suffix.
+    private suspend fun tryRollingCropChange(
+        player: FeedPlayer, labels: List<String>, layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout,
+        window: ProtectedHevcLiveComposition.OutputWindow, pssh: ByteArray?, clear: Boolean,
+        validate: () -> Unit,
+    ): Boolean {
+        val owner = protectedRollingScene ?: return false
+        val current = owner.descriptor
+        val submitted = owner.submitted ?: return false
+        if (owner.crop != null || current.owner !== player || current.sourceLabels != labels ||
+            current.displayWidth != layout.atlasWidth || current.displayHeight != layout.atlasHeight ||
+            current.codedWidth != layout.codedWidth || current.codedHeight != layout.codedHeight ||
+            current.frameRate != layout.frameRate || observedActiveVideoDecoders != 1 ||
+            activeProtectedRemovalPreview(current) != null || protectedDirectorSubmission != null) return false
+        val original = protectedActualRenditions
+        val sizes = window.fragments.firstOrNull()?.sourceSizes ?: return false
+        if (sizes.size != labels.size || original.size != labels.size || sizes == original ||
+            window.fragments.any { it.sourceSizes != sizes }) return false
+        for (label in labels) {
+            val (w,h) = original[label] ?: return false
+            val (nw,nh) = sizes[label] ?: return false
+            if (w <= 0 || h <= 0 || nw < w || nh < h) return false
+        }
+        val geometry = layout.geometry
+        val next = app.grandvisor.scene.InstalledAtlasDescriptor(
+            player, labels, layout.atlasWidth, layout.atlasHeight, layout.codedWidth, layout.codedHeight,
+            geometry.atlasColumns, geometry.codedWidth, geometry.codedHeight,
+            geometry.displayWidth, geometry.displayHeight,
+            geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) },
+            layout.frameRate, current.codecFormatId, current.generation)
+        val committed = player.tryRollingCrop(window, pssh, clear, current, next, submitted) {
+            validate()
+            if (protectedRollingScene !== owner || owner.crop != null || owner.submitted !== submitted)
+                throw kotlinx.coroutines.CancellationException("Rolling crop owner changed")
+        }
+        if (committed) {
+            owner.crop = RollingCrop(next, layout, original)
+            pssh?.fill(0)
+        }
+        return committed
+    }
+
     private var protectedDirectorSubmission: Pair<app.grandvisor.scene.InstalledAtlasDescriptor, Set<Int>>? = null
 
     internal fun onRollingSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene, viewerOutput: ViewerOutput?) {
@@ -574,8 +625,17 @@ class AppState(
         if (presentation != null && (viewerOutput !== presentation.video ||
                 host.planSOutputDisplayId() != presentation.displayId)) return
         if (installedAtlasFor(host) !== rolling.descriptor ||
-            scene.atlasGeneration != rolling.descriptor.generation ||
-            scene.sourceRevision != rolling.descriptor.sourceRevision) return
+            scene.atlasGeneration != rolling.descriptor.generation) return
+        val crop = rolling.crop
+        if (crop != null) {
+            val drawn = host.sceneCodecCorrelation.atlasFence.submittedDescriptor() ?: return
+            if ((drawn !== crop.target && drawn !== rolling.descriptor) || scene.sourceRevision != drawn.sourceRevision) return
+            if (rolling.submitted?.sourceRevision != scene.sourceRevision) {
+                rollingCropRevision++
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                    "A11_ROLLING_CROP upgraded=${drawn === crop.target} state=SWAP_SUBMITTED")
+            }
+        } else if (scene.sourceRevision != rolling.descriptor.sourceRevision) return
         rolling.submitted = scene
         if (directorCoverageFeeds.isNotEmpty() || directorPitFeeds.isNotEmpty())
             recordDirectorShotPicture { directorProtectedWindowSubmitted(it) }
@@ -4403,12 +4463,20 @@ class AppState(
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(!ownsPreparation())throw kotlinx.coroutines.CancellationException("Stale cast source owner")
-                // An unchanged fallback does not warrant a second receiver LOAD.
-                // Nothing has been sent yet. The finally block retires the draft.
-                if (priorQualityRelay != null && castRelay === priorQualityRelay && castPlaybackHandedOff &&
-                    castSceneConfirmed && !castRemoteBuffering &&
+                fun sameQualityLoad() = ownsPreparation() && castRelay === priorQualityRelay &&
+                    castPlaybackHandedOff && castSceneConfirmed && !castRemoteBuffering &&
                     (if (usingLocalReceiver) previousPairedArchive == localLoadId
-                     else previousGoogleLoad == googleLoadId && googleCastSession === originalGoogleSession)) {
+                     else previousGoogleLoad == googleLoadId && googleCastSession === originalGoogleSession)
+                if (priorQualityRelay != null && sameQualityLoad()) {
+                    // The active relay retains the candidate lease on success.
+                    // No change to programme audio, URL, crop map or receiver load.
+                    if (session !== priorQualityRelay.session &&
+                        priorQualityRelay.tryImproveBitrate(session, qualityProof, ::sameQualityLoad)) {
+                        castStatus = "Higher bitrate scheduled for the next TV segment."
+                        message = castStatus
+                        return@launch
+                    }
+                    if (!sameQualityLoad()) throw kotlinx.coroutines.CancellationException("Cast quality owner changed")
                     val retainInstalled = priorQualityRelay.keepsQuality(qualityProof, session.actualSourceDimensions)
                     if (DiagnosticLogs.recording) {
                         val fence = priorQualityRelay.videoFence.snapshot()
@@ -17849,7 +17917,7 @@ class AppState(
                                 expandedVerifiedGeometry = proposed
                             }
                         }
-                        val geometryChanged = protectedRollingScene?.layout?.let { sameRollingAtlasGeometry(it, nextLayout) } != true
+                        val geometryChanged = protectedRollingScene?.publishedLayout?.let { sameRollingAtlasGeometry(it, nextLayout) } != true
                         if (geometryChanged && playbackWork.refreshing(capture)) {
                             // As on live DASH, keep the producer available for rollback.
                             // Release the rejected window before waiting for ownership.
@@ -17859,13 +17927,23 @@ class AppState(
                             return@let
                         }
                         val pssh = capture.widevinePssh()
+                        val inPlace = try {
+                            geometryChanged && tryRollingCropChange(host.feed, labels, nextLayout,
+                                updated, pssh, capture.clearOutput) {
+                                validateSelection()
+                                check(protectedCompositionHost === host)
+                            }
+                        } catch (failure: Throwable) {
+                            pssh?.fill(0)
+                            throw failure
+                        }
                         handedOff = true
-                        if (geometryChanged) {
+                        if (geometryChanged && !inPlace) {
                             host.feed.replaceRollingAtlas(updated, pssh, capture.clearOutput) {
                                 validateSelection()
                                 check(protectedCompositionHost === host)
                             }
-                        } else if(!host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))
+                        } else if(!inPlace && !host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))
                             throw kotlinx.coroutines.CancellationException("Rolling source owner replaced")
                         coroutineContext.ensureActive()
                         if (protectedCompositionHost !== host ||
@@ -17874,7 +17952,7 @@ class AppState(
                         rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)
                         if (playbackWork.capture === capture) recordProtectedRenditions(labels, updated)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                        if (geometryChanged) {
+                        if (geometryChanged && !inPlace) {
                             installedRepresentationId = publishInstalledRollingScene(host.feed, labels, nextLayout, selectedTiles, rollingTileBinding, selectedQualities).codecFormatId
                             android.util.Log.i("GrandVisorSingleDecoder", "F1_PROTECTED_SCENE_GEOMETRY_CHANGED atlas=" +
                                 nextLayout.atlasWidth + "x" + nextLayout.atlasHeight + " replacement=VALIDATED_SOURCE")
@@ -18458,7 +18536,7 @@ class AppState(
                             val layout = expandedLayout ?: app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
                                 outputWindow, labels.size, clearOutput = false)
                             validateLiveSelection()
-                            val geometryChanged = protectedRollingScene?.layout?.let { sameRollingAtlasGeometry(it, layout) } != true
+                            val geometryChanged = protectedRollingScene?.publishedLayout?.let { sameRollingAtlasGeometry(it, layout) } != true
                             if (geometryChanged && playbackWork.refreshing(capture)) {
                                 published = true
                                 outputWindow.zero()
@@ -18466,19 +18544,24 @@ class AppState(
                                 kotlinx.coroutines.delay(150L)
                                 continue
                             }
+                            val inPlace = geometryChanged && tryRollingCropChange(host.feed, labels, layout,
+                                outputWindow, pssh, false) {
+                                validateLiveSelection()
+                                check(protectedCompositionHost === host)
+                            }
                             published = true
-                            if (geometryChanged) {
+                            if (geometryChanged && !inPlace) {
                                 host.feed.replaceRollingAtlas(outputWindow, pssh, false) {
                                     validateLiveSelection()
                                     check(protectedCompositionHost === host)
                                 }
-                            } else if(!host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))
+                            } else if(!inPlace && !host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))
                                 throw kotlinx.coroutines.CancellationException("Live source owner replaced")
                             validateLiveSelection()
                             publication.published(requireNotNull(latestOutputVersion))
                             if (playbackWork.capture === capture) recordProtectedRenditions(labels, outputWindow)
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                            if (geometryChanged) {
+                            if (geometryChanged && !inPlace) {
                                 installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
                                 firstFrameDeadline = android.os.SystemClock.elapsedRealtime() + 15_000L
                                 android.util.Log.i("GrandVisorSingleDecoder", "F1_LIVE_SCENE_GEOMETRY_CHANGED atlas=" +
@@ -27705,6 +27788,7 @@ class AppState(
 
     var qualitySheetOpen by mutableStateOf(false)
     /** Explicit actual protected CMAF source dimensions, also visible on Android TV. */
+    private var rollingCropRevision by mutableStateOf(0L)
     private var protectedActualRenditions by mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap())
     private var protectedReportedGeometry: app.grandvisor.tiled.ProtectedHevcLiveComposition.SourceGeometry? = null
     private var protectedReportedLabels: List<String> = emptyList()
@@ -27723,7 +27807,17 @@ class AppState(
             return null
         }
         singleDecoderScenePlayer?.archiveSceneSession?.let { return it.actualSourceDimensions[label] }
-        if (protectedRollingScene != null) return protectedActualRenditions[label]
+        protectedRollingScene?.let { owner ->
+            val crop = owner.crop ?: return protectedActualRenditions[label]
+            // Invalidate the quality sheet on boundary crossings, including seek back.
+            rollingCropRevision
+            val player = owner.descriptor.owner as? FeedPlayer ?: return null
+            return when (player.sceneCodecCorrelation.atlasFence.submittedDescriptor()) {
+                owner.descriptor -> crop.originalSizes[label]
+                crop.target -> protectedActualRenditions[label]
+                else -> null
+            }
+        }
         avcHandoff.rendition(label)?.let { return it }
         // Native input format is source evidence only when no composed atlas is active.
         // A retired protected atlas must never describe a restored native feed.

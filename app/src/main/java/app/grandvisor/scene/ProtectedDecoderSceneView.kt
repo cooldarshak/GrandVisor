@@ -810,6 +810,13 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         if (window == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(display, window, window, contextGl)) return null
         val drawStartNs = System.nanoTime()
         var sampledScene = model
+        fun acceptsSample(timestampNs: Long, latchNs: Long): Boolean {
+            if (!protectedOutput) return atlasSampleAllowed(model, timestampNs, latchNs)
+            val fence = codecCorrelation?.atlasFence ?: return model.atlasGeneration == 0L
+            sampledScene = fence.boundSceneForSample(input, model, timestampNs, latchNs, retainAuthorizedReplayInput)
+                ?: return false
+            return true
+        }
         fun clearOutput() {
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -818,9 +825,9 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         val sampledAt = if (!hasFrame) {
             clearOutput(); 0L
         } else if (independent != null) {
-            val sampled = independent.trySample(transform, { timestamp, latch -> atlasSampleAllowed(model, timestamp, latch) }) {
+            val sampled = independent.trySample(transform, { timestamp, latch -> acceptsSample(timestamp, latch) }) {
                 clearOutput()
-                sampledScene = drawVideoGl(model)
+                sampledScene = drawVideoGl(sampledScene)
             } ?:run{latchContended=true;return null}
             if (sampled == 0L) {
                 if (model.atlasGeneration != 0L) { latchContended=true;return null }
@@ -828,11 +835,11 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
             }
             sampled
         } else {
-            if (!atlasSampleAllowed(model, decoderTexture?.timestamp ?: 0L, lastSyncLatchNs)) {
+            if (!acceptsSample(decoderTexture?.timestamp ?: 0L, lastSyncLatchNs)) {
                 latchContended=true;return null
             }
             clearOutput()
-            sampledScene = drawVideoGl(model)
+            sampledScene = drawVideoGl(sampledScene)
             0L
         }
         val sampledVideo = hasFrame && (independent == null || sampledAt > 0L)
@@ -919,13 +926,16 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
                 display, pickerConfig, contextGl, window, positionAttribute, texcoordAttribute,
                 asyncInput, transform) { videoShader.discardAttributes() }
         }
-        // An adaptive splice can draw the staged layout before Compose binds it.
-        // Only acknowledge the requested layout when that exact scene was drawn.
-        if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
-            lastSubmittedScene = model
+        // Keep the actual sample revision in the receipt. Only a timed
+        // crop can change coordinates under the same installed UI owner.
+        if (submittedVideo && lastSubmittedScene != sampledScene &&
+            (sampledScene == model || codecCorrelation?.atlasFence?.drewTimedCrop(model, sampledScene) == true)) {
+            val drawn = sampledScene
+            lastSubmittedScene = drawn
             post {
-                if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model)
-                    onSceneSubmitted(model)
+                if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model &&
+                    (drawn == model || codecCorrelation?.atlasFence?.drewTimedCrop(model, drawn) == true))
+                    onSceneSubmitted(drawn)
             }
         }
         if (submittedVideo && !firstFrameReported) {

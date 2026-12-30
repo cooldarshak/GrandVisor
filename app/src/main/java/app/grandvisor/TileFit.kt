@@ -228,12 +228,16 @@ internal class CastQualitySnapshot(
     private val choices = choices.toList()
     private val owners = offers.map { java.lang.ref.WeakReference(it) }
 
-    fun retainInstalled(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
-                  candidate: Map<String,Pair<Int,Int>>): Boolean =
-        content == next.content && commentary == next.commentary && programme == next.programme && programme in labels &&
+    fun sameAuthority(next: CastQualitySnapshot): Boolean =
+        choices == next.choices && labels.isNotEmpty() && labels.size == labels.distinct().size &&
+            choices.size == labels.size && content == next.content && commentary == next.commentary && programme == next.programme && programme in labels &&
             labels == next.labels && owners.size == labels.size && next.owners.size == labels.size &&
             owners.indices.all { index ->
                 val owner = owners[index].get()
                 owner != null && owner === next.owners[index].get()
-            } && sameExplicitFallback(labels,next.choices,current,candidate,choices, preserveOtherLanes = true)
+            }
+
+    fun retainInstalled(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
+                  candidate: Map<String,Pair<Int,Int>>): Boolean =
+        sameAuthority(next) && sameExplicitFallback(labels,next.choices,current,candidate,choices, preserveOtherLanes = true)
 }

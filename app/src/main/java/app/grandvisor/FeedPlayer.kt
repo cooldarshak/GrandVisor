@@ -3607,6 +3607,46 @@ class FeedPlayer(
             sceneCodecCorrelation.latestSubmittedFrame()?.formatId == representation
     }
 
+    /** Try one in-place, time-qualified crop change. A false result leaves
+     * ownership with the caller for its normal validated replacement path.
+     * The player, surface, media item, audio and codec input ID never change. */
+    internal suspend fun tryRollingCrop(
+        window: ProtectedHevcLiveComposition.OutputWindow,
+        pssh: ByteArray?,
+        clear: Boolean,
+        current: app.grandvisor.scene.InstalledAtlasDescriptor,
+        next: app.grandvisor.scene.InstalledAtlasDescriptor,
+        submitted: app.grandvisor.scene.VideoScene,
+        validate: () -> Unit,
+    ): Boolean {
+        val source = protectedLiveDashSource ?: return false
+        if (!canKeepRollingVideoRole(current, clear)) return false
+        val boundary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            source.nextUnservedBoundary(window, pssh, current.codecFormatId, source.clockAnchor())
+        } ?: return false
+        validate()
+        if (source !== protectedLiveDashSource || !canKeepRollingVideoRole(current, clear)) return false
+        val fence = sceneCodecCorrelation.atlasFence
+        val target = next.scene(submitted.width, submitted.height, submitted.windows)
+        if (!fence.stageAtPresentationTime(current, next, target, boundary.presentationTimeUs, submitted)) return false
+        var published = false
+        try {
+            // Complete the ownership decision even if the caller is retired
+            // while the resource store atomically exchanges its MPD.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (protectedLiveDashSource === source)
+                        published = source.publishAtBoundary(window, pssh, boundary)
+                }
+            }
+            if (published && DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                "A11_ROLLING_CROP firstUs=${boundary.presentationTimeUs} group=${boundary.sequenceNumber} state=PUBLISHED")
+            return published
+        } finally {
+            if (!published) fence.cancelAtPresentationTime(next)
+        }
+    }
+
     /** A changed native atlas cannot be published as an ordinary DASH refresh.
      * Prepare a new validated representation while the previous one is moving,
      * retain its DASH clock and install on the existing single video renderer.

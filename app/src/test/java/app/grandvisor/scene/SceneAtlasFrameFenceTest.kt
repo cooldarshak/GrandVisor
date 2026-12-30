@@ -4,6 +4,96 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneAtlasFrameFenceTest {
+    private class CropFixture(val local: Boolean = false) {
+        val fence = SceneAtlasFrameFence()
+        val surface = Any()
+        val current = InstalledAtlasDescriptor(Any(), listOf("main", "1012"), 1920, 1080, 1920, 1088,
+            2, 960, 1088, 960, 1080, listOf(VideoSourceRect(0,0,960,1080), VideoSourceRect(960,0,640,360)),
+            50.0, "same")
+        val windows = listOf(VideoWindow(1,0,0f,0f,960f,540f,1f), VideoWindow(2,1,480f,0f,480f,270f,2f))
+        val original = current.scene(960f,540f,windows)
+        fun target(owner: Any = current.owner, format: String = "same", codedHeight: Int = 1088) =
+            InstalledAtlasDescriptor(owner, current.sourceLabels, 1920,1080,1920,codedHeight,
+                2,960,1088,960,1080,listOf(current.sourceRects.first(), VideoSourceRect(960,0,960,540)),
+                50.0,format,current.generation)
+        val next = target()
+        val updated = next.scene(960f,540f,windows)
+        init {
+            fence.install(current, original.takeUnless { local })
+            fence.attach(surface,current.generation)
+            fence.acknowledgeOutput(surface)
+        }
+        fun frame(pts: Long, release: Long, id: String = "same") =
+            fence.codecFrame(id,1920,1080,pts,release,release - 1L)
+    }
+
+    @Test fun cropFollowsCallbackMediaTimeAcrossRedrawsAndSameTimelineSeeks() = with(CropFixture()) {
+        assertTrue(fence.stageAtPresentationTime(current,next,updated,100L))
+        frame(100,8000)
+        frame(99,6000)
+        assertTrue(fence.allows(surface,current.generation,6000,8100))
+        assertEquals(original,fence.sceneForSample(original))
+        assertTrue(fence.recordSubmission(surface,current.generation,8100))
+        assertSame(current,fence.submittedDescriptor())
+        assertTrue(fence.allows(surface,current.generation,8000,8200))
+        assertFalse(fence.recordSubmission(surface,current.generation,8200))
+        assertEquals(updated,fence.sceneForSample(original))
+        assertTrue(fence.recordSubmission(surface,current.generation,8200))
+        assertSame(next,fence.submittedDescriptor())
+        assertEquals(100L,fence.installedSubmissionUs(next))
+        assertNull(fence.installedSubmissionUs(current))
+        val moved = original.copy(windows = windows.map { it.copy(x = it.x + 4f) }, submissionRevision = 7)
+        assertTrue(fence.allows(surface,current.generation,8000,8200))
+        assertEquals(updated.copy(windows = moved.windows, submissionRevision = 7),fence.sceneForSample(moved))
+        assertFalse(fence.cancelAtPresentationTime(next))
+        fence.clearFrames()
+        assertNull(fence.submittedDescriptor())
+        assertFalse(fence.allows(surface,current.generation,8000,8300))
+        frame(80,9000)
+        assertTrue(fence.allows(surface,current.generation,9000,9100))
+        assertEquals(original,fence.sceneForSample(original))
+        assertTrue(fence.recordSubmission(surface,current.generation,9100))
+        assertSame(current,fence.submittedDescriptor())
+        assertNull(fence.installedSubmissionUs(next))
+    }
+
+    @Test fun boundCropRequiresAuthorizedRevisionAndUniqueOnTimeMetadata() {
+        for (local in listOf(true,false)) with(CropFixture(local)) {
+            if (local) assertFalse(fence.stageAtPresentationTime(current,next,updated,100L))
+            assertTrue(fence.stageAtPresentationTime(current,next,updated,100L,original))
+            fun sample(release: Long, model: VideoScene = original) =
+                fence.boundSceneForSample(surface,model,release,release + 10L,!local)
+            assertNull(sample(4000))
+            frame(99,5000)
+            frame(100,5000)
+            assertNull(sample(5000))
+            frame(101,6000,"other")
+            assertNull(sample(6000))
+            frame(102,7000)
+            assertNull(sample(7000,updated))
+            assertEquals(updated,sample(7000))
+            assertTrue(fence.recordSubmission(surface,current.generation,7010,current.sourceRevision))
+            assertSame(next,fence.submittedDescriptor())
+            fence.detach(surface)
+            assertNull(fence.submittedDescriptor())
+            assertNull(sample(7000))
+        }
+    }
+
+    @Test fun lateOrCompetingCropReservationsCannotReplaceTheInstalledOwner() = with(CropFixture()) {
+        for (bad in listOf(target(Any()),target(format = "other"),target(codedHeight = 1152))) {
+            assertFalse(fence.stageAtPresentationTime(current,bad,bad.scene(960f,540f,windows),100L))
+        }
+        assertFalse(fence.stageAtPresentationTime(current,next,updated.copy(sourceRects = original.sourceRects),100L))
+        assertTrue(fence.stageAtPresentationTime(current,next,updated,100L))
+        assertFalse(fence.stageAtPresentationTime(current,next,updated,200L))
+        assertFalse(fence.cancelAtPresentationTime(target()))
+        assertTrue(fence.cancelAtPresentationTime(next))
+        frame(100,5000)
+        assertFalse(fence.stageAtPresentationTime(current,next,updated,100L))
+        assertTrue(fence.canReinstallInput(current))
+    }
+
     @Test fun firstStagedFrameCannotResurrectMaskedIncumbents() {
         val fence = SceneAtlasFrameFence()
         val previous = descriptor("old")

@@ -41,6 +41,8 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val sharedHeapResources: Map<String, HeapFragmentLease> = emptyMap(),
         val codedWidth: Int = width,
         val codedHeight: Int = height,
+        internal val effectiveProtection: String = "",
+        internal val firstNewPresentationTicks: Long? = null,
     ) {
         fun zero() {
             resources.values.forEach { it.fill(0) }
@@ -62,11 +64,16 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         validationOnly: Boolean = false,
         representationId: String = "grandvisor-protected-grid",
         describeConstantFrameRate: Boolean = false,
+        // Only the active publisher can supply a prefix. Its existing store
+        // already owns those bytes. Revalidate them but never transfer twice.
+        retainedPrefix: Int = 0,
     ): Package {
         require(representationId.matches(Regex("[a-zA-Z0-9_-]+")))
         require(!takeOwnership || !validationOnly) {
             "Validation cannot simultaneously transfer protected CMAF ownership"
         }
+        require(retainedPrefix in window.fragments.indices)
+        require(retainedPrefix == 0 || validationOnly || takeOwnership)
         val init = window.initializationSegment
         require(init.isNotEmpty()) { "Protected composed init segment is empty" }
         require(window.fragments.isNotEmpty()) { "Protected composed output window is empty" }
@@ -111,6 +118,14 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             protectionXml(init, widevinePssh)
         }
 
+        if (retainedPrefix > 0) {
+            val configuration = requireNotNull(track.hevcConfiguration)
+            require(configuration.parameterSetErrors.isEmpty() && configuration.sps.size == 1 &&
+                configuration.vps.size == 1 && configuration.pps.size == 1)
+            if (!clearOutput) ProtectedCmafSampleGroupCompatibility.requireTrackSafe(
+                track, "Rolling DASH boundary", outputInitialization = true)
+        }
+
         var previousSequence = 0L
         var previousEnd: Long? = null
         var sampleCount = 0
@@ -123,6 +138,9 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val pendingHeap = linkedMapOf<String, HeapFragmentLease>()
         var uniformSampleDuration: Long? = null
         var startsWithSap = true
+        var boundaryCadence = 0L
+        var presentationEnd: Long? = null
+        var firstNewPresentationTicks: Long? = null
         var rateKnown = describeConstantFrameRate && timescale <= Int.MAX_VALUE
         if (!validationOnly) resources["init.mp4"] = if (takeOwnership) init else init.copyOf()
 
@@ -158,11 +176,22 @@ internal object ProtectedHevcComposedDashPackageBuilder {
                 parsed.baseDecodeTimeTicks == fragment.baseDecodeTimeTicks &&
                 parsed.totalDurationTicks == fragment.durationTicks &&
                 parsed.sampleTimings.size == fragment.sampleCount) { "Composed fragment timeline mismatch" }
+            if (retainedPrefix > 0) {
+                require(index == 0 || fragment.sequenceNumber == previousSequence + 1L)
+                require(matchesWrittenSequence(fragment))
+                require(parsed.sencOverrideIvSize == null && parsed.sencOverrideKidIdentity == null)
+                if (!clearOutput) ProtectedCmafSampleGroupCompatibility.requireFragmentEquivalent(
+                    track, parsed, "Rolling DASH boundary")
+            }
             var nextDecode = fragment.baseDecodeTimeTicks
             val firstSample = parsed.sampleTimings.first()
             val firstPresentation = requireNotNull(firstSample.presentationTimeTicks)
             // A dependent first sample or leading pictures cannot be advertised as SAP type 1.
             val flags = firstSample.sampleFlags
+            if (retainedPrefix > 0) {
+                val leading = requireNotNull(flags) and 0x0c000000L
+                require(leading == 0L || leading == 0x08000000L)
+            }
             startsWithSap = startsWithSap && flags != null &&
                 (flags and 0x03010000L) == 0x02000000L
             for (sample in parsed.sampleTimings) {
@@ -170,10 +199,29 @@ internal object ProtectedHevcComposedDashPackageBuilder {
                 require(sample.decodeTimeTicks == nextDecode && duration > 0L) {
                     "Composed sample decode sequence is discontinuous"
                 }
+                if (retainedPrefix > 0) {
+                    if (boundaryCadence == 0L) boundaryCadence = duration
+                    require(duration == boundaryCadence)
+                }
                 nextDecode = Math.addExact(nextDecode, duration)
                 if (requireNotNull(sample.presentationTimeTicks) < firstPresentation) startsWithSap = false
             }
             require(nextDecode == Math.addExact(fragment.baseDecodeTimeTicks, fragment.durationTicks))
+            if (retainedPrefix > 0) {
+                // Decode order may differ from display order. The first SAP
+                // must still be the earliest presentation in each fragment.
+                // Prove a complete, non-overlapping display timeline across
+                // both windows before staging a crop against the first new PTS.
+                require(startsWithSap && firstPresentation >= presentationTimeOffsetTicks)
+                var nextPts = presentationEnd ?: firstPresentation
+                require(firstPresentation == nextPts)
+                if (index == retainedPrefix) firstNewPresentationTicks = firstPresentation
+                for (sample in parsed.sampleTimings.sortedBy { requireNotNull(it.presentationTimeTicks) }) {
+                    require(sample.presentationTimeTicks == nextPts)
+                    nextPts = Math.addExact(nextPts, requireNotNull(sample.durationTicks))
+                }
+                presentationEnd = nextPts
+            }
             if (rateKnown) {
                 val duration = uniformSampleDuration ?: parsed.sampleTimings.firstOrNull()?.durationTicks
                 rateKnown = duration != null && duration in 1L..Int.MAX_VALUE.toLong() && parsed.timingComplete &&
@@ -205,7 +253,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             )
             val name = "segment-${fragment.sequenceNumber}.m4s"
             urls.append("""<SegmentURL media="$name"/>""")
-            if (!validationOnly) {
+            if (!validationOnly && index >= retainedPrefix) {
                 val native = fragment.nativeMedia
                 val heap = fragment.sharedHeapMedia
                 if (takeOwnership && native != null) pendingNative[name] = native
@@ -289,7 +337,23 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             nativeResources = nativeResources, sharedHeapResources = sharedHeapResources,
             codedWidth = track.hevcConfiguration?.sps?.singleOrNull()?.width ?: width,
             codedHeight = track.hevcConfiguration?.sps?.singleOrNull()?.height ?: height,
+            effectiveProtection = protectionXml,
+            firstNewPresentationTicks = firstNewPresentationTicks,
         )
+    }
+
+    // Both GrandVisor output writers start with moof / mfhd v0. Never
+    // accept relabelled segments (e.g. sequence 1 from another capture).
+    private fun matchesWrittenSequence(fragment: ProtectedHevcLiveComposition.OutputFragment): Boolean {
+        if (fragment.size < 24) return false
+        val header = ByteArray(24)
+        val lease: FragmentReadLease? = fragment.nativeMedia ?: fragment.sharedHeapMedia
+        if (lease != null) lease.readTo(header, 0, 0, header.size)
+        else fragment.mediaFragment.copyInto(header, endIndex = header.size)
+        return u32(header, 0) in 24L..fragment.size.toLong() &&
+            u32(header, 4) == 0x6d6f6f66L && u32(header, 8) == 16L &&
+            u32(header, 12) == 0x6d666864L && u32(header, 16) == 0L &&
+            u32(header, 20) == fragment.sequenceNumber
     }
 
     /** Shared by the untouched CMAF audio representation in the local receiver manifest. */
@@ -536,7 +600,37 @@ internal class ProtectedDashResourceStore(
             app.grandvisor.MediaMemoryAccounting.Kind.DASH_EXCLUSIVE,
             exclusive.sumOf { it.size.toLong() }, exclusive.filter { it.users > 0 }.sumOf { it.size.toLong() })
     }
-    @Synchronized fun replace(next: ProtectedHevcComposedDashPackageBuilder.Package) {
+    // The caller holds the source's write lock, so Media3 can keep reading
+    // while the package builder inspects the current immutable backings.
+    @Synchronized private fun borrowPrefix(init: ByteArray, metadata: List<ProtectedHevcLiveComposition.OutputFragment>):
+        List<ProtectedHevcLiveComposition.OutputFragment> {
+        require(!retirementUnconfirmed && current.getValue("init.mp4").heap.contentEquals(init))
+        return metadata.map { item ->
+            val resource = current.getValue("segment-${item.sequenceNumber}.m4s")
+            item.copy(mediaFragment = resource.heap ?: ByteArray(0),
+                nativeMedia = resource.native as? NativeFragmentLease,
+                sharedHeapMedia = resource.native as? HeapFragmentLease)
+        }
+    }
+
+    // Do not expose the borrowed prefix to the caller. Only suffix resources
+    // can transfer to the next package, under the ordinary resident budget.
+    internal fun buildAppend(
+        metadata: List<ProtectedHevcLiveComposition.OutputFragment>,
+        suffix: ProtectedHevcLiveComposition.OutputWindow,
+        widevinePssh: ByteArray?, clock: RollingAtlasClock, clearOutput: Boolean,
+        codecFormatId: String, validationOnly: Boolean,
+    ): ProtectedHevcComposedDashPackageBuilder.Package {
+        val prefix = borrowPrefix(suffix.initializationSegment, metadata)
+        val combined = suffix.copy(fragments = prefix + suffix.fragments)
+        return ProtectedHevcComposedDashPackageBuilder.build(
+            combined, widevinePssh, clock.presentationOffsetTicks, clock.availabilityStartMs,
+            clearOutput, takeOwnership = !validationOnly, validationOnly = validationOnly,
+            representationId = codecFormatId, retainedPrefix = prefix.size)
+    }
+
+    @Synchronized fun replace(next: ProtectedHevcComposedDashPackageBuilder.Package,
+                              preserveSegments: Boolean = false) {
         check(!retirementUnconfirmed) { "Previous DASH owner retirement is unconfirmed" }
         // The publisher transfers detached, uniquely owned arrays. Reject aliasing
         // before changing the active map; otherwise retiring one name could erase
@@ -570,6 +664,14 @@ internal class ProtectedDashResourceStore(
                 nextResources[name] = previous
                 redundant += native
             } else nextResources[name] = Resource(null, native)
+        }
+        if (preserveSegments) {
+            current.forEach { (name, resource) ->
+                if (name.endsWith(".m4s")) {
+                    require(name !in nextResources && resource.backing !in nextBackings)
+                    nextResources[name] = resource
+                }
+            }
         }
         // The old window and any retired readers coexist with the candidate
         // until commit. Charge each backing once, even across distinct leases.
@@ -647,6 +749,16 @@ internal class ProtectedDashResourceStore(
     }
 }
 
+/** Admission applies only to the exact source publication and borrowed
+ * candidate checked. The renderer still owns the crop change at this PTS. */
+internal class RollingDashBoundary internal constructor(
+    val sequenceNumber: Long,
+    val decodeTimeTicks: Long,
+    val presentationTimeUs: Long,
+    internal val publication: Any,
+    internal val candidate: ProtectedHevcLiveComposition.OutputWindow,
+)
+
 internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = false,
                                           clock: RollingAtlasClock? = null) {
     // Matching protection only admits reuse of the video role. Each new MPD
@@ -663,6 +775,15 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
     private var presentationTimeOffsetTicks: Long? = clock?.presentationOffsetTicks
     private var availabilityStartTimeMs: Long? = clock?.availabilityStartMs
     private var clockTimescale: Long? = clock?.timescale
+
+    private var publication = Any()
+    private var highestAdvertised = 0L
+    private var effectiveProtection: String? = null
+    private var publishedMetadata = emptyList<ProtectedHevcLiveComposition.OutputFragment>()
+
+    private fun metadata(window: ProtectedHevcLiveComposition.OutputWindow) =
+        window.fragments.map { it.copy(mediaFragment = ByteArray(0), nativeMedia = null, sharedHeapMedia = null,
+            alignmentOffsetsMillis = emptyMap(), sourceSizes = emptyMap()) }
 
     @Synchronized fun clockAnchor(): RollingAtlasClock = RollingAtlasClock(
         requireNotNull(presentationTimeOffsetTicks), requireNotNull(availabilityStartTimeMs), requireNotNull(clockTimescale))
@@ -708,8 +829,13 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             // No multi-MB copies between validated window and Media3 package.
             // Once published, the resource store is its sole owner and securely
             // zeroes the buffers only when the last reader releases a lease.
+            val descriptors = metadata(window)
             resources.replace(next)
             transferred = true
+            publishedMetadata = descriptors
+            highestAdvertised = maxOf(highestAdvertised, last.sequenceNumber)
+            effectiveProtection = next.effectiveProtection
+            publication = Any()
             presentationTimeOffsetTicks = offset
             availabilityStartTimeMs = availability
             clockTimescale = timescale
@@ -732,6 +858,88 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
         }
     }
 
+    /** Read-only preflight on an independently owned suffix. No staged URL
+     * can be read before commit. Ordinary publishes invalidate all receipts. */
+    @Synchronized internal fun nextUnservedBoundary(
+        window: ProtectedHevcLiveComposition.OutputWindow,
+        widevinePssh: ByteArray?,
+        expectedRepresentationId: String?,
+        expectedClock: RollingAtlasClock,
+    ): RollingDashBoundary? {
+        if (!matchesRepresentation(expectedRepresentationId) || publishedMetadata.isEmpty() ||
+            clockAnchor() != expectedClock) return null
+        return admit {
+            val first = window.fragments.first()
+            val checked = buildBoundaryPackage(window, widevinePssh, validationOnly = true)
+            require(checked.effectiveProtection == effectiveProtection)
+            RollingDashBoundary(first.sequenceNumber, first.baseDecodeTimeTicks, boundaryUs(checked), publication, window)
+        }
+    }
+
+    private fun boundaryUs(candidate: ProtectedHevcComposedDashPackageBuilder.Package): Long {
+        val relative = Math.subtractExact(requireNotNull(candidate.firstNewPresentationTicks),
+            candidate.presentationTimeOffsetTicks)
+        return BigDecimal.valueOf(relative).multiply(BigDecimal.valueOf(1_000_000L))
+            .divide(BigDecimal.valueOf(requireNotNull(clockTimescale)), 0, RoundingMode.UNNECESSARY)
+            .longValueExactCompat()
+    }
+
+    private fun buildBoundaryPackage(window: ProtectedHevcLiveComposition.OutputWindow,
+                                     widevinePssh: ByteArray?, validationOnly: Boolean):
+        ProtectedHevcComposedDashPackageBuilder.Package {
+        require(window.fragments.size in 1..ProtectedOutputHistoryPolicy.MAX_ENTRIES)
+        require(publishedMetadata.size in 1..ProtectedOutputHistoryPolicy.MAX_ENTRIES)
+        val first = window.fragments.first()
+        require(first.sequenceNumber == highestAdvertised + 1L && first.timescale == clockTimescale)
+        return resources.buildAppend(publishedMetadata, window, widevinePssh, clockAnchor(),
+            clearOutput, codecFormatId, validationOnly)
+    }
+
+    /** Invalid optional offers leave playback untouched. Cancellation must
+     * still abort the surrounding capture and may not trigger a fallback. */
+    private inline fun <T> admit(action: () -> T): T? = try {
+        action()
+    } catch (cancelled: java.util.concurrent.CancellationException) {
+        throw cancelled
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    /** Revalidate the exact candidate under the publication lock. Success
+     * transfers window ownership, failure leaves the caller's window intact.
+     * PSSH is always borrowed. Already-open readers keep their own leases. */
+    @Synchronized internal fun publishAtBoundary(
+        window: ProtectedHevcLiveComposition.OutputWindow,
+        widevinePssh: ByteArray?,
+        boundary: RollingDashBoundary,
+    ): Boolean {
+        if (released || boundary.publication !== publication || boundary.candidate !== window) return false
+        val first = window.fragments.firstOrNull() ?: return false
+        if (first.sequenceNumber != boundary.sequenceNumber || first.baseDecodeTimeTicks != boundary.decodeTimeTicks)
+            return false
+        val committed = admit {
+            val next = buildBoundaryPackage(window, widevinePssh, validationOnly = false)
+            var transferred = false
+            try {
+                require(next.effectiveProtection == effectiveProtection && boundaryUs(next) == boundary.presentationTimeUs)
+                val descriptors = publishedMetadata + metadata(window)
+                resources.replace(next, preserveSegments = true)
+                transferred = true
+                descriptors
+            } finally {
+                if (!transferred) {
+                    next.nativeResources.values.forEach { it.close() }
+                    next.sharedHeapResources.values.forEach { it.close() }
+                }
+            }
+        } ?: return false
+        publishedMetadata = committed
+        highestAdvertised = committed.last().sequenceNumber
+        publication = Any()
+        window.fragments.forEach { it.closeRetained() }
+        return true
+    }
+
     fun dataSourceFactory(): DataSource.Factory = DataSource.Factory {
         ProtectedResourceDataSource(this)
     }
@@ -740,6 +948,8 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
     fun release() {
         if (released) return
         released = true
+        effectiveProtection = null
+        publishedMetadata = emptyList()
         resources.close()
     }
 

@@ -1254,13 +1254,16 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 display, config, contextGl, window, positionAttribute, uvAttribute,
                 asyncInput, transform) { videoShader.discardAttributes() }
         }
-        // An adaptive splice can draw the staged layout before Compose binds it.
-        // Only acknowledge the requested layout when that exact scene was drawn.
-        if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
-            lastSubmittedScene = model
+        // Keep the actual sample revision in the receipt. Only a timed
+        // crop can change coordinates under the same installed UI owner.
+        if (submittedVideo && lastSubmittedScene != sampledScene &&
+            (sampledScene == model || codecCorrelation?.atlasFence?.drewTimedCrop(model, sampledScene) == true)) {
+            val drawn = sampledScene
+            lastSubmittedScene = drawn
             post {
-                if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model)
-                    onSceneSubmitted(model)
+                if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model &&
+                    (drawn == model || codecCorrelation?.atlasFence?.drewTimedCrop(model, drawn) == true))
+                    onSceneSubmitted(drawn)
             }
         }
         if (submittedVideo && !firstFrameReported) {

@@ -1,7 +1,11 @@
 package app.grandvisor.cast
 
 import android.net.Uri
+import app.grandvisor.tiled.ArchiveFragmentLease
 import app.grandvisor.tiled.CmafHttpReader
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import app.grandvisor.tiled.HevcArchiveVodSession
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -42,6 +46,72 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     private val deadlines = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val stopped = AtomicBoolean(false)
     internal val videoFence = RelayVideoFence()
+    private class Successor(val session: HevcArchiveVodSession, val lease: AutoCloseable,
+                            val target: Int, parent: ArchiveFragmentLease) : AutoCloseable {
+        private val first = java.util.concurrent.atomic.AtomicReference<ArchiveFragmentLease?>(parent)
+
+        fun segment(group: Int): ArchiveFragmentLease {
+            if (group == target) first.getAndSet(null)?.let { return it }
+            return session.segmentLease(group)
+        }
+
+        override fun close() {
+            try { first.getAndSet(null)?.close() } finally { lease.close() }
+        }
+    }
+
+    @Volatile private var successor: Successor? = null
+
+    /** The caller rechecks receiver/load ownership on its original dispatcher.
+     * Only video changes. The URL, audio, captions and all admitted parents
+     * remain owned by the original session for the lifetime of the relay. */
+    internal suspend fun tryImproveBitrate(candidate: HevcArchiveVodSession,
+                                            proof: app.grandvisor.CastQualitySnapshot,
+                                            current: () -> Boolean = { true }): Boolean {
+        val authority = installedQuality ?: return false
+        val expected = videoFence.snapshot()
+        val boundary = expected.verifiedEndUs
+        val target = expected.admittedGroup + 1
+        if (stopped.get() || !metadataReady || expected.generation != 0L ||
+            boundary <= 0L || boundary != expected.admittedEndUs || boundary != expected.servedEndUs ||
+            expected.servedGroup != expected.admittedGroup || target !in 1 until session.segmentCount ||
+            !authority.sameAuthority(proof) || !current()) return false
+        // Own the pin outside runInterruptible so prompt cancellation during
+        // dispatch back to the sender cannot orphan either resource.
+        var pending: Successor? = null
+        try {
+            runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                if (!session.relayBitrateImproves(candidate, programmeLabel, target, boundary) ||
+                    stopped.get() || videoFence.snapshot() !== expected) return@runInterruptible
+                val parent = candidate.segmentLease(target)
+                try {
+                    val end = Math.addExact(boundary, candidate.probeGroupDurationUs(target) ?: return@runInterruptible)
+                    if (candidate.verifiedParentEndUs(target, parent) != end) return@runInterruptible
+                    pending = Successor(candidate, candidate.acquireLease(), target, parent)
+                } finally {
+                    if (pending == null) parent.close()
+                }
+            }
+            val prepared = pending ?: return false
+            currentCoroutineContext().ensureActive()
+            if (!current() || !authority.sameAuthority(proof)) return false
+            return synchronized(publicationLock) {
+                if (stopped.get() || !metadataReady) return@synchronized false
+                videoFence.reserve(expected, boundary, target, 1L) {
+                    successor = prepared
+                    pending = null
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            return false
+        } finally {
+            pending?.close()
+        }
+    }
+
     @Volatile private var releaseFailed = false
     @Volatile private var releaseCompleted = false
     /** Archive source dimensions are validated hvcC/SPS values. A retired
@@ -146,7 +216,8 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
             output.flush()
             if (status == 200 && request[0] == "GET" && mime == HLS) recordFirst("PLAYLIST", body.size, requestStartedNs)
         }
-        fun replyVideo(body: app.grandvisor.tiled.ArchiveFragmentLease, group: Int = -1, endUs: Long = -1L) {
+        fun replyVideo(body: ArchiveFragmentLease, group: Int = -1, endUs: Long = -1L,
+                       owner: HevcArchiveVodSession = session) {
             body.use { lease ->
                 val range = headers["range"]
                 val selected = RelayHttpRange.parse(range, lease.size)
@@ -157,7 +228,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                 val extra = "Accept-Ranges: bytes\r\n" + if (range == null) ""
                     else "Content-Range: bytes ${selected.start}-${selected.end}/${lease.size}\r\n"
                 val complete = group >= 0 && request[0] == "GET" && selected.length == lease.size
-                val verified = if (complete) session.verifiedParentEndUs(group, lease) else null
+                val verified = if (complete) owner.verifiedParentEndUs(group, lease) else null
                 val output = replyHeaders(if (range == null) 200 else 206, "video/mp4", selected.length, extra)
                 if (request[0] == "GET") lease.writeTo(output, selected.start, selected.length)
                 output.flush()
@@ -213,8 +284,12 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                     val group = name.removePrefix("s-").removeSuffix(".m4s").toInt()
                     val endUs = requireNotNull(session.probeGroupStartUs(group)) +
                         requireNotNull(session.probeGroupDurationUs(group))
-                    videoFence.admit(group, endUs)
-                    replyVideo(session.segmentLease(group), group, endUs)
+                    val generation = videoFence.admit(group, endUs)
+                    if (generation == 0L) replyVideo(session.segmentLease(group), group, endUs)
+                    else {
+                        val selected = checkNotNull(successor)
+                        replyVideo(selected.segment(group), group, endUs, selected.session)
+                    }
                 }
                 name.startsWith("a-") -> {
                     val uri = resources[name]
@@ -350,7 +425,9 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     }
 
     override fun close() {
-        if (!stopped.compareAndSet(false, true)) return
+        synchronized(publicationLock) {
+            if (!stopped.compareAndSet(false, true)) return
+        }
         val steps = app.grandvisor.scene.SceneReleaseSteps { step, error ->
             releaseFailed = true
             android.util.Log.w("PitwallCast", "ARCHIVE_RELAY_RELEASE_FAILED step=$step type=${error.javaClass.simpleName}")
@@ -365,6 +442,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
         steps.run("acceptor") { accepting.shutdownNow() }
         steps.run("workers") { workers.shutdownNow() }
         steps.run("deadlines") { deadlines.shutdownNow() }
+        steps.run("successor-lease") { successor?.close() }
         steps.run("archive-lease") { lease.close() }
         synchronized(publicationLock) {
             metadataReady = false

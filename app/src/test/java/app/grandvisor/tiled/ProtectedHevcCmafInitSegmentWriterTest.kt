@@ -338,6 +338,82 @@ class ProtectedHevcCmafInitSegmentWriterTest {
     }
 
 
+    @Test fun rollingBoundaryRequiresUnservedContiguousSapAndPreservesPriorReaders() {
+        // VPS/SPS/PPS from the synthetic source_tiled_2x2 fixture. Payloads
+        // exercise container timing and ownership only, never a real CDM.
+        fun hex(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val vps = hex("40010c02ffff0160000003008000000300000300ba0000170240")
+        val sps = hex("4201020160000003008000000300000300ba0000a00808081717924ca20100000303e8000061a808")
+        val pps = hex("4401c07184949920")
+        val size = HevcParameterSets.parseSps(sps)
+        val clear = HevcClearCmafInitSegmentWriter.writeSource(7L, 90_000L, vps, sps, pps)
+        for (isClear in listOf(true, false)) {
+            val init = if (isClear) clear else protectInit(clear, "hev1")
+            val pssh = if (isClear) null else byteArrayOf(1, 2, 3)
+            val source = ProtectedHevcLiveDashSource(clearOutput = isClear)
+            fun window(number: Long, dts: Long = 900_000L + (number-1)*3600,
+                       flags: Long = 0x02000000L, offset: Long = 0L, duration: Long = 3_600L,
+                       written: Long = number): ProtectedHevcLiveComposition.OutputWindow {
+                val data = u32(32) + ByteArray(32) { number.toByte() }
+                val iv = ByteArray(16) { number.toByte() }
+                val media = if (isClear) HevcClearCmafFragmentWriter.write(7L, written, dts,
+                    listOf(HevcClearCmafFragmentWriter.Sample(data, duration, offset, flags)), false, false)
+                else ProtectedHevcCmafFragmentWriter.write(init,
+                    ProtectedHevcCmafFragmentWriter.Request(7L, dts, written, 16, listOf(
+                        ProtectedHevcCmafFragmentWriter.Sample(data,
+                            listOf(CmafBoxInspector.SubsampleEncryptionRange(data.size - 16, 16L)), iv,
+                            ProtectedValueFingerprint.fromBytes("iv", iv), duration, flags, offset))))
+                return ProtectedHevcLiveComposition.OutputWindow(init.copyOf(), listOf(
+                    ProtectedHevcLiveComposition.OutputFragment(number, media, 90_000L, dts, duration,
+                        1, size.displayWidth, size.displayHeight, emptyMap())))
+            }
+            fun open(name: String) = source.dataSourceFactory().createDataSource().also {
+                it.open(androidx.media3.datasource.DataSpec(Uri.parse("https://example.test/$name")))
+            }
+            fun read(input: androidx.media3.datasource.DataSource): ByteArray {
+                val bytes = ByteArray(64 * 1024)
+                return try { bytes.copyOf(input.read(bytes, 0, bytes.size)) } finally { input.close() }
+            }
+            try {
+                val old = window(1)
+                val original = old.fragments.single().copyMediaBytes()
+                source.publish(old, pssh)
+                val clock = source.clockAnchor()
+                val id = source.codecFormatId
+                val next = window(2)
+                fun check(input: ProtectedHevcLiveComposition.OutputWindow) =
+                    source.nextUnservedBoundary(input, pssh, id, clock)
+                assertTrue(source.nextUnservedBoundary(next, pssh, "other", clock) == null)
+                assertTrue(source.nextUnservedBoundary(next, pssh, id, clock.copy(availabilityStartMs = 1L)) == null)
+                for (invalid in listOf(window(1), window(3), window(2, dts = 903_601L),
+                    window(2, written = 1), window(2, flags = 0x01010000L), window(2, offset = 1),
+                    window(2, duration = 1_800L), window(2).copy(initializationSegment = init + box("free", u32(0))))) {
+                    assertTrue(check(invalid) == null)
+                    invalid.zero()
+                }
+                val stale = requireNotNull(check(next))
+                source.publish(window(1), pssh)
+                assertTrue(!source.publishAtBoundary(next, pssh, stale))
+                val boundary = requireNotNull(check(next))
+                assertEquals(2L, boundary.sequenceNumber)
+                assertEquals(903_600L, boundary.decodeTimeTicks)
+                assertEquals(40_000L, boundary.presentationTimeUs)
+                if (!isClear) assertTrue(!source.publishAtBoundary(next, byteArrayOf(4), boundary))
+                assertArrayEquals(init, next.initializationSegment)
+                assertTrue(source.publishAtBoundary(next, pssh, boundary))
+                assertTrue(!source.publishAtBoundary(next, pssh, boundary))
+                val manifest = read(open("manifest.mpd")).decodeToString()
+                assertTrue(manifest.contains("segment-1.m4s") && manifest.contains("segment-2.m4s"))
+                assertArrayEquals(original, read(open("segment-1.m4s")))
+                val held = open("segment-1.m4s")
+                source.publish(window(3), pssh)
+                assertArrayEquals(original, read(held))
+                assertThrows(java.io.IOException::class.java) { open("segment-1.m4s") }
+                assertEquals(clock, source.clockAnchor())
+            } finally { source.release() }
+        }
+    }
+
     @Test fun progressiveNativeCandidateCacheRequiresExactSampleAndGeometry() {
         val sets=List(3){i->byteArrayOf(0x40,1,i.toByte())}
         val source=listOf(sets)

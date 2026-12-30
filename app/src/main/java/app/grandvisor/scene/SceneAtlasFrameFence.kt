@@ -35,6 +35,14 @@ internal class SceneAtlasFrameFence {
     )
     private var reducedThroughNs = 0L
     private var staged: Change? = null
+    // A continuous verified timeline may have one crop boundary. The
+    // player, representation and UI layout owner stay installed across it.
+    private class TimedCrop(val target: InstalledAtlasDescriptor, val scene: VideoScene, val firstUs: Long) {
+        var cancellable = true
+        var sampledLatch = 0L
+    }
+    private var timedCrop: TimedCrop? = null
+    private var highestCallbackUs = -1L
     private var publishedScene: VideoScene? = null
     private var sampleScene: VideoScene? = null
     private var candidateFrame = false
@@ -55,7 +63,7 @@ internal class SceneAtlasFrameFence {
             installed?.codecFormatId == next.codecFormatId && outputAcknowledged && surface != null
 
     @Synchronized fun canReinstallInput(descriptor:InstalledAtlasDescriptor):Boolean =
-        installed===descriptor && staged==null && outputAcknowledged && surface!=null &&
+        installed===descriptor && staged==null && timedCrop==null && outputAcknowledged && surface!=null &&
             surfaceGeneration==descriptor.generation
 
     @Synchronized fun installedDescriptor(): InstalledAtlasDescriptor? = installed
@@ -76,6 +84,8 @@ internal class SceneAtlasFrameFence {
             scene.sourceRevision == descriptor.sourceRevision && scene.codecFormatId == descriptor.codecFormatId)
         invalidateSubmission?.invoke()
         installed = descriptor
+        timedCrop = null
+        highestCallbackUs = -1L
         waitingForTimeline = descriptor != null && awaitTimeline
         staged = null
         sampleScene = null
@@ -101,10 +111,49 @@ internal class SceneAtlasFrameFence {
         return true
     }
 
+    /** The caller must reserve an unserved boundary
+     * in the same media timebase as codecFrame before staging. A seek on
+     * that timeline clears callback evidence but keeps both crop maps. */
+    @Synchronized fun stageAtPresentationTime(current: InstalledAtlasDescriptor, next: InstalledAtlasDescriptor,
+                                              scene: VideoScene, firstUs: Long, currentScene: VideoScene? = null): Boolean {
+        val old = publishedScene ?: currentScene ?: return false
+        val incumbent = current.scene(old.width, old.height, old.windows.toList())
+        val verified = next.scene(scene.width, scene.height, scene.windows.toList())
+        if (!canReinstallInput(current) || waitingForTimeline || compatibleSubmission != null ||
+            compatibleFloorPtsNs != 0L || firstUs !in 1..Long.MAX_VALUE / 1000L || firstUs <= highestCallbackUs ||
+            current.owner !== next.owner || current.generation != next.generation ||
+            current.codecFormatId != next.codecFormatId || current.sourceLabels != next.sourceLabels ||
+            current.sourceLabels.size != current.encodedSlots || current.encodedSlots != next.encodedSlots ||
+            current.displayWidth != next.displayWidth || current.displayHeight != next.displayHeight ||
+            current.codedWidth != next.codedWidth || current.codedHeight != next.codedHeight ||
+            current.frameRate != next.frameRate || current.sourceRevision == next.sourceRevision ||
+            old.sourceRevision != current.sourceRevision || old.sources != current.encodedSlots ||
+            !old.sameEncodedAtlasAs(incumbent) || old.sameEncodedAtlasAs(scene) ||
+            scene.sourceRevision != next.sourceRevision || scene.sources != next.encodedSlots ||
+            !scene.sameEncodedAtlasAs(verified) ||
+            verified.windows.map { it.source }.sorted() != next.sourceLabels.indices.toList() ||
+            incumbent.windows.associate { it.id to it.source } != verified.windows.associate { it.id to it.source }) return false
+        try {
+            incumbent.quads()
+            verified.quads()
+        } catch (_: IllegalArgumentException) { return false }
+        publishedScene = incumbent
+        timedCrop = TimedCrop(next, verified, firstUs)
+        return true
+    }
+
+    /** Only the owner of an unused reservation may roll it back. */
+    @Synchronized fun cancelAtPresentationTime(next: InstalledAtlasDescriptor): Boolean {
+        val crop = timedCrop ?: return false
+        if (crop.target !== next || !crop.cancellable || highestCallbackUs >= crop.firstUs) return false
+        timedCrop = null
+        return true
+    }
+
     @Synchronized fun stageAdaptive(previous: InstalledAtlasDescriptor, target: InstalledAtlasDescriptor,
                                     scene: VideoScene, startUs: Long, hiddenTileIds: Set<Int> = emptySet(),
                                     source: Any? = null): Boolean {
-        if (installed !== previous || previous.owner !== target.owner || staged != null ||
+        if (installed !== previous || previous.owner !== target.owner || staged != null || timedCrop != null ||
             !outputAcknowledged || surface == null || target.generation != previous.generation ||
             target.codecFormatId == previous.codecFormatId || target.codecFormatId == null ||
             startUs !in 0..Long.MAX_VALUE / 1000 || scene.codecFormatId != target.codecFormatId ||
@@ -218,8 +267,27 @@ internal class SceneAtlasFrameFence {
     // the new selection. Sample that image with its own immutable coordinates.
     @Synchronized fun sceneForSample(model: VideoScene): VideoScene {
         val next = sampleScene ?: return model
+        timedCrop?.let { crop ->
+            if (model.atlasGeneration != next.atlasGeneration || model.codecFormatId != next.codecFormatId) return model
+            crop.sampledLatch = eligibleLatch
+            if (model.sourceRevision == next.sourceRevision && model.sameEncodedAtlasAs(next)) return model
+            if (model.width == next.width && model.height == next.height && model.windows == next.windows &&
+                model.submissionRevision == next.submissionRevision) return next
+            return next.copy(width = model.width, height = model.height, windows = model.windows,
+                submissionRevision = model.submissionRevision)
+        }
         return if (model.atlasGeneration == next.atlasGeneration && model.codecFormatId != next.codecFormatId)
             next else model
+    }
+
+    /** Keep the authorized UI revision bound throughout the latch check.
+     * Only a verified timed crop may override its sampling coordinates. */
+    @Synchronized fun boundSceneForSample(owner: Any?, model: VideoScene, timestampNs: Long, latchNs: Long,
+                                          retainAuthorizedInput: Boolean): VideoScene? {
+        val bound = retainAuthorizedInput || timedCrop != null
+        if (bound && !ownsScene(model)) return null
+        if (!allows(owner, model.atlasGeneration, timestampNs, latchNs, model.sourceRevision.takeIf { bound })) return null
+        return if (timedCrop == null) model else sceneForSample(model)
     }
 
     /** The encoded image, Media3 format ID and attached Surface stay the same.
@@ -227,7 +295,7 @@ internal class SceneAtlasFrameFence {
     @Synchronized fun relabelCompatible(
         previous: InstalledAtlasDescriptor, next: InstalledAtlasDescriptor, firstCandidatePtsUs: Long,
     ): Boolean {
-        if (firstCandidatePtsUs !in 0..(Long.MAX_VALUE / 1000L) ||
+        if (timedCrop != null || firstCandidatePtsUs !in 0..(Long.MAX_VALUE / 1000L) ||
             firstCandidatePtsUs * 1000L < compatibleFloorPtsNs ||
             installed !== previous || next.owner !== previous.owner ||
             next.generation != previous.generation || !outputAcknowledged ||
@@ -283,7 +351,7 @@ internal class SceneAtlasFrameFence {
     // surface reset. A proven whole-timeline reader is the only exception.
     // Fence the graph change and floor change together against codec callbacks.
     @Synchronized fun rebasePublished(id:String, rebase:()->Boolean):Boolean {
-        if (staged!=null || installed?.codecFormatId!=id || !outputAcknowledged ||
+        if (staged!=null || timedCrop!=null || installed?.codecFormatId!=id || !outputAcknowledged ||
             compatibleSubmission!=null || !rebase()) return false
         compatibleFloorPtsNs=0L
         clearFrames()
@@ -291,13 +359,16 @@ internal class SceneAtlasFrameFence {
     }
 
     @Synchronized fun clearFrames() {
+        timedCrop?.let { it.cancellable = false; it.sampledLatch = 0L }
         reducedThroughNs = 0L
         lastSubmittedLatch = 0L
         lastSubmittedPtsUs = -1L
         next = 0L
         eligibleLatch = 0L
         candidateFrame = false
-        sampleScene = publishedScene
+        // A clear renderer may already own the previous texture between
+        // allows() and sceneForSample(). Invalidate its receipt, not its UVs.
+        if (timedCrop == null) sampleScene = publishedScene
         invalidateSubmission?.invoke()
         staged?.submittedUs = -1L
         submitted = 0L
@@ -310,6 +381,7 @@ internal class SceneAtlasFrameFence {
         val atlas = staged?.target?.takeIf { it.codecFormatId == id } ?: installed ?: return
         if (surface == null || surfaceGeneration != atlas.generation ||
             ptsUs < 0L || ptsUs > Long.MAX_VALUE / 1000L || callbackNs <= 0L) return
+        if (id == atlas.codecFormatId) highestCallbackUs = maxOf(highestCallbackUs, ptsUs)
         val slot = (next++ % pts.size).toInt()
         pts[slot] = ptsUs * 1000L
         codecPts[slot] = codecTimeUs * 1000L
@@ -355,11 +427,17 @@ internal class SceneAtlasFrameFence {
             pts[match] >= change.startNs
         val allowed = candidateFrame || (representations[match] == atlas.codecFormatId &&
             pts[match] >= compatibleFloorPtsNs && (change == null || change.submittedUs < 0L))
-        if (allowed) sampleScene = if (candidateFrame) change?.scene else publishedScene
         if (allowed) {
             eligibleLatch = latchNs
             eligiblePtsUs = pts[match] / 1000L
             eligibleCallbackNs = callbacks[match]
+            val crop = timedCrop
+            crop?.sampledLatch = 0L
+            sampleScene = when {
+                candidateFrame -> change?.scene
+                crop != null && eligiblePtsUs >= crop.firstUs -> crop.scene
+                else -> publishedScene
+            }
         }
         return allowed
     }
@@ -372,6 +450,7 @@ internal class SceneAtlasFrameFence {
             installed?.generation != generation || !outputAcknowledged || latchNs <= 0L ||
             latchNs <= reducedThroughNs || latchNs != eligibleLatch) return false
         if (boundRevision != null && (boundRevision != installed?.sourceRevision || staged != null)) return false
+        timedCrop?.let { if (eligiblePtsUs >= it.firstUs && it.sampledLatch != latchNs) return false }
         if (latchNs > lastSubmittedLatch) {
             lastSubmittedLatch = latchNs
             lastSubmittedPtsUs = eligiblePtsUs
@@ -402,9 +481,25 @@ internal class SceneAtlasFrameFence {
 
     // Only the same published representation and surface can corroborate
     // motion. Redrawing the last texture never advances its media time.
+    /** A timed crop may change sampling without changing UI coordinates.
+     * Ordinary staged layouts must still wait for their exact UI model. */
+    @Synchronized fun drewTimedCrop(model: VideoScene, drawn: VideoScene): Boolean {
+        val crop = timedCrop ?: return false
+        return ownsScene(model) && submittedDescriptor() === crop.target &&
+            drawn.sourceRevision == crop.target.sourceRevision &&
+            drawn.atlasGeneration == model.atlasGeneration && drawn.codecFormatId == model.codecFormatId &&
+            drawn.width == model.width && drawn.height == model.height && drawn.windows == model.windows &&
+            drawn.submissionRevision == model.submissionRevision && drawn.sameEncodedAtlasAs(crop.scene)
+    }
+
+    @Synchronized fun submittedDescriptor(): InstalledAtlasDescriptor? {
+        if (lastSubmittedPtsUs < 0 || staged != null || submitted != installed?.generation ||
+            !outputAcknowledged || surface == null) return null
+        return timedCrop?.takeIf { lastSubmittedPtsUs >= it.firstUs }?.target ?: installed
+    }
+
     @Synchronized fun installedSubmissionUs(atlas: InstalledAtlasDescriptor): Long? =
-        lastSubmittedPtsUs.takeIf { it >= 0 && installed === atlas && staged == null &&
-            submitted == atlas.generation && outputAcknowledged && surface != null }
+        lastSubmittedPtsUs.takeIf { submittedDescriptor() === atlas }
 
     @Synchronized fun submittedFrameCount(): Long = uniqueSubmissions
 
