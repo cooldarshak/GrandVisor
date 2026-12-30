@@ -260,7 +260,7 @@ internal object ProtectedHevcLiveComposition {
         @Volatile var hasPublishedOutput: Boolean = false
         // Monitor-owned exclusive provisional initialization transaction.
         // This is never a publication or a pending-init cache admission.
-        var coldOwner:Any?=null
+        @Volatile var coldOwner:Any?=null
 
         fun clear() {
             coldOwner=null
@@ -1014,18 +1014,24 @@ internal object ProtectedHevcLiveComposition {
         private val earlyPictures=ProtectedProgressivePictureCache<BufferedPicture,ProtectedHevcPictureComposer.PlannedPicture>()
         private var pictureAttempts=0
         private var publishedPictures=0
+        // Constructed while the session owns its initialization. A prefix can
+        // outlive retirement of that session, so never pass its mutable bytes
+        // to a worker. Only copy init data for lanes that actually send prefixes.
+        private val prefixInputs = mutableMapOf<String,FeedState>()
+        private val timescales = session.feeds.mapValues { it.value.track?.timescale }
+        private val priorOrdinal = session.lastComposedMasterSequenceOrdinal
         private var lastAlignedCount=0
         override val acceptsPrefixes get()=earlyNative!=null&&app.grandvisor.PlanRProduction.current===trial
-        private var closed = false
+        @Volatile private var closed = false
         private fun current(): Boolean = !closed && !session.retired &&
-            sessions[session.group] === session && session.coldOwner===coldOwner && isCurrent() &&
+            sessionIndex[session.group] === session && session.coldOwner===coldOwner && isCurrent() &&
             session.labels.indices.all { i ->
                 session.feeds.getValue(session.labels[i]).sourceRevision == revisions[i]
             }
 
         override fun prefix(label:String,bytes:ByteArray,committed:Int){
             arrivedByLabel[label]=committed to bytes.size
-            synchronized(ProtectedHevcLiveComposition){
+            synchronized(this){
             // Private, epoch-bound native preparation. A provisional owner must
             // still compare its recovered triplets with the complete response.
             // Optional failures use the original complete-response proof.
@@ -1040,7 +1046,12 @@ internal object ProtectedHevcLiveComposition {
                     // Avoid reparsing incomplete metadata on tiny HTTP reads.
                     if(committed<bytes.size&&committed-(attemptedAt[label]?:-16384)<16384)return@synchronized
                     attemptedAt[label]=committed
-                    val state=session.feeds.getValue(label)
+                    val state=prefixInputs.getOrPut(label) {
+                        synchronized(ProtectedHevcLiveComposition) {
+                            requireCaptureCurrent(::current)
+                            session.feeds.getValue(label).inputSnapshot()
+                        }
+                    }
                     val cursor=ProtectedHevcCmafSampleExtractor.openPrefix(
                         requireNotNull(state.initializationSegment),bytes,committed,
                         requireNotNull(state.track?.hevcConfiguration),::current)?:return@synchronized
@@ -1104,7 +1115,7 @@ internal object ProtectedHevcLiveComposition {
                 val pictures=prepared[label]?.window?.pictures?:prefixes[label]?.builder?.picturesForAlignment()
                     ?:return
                 HevcPictureSequenceAligner.FeedWindow(label,
-                    requireNotNull(session.feeds.getValue(label).track?.timescale),pictures)
+                    requireNotNull(timescales[label]),pictures)
             }
             val available=windows.minOf{it.samples.size}
             // Amortize prefix alignment and cap work performed in a read callback.
@@ -1119,7 +1130,7 @@ internal object ProtectedHevcLiveComposition {
                 for(match in proof.matches){
                     if(!active()||!networkPending()||!earlyPictures.hasCapacity||attempted>=8)break
                     val ordinal=match.sampleEvidenceByFeed.getValue(session.labels.first()).sequenceSampleOrdinal
-                    if(ordinal<=session.lastComposedMasterSequenceOrdinal||earlyPictures.contains(ordinal))continue
+                    if(ordinal<=priorOrdinal||earlyPictures.contains(ordinal))continue
                     val buffers=session.labels.map{label->
                         val evidence=match.sampleEvidenceByFeed.getValue(label)
                         prepared[label]?.window?.buffers?.get(evidence.sequenceSampleOrdinal)
@@ -1163,9 +1174,13 @@ internal object ProtectedHevcLiveComposition {
             var snapshot:FeedState?=null
             var pending:PreparedWindow?=null
             try {
-                val stagedWindow=synchronized(ProtectedHevcLiveComposition) {
+                val stagedWindow=synchronized(this) {
                     requireCaptureCurrent(::current)
-                    val state = session.feeds.getValue(item.label)
+                    val state = prefixInputs.remove(item.label) ?: synchronized(ProtectedHevcLiveComposition) {
+                        requireCaptureCurrent(::current)
+                        session.feeds.getValue(item.label).inputSnapshot()
+                    }
+                    snapshot=state
                     require(item.label !in prepared &&
                         !item.report.initializationSegmentPresent && item.report.errors.isEmpty() &&
                         item.report.fragments.singleOrNull()?.trackId == state.track?.trackId) {
@@ -1175,7 +1190,6 @@ internal object ProtectedHevcLiveComposition {
                         if(it.cursor.matchesComplete(item.bytes,item.report))it.builder.finish(it.cursor.info)
                         else {earlyNative?.clear();earlyPictures.close();null}
                     }
-                    if(staged==null) snapshot=state.inputSnapshot()
                     staged
                 }
                 // The complete extraction can overlap other camera workers.
@@ -1184,7 +1198,7 @@ internal object ProtectedHevcLiveComposition {
                     !session.retired && isCurrent()
                 }
                 pending=window
-                synchronized(ProtectedHevcLiveComposition) {
+                synchronized(this) {
                     requireCaptureCurrent(::current)
                     require(item.label !in prepared) { "Duplicate protected camera completion" }
                     prepared[item.label] = Candidate(item, window)
@@ -1214,7 +1228,7 @@ internal object ProtectedHevcLiveComposition {
                 coldConfirmed
             }
 
-        override fun commit(media: List<AlignedMedia>): Unit = synchronized(ProtectedHevcLiveComposition) {
+        @Synchronized override fun commit(media: List<AlignedMedia>): Unit = synchronized(ProtectedHevcLiveComposition) {
             requireCaptureCurrent(::current)
             try {
                 check(coldOwner==null||coldConfirmed){"Cold in-band initialization was not independently confirmed"}
@@ -1245,14 +1259,14 @@ internal object ProtectedHevcLiveComposition {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (!session.retired && sessions[session.group] === session && isCurrent())
+                if (!session.retired && sessionIndex[session.group] === session && isCurrent())
                     stateFailure(session, (error.message ?: error.javaClass.simpleName)
                         .filter { it.isLetterOrDigit() || it in " .,:;_-/()" }.take(450))
                 throw error
             } finally { close() }
         }
 
-        override fun close(): Unit = synchronized(ProtectedHevcLiveComposition) {
+        @Synchronized override fun close(): Unit = synchronized(ProtectedHevcLiveComposition) {
             if (!closed) {
                 closed = true
                 try{
@@ -1266,6 +1280,8 @@ internal object ProtectedHevcLiveComposition {
                     prepared.values.forEach { it.window.close() }
                     prepared.clear()
                 }finally{
+                    prefixInputs.values.forEach(FeedState::clearAll)
+                    prefixInputs.clear()
                     try{earlyPictures.close()}finally{
                         try{earlyNative?.clear()}finally{
                             try{reservation?.close()}finally{
