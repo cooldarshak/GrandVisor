@@ -183,3 +183,19 @@ class TileFitSelectionFactory(
         const val KEEP_BEFORE_UPGRADE_MS = 4_000L
     }
 }
+
+/** Do not reinstall the same fallback. Auto, an unknown source, or an
+ * effective downgrade must keep the normal policy-change path. */
+internal fun sameExplicitFallback(labels:List<String>,choices:List<VideoQuality>,
+    installed:Map<String,Pair<Int,Int>>, proposed:Map<String,Pair<Int,Int>>):Boolean {
+    if (labels.isEmpty() || choices.size != labels.size || labels.toSet().size != labels.size ||
+        installed.size != labels.size || proposed != installed) return false
+    var below = false
+    for ((i,label) in labels.withIndex()) {
+        val (width,height) = installed[label] ?: return false
+        val cap = choices[i]
+        if (cap == VideoQuality.AUTO || width !in 1..cap.maxWidth || height !in 1..cap.targetHeight) return false
+        if (height < cap.targetHeight) below = true
+    }
+    return below
+}

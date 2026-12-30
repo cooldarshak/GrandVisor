@@ -3611,6 +3611,7 @@ class FeedPlayer(
         window: ProtectedHevcLiveComposition.OutputWindow,
         widevinePssh: ByteArray?, clearOutput: Boolean,
         onInstallStarting: () -> Unit = {},
+        onInstalled: () -> Unit = {},
         validatePrepared: () -> Unit,
     ) {
         var transferred = false
@@ -3642,6 +3643,9 @@ class FeedPlayer(
                 val resume = player.playWhenReady
                 onInstallStarting()
                 installPreparedProtectedPlayback(prepared,proposed,playWhenReady=false,validatePrepared=validatePrepared)
+                // Still on the playback looper. A rejected install has already
+                // rolled back and must leave the incumbent producer running.
+                onInstalled()
                 val installed = checkNotNull(protectedLiveDashSource)
                 // The live window can be clipped by Media3. Its actual timeline,
                 // not the source manifest estimate, authorizes the final seek.

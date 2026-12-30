@@ -3,7 +3,14 @@ package app.grandvisor.tiled
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import app.grandvisor.ManifestProtocol
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +85,60 @@ class F1DashFeedCaptureTest {
                 assertNotNull(snapshot.failure)
             } finally { capture.reset() }
         }
+    }
+
+    @Test fun fifthDashInitializationReadsWhileTwoInspectionsRemainBlocked() = runBlocking<Unit> {
+        val requests = Semaphore(4)
+        val reads = DashInitializationReads(5, requests)
+        val release = CompletableDeferred<Unit>()
+        val opened = CompletableDeferred<Unit>()
+        val bodies = List(5) { byteArrayOf((it + 1).toByte()) }
+        val order = mutableListOf<Int>()
+        val inspecting = mutableListOf<Int>()
+        try {
+            val tasks = bodies.indices.map { lane ->
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    reads.load(lane, read = {
+                        order.add(lane)
+                        if (order.size == bodies.size) opened.complete(Unit)
+                        bodies[lane]
+                    }) { bytes ->
+                        inspecting.add(lane)
+                        release.await()
+                        bytes.single().toInt()
+                    }
+                }
+            }
+            try {
+                withTimeout(2000) { opened.await() }
+                assertEquals(bodies.indices.toList(), order)
+                assertEquals(listOf(0,1), inspecting)
+                assertEquals(4, requests.availablePermits)
+                tasks.last().cancelAndJoin()
+                assertSame(bodies.last(), reads.bytes(4))
+            } finally { release.complete(Unit) }
+            assertEquals(listOf(1,2,3,4), tasks.dropLast(1).awaitAll())
+            assertFalse(4 in inspecting)
+        } finally { reads.close() }
+        assertTrue(bodies.all { it.single() == 0.toByte() })
+        assertEquals(4, requests.availablePermits)
+    }
+
+    @Test fun invalidDashInitializationReleasesItsNetworkSlotAndRetainsWipeOwnership() = runBlocking<Unit> {
+        val requests = Semaphore(1)
+        val reads = DashInitializationReads(1, requests)
+        val body = byteArrayOf(42)
+        try {
+            val failure = runCatching {
+                reads.load<Unit>(0, read = { body }) {
+                    assertEquals(1, requests.availablePermits)
+                    throw IOException("invalid initialization")
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            assertSame(body, reads.bytes(0))
+        } finally { reads.close() }
+        assertEquals(0, body.single().toInt())
     }
 
     @Test fun independentDashInitializationOverlapsOtherManifestsAndRejectsInvalidInit() = runBlocking {

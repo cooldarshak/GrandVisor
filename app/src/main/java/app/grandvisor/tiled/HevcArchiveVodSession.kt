@@ -1471,6 +1471,8 @@ internal class HevcArchiveVodSession(
     // The interrupted probe cannot wait on its own cancellation path. Its
     // successor runs on IO and must observe real network-worker retirement.
     private val retiringCameraBatch = java.util.concurrent.atomic.AtomicReference<ArchiveFetchBatch<*>?>()
+    @Volatile private var activeShadow: CameraCoordinator.Plan? = null
+    internal fun cameraShadowAtArm(group: Int) = activeShadow?.takeIf { it.group == group }
     @Volatile private var activeTransfer: app.grandvisor.CameraDecision.Transfer? = null
     // Capture at arm, never resolve a plan by group after the asynchronous
     // splice. A retry may already own this same group when the surface fires.
@@ -1763,6 +1765,7 @@ internal class HevcArchiveVodSession(
                         CameraCoordinator.forecast(actionTrace,spec.group,sample,spec.startUs,spec.endUs,
                         workers,busy,sample.recentReadMs.takeIf { it>0 } ?: -1L,false,false)
                 }
+                activeShadow = actionTrace?.let { CameraCoordinator.plan(it,spec.group) }
                 val considerPrior = (sample.previousKeyframeTrial || sample.ordinaryRecovery) &&
                     lookbackGroup < 0 && spec.startUs == group.startUs
                 val programmeBusy = considerPrior && app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0
@@ -2021,7 +2024,7 @@ internal class HevcArchiveVodSession(
         if (prepared == null) throw IOException("No independent camera group could be prepared in time")
         preparedMovingCameraGroup = prepared.group
         activeTransfer?.takeIf { it.group==prepared.group }?.staged()
-        CameraCoordinator.staged(actionTrace,prepared.group)
+        cameraShadowAtArm(prepared.group)?.let(CameraCoordinator::staged)
         val previous = groups.getOrNull(prepared.group - 1)
         val canUsePrior = (currentClock.previousKeyframeTrial || currentClock.ordinaryRecovery) &&
             prepared.startUs == groups[prepared.group].startUs && recoveryThermalRoom
@@ -3156,6 +3159,7 @@ internal class HevcArchiveVodSession(
         nativeDemand = null // never use the pre-seek clock for the new target
         finiteReuse?.playbackPosition(targetUs)
         activeTransfer = null
+        activeShadow = null
         preparedMovingCameraGroup = null
         bufferProduction.reset()
         synchronized(cacheLock) {
@@ -3608,7 +3612,7 @@ internal class HevcArchiveVodSession(
         val started = System.nanoTime()
         val acquisition = activeTransfer?.takeIf { it.group==number && cameraGroupBeingPrepared==number }
         val shadowPlan = if (cameraGroupBeingPrepared==number && actionTrace!=null)
-            CameraCoordinator.plan(actionTrace,number) else null
+            cameraShadowAtArm(number) else null
         val cpuAtStart = android.os.Debug.threadCpuTimeNanos()
         // ART process-wide counters include concurrent player/UI allocation; this is a
         // diagnostic upper bound during production, not thread-exclusive compositor bytes.
@@ -4352,7 +4356,7 @@ internal class HevcArchiveVodSession(
         if (preparingCamera) actionTrace?.switchTiming?.verifyLaneOrder(sourceInputs.map { it.label })
         val acquisition = activeTransfer?.takeIf { preparingCamera && it.group==number }
         val shadowPlan = if (preparingCamera && actionTrace!=null)
-            CameraCoordinator.plan(actionTrace,number) else null
+            cameraShadowAtArm(number) else null
         fun recoveryPriority() = if (preparingCamera && !programmeMediaOpened)
             app.grandvisor.OriginRecoveryPriority.PREPARATION
         else if (promoted() || (seek != null && productionEpoch == fetchEpoch) ||

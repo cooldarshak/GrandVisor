@@ -33,6 +33,37 @@ import java.io.IOException
 import java.util.concurrent.CancellationException
 import kotlin.math.abs
 
+/** One indexed owner per selected lane. The caller joins all producers before
+ * closing, including on cancellation. Inspection never occupies an HTTP slot. */
+internal class DashInitializationReads(count: Int, private val requests: Semaphore) : AutoCloseable {
+    private val owned = arrayOfNulls<ByteArray>(count)
+    private val inspections = Semaphore(2)
+
+    suspend fun <T> load(index: Int, read: () -> ByteArray, inspect: suspend (ByteArray) -> T): T {
+        requests.withPermit {
+            runInterruptible {
+                check(owned[index] == null)
+                // Transfer ownership before an interruptible return can be
+                // discarded. The outer finally also wipes failed inspections.
+                owned[index] = read()
+            }
+        }
+        return inspections.withPermit {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            inspect(bytes(index))
+        }
+    }
+
+    fun bytes(index: Int): ByteArray = requireNotNull(owned[index])
+
+    override fun close() {
+        owned.forEachIndexed { index, bytes ->
+            bytes?.fill(0)
+            owned[index] = null
+        }
+    }
+}
+
 /**
  * Acquires real CMAF inputs from the per-channel DASH URLs returned by F1's single multifeed
  * PLAY session. This deliberately uses Media3 DataSource + DashManifest/DashSegmentIndex only:
@@ -754,7 +785,7 @@ internal class F1DashFeedCapture(
         }
         val resolved = feeds.indices.map(manifests::getValue)
         val initialization = async {
-            val owned = arrayOfNulls<ByteArray>(feeds.size)
+            val reads = DashInitializationReads(feeds.size, requests)
             val ready = arrayOfNulls<InitState>(feeds.size)
             try {
                 val selected = coroutineScope {
@@ -762,23 +793,27 @@ internal class F1DashFeedCapture(
                         val item = resolved[i].await()
                         val label = item.feed.label
                         val key = initializationKey(group, item)
-                        if (initializationByLabel[label]?.key != key) requests.withPermit { runInterruptible {
-                            val bytes = app.grandvisor.MediaRequestRole.withPrerequisite {
-                                readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
-                                    if (positionMs == null) "initialization" else "archive initialization")
+                        if (initializationByLabel[label]?.key != key) {
+                            ready[i] = reads.load(i, read = {
+                                app.grandvisor.MediaRequestRole.withPrerequisite {
+                                    readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
+                                        if (positionMs == null) "initialization" else "archive initialization")
+                                }
+                            }) { bytes ->
+                                runInterruptible {
+                                    val report = CmafBoxInspector.inspect(bytes)
+                                    if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
+                                        throw PermanentCaptureException("$label: invalid CMAF initialization: " +
+                                            report.errors.joinToString("; ").take(180))
+                                    HevcArchiveTrace.emit("DASH_INIT") {
+                                        val format = item.representation.format
+                                        "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
+                                            "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
+                                    }
+                                    InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
+                                }
                             }
-                            owned[i] = bytes
-                            val report = CmafBoxInspector.inspect(bytes)
-                            if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
-                                throw PermanentCaptureException("$label: invalid CMAF initialization: " +
-                                    report.errors.joinToString("; ").take(180))
-                            HevcArchiveTrace.emit("DASH_INIT") {
-                                val format = item.representation.format
-                                "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
-                                    "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
-                            }
-                            ready[i] = InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
-                        } }
+                        }
                         if (app.grandvisor.DiagnosticLogs.recording) {
                             val init = ready[i] ?: initializationByLabel[label]
                             val source = init?.report?.tracks?.singleOrNull { it.hevcConfiguration != null }
@@ -801,12 +836,12 @@ internal class F1DashFeedCapture(
                     rememberWidevinePssh(item.representation.format)
                     ready[i]?.let { init ->
                         ProtectedHevcLiveComposition.recordCmafResponse(group, item.feed.label,
-                            requireNotNull(owned[i]), init.report)
+                            reads.bytes(i), init.report)
                         initializationByLabel[item.feed.label] = init
                     }
                 }
             } finally {
-                owned.forEach { it?.fill(0) }
+                reads.close()
             }
         }
         capture(resolved.awaitAll()) { initialization.await() }

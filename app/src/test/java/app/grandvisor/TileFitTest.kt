@@ -4,6 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TileFitTest {
+    @org.junit.Test fun onlyIdenticalVerifiedManualFallbackSkipsReload() {
+        val sizes = mapOf("main" to (1280 to 720))
+        fun skip(q:VideoQuality, proposal:Map<String,Pair<Int,Int>> = sizes) =
+            sameExplicitFallback(listOf("main"),listOf(q),sizes,proposal)
+        org.junit.Assert.assertTrue(skip(VideoQuality.P1080))
+        org.junit.Assert.assertFalse(skip(VideoQuality.AUTO))
+        org.junit.Assert.assertFalse(skip(VideoQuality.P720))
+        org.junit.Assert.assertFalse(skip(VideoQuality.P1080,emptyMap()))
+        org.junit.Assert.assertFalse(skip(VideoQuality.P1080,mapOf("main" to (1920 to 1080))))
+    }
+
     private val renditions = listOf(640 to 360, 1280 to 720, 1920 to 1080)
 
     @Test

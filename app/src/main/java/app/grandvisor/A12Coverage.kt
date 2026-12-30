@@ -12,6 +12,7 @@ internal class A12Coverage(private val current: JSONObject) {
         val controller: String, val readiness: String, val signal: String, val origin: String, val feeds: Int, val phaseCount: Int
     )
     private class Counts {
+        val resources = A12Resources()
         var initiated = 0
         var confirmed = 0
         var submissions = 0
@@ -149,6 +150,7 @@ internal class A12Coverage(private val current: JSONObject) {
             count.initiated++
             if (session.isNotBlank()) count.sessions.add(session)
             val confirmed = count.capture(row,local)
+            count.resources.add(row,confirmed)
             if (confirmed) {
                 count.confirmed++
                 count.worstNs = maxOf(count.worstNs,row.optLong("elapsedNs"))
@@ -201,7 +203,10 @@ internal class A12Coverage(private val current: JSONObject) {
     }
 
     fun detail() = JSONArray(strata.map { (k,v) ->
-        JSONObject().put("cell",k.cell).put("ownerMode",k.owner).put("device",k.device)
+        val baseline = strata[k.copy(candidate="BASELINE")]
+        val comparison = if (k.candidate=="BASELINE" || baseline==null) null
+            else v.resources.compare(baseline.resources)
+        JSONObject().put("resources",v.resources.report()).put("versusBaseline",comparison).put("cell",k.cell).put("ownerMode",k.owner).put("device",k.device)
             .put("candidate",k.candidate).put("qualification",k.qualification).put("experiment",k.experiment)
             .put("arm",k.arm).put("operation",k.operation).put("feedCount",k.feeds)
             .put("controller",k.controller).put("signal",k.signal).put("readiness",k.readiness).put("origin",k.origin)

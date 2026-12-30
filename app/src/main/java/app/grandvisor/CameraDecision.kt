@@ -139,7 +139,10 @@ internal class CameraDecision(
             send(4,lane.toLong(),when { cached->2L; joined->3L; else->1L },bytes.toLong())
         fun usable()=send(5,1)
         fun staged()=send(5,2)
-        fun submitted(cutUs:Long)=send(8,cutUs,1).also { if (it) request.noteCommit() }
+        fun submitted(cutUs:Long) = synchronized(this@CameraDecision) {
+            // A concurrent finish or supersession must see both fields together.
+            send(8,cutUs,1).also { if (it) request.noteCommit() }
+        }
     }
 
     data class Result(val acquisition:Long,val entryUs:Long,val flags:Long)

@@ -215,14 +215,16 @@ internal object CameraCoordinator {
         owner.send(5,plan.group.toLong(),plan.version,1,note="assemblyMs=$assemblyMs")
     }
 
-    @Synchronized fun staged(trace:SelectionPresentationTrace?,group:Int) {
-        val owner=current?.takeIf { it.trace===trace && it.group==group } ?: return
-        owner.send(5,group.toLong(),owner.plan,2)
+    // A stale version must reach the reducer as stale. Looking up the
+    // current version here would give the newer edit credit for old output.
+    @Synchronized fun staged(plan:Plan) {
+        val owner=current?.takeIf { it.id==plan.owner } ?: return
+        owner.send(5,plan.group.toLong(),plan.version,2)
     }
 
-    @Synchronized fun submitted(trace:SelectionPresentationTrace?,group:Int,cutUs:Long) {
-        val owner=current?.takeIf { it.trace===trace && it.group==group } ?: return
-        owner.send(8,group.toLong(),owner.plan,cutUs,1,note="decoderCutUs=$cutUs")
+    @Synchronized fun submitted(plan:Plan,cutUs:Long) {
+        val owner=current?.takeIf { it.id==plan.owner } ?: return
+        owner.send(8,plan.group.toLong(),plan.version,cutUs,1,note="decoderCutUs=$cutUs")
     }
 
     @Synchronized fun end(trace:SelectionPresentationTrace,epoch:Long,report:JSONObject) {
