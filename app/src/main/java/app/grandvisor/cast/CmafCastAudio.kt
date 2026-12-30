@@ -178,18 +178,19 @@ internal class CmafCastAudio(
     private fun append(bytes: ByteArray, sourceUs: Long) {
         var transferred = false
         try {
-            val metadata = CmafBoxInspector.inspect(bytes, requireNotNull(report))
+            val requested = nativeRequested()
+            val initialization = requireNotNull(report)
+            var nativeReady = false
+            val metadata = if (requested && nativeMetadataActual != false)
+                CmafBoxInspector.nativeAudioTiming(bytes, initialization, nativeMetadata) { nativeReady = it }
+            else CmafBoxInspector.inspect(bytes, initialization)
             require(metadata.errors.isEmpty() && metadata.fragments.size == 1) { "Cast audio fragment is invalid" }
             val f = metadata.fragments.single()
             require(f.trackId == report!!.tracks.single().trackId && f.timingComplete && f.sampleCount > 0) { "Cast audio fragment does not match its initialization" }
             val referenceDts = requireNotNull(f.baseDecodeTimeTicks)
             val referenceDuration = requireNotNull(f.totalDurationTicks)
-            val requested = nativeRequested()
-            val actual = requested && nativeMetadataActual != false && runCatching {
-                CmafBoxInspector.nativeAudioTiming(bytes, requireNotNull(report), nativeMetadata) &&
-                    nativeMetadata[0] == f.trackId && nativeMetadata[1] == referenceDts &&
-                    nativeMetadata[2] == referenceDuration && nativeMetadata[3] == f.sampleCount.toLong()
-            }.getOrDefault(false)
+            val actual = nativeReady && nativeMetadata[0] == f.trackId && nativeMetadata[1] == referenceDts &&
+                nativeMetadata[2] == referenceDuration && nativeMetadata[3] == f.sampleCount.toLong()
             if (requested && nativeMetadataActual != actual) {
                 nativeMetadataActual = actual
                 android.util.Log.i("PitwallNativeHotPath", "AUDIO_METADATA_ENGINE requested=RUST actual=" +

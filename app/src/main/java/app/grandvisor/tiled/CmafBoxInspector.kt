@@ -198,13 +198,28 @@ internal object CmafBoxInspector {
      * No mdat, senc, IV, PSSH or license bytes are passed to this kernel.
      */
     fun nativeAudioTiming(bytes: ByteArray, initialization: Report, result: LongArray): Boolean {
+        val errors = mutableListOf<String>()
+        val root = parseBoxes(ByteBuffer.wrap(bytes), 0, bytes.size, 0, intArrayOf(0), errors)
+        return errors.isEmpty() && timingFromBoxes(bytes, initialization, result, root)
+    }
+
+    /** Reuse only the box tree from this exact synchronous inspection.
+     * Never retain offsets across fragments, tracks or protection changes. */
+    fun nativeAudioTiming(bytes: ByteArray, initialization: Report, result: LongArray,
+                          onTiming: (Boolean) -> Unit): Report =
+        inspectOnce(ByteBuffer.wrap(bytes), initialization) { boxes ->
+            val available = try {
+                timingFromBoxes(bytes, initialization, result, boxes)
+            } catch (_: RuntimeException) { false }
+              catch (_: LinkageError) { false }
+            onTiming(available)
+        }
+
+    private fun timingFromBoxes(bytes: ByteArray, initialization: Report, result: LongArray,
+                                root: List<Box>): Boolean {
         if (!NativeHotPath.available()) return false
         val track = initialization.tracks.singleOrNull() ?: return false
         if (track.handler != "soun") return false
-        val errors = mutableListOf<String>()
-        val data = ByteBuffer.wrap(bytes)
-        val root = parseBoxes(data, 0, bytes.size, 0, intArrayOf(0), errors)
-        if (errors.isNotEmpty()) return false
         val traf = root.singleOrNull { it.type == "moof" }?.children?.singleOrNull { it.type == "traf" } ?: return false
         val tfhd = traf.children.singleOrNull { it.type == "tfhd" } ?: return false
         val tfdt = traf.children.singleOrNull { it.type == "tfdt" } ?: return false
@@ -223,7 +238,11 @@ internal object CmafBoxInspector {
 
     /** Inspect a bounded immutable direct or heap view, without materializing
      * mdat or retaining the buffer. Do not change caller position/limit. */
-    fun inspect(input: ByteBuffer, priorInitialization: Report? = null): Report {
+    fun inspect(input: ByteBuffer, priorInitialization: Report? = null): Report =
+        inspectOnce(input, priorInitialization, null)
+
+    private fun inspectOnce(input: ByteBuffer, priorInitialization: Report?,
+                            audioTiming: ((List<Box>) -> Unit)?): Report {
         val data = input.slice().order(ByteOrder.BIG_ENDIAN)
         require(data.limit() >= 8) { "Input is too small to contain an ISO-BMFF box" }
         val errors = mutableListOf<String>()
@@ -278,6 +297,9 @@ internal object CmafBoxInspector {
                 }
             }
         }
+        if (audioTiming != null && errors.isEmpty() && fragments.size == 1 && fragments.single().timingComplete &&
+            fragments.single().trackId == priorInitialization?.tracks?.singleOrNull()?.trackId)
+            audioTiming(boxes)
         return Report(
             major, brands, boxes.map { it.type }, tracks, fragments,
             boxes.any { it.type == "moof" } || boxes.any { it.type == "moov" && it.children.any { c -> c.type == "mvex" } },
