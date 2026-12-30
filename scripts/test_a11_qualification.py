@@ -44,3 +44,19 @@ class RouteEvidence(unittest.TestCase):
             path = Path(work) / "sample"
             path.write_text(self.session(include_clock=False))
             self.assertFalse(any(r["allObservedColdUnder700"] for r in summarize([path])["cells"]))
+
+    def test_owner_probes_cannot_count_as_natural_picker(self):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "sample"
+            for arm in ("COLD", "METADATA", "ORDINARY"):
+                path.write_text(self.session().replace('"mode": "OBSERVE"', '"mode": "OBSERVE", "ownerProbe": "'+arm+'"'))
+                self.assertTrue(all(row["sessionsWithCold"] == 0 for row in summarize([path])["cells"]))
+
+    def test_missing_cells_and_impossible_owner_remain_open(self):
+        ledger = summarize([])["ledger"]
+        self.assertEqual(24, len(ledger))
+        self.assertTrue(all(r["timingPending"] == ["PICKER", "DIRECTOR"] for r in ledger))
+        with TemporaryDirectory() as work:
+            path = Path(work) / "sample"
+            path.write_text(self.session().replace('"surface": "MOBILE"', '"surface": "TV"'))
+            self.assertEqual(1, summarize([path])["duplicateOrAmbiguous"])

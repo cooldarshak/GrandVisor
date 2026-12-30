@@ -888,7 +888,7 @@ internal class HevcArchiveVodSession(
         val (window, number, target) = listOfNotNull(preferred, next, currentWindow)
             .firstNotNullOfOrNull { candidate ->
                 val n = segmentAt(candidate.positionMs*1_000L)
-                val key = prebuiltWindow(n)?.copy(incumbents=sourceInputs.size)
+                val key = prebuiltWindow(n,sourceInputs.size)
                 if (key == null || store.contains(key)) null else Triple(candidate,n,key)
             } ?: return
         if (target.startUs != window.programmeStartUs || target.durationUs != window.durationUs) return
@@ -971,13 +971,23 @@ internal class HevcArchiveVodSession(
         }
     }
 
-    private fun prebuiltWindow(number: Int): PrebuiltCameraCut.Window? {
+    private fun prebuiltWindow(number: Int, incumbents: Int): PrebuiltCameraCut.Window? {
+        if (incumbents !in 1..9 || incumbents > sourceInputs.size) return null
         val ticket = finiteReuse?.fragmentTicket() ?: return null
         val network = fragmentNetworkScope() ?: return null
         val group = groups.getOrNull(number)?.takeIf { it.partIndex == null } ?: return null
         val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
         if (!clock.hasProgramDateTime) return null
-        return PrebuiltCameraCut.Window(ticket, network, clock.startTimeUs+group.startUs,group.durationUs)
+        // A different driver at the same feed count needs its own stage.
+        // Keep the exact ordered resident-token check at adoption as well.
+        val lanes = List(incumbents) { i ->
+            val source = sourceInputs[i]
+            PrebuiltCameraCut.Lane(source.label, sourceInitDigests[i],
+                source.playlist.discontinuitySequence + sourceUnit(number,i).relativeDiscontinuitySequence,
+                source.format?.height ?: -1)
+        }
+        return PrebuiltCameraCut.Window(ticket, network, clock.startTimeUs+group.startUs,
+            group.durationUs,incumbents,lanes)
     }
 
     internal fun previewPreflight(report: CmafBoxInspector.Report, height: Int, fps: Float,
@@ -3369,7 +3379,7 @@ internal class HevcArchiveVodSession(
                 if (app.grandvisor.CameraDeliveryPolicy.GROUP_ADMISSION && productionProgressive && foreground!=null) capture?.useGroupBudget(foreground)
                 if (indexedRecovery && earlyReader == null) capture?.prepareIndexed()
                 if (productionProgressive && capture != null && (indexedRecovery || earlyReader != null)) {
-                    val cut = prebuiltWindow(number)?.copy(incumbents=sourceInputs.size-1)
+                    val cut = prebuiltWindow(number,sourceInputs.size-1)
                     val store = finiteReuse?.prebuiltCut()
                     if (cut != null && store != null) capture.adoptPrebuilt(store,cut)
                 }

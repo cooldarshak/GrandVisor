@@ -31,7 +31,11 @@ internal class CameraSuite(val output: CameraOutput, val id: Long, private val t
     val ownerProbe get() = output.live || output.protected || output.remote
 
     fun excluded(step: Phase): String? = when {
-        !step.needsClearReplay -> null
+        !step.needsClearReplay || step == Phase.ORDINARY -> null
+        step == Phase.METADATA && output.live -> null
+        ownerProbe && step == Phase.RANGE -> "No matched range and validator receipts from this playback owner"
+        ownerProbe && step == Phase.INDEXED -> "Owner cannot force an independently verified archive entry"
+        ownerProbe && step == Phase.PREPARED -> "Owner does not expose validated prepared body identity"
         output.remote -> "Receiver owns playback"
         output.protected -> "Protected output"
         output.live -> "Live window"

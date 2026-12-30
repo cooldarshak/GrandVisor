@@ -229,10 +229,18 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(!Number.isFinite(absolute)||absolute*1000<proof.targetUtcMs||absolute*1000-proof.targetUtcMs>15000)return;
       }
       const pts=Math.round(time*1e6);
-      if(proof.first===null||pts<proof.first||pts-proof.first>1e6){proof.first=pts;return;}
+      let dropped;
+      try { dropped=video.getVideoPlaybackQuality?.()?.droppedVideoFrames; } catch { /* optional metric */ }
+      if(proof.first===null||pts<proof.first||pts-proof.first>1e6){
+        proof.first=pts;proof.dropped=dropped;return;
+      }
       if(pts===proof.first)return;
       pendingMotion=null;
       try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutMoving',playbackId,layoutRevision:proof.id,
+        ...(Number.isSafeInteger(dropped)&&Number.isSafeInteger(proof.dropped)&&dropped>=proof.dropped?
+          {drops:dropped-proof.dropped}:{}),
+        ...(typeof video.muted==='boolean'&&Number.isFinite(video.volume)?
+          {audioEnabled:!video.muted&&video.volume>0}:{}),
         visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes}:{}),firstPtsUs:proof.first,nextPtsUs:pts});}catch{/* Observations cannot fail video. */}
     },
     rendered:(sources,frameMediaTime)=>{

@@ -103,12 +103,17 @@ assert.deepEqual(packCafTriangles(preparedGeometry),packCafTriangles(quads(moved
 assert.equal(accepted,moved);
 const beforeLayout=messages.length;
 video.readyState=3;video.paused=false;
+let droppedFrames=3;
+video.getVideoPlaybackQuality=()=>({droppedVideoFrames:droppedFrames});
+video.volume=1;video.muted=false;
 channel.drawnFrame(1.0);channel.drawnFrame(1.0);
+droppedFrames++;
 assert.equal(messages.length,beforeLayout);
 channel.drawnFrame(1.04);channel.drawnFrame(1.08);
 assert.equal(messages.length,beforeLayout+1);
 assert.deepEqual(messages.at(-1),{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
-  lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000});
+  lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000,drops:1,audioEnabled:true});
+delete video.getVideoPlaybackQuality;delete video.volume;delete video.muted;
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
 assert.equal(load(nativeLoad),null);

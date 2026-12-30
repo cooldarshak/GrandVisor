@@ -13,7 +13,9 @@ internal class PrebuiltCameraCut(
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val dispose: (Long) -> Boolean = NativeProgressiveDownload::close,
 ) {
-    data class Window(val scope: Long, val network: Any, val startUs: Long, val durationUs: Long, val incumbents: Int = 0)
+    data class Lane(val label: String, val initDigest: String, val discontinuity: Int, val height: Int)
+    data class Window(val scope: Long, val network: Any, val startUs: Long, val durationUs: Long,
+                      val incumbents: Int = 0, val lanes: List<Lane> = emptyList())
     data class Input(val bytes: ByteArray, val token: Any, val expiresAtMs: Long)
 
     private data class Staged(
@@ -37,7 +39,7 @@ internal class PrebuiltCameraCut(
             // Preserve the nearest useful candidate if the next build fails.
             val slots = if (app.grandvisor.CameraDeliveryPolicy.TWO_WINDOWS) 2 else 1
             if (staged.size >= slots) {
-                val victim = staged.keys.firstOrNull { it.incumbents != window.incumbents }
+                val victim = staged.keys.firstOrNull { it.incumbents != window.incumbents || it.lanes != window.lanes }
                     ?: staged.keys.minBy { it.startUs }
                 discard(victim)
             }
@@ -70,7 +72,7 @@ internal class PrebuiltCameraCut(
         val (candidate, ticket) = synchronized(this) {
             val item = staged[window] ?: return reject(when {
                 staged.isEmpty() -> Miss.EMPTY
-                staged.keys.any { it.copy(incumbents=window.incumbents) == window } -> Miss.SHAPE
+                staged.keys.any { it.copy(incumbents=window.incumbents, lanes=window.lanes) == window } -> Miss.SHAPE
                 else -> Miss.WINDOW
             })
             if (item.expires <= now()) {

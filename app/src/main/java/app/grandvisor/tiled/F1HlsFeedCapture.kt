@@ -372,7 +372,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                     catch (failure:Exception) {
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                            "A7_OVERLAP lane=$requestedLane declined=${failure.javaClass.simpleName}")
+                            "A7_OVERLAP lane=$requestedLane declined=${failure.javaClass.simpleName} parentUs=${upcoming.programmeStartUs} " +
+                                app.grandvisor.CameraFailureEvidence.describe(failure))
                     } finally { pending.close() }
                 }
                 pending

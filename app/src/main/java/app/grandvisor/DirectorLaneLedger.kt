@@ -1,0 +1,96 @@
+package app.grandvisor
+
+/** Main-owner only. Retain the original detection through rank changes and
+ * retry each missing participant independently, on the monotonic clock. */
+internal class DirectorLaneLedger(private val retryMs: Long, private val recording: () -> Boolean, private val report: (String) -> Unit) {
+    private data class Lane(val event: DirectorEventCoverage.Key, val driver: String)
+    private class State(val first: Long, var attempt: Int = 0, var sent: Long? = null,
+                        var submitted: Boolean = false, var trace: Long? = null,
+                        var transfer: Any? = null, var phase: String = "DETECTED")
+    private val active = linkedMapOf<Lane, State>()
+    private var owner: CameraOutput? = null
+    private var epoch = Long.MIN_VALUE
+    private var last = 0L
+
+    private fun emit(key: Lane, state: State, now: Long, action: String) {
+        if (recording()) report("A11_LANE epoch=$epoch route=${owner?.route} protected=${owner?.protected} " +
+            "live=${owner?.live} view=${key.event.view} eventUtc=${key.event.utc} driver=${key.driver} " +
+            "attempt=${state.attempt} elapsedMs=${now-state.first} action=$action")
+    }
+
+    fun clear() {
+        active.forEach { (key,state) -> emit(key,state,last,"CUTOFF") }
+        active.clear()
+    }
+
+    fun observe(current: Long, route: CameraOutput, now: Long, events: Set<DirectorEventCoverage.Key>,
+                submitted: Set<String>) {
+        if (current != epoch || route != owner || now < last) clear()
+        epoch = current
+        owner = route
+        last = now
+        active.entries.removeAll { (key,state) ->
+            (key.event !in events).also { if (it) emit(key,state,now,"RELEASED") }
+        }
+        for (event in events) for (driver in event.drivers) {
+            val key = Lane(event,driver)
+            val state = active.getOrPut(key) { State(now).also { emit(key,it,now,"DETECTED") } }
+            val visible = driver in submitted
+            if (visible != state.submitted) {
+                state.submitted = visible
+                state.sent = null
+                emit(key,state,now,if (visible) "SUBMITTED" else "LOST")
+            }
+            if (state.sent?.let { now-it >= retryMs } == true) {
+                state.sent = null
+                emit(key,state,now,"RETRY_ELIGIBLE")
+            }
+        }
+    }
+
+    // Resource identity tracks only a preparation. It grants no right to
+    // publish. An old worker must never advance a newer parent's evidence.
+    fun transfer(current: Long, driver: String, key: Any, phase: String, now: Long) {
+        if (current != epoch) return
+        for ((lane,state) in active) {
+            if (lane.driver != driver || state.submitted) continue
+            if (phase == "WAITING" || phase == "JOINED" || phase == "RESIDENT") {
+                if (key == state.transfer && phase == "JOINED") continue
+                state.transfer = key
+            }
+            if (key != state.transfer || phase == state.phase) continue
+            state.phase = phase
+            emit(lane,state,now,phase)
+            if (phase in setOf("FAILED","CANCELLED","TIMEOUT")) state.transfer = null
+        }
+    }
+
+    fun bind(current: Long, drivers: Set<String>, trace: Long, now: Long) {
+        if (current != epoch) return
+        for ((lane,state) in active) if (lane.driver in drivers && !state.submitted) {
+            state.trace = trace
+            emit(lane,state,now,"SCHEDULED")
+        }
+    }
+
+    fun motion(current: Long, output: CameraOutput, trace: Long, driver: String, now: Long) {
+        if (current != epoch || owner != output) return
+        for ((lane,state) in active) if (lane.driver == driver && state.trace == trace) {
+            state.trace = null
+            emit(lane,state,now,"MOVING")
+        }
+    }
+
+    private fun lane(shot: DirectorShot, driver: String) =
+        Lane(DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers),driver)
+    fun pending(shot: DirectorShot, driver: String) = active[lane(shot,driver)]?.sent != null
+    val size get() = active.values.count { it.sent != null }
+    fun request(shot: DirectorShot, driver: String, now: Long) {
+        val key = lane(shot,driver)
+        val state = active[key] ?: return
+        if (state.submitted || state.sent != null) return
+        state.sent = now
+        state.attempt++
+        emit(key,state,now,"REQUESTED")
+    }
+}

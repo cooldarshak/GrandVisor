@@ -4,6 +4,19 @@ from a7_camera_evidence import report, camera_runs
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_correlated_read_failures_and_receiver_evidence_are_distinct(self):
+        data = report(["A11_READ_FAILURE source=DISPATCH failureId=2",
+                       "A7_OVERLAP lane=2 failureId=2", "A7_OVERLAP lane=2 failureId=3",
+                       "A11_LANE action=SUBMITTED", "A11_LANE action=MOVING",
+                       "A11_RECEIVER_SAMPLE drops=-1 underruns=-1 sameDecoder=null",
+                       "A11_RECEIVER_SAMPLE drops=1 underruns=0 sameDecoder=true"])
+        counts = data["deliveryLogCounts"]
+        self.assertEqual(3, counts["failureReports"])
+        self.assertEqual(2, counts["distinctFailureCauses"])
+        self.assertEqual(1, counts["laneMoving"])
+        self.assertEqual(2, counts["receiverDrawIntervals"])
+        self.assertEqual(1, counts["receiverDrawWarnings"])
+
     def test_partial_pairs_do_not_become_whole_edit_or_receiver_evidence(self):
         rows = [dict(controller="DIRECTOR", laneConfirmationMs=v)
                 for v in ([460, 635], [220, None], [0, False], [5] * 10)]

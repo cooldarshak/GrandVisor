@@ -115,7 +115,8 @@ class CameraDelivery184Test {
             for (secure in listOf(true,false)) for (remote in listOf(true,false)) {
                 val suite=CameraSuite(CameraOutput(route,secure,live,remote),42)
                 val allowed=phases.filter { suite.excluded(it)==null }
-                if (live || secure || remote) assertEquals(listOf("COLD","GRID","MANUAL","DIRECTOR"),allowed.map { it.name })
+                if (live) assertEquals(listOf("COLD","METADATA","ORDINARY","GRID","MANUAL","DIRECTOR"),allowed.map { it.name })
+                else if (secure || remote) assertEquals(listOf("COLD","ORDINARY","GRID","MANUAL","DIRECTOR"),allowed.map { it.name })
                 else assertEquals(phases,allowed)
             }
     }

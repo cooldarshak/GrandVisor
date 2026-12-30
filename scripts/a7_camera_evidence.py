@@ -277,6 +277,7 @@ def report(source):
     snapshots = {}
     receiver = {}
     stages = Counter()
+    read_failures = set()
     prebuild = Counter()
     prebuild_samples = deque(maxlen=32)
     director = DirectorCoverage()
@@ -351,6 +352,10 @@ def report(source):
                         any(type(run[k]) is not bool for k in ("live","secure","remote")) or
                         not isinstance(picks,list) or len(picks)>30):
                     raise ValueError
+                if run.get("ownerProbe") is not None:
+                    if mode != "OBSERVE" or run["ownerProbe"] not in ("COLD","METADATA","ORDINARY"):
+                        raise ValueError
+                    mode = "OWNER_" + run["ownerProbe"]
                 sender = run["remote"] or route in ("GRANDVISOR","GOOGLE")
                 key = (mode, route, run["secure"], run["live"], sender, run["run"])
                 if len(picks) >= len(snapshots.get(key,())):
@@ -397,6 +402,20 @@ def report(source):
                     counts["malformedPrebuild"] += 1
             elif fields.get("retirement") == "UNCONFIRMED":
                 prebuild["UNCONFIRMED_RETIREMENT"] += 1
+        if "A11_READ_FAILURE " in line or "A7_OVERLAP " in line:
+            identity = re.search(r"\bfailureId=([1-9]\d{0,18})\b", line)
+            if identity:
+                stages["failureReports"] += 1
+                read_failures.add(identity[1])
+                stages["distinctFailureCauses"] = len(read_failures)
+        if "A11_LANE " in line:
+            status = re.search(r"\baction=(DETECTED|WAITING|JOINED|GRANTED|RESIDENT|FAILED|TIMEOUT|CANCELLED|RETURNED|RETRY_ELIGIBLE|SCHEDULED|SUBMITTED|MOVING|LOST|RELEASED|CUTOFF)\b", line)
+            if status:
+                stages["lane" + status[1].title()] += 1
+        if "A11_RECEIVER_SAMPLE " in line:
+            stages["receiverDrawIntervals"] += 1
+            if re.search(r"\b(?:(?:drops|underruns)=[1-9]\d*|sameDecoder=false|audioEnabled=false)\b", line):
+                stages["receiverDrawWarnings"] += 1
         if "A11_WORKER " in line:
             status = re.search(r"\bstate=(WAITING|GRANTED|DEFERRED|DUPLICATE|FAILED|CANCELLED|TIMEOUT|RETURNED)\b", line)
             if status:

@@ -2932,7 +2932,7 @@ class AppState(
                         val current = localConnection ?: return
                         if (castSceneConfirmed && current.secureSession != null && castCoordinator.accepts(localLoadId))
                             pairedMotionReceipt.receive(current, localLoadId, body, android.os.SystemClock.elapsedRealtime())?.let {
-                                recordReceiverMotion(it)
+                                recordReceiverMotion(it,body)
                                 android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
                             }
                         return
@@ -3967,7 +3967,7 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
-                            recordReceiverMotion(it)
+                            recordReceiverMotion(it,event)
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
                     }
@@ -10195,12 +10195,26 @@ class AppState(
             if (pending.length() > 0) run.failed("", "INTERRUPTED", 0L, trace.id, trace.controller)
         }
 
-        suspend fun automaticPicker(limit:Int = 2):String {
+        suspend fun automaticPicker(limit:Int = 2, publishedOnly:Boolean=false):String {
             val choices=channelsFor(main).filter { it.racingNumber!=null && it !in suiteUsed &&
                 !isPlaying(content,it) }.distinctBy { it.racingNumber }.shuffled(requireNotNull(suiteRandom))
             if (choices.isEmpty()) return "No unused camera available"
             for (channel in choices.take(limit)) {
                 if (!waitFor(12000L,::settled) || roomForFeeds<1) break
+                if (publishedOnly) {
+                    val start = android.os.SystemClock.elapsedRealtime()
+                    preparePublishedWindows(main,listOf(channel),epoch,urgent=true)
+                    val ready = waitFor(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                        mapTimeMs()?.let { liveOfferReady(channel,it) } == true
+                    }
+                    logCameraSpan("A11_OWNER_METADATA driver=${channel.racingNumber} ready=$ready durationMs=${android.os.SystemClock.elapsedRealtime()-start}")
+                    if (!ready) {
+                        suiteUsed.add(channel)
+                        cameraObservation?.failed(channel.racingNumber.toString(),"NO_PUBLISHED_WINDOW",
+                            android.os.SystemClock.elapsedRealtime()-start)
+                        continue
+                    }
+                }
                 val draft=FeedPicker(content,"Camera diagnostics",isLive)
                 draft.channels=channelsFor(main)
                 val before=latestSelectionId
@@ -10252,21 +10266,30 @@ class AppState(
                 suite.record(step,"RUNNING","Started")
                 checkpoint("RUNNING")
                 var outcome="OBSERVED"
-                val detail=if (step==CameraSuite.Phase.COLD && suite.ownerProbe) {
+                val detail=if (suite.ownerProbe && step in setOf(CameraSuite.Phase.COLD,
+                        CameraSuite.Phase.METADATA,CameraSuite.Phase.ORDINARY)) {
                     // Follow the actual secure / live / receiver edit. Never run
                     // a clear replay reconstruction against another owner.
                     observeCameraChanges()
                     val probe = cameraObservation
-                    val result = if (observingCameraChanges) automaticPicker(4) else "Owner unavailable"
+                    probe?.markOwnerProbe(step)
+                    val required = if (step == CameraSuite.Phase.COLD) 4 else 2
+                    val result = if (observingCameraChanges) automaticPicker(required,step == CameraSuite.Phase.METADATA)
+                        else "Owner unavailable"
                     savePendingObservation()
                     if (observingCameraChanges) observeCameraChanges()
-                    val verified = probe?.coldCounts("PICKER")?.first ?: 0
+                    val verified = when (step) {
+                        CameraSuite.Phase.COLD -> probe?.coldCounts("PICKER")?.first
+                        CameraSuite.Phase.ORDINARY -> probe?.qualifiedCount
+                        // The published timeline alone cannot exclude an earlier body fetch.
+                        else -> null
+                    } ?: 0
                     outcome = when {
                         probe == null || probe.count == 0 -> "NO_SAMPLE"
-                        verified < 4 || verified != probe.count -> "PARTIAL"
+                        verified < required || verified != probe.count -> "PARTIAL"
                         else -> "OBSERVED"
                     }
-                    logCameraSpan("A11_OWNER_PROBE route=${suite.output.route} secure=${suite.output.protected} live=${suite.output.live} verified=$verified status=$outcome")
+                    logCameraSpan("A11_OWNER_PROBE phase=$step route=${suite.output.route} secure=${suite.output.protected} live=${suite.output.live} verified=$verified status=$outcome")
                     result
                 } else when (step) {
                     CameraSuite.Phase.GRID -> {
@@ -10566,7 +10589,13 @@ class AppState(
         }.also { it.start() }
     }
 
-    private fun recordReceiverMotion(ms:Long) {
+    private fun recordReceiverMotion(ms:Long, packet: org.json.JSONObject) {
+        if (DiagnosticLogs.recording) logCameraSpan(
+            "A11_RECEIVER_SAMPLE route=${cameraOutput().route} elapsedMs=$ms " +
+                "revision=${packet.optLong("layoutRevision")} ptsDeltaUs=${packet.optLong("nextPtsUs")-packet.optLong("firstPtsUs")} " +
+                "decoders=${packet.optInt("videoDecoders",-1)} sameDecoder=${packet.opt("sameDecoder") as? Boolean} " +
+                "drops=${packet.optInt("drops",-1)} underruns=${packet.optInt("underruns",-1)} " +
+                "audioEnabled=${packet.opt("audioEnabled") as? Boolean} scope=DRAW_INTERVAL")
         val observation=cameraObservation ?: return
         if (!observingCameraChanges || cameraOutput()!=observation.owner) return
         observation.receiverMotion(ms)
@@ -10607,6 +10636,13 @@ class AppState(
         val drivers=(0 until added.length().coerceAtMost(9)).joinToString(",") { index ->
             tiles.singleOrNull { it.feed.sourceStream.profileLabel==added.optString(index) }
                 ?.channel?.racingNumber?.toString() ?: "?"
+        }
+        if (report.optJSONObject("a6")?.optString("controller") == "DIRECTOR") {
+            val labels = drivers.split(',')
+            run.laneMotion(report).forEachIndexed { index, elapsed ->
+                if (elapsed != null) directorCoverageRequests.motion(hudClockEpoch,run.owner,
+                    report.optLong("id"),labels[index],android.os.SystemClock.elapsedRealtime())
+            }
         }
         run.record(report,drivers,0,report.optJSONObject("a7")?.optBoolean("continuityObserved")==true,null)
         publishTrial(run)
@@ -12122,14 +12158,16 @@ class AppState(
         val was = cameraRecovery.level
         val scene = (protectedRollingScenePlayer ?: singleDecoderScenePlayer)?.sceneCodecCorrelation ?: host?.sceneCodecCorrelation
         val previousReason = cameraRecovery.reason
+        val videoOwner = protectedRollingScenePlayer ?: singleDecoderScenePlayer
+        val videoPlayer = videoOwner?.playerOrNull
         if (DiagnosticLogs.recording && !remote && playing && !benchmarkSeekPending && scene != null &&
-            host != null && host === singleDecoderScenePlayer && player != null) {
-            val currentAudio = captionSourceFeed ?: host
-            val videoCounters = player.videoDecoderCounters
-            cameraEvidence.observe(A7SessionEvidence.Sample(now, hudClockEpoch, host, currentAudio, videoCounters,
+            videoOwner != null && videoPlayer != null && scene === videoOwner.sceneCodecCorrelation) {
+            val currentAudio = captionSourceFeed ?: host ?: videoOwner
+            val videoCounters = videoPlayer.videoDecoderCounters
+            cameraEvidence.observe(A7SessionEvidence.Sample(now, hudClockEpoch, videoOwner, currentAudio, videoCounters,
                 videoCounters?.droppedBufferCount ?: -1, scene.outputBreaks, currentAudio.observedAudioUnderruns,
-                currentAudio.audioSinkErrors, host.videoDecoderLifecycleEvents.toLong(), currentAudio.audioTrackLifecycleEvents,
-                observedActiveVideoDecoders, host.buffering, player.isPlaying,
+                currentAudio.audioSinkErrors, videoOwner.videoDecoderLifecycleEvents.toLong(), currentAudio.audioTrackLifecycleEvents,
+                observedActiveVideoDecoders, videoOwner.buffering, videoPlayer.isPlaying,
                 !mutedAll && tiles.any { it.audible } && radioPlayer?.isPlaying != true,
                 archiveCompositionStarting || cameraPublication != null || !planA22SelectionSettled,
                 scene.latestPresentation()?.takeIf { nowNs-it.presentNs in 0..750_000_000L }?.identity?.ptsUs,
@@ -17227,6 +17265,8 @@ class AppState(
     // composition setup. This worker never owns a player, a cut or the
     // programme. The ordinary path may join its exact authorized flight.
     private val selectedInputs = CameraInputBroker { key, state, elapsed ->
+        key.channel.racingNumber?.let { directorCoverageRequests.transfer(key.epoch, it.toString(), key,
+            state, android.os.SystemClock.elapsedRealtime()) }
         if (DiagnosticLogs.recording) logCameraSpan("A11_WORKER driver=${key.channel.racingNumber} " +
             "epoch=${key.epoch} startUs=${key.parentUs} state=$state elapsedMs=$elapsed")
     }
@@ -17309,6 +17349,8 @@ class AppState(
             val key=CameraRequest(content,channel,director,epoch,display,cast,permission.generation,
                 network,mediaScope,feed.manifestUrl,height,target.programmeStartUs,target.durationUs)
             if (selectedInputs.active(key)) {
+                if (director) directorCoverageRequests.transfer(epoch, channel.racingNumber.toString(),
+                    key.copy(director=false), "JOINED", start)
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                     "A7_DISPATCH stage=$stage trace=${trace?.id} lane=$lane result=IN_FLIGHT")
                 covered += channel
@@ -17317,6 +17359,8 @@ class AppState(
             val supply=cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
                 target.programmeStartUs,target.durationUs,System.nanoTime())?.state
             if (supply==app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT) {
+                if (director) directorCoverageRequests.transfer(epoch, channel.racingNumber.toString(),
+                    key.copy(director=false), "RESIDENT", start)
                 covered += channel
                 continue
             }
@@ -19000,11 +19044,12 @@ class AppState(
     private var directorCoverageShots = emptyList<DirectorShot>()
     private var directorAttemptEpoch = Long.MIN_VALUE
     private val directorAttempts = ArrayDeque<DirectorShot>()
-    private data class DirectorCameraRequest(val shot: DirectorShot, val driver: String)
-    private val directorCoverageRequests = mutableMapOf<DirectorCameraRequest, Long>()
+    private val directorCoverageRequests = DirectorLaneLedger(DIRECTOR_COVERAGE_RETRY_MS, { DiagnosticLogs.recording }) {
+        android.util.Log.i("GrandVisorDirector", it)
+    }
     private val directorEventCooldown = DirectorEventCooldown()
     private fun directorRetryPending(shot: DirectorShot, driver: String) =
-        directorCoverageRequests.keys.any { it.driver == driver && it.shot.sameEvent(shot) }
+        directorCoverageRequests.pending(shot,driver)
     private var directorCoverageUtc = 0L
     private data class DirectorCoverageWarm(val shot: DirectorShot, val sheet: FeedPicker,
                                             val isCurrent: () -> Boolean)
@@ -20414,6 +20459,8 @@ class AppState(
         if (directorPitEnabled() && pits != null) for (visit in pits.visits) {
             if (!pits.hasExited(visit)) keys.add(DirectorEventCoverage.Key(DirectorView.PIT_STOPS,visit.enteredUtc,listOf(visit.driver)))
         }
+        directorCoverageRequests.observe(epoch,route,android.os.SystemClock.elapsedRealtime(),keys,submitted)
+        if (!DiagnosticLogs.recording) return
         directorEventCoverage.sample(epoch,route,utc,keys,submitted) { r ->
             android.util.Log.i("GrandVisorDirector","DIRECTOR_EVENT_COVERAGE view=${r.key.view} " +
                 "drivers=${r.key.drivers.joinToString(",")} eventUtc=${r.key.utc} detectedUtc=${r.detected} " +
@@ -20469,7 +20516,7 @@ class AppState(
             if (directorDetectionEpoch != epoch || directorCoverageShots.none(shot::sameEvent))
                 logDirectorReadiness(epoch,shot.view,shot.utc,shot.drivers)
         }
-        if (DiagnosticLogs.recording) recordEventCoverage(epoch, utc, detected, pits)
+        recordEventCoverage(epoch, utc, detected, pits)
         val automatic = settings.directorMode == DirectorMode.AUTO
         val activeVisits = if (directorPitEnabled() && pits != null) pits.visits.filterNot(pits::hasExited) else emptyList()
         directorCoverageUtc = utc
@@ -20489,7 +20536,6 @@ class AppState(
         directorEventCooldown.advance(epoch, utc)
         if (directorDetectionEpoch != epoch) {
             directorDetectedAt.clear()
-            directorCoverageRequests.clear()
         }
         if (detected.isNotEmpty() || directorDetectedAt.isNotEmpty()) {
             val keys = detected.map { it.identity() }
@@ -20502,7 +20548,6 @@ class AppState(
             nativeDirectorCoverageTick(epoch, utc, detected, yellowOnly)
             return
         }
-        directorCoverageRequests.entries.removeAll { (_, requested) -> utc - requested !in 0L until DIRECTOR_COVERAGE_RETRY_MS }
         fun active(shot: DirectorShot) = directorCoverageShots.any { it.sameEvent(shot) }
         directorCoverageFeeds.entries.removeAll { (tile, owned) ->
             val released = tile !in tiles || tile.feed !== owned.feed ||
@@ -20659,7 +20704,6 @@ class AppState(
         if (directorAttemptEpoch != epoch) {
             directorAttemptEpoch = epoch
             directorAttempts.clear()
-            directorCoverageRequests.clear()
             directorPendingShot = null
         }
         val installed = presentedDirectorDrivers()
@@ -20874,7 +20918,7 @@ class AppState(
         }
         for ((shot, feeds) in batch) for ((channel, _) in feeds) {
             val driver = channel.racingNumber?.toString() ?: continue
-            directorCoverageRequests[DirectorCameraRequest(shot, driver)] = utc
+            directorCoverageRequests.request(shot, driver, android.os.SystemClock.elapsedRealtime())
         }
         val trace = cameraInput(programme.contentId, tiles.map { it.channel } + channels, "DIRECTOR_VIEW_${selected.view.name}")
         val prepared = if (!layoutOnly) takeDirectorCoverageWarm(selected, channels) else null
@@ -22009,7 +22053,12 @@ class AppState(
             benchmarkPlaybackOwner?.let { it.anticipateArchiveEdit(pendingCamera = protectPhoneEntry(it)) }
         if (!DiagnosticLogs.recording) return null
         val input = PlanA31InputReceipt(null,System.nanoTime(),origin)
-        return traceSelection(contentId,channels,origin,input)?.also { selectionFeedbackTrace = it }
+        return traceSelection(contentId,channels,origin,input)?.also { trace ->
+            selectionFeedbackTrace = trace
+            if (origin.startsWith("DIRECTOR_")) directorCoverageRequests.bind(hudClockEpoch,
+                channels.mapNotNullTo(hashSetOf()) { it.racingNumber?.toString() }, trace.id,
+                android.os.SystemClock.elapsedRealtime())
+        }
     }
 
     private fun switchFeed(tile: Tile, channel: Channel, origin: String) {

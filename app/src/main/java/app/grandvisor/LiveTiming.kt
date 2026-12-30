@@ -690,6 +690,7 @@ class SessionTiming(
     val weather: WeatherLog = WeatherLog.NONE,
     val geometry: TrackGeometry = TrackGeometry(outline),
 ) {
+    internal val sharedSamples = SharedTimingSamples()
     internal var overtakeHints: List<OvertakeHint> = emptyList()
     internal var overtakeLiveRows: Map<String,List<OvertakeLiveRow>> = emptyMap()
     internal var overtakeRestrictions: List<OvertakeRestriction> = emptyList()

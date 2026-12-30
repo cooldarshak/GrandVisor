@@ -938,7 +938,10 @@ private fun rememberTvMapHitCars(app:AppState,timing:SessionTiming,metadata:Stat
         }
         try {
             snapshotFlow{metadata.value}.conflate().collect{clock->
-                val next=withContext(Dispatchers.Default){sampler.sample(clock)}
+                val next = withContext(Dispatchers.Default) {
+                    timing.sharedSamples.cars.read(epoch, clock, if (native) 1 else 0,
+                        if (timing.beforePositions(clock)) 1L else 0L, null) { sampler.sample(clock) }
+                }
                 if(app.hudClockEpoch==epoch)cars.value=next
             }
         } finally { sampler.close() }
@@ -978,9 +981,12 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
         else if (tvHitCars != null) tvHitCars.value
         else {
             val sampler=checkNotNull(hitSampler)
-            remember(timing,now,sampler,drawSampler){
+            remember(timing,now,sampler,drawSampler,app.hudClockEpoch){
                 android.os.Trace.beginSection("PitwallMapCars")
-                try{sampler.sample(now,drawSampler)}finally{android.os.Trace.endSection()}
+                try {
+                    timing.sharedSamples.cars.read(app.hudClockEpoch, now, if (app.settings.nativeRustStitching) 1 else 0,
+                        if (timing.beforePositions(now)) 1L else 0L, null) { sampler.sample(now,drawSampler) }
+                } finally{android.os.Trace.endSection()}
             }
         }
     }else emptyList()
@@ -1922,9 +1928,12 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
         else if (tvHitCars != null) tvHitCars.value
         else {
             val sampler=checkNotNull(hitSampler)
-            remember(timing,now,sampler,drawSampler){
+            remember(timing,now,sampler,drawSampler,app.hudClockEpoch){
                 android.os.Trace.beginSection("PitwallEdgeCars")
-                try{sampler.sample(now,drawSampler)}finally{android.os.Trace.endSection()}
+                try {
+                    timing.sharedSamples.cars.read(app.hudClockEpoch, now, if (app.settings.nativeRustStitching) 1 else 0,
+                        if (timing.beforePositions(now)) 1L else 0L, null) { sampler.sample(now,drawSampler) }
+                } finally{android.os.Trace.endSection()}
             }
         }
     }else emptyList()

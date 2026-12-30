@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrebuiltCameraCutTest {
+    @Test fun unchangedCountStillRequiresOrderedSourceAndCodecIdentity() {
+        val store = PrebuiltCameraCut({100L}) { true }
+        val a = PrebuiltCameraCut.Lane("A","init",1,540)
+        val b = a.copy(label="B")
+        val window = PrebuiltCameraCut.Window(1L,"net",0L,1920000L,2,listOf(a,b))
+        val tokens = listOf(Any(),Any())
+        try {
+            assertTrue(store.prepare(window) { Triple(11L,tokens.map {
+                PrebuiltCameraCut.Input(byteArrayOf(1),it,2000L)
+            },AutoCloseable {}) })
+            for (other in listOf(listOf(b,a),listOf(a,b.copy(height=720)),
+                listOf(a,b.copy(discontinuity=2)),listOf(a,b.copy(initDigest="changed")))) {
+                val changed = window.copy(lanes=other)
+                assertFalse(store.contains(changed))
+                assertEquals(0L,store.adopt(changed,tokens) { error("wrong layout") })
+            }
+            assertEquals(11L,store.adopt(window,tokens) { true })
+        } finally { store.clear() }
+    }
+
     @Test fun adoptionNeedsTheExactWindowAndOrderedResidentEntries() {
         val closed = mutableListOf<Long>()
         val store = PrebuiltCameraCut({ 100L }) { closed.add(it) }

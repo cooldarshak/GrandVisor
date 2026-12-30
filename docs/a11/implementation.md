@@ -38,3 +38,30 @@ The host queue harness uses generated HEVC at 50 fps with 2, 3 and 9 feeds and e
 - Host Rust library tests passed 280 with one fixture skipped by default. The progressive subset including that fixture passed 4 of 4. The controlled comparison used a debug build with concurrent compiler load. Median first-unit CPU-path elapsed time across the six 2–3 feed fixture cases ranged from 0.77 to 1.13 ms staged versus 4.23 to 8.81 ms ordinary. Preparation occurred separately. This is a fixture comparison only.
 - Python evidence checks passed 27 tests. Both receiver scripts and the receiver package smoke test passed. The existing mixed HEVC composite matched 50 programme and 50 onboard pictures.
 - Reprocessing #190 found 12 scripted attempts, 11 confirmations and zero continuous subsecond results in that comparison. The ten stage preparations, twelve binding misses and three progressive admissions had no progressive arm. The historic export has no A11 surface identity and cannot qualify a new cell.
+
+## Follow-up after #191
+
+The candidate failed ArchiveSourceRetentionTest.build30ProgrammeAdmissionPreservesCompanionsBeforeSpentOnboards.
+A prior fragment could outrank an upcoming companion despite belonging to another media resource.
+The preference now requires the same resource, initialization, discontinuity, network scope and programme role.
+An exact predecessor lease remains the authority for recovery across different segment URLs.
+
+- Sections 1–4 and 13–14. The automated suite separates owner comparison picks from ordinary picker and Director observations. Live metadata probes wait for a published interval overlapping the incumbent programme. An overlap proves neither a cold transfer nor absence of prior media. The qualification report lists all 24 surface, output, security and live/replay combinations, including absent cells.
+- Sections 5–8. DirectorLaneLedger tracks event participants through transfer, scheduling, submission, eligible retry and release. It uses elapsed time for retry and resets on output or epoch changes. In observations, only the matching selection and driver can receive MOVING. A transfer return never proves motion.
+- Sections 9–12. The secure video owner and actual audio owner supply separate samples. Native receiver reports include decoder identity continuity, drops and underruns over the draw interval. Google reports available playback-quality counters. Missing metrics stay unknown. SharedTimingSamples keeps one immutable map and tower result per timing source with independent sampling cursors. Window diagnostics attach the last sampled playback state to each aggregate. Never treat it as a per-frame transition trace.
+
+Physical proof remains open on all routes. Receiver-only index forcing, prepared body history and matched range validation remain unavailable where the playback API provides no such evidence. A hosted receiver update is distinct from installing an APK.
+
+### Implementation and automated verification by playback owner
+
+The table applies separately to mobile and TV controls. The qualification script enumerates six control/route combinations times clear/protected and replay/live, and keeps picker and Director results separate. Receiver rows require destination evidence even when the sender composes a relay.
+
+| Media owner | Clear replay | Live | Authorized protected | Automated checks | Still required |
+|---|---|---|---|---|---|
+| Local Media3 on phone or TV | Prior lease, prebuilt HEVC, progressive delivery and queue checks | Published-window overlap and expiry | DASH prerequisite overlap, secure owner and sink observations | PrebuiltCameraCutTest, ArchiveSourceRetentionTest, ArchiveSegmentDeliveryTest, RollingFeedPreparationTest, F1DashFeedCaptureTest | Sessions on phone and TV, including constrained TV with map and tower |
+| GrandVisor receiver | Load, ordered source mapping, next submitted frame | Same receipt checks with rolling timeline validation | Preserve existing secure session and reject stale authorizations | CastMotionReceiptTest, RetainedLayoutSubmissionTest, ReceiverReplayWindowTest | Sender intent through paired presentation, handoff and return, both control surfaces |
+| Google receiver | Scene revision, source mapping and frame callbacks | Absolute target check before accepting frame pair | Use supported authorized route only, never a clear fallback | Cast scripts, package smoke and receipt tests | Hosted receiver deployment and presentation evidence, both control surfaces. An opaque composite cannot certify individual lanes |
+
+The follow-up compiled changed production sources and ran 526 Kotlin tests including the #191 failure, 30 Python checks and the receiver protocol, layout and package tests. The #191 phone, standard TV and low RAM TV emulator passes predate this follow-up. They cannot qualify this candidate.
+
+A prebuilt window now includes ordered labels, init fingerprints, discontinuities and source heights. The resident identities and native layout validation still apply. A11_READ_FAILURE and A7_OVERLAP correlate exception chains by weakly held root cause within a process. A count of distinct failure causes does not establish a count of distinct HTTP requests. Interrupted byte counts are unknown when the platform supplies no interrupted read.

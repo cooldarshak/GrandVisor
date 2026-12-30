@@ -34,7 +34,12 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
         prune()
         if (active(key)) return true
         val resource=identity(key)
-        val accepted=workers.submit(scope,resource,now,limit,failed,run)
+        val accepted=workers.submit(scope,resource,now,limit,{ error ->
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                "A11_READ_FAILURE source=DISPATCH driver=${key.channel.racingNumber} parentUs=${key.parentUs} " +
+                    CameraFailureEvidence.describe(error))
+            failed(error)
+        },run)
         if (accepted) interests[resource]=mutableSetOf(key.director)
         return accepted
     }

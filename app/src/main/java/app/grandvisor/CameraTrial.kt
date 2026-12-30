@@ -17,6 +17,14 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         CACHE_BEFORE_CHOICE, CACHE_AFTER_CHOICE, CACHE_TIME_UNKNOWN, JOINED, READ_REQUIRED, UNVERIFIED
     }
 
+    // Route probes use the real picker but are comparison arms, never C.
+    var ownerProbe: CameraSuite.Phase? = null
+        private set
+    fun markOwnerProbe(phase: CameraSuite.Phase) {
+        require(phase in setOf(CameraSuite.Phase.COLD, CameraSuite.Phase.METADATA, CameraSuite.Phase.ORDINARY))
+        check(rows.isEmpty() && mode == Mode.OBSERVE && ownerProbe == null)
+        ownerProbe = phase
+    }
     private val localOutput get() = !owner.remote && owner.route in setOf(CameraOutput.Route.PHONE, CameraOutput.Route.TV)
     val qualifiedCount get() = rows.count { it.qualified }
     fun coldCounts(controller:String):Pair<Int,Int> {
@@ -173,7 +181,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         }
     }
 
-    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows); it.counts.putAll(counts); it.laneReceipts.putAll(laneReceipts); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
+    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.ownerProbe=ownerProbe; it.rows.addAll(rows); it.counts.putAll(counts); it.laneReceipts.putAll(laneReceipts); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
 
     fun summary(): String {
         val times = rows.filter { it.qualified }.mapNotNull { it.elapsed }.sorted()
@@ -213,7 +221,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
 
     /** Every checkpoint is self-contained so a rotated export still has all picks. */
     fun checkpoint(): String = "A7_EXPERIMENT " + JSONObject()
-        .put("mode",mode.name).put("run",startedNs).put("route",owner.route.name).put("remote",owner.remote)
+        .put("ownerProbe",ownerProbe?.name).put("mode",mode.name).put("run",startedNs).put("route",owner.route.name).put("remote",owner.remote)
         .put("secure",owner.protected).put("live",owner.live).put("summary",summary())
         .put("receiverLayouts",receiverCount).put("lastReceiverMs",lastReceiver ?: JSONObject.NULL)
         .put("picks",JSONArray().apply {

@@ -14,6 +14,19 @@ import android.view.Window
 internal class WindowFrameDiagnostics(private val window: Window, private val role: String = "player") : AutoCloseable {
     private val thread = HandlerThread("PitwallFrameMetrics").apply { start() }
     private val power = window.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    // Sampled on the playback looper. No player or Compose reads on the metrics thread.
+    @Volatile private var playback = "samplePhase=UNKNOWN"
+    fun playbackSample(feeds: Int, playing: Boolean, rendered: Boolean, map: Boolean, tower: Boolean?) {
+        val phase = when {
+            feeds == 0 -> "IDLE"
+            !playing -> "PAUSED"
+            !rendered -> "WAITING_FOR_FRAME"
+            feeds == 1 -> "PROGRAMME"
+            else -> "MULTIVIEW"
+        }
+        playback = "samplePhase=$phase sampleFeeds=$feeds sampleMap=$map sampleTower=$tower sampleAtMs=${SystemClock.elapsedRealtime()}"
+    }
+
     private var started = 0L
     private var windowId:String?=null
     private var missingDurations = 0
@@ -111,7 +124,7 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
                 // One detailed event per existing 2s aggregate window.
                 // All subsequent long frames still increment frozen and max.
                 if(frozen==1)Log.w("PitwallFrames","LONG_APP_WINDOW_FRAME role=$role " +
-                    "observedElapsedMs=$now intendedVsyncNs=$frameVsyncNs firstDraw=$firstDraw heapUsed=${Runtime.getRuntime().let { it.totalMemory()-it.freeMemory() }} " +
+                    "$playback observedElapsedMs=$now intendedVsyncNs=$frameVsyncNs firstDraw=$firstDraw heapUsed=${Runtime.getRuntime().let { it.totalMemory()-it.freeMemory() }} " +
                     "frameTimelineVsyncId=$lastFrameTimelineVsyncId " +
                     "totalNs=$duration layoutNs=${metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)} " +
                     "inputNs=${metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)} animationNs=${metrics.getMetric(FrameMetrics.ANIMATION_DURATION)} " +
@@ -144,7 +157,7 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             val gcTimeMs = runCatching { android.os.Debug.getRuntimeStat("art.gc.gc-time")?.toLongOrNull() }.getOrNull() ?: -1L
             Log.i("PitwallFrames", "role=$role uptimeMs=$now intervalMs=${now - started} frames=${total.count} missingDurations=$missingDurations " +
                 (windowId?.let{"planJCaptureId=$it "}?:"") +
-                "slow=$slow frozen700ms=$frozen firstDraws=$firstDraws missedReports=$missedReports " +
+                "$playback slow=$slow frozen700ms=$frozen firstDraws=$firstDraws missedReports=$missedReports " +
                 "refreshRate=$observedHz refreshMinHz=${minRefreshHz.takeIf { it.isFinite() } ?: 0f} refreshMaxHz=$maxRefreshHz " +
                 "${total.frameSummary()} frameBinsMs13_19_23_30_45_100=${total.compact()} " +
                 "windowIntendedVsyncBins13_19_23_30_45_100=${windowVsync.compact()} " +

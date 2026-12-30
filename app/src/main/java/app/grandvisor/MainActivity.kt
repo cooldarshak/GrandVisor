@@ -185,6 +185,9 @@ class MainActivity : FragmentActivity() {
                     frameDiagnostics = diagnostics
                     try {
                         while (ownsController()) {
+                            diagnostics.playbackSample(app.tiles.size, app.playing,
+                                app.tiles.firstOrNull { it.audible }?.feed?.hasRenderedFirstFrame == true,
+                                app.mapMode != MapMode.OFF, app.towerOpen)
                             app.logPlaybackSample()
                             kotlinx.coroutines.delay(2_000)
                         }

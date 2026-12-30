@@ -137,6 +137,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
         val now = staged?.raceUtcMs ?: app.mapTimeAt(position) ?: 0L
         val output = mutableListOf<JSONObject>()
         val nativeRequested = options.nativeRequested
+        val hudEpoch = app.hudClockEpoch
         val activeTowerTiming = timing.takeIf { options.towerOpen }
         val towerOwnerChanged = if (activeTowerTiming == null) towerSampler != null else
             nativeRequested != towerSamplerNative || towerSampler?.updateSource(activeTowerTiming) != true
@@ -178,7 +179,9 @@ internal class CastTimingPublisher(private val context: Context, private val app
                     driverLabelsChanged || towerOwnerChanged) {
                     val sampler=requireNotNull(towerSampler)
                     withContext(Dispatchers.Default) {
-                        val sample=sampler.sample(now)
+                        val speeds = timing.speeds
+                        val sample = timing.sharedSamples.tower.read(hudEpoch, now, if (nativeRequested) 1 else 0,
+                            timing.towerThroughUtc, speeds) { sampler.sample(now, speeds) }
                         if (sample !== lastTowerSample || driverLabelsChanged || towerOwnerChanged) {
                             rows=CastTimingProtocol.table(timing,now,sample)
                             stoppedDrivers=CastTimingProtocol.stoppedDrivers(timing,now,sample)
@@ -227,7 +230,10 @@ internal class CastTimingPublisher(private val context: Context, private val app
                     OverlayPositionSampler(it, OverlayPerformanceProbe("pitwall-cast-sender-position"), nativeRequested)
                 }
             }
-            val cars = mapSampler?.sample(now).orEmpty()
+            val cars = activeMapTiming?.let { source ->
+                source.sharedSamples.cars.read(hudEpoch, now, if (nativeRequested) 1 else 0,
+                    if (source.beforePositions(now)) 1L else 0L, null) { requireNotNull(mapSampler).sample(now) }
+            }.orEmpty()
             val leader = timing?.let { leaderAt(it, now) }
             val basis = samplePitBasis(pitTiming, now, leader, nativeRequested, savedPitLoss)
             val projection = pitProjection

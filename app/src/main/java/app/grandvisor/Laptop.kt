@@ -353,7 +353,10 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
                         sampler.close()
                         sampler = OverlayTowerSampler(source, probe, nativeRequested, nativeTowerOrderCandidate)
                     }
-                    val raw=sampler.sample(now, speeds)
+                    val mode = (if (nativeRequested) 1 else 0) + (if (nativeTowerOrderCandidate) 2 else 0)
+                    val raw = source.sharedSamples.tower.read(sampleEpoch, now, mode, source.towerThroughUtc, speeds) {
+                        sampler.sample(now, speeds)
+                    }
                     if(raw===previousRaw && source.drivers===previousDrivers) checkNotNull(previousPrepared) else {
                         val prepared=if(previousRaw?.let(raw::samePreparedTextInputs)==true && source.drivers===previousDrivers) {
                             checkNotNull(previousPrepared).preparedText

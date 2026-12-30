@@ -6,6 +6,12 @@ from pathlib import Path
 from a7_camera_evidence import lines, report, cohort, ms
 
 
+CELLS = {(surface, route, secure, live)
+         for surface, local in (("MOBILE", "PHONE"), ("TV", "TV"))
+         for route in (local, "GOOGLE", "GRANDVISOR")
+         for secure in (True, False) for live in (True, False)}
+
+
 def evaluate(source):
     sessions = {}
     route = set()
@@ -14,16 +20,17 @@ def evaluate(source):
             try:
                 checkpoint = json.loads(line[9:])
                 identity = tuple(checkpoint[name] for name in ("surface", "route", "secure", "live"))
-                if identity[0] in ("MOBILE", "TV") and identity[1] in ("PHONE", "TV", "GRANDVISOR", "GOOGLE") and all(
-                        type(v) is bool for v in identity[2:]):
+                if all(type(v) is bool for v in identity[2:]) and identity in CELLS:
                     route.add(identity)
+                else:
+                    return None, {}
             except (KeyError, ValueError, TypeError):
                 pass
         if not line.startswith("A7_EXPERIMENT "):
             continue
         try:
             run = json.loads(line[14:])
-            if run["mode"] != "OBSERVE" or type(run["run"]) is not int:
+            if run["mode"] != "OBSERVE" or run.get("ownerProbe") is not None or type(run["run"]) is not int:
                 continue
             key = (run["run"], run["route"], run["secure"], run["live"], run["remote"])
             rows = run["picks"]
@@ -96,7 +103,16 @@ def summarize(exports):
                             cold=summary, sampleMinimum=contributing >= 3 and summary["moving"] >= 30,
                             allObservedColdUnder700=bool(times) and not incomplete and
                             summary["under700Continuous"] == len(times)))
-    return dict(duplicateOrAmbiguous=invalid, cells=results)
+    # Keep every required destination visible. The timing report cannot on
+    # its own close a cell, even when both controller minima are reached.
+    ledger = []
+    for cell in sorted(CELLS):
+        pending = [ctl for ctl in ("PICKER", "DIRECTOR") if not any(
+            (r["surface"], r["route"], r["secure"], r["live"]) == cell and r["controller"] == ctl and
+            r["sampleMinimum"] and r["allObservedColdUnder700"] for r in results)]
+        ledger.append(dict(surface=cell[0], route=cell[1], secure=cell[2], live=cell[3],
+                           timingPending=pending, physicalReviewRequired=True))
+    return dict(duplicateOrAmbiguous=invalid, cells=results, ledger=ledger)
 
 
 if __name__ == "__main__":

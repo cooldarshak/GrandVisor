@@ -391,6 +391,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         lifecycleScope.launch {
             while (true) {
                 delay(1_000)
+                frameDiagnostics?.playbackSample(if (active) scene?.windows?.size ?: 1 else 0,
+                    player?.playWhenReady == true, renderingReported, timingState.frame?.map != null, null)
                 if (versionReceived) connection?.send(FcastProtocol.PING)
                 if (approved) sendPlayback()
                 if (active) checkStandardTarget()
@@ -2833,6 +2835,10 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("bufferedMs", current.totalBufferedDuration.coerceIn(0L, 60_000L)))
         val correlation = sceneCodecCorrelation
         val generationAtDraw = correlation?.presentationGeneration
+        val serialAtDraw = videoDecoderSerial
+        val underrunsAtDraw = programmeUnderruns
+        val countersAtDraw = current.videoDecoderCounters
+        val dropsAtDraw = countersAtDraw?.droppedBufferCount
         val epoch = timingState.clockEpoch
         val baseline = correlation?.latestSubmittedFrame()?.latchNs ?: 0L
         if (correlation != null && current.isPlaying) lifecycleScope.launch {
@@ -2853,6 +2859,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                 } else if (frame.ptsUs > before) {
                     owner.send(FcastProtocol.UI_CONTROL, receipt.packet().put("action","retainedLayoutMoving")
                         .put("lanes",app.grandvisor.cast.motionLanes(model))
+                        .put("videoDecoders",decoderCount)
+                        .put("sameDecoder",serialAtDraw == videoDecoderSerial)
+                        .put("underruns",programmeUnderruns-underrunsAtDraw)
+                        .put("drops",if (countersAtDraw != null && dropsAtDraw != null &&
+                            countersAtDraw === current.videoDecoderCounters) countersAtDraw.droppedBufferCount-dropsAtDraw else -1)
+                        .put("audioEnabled",current.volume > 0f && current.audioFormat != null)
                         .put("firstPtsUs",before).put("nextPtsUs",frame.ptsUs))
                     return@launch
                 }
