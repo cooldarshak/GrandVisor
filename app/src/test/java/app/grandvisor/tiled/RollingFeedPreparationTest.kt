@@ -167,8 +167,78 @@ class RollingFeedPreparationTest {
         assertEquals(2,slots.availablePermits)
     }
 
+    @Test fun expiredQueuedProducerCannotOpenAfterAJoinOrBlockTheNextLane() = runBlocking<Unit> {
+        var now = 1_000L
+        val pool = PublishedReadPool(1) { now }
+        val owner = this
+        var opened = 0
+        pool.permits.acquire()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,2_500L) { opened++; null }
+        }
+        yield()
+        now = 3_400L
+        val join = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,2_500L) { opened++; null }
+        }
+        now = 3_500L
+        pool.permits.release()
+        assertNull(first.await())
+        assertNull(join.await())
+        assertEquals(0,opened)
+        pool.acquire(owner,programme,2_500L) { opened++; null }
+        assertEquals(1,opened)
+        assertEquals(1,pool.permits.availablePermits)
+        pool.close()
+    }
+
+    @Test fun producerCannotPublishLateEvenWhenTheManifestRemainsReusable() = runBlocking<Unit> {
+        var now = 1_000L
+        var closed = 0
+        val pool = PublishedReadPool(1) { now }
+        pool.retain(listOf(programme),now)
+        assertNull(pool.acquire(this,programme,2_500L) {
+            now = 3_500L
+            object : RollingFeedPreparation {
+                override val window = PublishedMediaWindow(7_000,10_000)
+                override fun reusable(nowMs: Long) = true
+                override fun close() { closed++ }
+            }
+        })
+        assertEquals(1,closed)
+        assertTrue(pool.ready.isEmpty())
+        assertEquals(1,pool.permits.availablePermits)
+        pool.close()
+    }
+
+    @Test fun subscriberDeadlineDoesNotDiscardAnotherSubscribersOffer() = runBlocking<Unit> {
+        var now = 1_000L
+        val owner = this
+        val pool = PublishedReadPool(1) { now }
+        val resume = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,2_500L) {
+                resume.await()
+                object : RollingFeedPreparation {
+                    override val window = PublishedMediaWindow(7_000,10_000)
+                    override fun reusable(nowMs: Long) = true
+                    override fun close() = Unit
+                }
+            }
+        }
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,1_000L) { error("duplicate") }
+        }
+        now = 2_000L
+        resume.complete(Unit)
+        assertNotNull(first.await())
+        assertNull(second.await())
+        assertNotNull(pool.ready[programme])
+        pool.close()
+    }
+
     @Test fun retirementDuringManifestLoadReleasesPermitAndClosesResult() = runBlocking<Unit> {
-        val pool=PublishedReadPool(1)
+        val pool=PublishedReadPool(1) { 1_000L }
         val start=CompletableDeferred<Unit>()
         val resume=CompletableDeferred<Unit>()
         var closed=false

@@ -19,6 +19,21 @@ class RollingStartupWakeTest {
         }
     }
 
+    @Test fun rollingProducerCannotPublishIntoSuccessorWithTheSamePlayerAndProtection() {
+        for (clear in listOf(true, false)) {
+            val before = ProtectedHevcLiveDashSource(clear)
+            val after = ProtectedHevcLiveDashSource(clear)
+            val id = before.codecFormatId
+            assertTrue(before.matchesRepresentation(id))
+            assertFalse(after.matchesRepresentation(id))
+            assertFalse(after.matchesRepresentation(null))
+            before.release()
+            assertFalse(before.matchesRepresentation(id))
+            assertTrue(after.matchesRepresentation(after.codecFormatId))
+            after.release()
+        }
+    }
+
     private class Owner {
         var state = Player.STATE_BUFFERING
         var listener: Player.Listener? = null

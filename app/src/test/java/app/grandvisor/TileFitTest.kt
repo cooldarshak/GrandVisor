@@ -15,6 +15,22 @@ class TileFitTest {
         org.junit.Assert.assertFalse(skip(VideoQuality.P1080,mapOf("main" to (1920 to 1080))))
     }
 
+    @Test fun unchangedAutoProgrammeCanKeepTheInstalledManualOnboardFallbackOnlyForTheSamePolicy() {
+        val labels = listOf("main", "1012")
+        val choices = listOf(VideoQuality.AUTO, VideoQuality.P540)
+        val sizes = mapOf("main" to (1920 to 1080), "1012" to (640 to 360))
+        assertEquals(true, sameExplicitFallback(labels, choices, sizes, sizes, choices))
+        assertEquals(false, sameExplicitFallback(labels, choices, sizes, sizes))
+        assertEquals(false, sameExplicitFallback(labels, choices, sizes, sizes,
+            listOf(VideoQuality.P1080, VideoQuality.P540)))
+        assertEquals(false, sameExplicitFallback(labels, choices, sizes, sizes,
+            listOf(VideoQuality.AUTO, VideoQuality.P360)))
+        assertEquals(false, sameExplicitFallback(labels, choices, sizes,
+            sizes + ("1012" to (960 to 540)), choices))
+        assertEquals(false, sameExplicitFallback(labels, choices, sizes,
+            sizes + ("main" to (1280 to 720)), choices))
+    }
+
     private val renditions = listOf(640 to 360, 1280 to 720, 1920 to 1080)
 
     @Test

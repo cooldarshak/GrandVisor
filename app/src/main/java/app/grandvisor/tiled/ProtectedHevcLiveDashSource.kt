@@ -651,8 +651,11 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                                           clock: RollingAtlasClock? = null) {
     // Matching protection only admits reuse of the video role. Each new MPD
     // still needs full fragment, capability and DRM validation.
+    internal fun matchesRepresentation(installedId: String?): Boolean =
+        !released && installedId == codecFormatId
+
     @Synchronized internal fun canKeepVideoRole(installedId:String?, nextClear:Boolean):Boolean =
-        !released && installedId == codecFormatId && clearOutput == nextClear
+        matchesRepresentation(installedId) && clearOutput == nextClear
 
     internal val codecFormatId = "grandvisor-protected-grid-" + UUID.randomUUID().toString()
     private val resources = ProtectedDashResourceStore()
@@ -663,7 +666,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
 
     @Synchronized fun clockAnchor(): RollingAtlasClock = RollingAtlasClock(
         requireNotNull(presentationTimeOffsetTicks), requireNotNull(availabilityStartTimeMs), requireNotNull(clockTimescale))
-    private var released = false
+    @Volatile private var released = false
 
     @Synchronized
     fun publish(

@@ -13,14 +13,28 @@ internal class GoogleTimingNegotiation {
         private set
     var overtakes = false
         private set
-    fun reset() { nonce = ""; modes = emptySet(); version = 0; overtakes = false }
+    private var ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+    suspend fun awaitCapabilities(): Boolean {
+        val request = ready
+        request.await()
+        return ready === request && version == 1
+    }
+    fun reset() {
+        val previous = ready
+        ready = kotlinx.coroutines.CompletableDeferred()
+        nonce = ""
+        modes = emptySet()
+        version = 0
+        overtakes = false
+        previous.complete(Unit)
+    }
     fun probe(): JSONObject {
         reset()
         nonce = UUID.randomUUID().toString()
         return JSONObject().put("type","timingHello").put("version",1).put("nonce",nonce)
     }
     fun accept(message: JSONObject): Boolean {
-        if (nonce.isEmpty() || message.optString("type") != "timingCapabilities" ||
+        if (version != 0 || nonce.isEmpty() || message.optString("type") != "timingCapabilities" ||
             message.optString("nonce") != nonce ||
             (message.opt("version") as? Number)?.toDouble() != 1.0) return false
         val values = message.optJSONArray("modes") ?: return false
@@ -33,6 +47,7 @@ internal class GoogleTimingNegotiation {
         version = 1
         modes = accepted
         overtakes = message.opt("overtakeEvents") == true
+        ready.complete(Unit)
         return true
     }
     fun supports(mode: MapMode) = version == 1 && mode in modes

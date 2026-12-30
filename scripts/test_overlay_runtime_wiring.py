@@ -480,7 +480,7 @@ class LiveOverlayWiringTest(unittest.TestCase):
         )
         self.assertLess(
             rolling.index("showProtectedCompositionPresentation(host, selectedTiles,"),
-            rolling.index("publishInstalledRollingScene(host.feed, labels, scene, selectedTiles, rollingTileBinding)")
+            rolling.index("publishInstalledRollingScene(host.feed, labels, scene, selectedTiles, rollingTileBinding, selectedQualities)")
         )
         self.assertIn("check(protectedCompositionHost === host)", rolling)
         publication=app.split("private fun publishInstalledRollingScene(",1)[1].split("private fun sameRollingAtlasGeometry",1)[0]
@@ -548,7 +548,7 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("if (!composedPlaybackStarted && ownsRetainedLive())", retained)
         self.assertLess(
             activation.index("showProtectedCompositionPresentation(host, selectedTiles, audioTile,"),
-            activation.index("publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding)")
+            activation.index("publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities)")
         )
         self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_LIVE", activation)
         self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_ARCHIVE", app)

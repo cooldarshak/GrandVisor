@@ -183,16 +183,27 @@ internal class PublishedReadPool(limit: Int,
     // must also reject a stale child which has not entered acquire yet.
     private var retained: Map<F1DashFeedCapture.Feed,F1DashFeedCapture.Feed>? = null
 
+    // A busy looper can delay both LAZY dispatch and timeout delivery. The
+    // producer's clock starts at registration, independent of later joins.
+    private fun remaining(start: Long, budget: Long, now: Long): Long {
+        val elapsed = now - start
+        return if (elapsed in 0L until budget) budget - elapsed else 0L
+    }
+
     fun retain(feeds: List<F1DashFeedCapture.Feed>, now: Long) {
         val wanted = if (closed) emptyMap() else feeds.associateBy(::identity)
         retained = wanted
+        // Cancelling the current owner may immediately release a permit and
+        // resume the next waiter inline. Withdraw all obsolete claims first.
+        val retired = mutableListOf<Job>()
         for ((key,flight) in pending.toMap()) {
             val target = wanted[key]
             if (target == null) {
                 pending.remove(key)
-                flight.job.cancel()
+                retired.add(flight.job)
             } else flight.target = target
         }
+        retired.forEach { it.cancel() }
         for ((key,probe) in ready.toMap()) {
             val target = wanted[identity(key)]
             if (target == null || !probe.reusable(now)) {
@@ -209,27 +220,32 @@ internal class PublishedReadPool(limit: Int,
                         budgetMs: Long, load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
         if (closed || budgetMs <= 0 || owner.coroutineContext[Job]?.isActive == false) return null
         currentCoroutineContext().ensureActive()
+        val registered = nowMs()
         val key = identity(feed)
         val target = retained?.let { it[key] ?: return null } ?: feed
         ready[target]?.let {
-            if (it.reusable(nowMs())) return it.window
+            if (it.reusable(registered)) return it.window
             ready.remove(target)
             it.close()
         }
+        val waiterBudget = remaining(registered, budgetMs, nowMs())
+        if (waiterBudget == 0L) return null
         val flight = pending[key]?.takeUnless { it.job.isCompleted } ?: Flight(target).also { fresh ->
             fresh.job = owner.launch(start = CoroutineStart.LAZY) {
                 var result: RollingFeedPreparation? = null
                 try {
-                    val completed = withTimeoutOrNull(budgetMs) {
+                    val completed = withTimeoutOrNull(remaining(registered, budgetMs, nowMs())) {
                         permits.acquire()
                         try {
-                            if (!closed && pending[key] === fresh) result = load()
+                            if (!closed && pending[key] === fresh &&
+                                remaining(registered, budgetMs, nowMs()) > 0L) result = load()
                         } finally { permits.release() }
                         true
                     }
                     if (completed == true && !closed && pending[key] === fresh) result?.let {
                         currentCoroutineContext().ensureActive()
-                        if (!it.reusable(nowMs())) return@let
+                        val now = nowMs()
+                        if (remaining(registered, budgetMs, now) == 0L || !it.reusable(now)) return@let
                         val replaced = ready.put(fresh.target, it)
                         result = null
                         fresh.completed = it
@@ -250,10 +266,14 @@ internal class PublishedReadPool(limit: Int,
         // read. A late subscriber cannot extend the producer's original TTL.
         flight.waiters++
         try {
-            return withTimeoutOrNull(budgetMs) {
+            return withTimeoutOrNull(waiterBudget) {
                 flight.job.join()
                 if (pending[key] === flight) pending.remove(key)
-                flight.completed?.takeIf { !closed && ready[flight.target] === it && it.reusable(nowMs()) }?.window
+                val now = nowMs()
+                flight.completed?.takeIf {
+                    !closed && ready[flight.target] === it &&
+                        remaining(registered, budgetMs, now) > 0L && it.reusable(now)
+                }?.window
             }
         } finally {
             flight.waiters--

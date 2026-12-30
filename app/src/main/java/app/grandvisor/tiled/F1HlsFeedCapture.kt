@@ -129,6 +129,32 @@ internal class ArchiveMetadataWorkers(
     }
 }
 
+/** Confined to the rolling owner's quality lock. A network change can
+ * invalidate the read before any usable response. Refund once per lane,
+ * preserving the cooldown even under repeated handovers. */
+internal class RollingRungBudget {
+    private var attempts = 0
+    private var refunded = false
+    private var nextMs = 0L
+
+    fun reserve(nowMs: Long): Boolean {
+        if (attempts >= 2 || nowMs < nextMs) return false
+        attempts++
+        nextMs = nowMs + 30_000L
+        return true
+    }
+
+    fun finish(staleNetwork: Boolean, failure: Exception? = null) {
+        val staleInterrupt = staleNetwork && failure is java.io.InterruptedIOException && failure.cause == null
+        if (failure != null && !staleInterrupt && !CaptureFailure.from(failure).retryable) {
+            attempts = 2
+        } else if (staleNetwork && !refunded && attempts > 0) {
+            attempts--
+            refunded = true
+        }
+    }
+}
+
 /** Reads the HLS/CMAF actually supplied by player_tm, without another PLAY or media player. */
 internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximumHeight: Int = 2160,
                                 private val maximumOutputWidth: Int = 4096, private val minimumCaptureHeight: Int = 0, fullPictures: Boolean = minimumCaptureHeight > 0,
@@ -236,7 +262,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private val qualityLock = Any()
     private var qualityOwner: Pair<String,List<F1DashFeedCapture.Feed>>? = null
     private var qualityJob: kotlinx.coroutines.Job? = null
-    private val qualityAttempts = mutableMapOf<String, Pair<Int,Long>>()
+    private val qualityAttempts = mutableMapOf<String, RollingRungBudget>()
     private var qualityClosed = false
     private var qualityCommitted = false
 
@@ -254,7 +280,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
      * requested height. Keep the current graph pinned. An advertised height
      * enables an explicit retry through normal init, protection and clock
      * checks. It never authorizes a passive geometry change or source restart.
-     * One speculative master at a time, at most two probes per lane and owner. */
+     * One speculative master at a time, two attempts plus one network handover refund. */
     private fun revalidateMissingHeight(group: String, feeds: List<F1DashFeedCapture.Feed>, selected: List<Offer>) {
         val authority = rollingAuthority ?: return
         if (previousStartUs == null || clearOutput == null || latestOutputVersion(group) == null) return
@@ -281,10 +307,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 val uri = Uri.parse(master)
                 if (uri.scheme != "https" || uri.host.isNullOrEmpty()) continue
-                val attempt = qualityAttempts[request.label]
-                if (attempt != null && (attempt.first >= 2 || now < attempt.second)) continue
-                val count = attempt?.first ?: 0
-                qualityAttempts[request.label] = count + 1 to now + 30_000L
+                val budget = qualityAttempts.getOrPut(request.label) { RollingRungBudget() }
+                if (!budget.reserve(now)) continue
                 // An owned job rather than a child of captureAtPosition. Waiting
                 // for a speculative network read would block the programme poll.
                 qualityJob = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -311,19 +335,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        // An authorization, validation or TLS failure is final
-                        // for this owner. Only a transient failure can retry.
-                        if (!CaptureFailure.from(failure).retryable) synchronized(qualityLock) {
-                            if (qualityOwner === owner) qualityAttempts[request.label] = 2 to Long.MAX_VALUE
+                        synchronized(qualityLock) {
+                            if (qualityOwner === owner) budget.finish(authority.network() != epoch, failure)
                         }
                         return@launch
                     }
-                    if (dimensions.isEmpty()) return@launch
                     synchronized(qualityLock) {
-                        if (job.isActive && qualityOwner === owner && offers[request.label] === ladder &&
-                            authority.network() == epoch) {
+                        if (!job.isActive || qualityOwner !== owner || offers[request.label] !== ladder) return@launch
+                        val stale = authority.network() != epoch
+                        budget.finish(stale)
+                        if (!stale && dimensions.isNotEmpty())
                             advertised[request.label] = (advertised[request.label].orEmpty() + dimensions).distinct()
-                        }
                     }
                 }
                 return

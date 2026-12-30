@@ -2472,7 +2472,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("hls.latestOutputVersion(group)",archive)
         state=contents(prefix+"AppState.kt")
         self.assertIn("rollingPublication.shouldPublish(outputVersion)",state)
-        self.assertLess(state.index("if(!host.feed.publishProtectedComposedOutput(updated, pssh))"),
+        self.assertIn("installedRepresentationId = installed.codecFormatId", state)
+        self.assertIn("if(!host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))", state)
+        self.assertLess(state.index("if(!host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))"),
                         state.index("rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)"))
         installed = state.index("rollingPublication.published(it,lastSnapshot?.outputTiming)")
         release = state.index("rollingPublication.coversProgramme(", installed)

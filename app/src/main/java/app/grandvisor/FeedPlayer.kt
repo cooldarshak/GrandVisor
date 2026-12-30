@@ -3688,10 +3688,11 @@ class FeedPlayer(
     /** Publishes a newer live CMAF window without rebuilding the player or DRM session. */
     internal suspend fun publishProtectedComposedOutput(
         window: ProtectedHevcLiveComposition.OutputWindow,
-        widevinePssh: ByteArray?
+        widevinePssh: ByteArray?,
+        expectedRepresentationId: String?,
     ): Boolean {
         val source = protectedLiveDashSource
-        if (source == null) {
+        if (source == null || !source.matchesRepresentation(expectedRepresentationId)) {
             window.zero()
             widevinePssh?.fill(0)
             return false
@@ -3702,7 +3703,7 @@ class FeedPlayer(
                 publisherStarted = true
                 source.publish(window, widevinePssh)
             }
-            return protectedLiveDashSource === source
+            return protectedLiveDashSource === source && source.matchesRepresentation(expectedRepresentationId)
         } finally {
             if (!publisherStarted) window.zero()
             widevinePssh?.fill(0)

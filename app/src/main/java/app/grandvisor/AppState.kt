@@ -559,6 +559,7 @@ class AppState(
         val descriptor: app.grandvisor.scene.InstalledAtlasDescriptor,
         val layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout,
         val binding: InstalledSceneBinding,
+        val installedQualities: List<VideoQuality>,
     ) {
         // Retain submitted geometry only, never capture secure surface pixels.
         var submitted: app.grandvisor.scene.VideoScene? = null
@@ -607,6 +608,7 @@ class AppState(
         layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout,
         selected:List<Tile>,
         mapping:InstalledClearTileBinding,
+        sourceQualities: List<VideoQuality>,
     ): app.grandvisor.scene.InstalledAtlasDescriptor {
         val geometry = layout.geometry
         check(mapping.matches(selected.map{it.id to it.feed.sourceStream.profileLabel})) {
@@ -622,7 +624,7 @@ class AppState(
         ).also(host::commitRollingAtlas)
         val binding=InstalledSceneBinding(descriptor,mapping,presentation)
         protectedDirectorSubmission = null
-        protectedRollingScene=ProtectedRollingScene(descriptor,layout,binding)
+        protectedRollingScene=ProtectedRollingScene(descriptor,layout,binding,sourceQualities.toList())
         selectionTransitions.publishInstalled(binding)
         return descriptor
     }
@@ -1315,8 +1317,7 @@ class AppState(
         val drawGate = app.grandvisor.cast.GoogleTimingDrawGate()
         var epoch = 0L
             private set
-        var drawn = false
-            private set
+        val drawn get() = drawGate.confirmed
         var serial = 0L
 
         fun accept(loadId: String, event: JSONObject) {
@@ -1325,14 +1326,13 @@ class AppState(
                 "timingDrawn" -> {
                     val hasContent = (mapMode == MapMode.OFF || event.optInt("cars") > 0) &&
                         (!tower || event.optInt("rows") > 0)
-                    if (hasContent && drawGate.accept(event, loadId, epoch, mapMode != MapMode.OFF, tower)) drawn = true
+                    if (hasContent) drawGate.accept(event, loadId, epoch, mapMode != MapMode.OFF, tower)
                 }
                 "timingResync" -> {
                     if (event.optString("playbackId") != loadId) return
                     val minimum = app.grandvisor.cast.GoogleTimingDrawGate.integer(event, "minimumEpoch") ?: return
                     if (minimum != epoch + 1) return
                     epoch = minimum
-                    drawn = false
                     drawGate.clear()
                 }
             }
@@ -3803,8 +3803,7 @@ class AppState(
                 val timingDescriptor = targetTiming?.let { proof ->
                     session.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, proof.negotiation.probe().toString())
                     kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_NEGOTIATION_MS) {
-                        while (current() && !proof.negotiation.supports(requestedMap)) kotlinx.coroutines.delay(40L)
-                        proof.negotiation.loadDescriptor(requestedMap)
+                        if (proof.negotiation.awaitCapabilities() && current()) proof.negotiation.loadDescriptor(requestedMap) else null
                     }
                 }
                 if (overlays && timingDescriptor == null) return@launch
@@ -3977,8 +3976,14 @@ class AppState(
                     publisher.requestFullRefresh()
                     break
                 }
+                if (index == packets.lastIndex) proof.drawGate.sent(serial)
             }
-            if (!proof.drawn) kotlinx.coroutines.delay(100L)
+            if (proof.epoch != epoch) publisher.requestFullRefresh()
+            else if (!proof.drawn && current()) {
+                // Keep the publisher's retry cadence but wake immediately on proof or resync.
+                kotlinx.coroutines.withTimeoutOrNull(100L) { proof.drawGate.awaitDrawOrReset() }
+                if (proof.epoch != epoch) publisher.requestFullRefresh()
+            }
         }
         current() && proof.drawn
     } == true
@@ -4031,7 +4036,8 @@ class AppState(
                     }
                     "timingDrawn" -> {
                         if (googleTimingLoadId == googleLoadId &&
-                            googleTimingDrawGate.accept(event,googleLoadId,googleTimingEpoch,mapMode!=MapMode.OFF,towerOpen)) {
+                            googleTimingDrawGate.accept(event,googleLoadId,googleTimingEpoch,mapMode!=MapMode.OFF,towerOpen) &&
+                            googleTimingDrawGate.lastDrawDelivered) {
                             googleTimingAckId = googleLoadId
                             googleRemoteCallback.onStatusUpdated()
                         }
@@ -4124,7 +4130,7 @@ class AppState(
                 runCatching { session.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
                     googleTimingNegotiation.probe().toString()) }
                 kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_NEGOTIATION_MS) {
-                    while (googleTimingNegotiation.version == 0) kotlinx.coroutines.delay(40L)
+                    googleTimingNegotiation.awaitCapabilities()
                 }
                 googleTimingNegotiationJob = null
                 proceed()
@@ -5768,7 +5774,13 @@ class AppState(
         fun finish(success: Boolean) {
             if (!valid()) return
             googleTimingSending = false
-            if (!success) {googleTimingDrawGate.retire(serial);timing.requestFullRefresh()}
+            if (!success || mapRequested != (mapMode != MapMode.OFF) || towerRequested != towerOpen) {
+                googleTimingDrawGate.retire(serial)
+                timing.requestFullRefresh()
+            } else if (googleTimingDrawGate.sent(serial) && googleLoadId == id) {
+                googleTimingAckId = id
+                googleRemoteCallback.onStatusUpdated()
+            }
         }
         fun send(index: Int) {
             if (!valid()) return
@@ -16971,6 +16983,9 @@ class AppState(
         var restored = false
         // Retain only an exact, independently audible rolling pair. Never
         // transfer this permission to a different player, MPD or DRM mode.
+        // Each capture remembers only the representation it actually installed.
+        // A later capture may keep the same FeedPlayer and replace its MPD.
+        var installedRepresentationId: String? = null
         val previousRollingAtlas = if (retainedRolling) protectedRollingScene?.descriptor else null
         fun stillOwnsRollingVideo():Boolean = previousRollingAtlas != null &&
             previousFiniteHost == null && protectedRollingScene?.descriptor === previousRollingAtlas &&
@@ -17548,7 +17563,8 @@ class AppState(
                         // after orientation changes and repeated seek/restarts.
                         recordProtectedRenditions(labels, window)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                        val installed = publishInstalledRollingScene(host.feed, labels, scene, selectedTiles, rollingTileBinding)
+                        val installed = publishInstalledRollingScene(host.feed, labels, scene, selectedTiles, rollingTileBinding, selectedQualities)
+                        installedRepresentationId = installed.codecFormatId
                         if (directorEdit != null)
                             protectedDirectorSubmission = installed to selectedTiles.map { it.id }.toSet()
                         directorDraft.forEach { directorEdit?.onInstalled?.invoke(it) }
@@ -17773,7 +17789,7 @@ class AppState(
                                 validateSelection()
                                 check(protectedCompositionHost === host)
                             }
-                        } else if(!host.feed.publishProtectedComposedOutput(updated, pssh))
+                        } else if(!host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))
                             throw kotlinx.coroutines.CancellationException("Rolling source owner replaced")
                         coroutineContext.ensureActive()
                         if (protectedCompositionHost !== host ||
@@ -17783,7 +17799,7 @@ class AppState(
                         if (playbackWork.capture === capture) recordProtectedRenditions(labels, updated)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                         if (geometryChanged) {
-                            publishInstalledRollingScene(host.feed, labels, nextLayout, selectedTiles, rollingTileBinding)
+                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, nextLayout, selectedTiles, rollingTileBinding, selectedQualities).codecFormatId
                             android.util.Log.i("GrandVisorSingleDecoder", "F1_PROTECTED_SCENE_GEOMETRY_CHANGED atlas=" +
                                 nextLayout.atlasWidth + "x" + nextLayout.atlasHeight + " replacement=VALIDATED_SOURCE")
                         }
@@ -18097,6 +18113,7 @@ class AppState(
         var composedPlaybackStarted=false
         var liveReleaseStarted=false
         var liveInstallAttempted=false
+        var installedRepresentationId: String? = null
         val oldTileIdentity = oldTiles.map { it.id to it.feed }.toSet()
         fun ownsRetainedLive()=retainLive&&!composedPlaybackStarted&&
             protectedCompositionHost===retainedHost&&protectedRollingScene===previousScene&&
@@ -18295,7 +18312,7 @@ class AppState(
                                 directorEdit.committed = true
                             }
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                            publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding)
+                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
                             composedPlaybackStarted = true
                             prepareLivePrefixes.set(false)
                             archiveCompositionStarting = false
@@ -18349,7 +18366,7 @@ class AppState(
                                 check(protectedCompositionHost===host)
                                 recordProtectedRenditions(labels,outputWindow)
                                 if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                                publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding)
+                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
                                 singleDecoderFallbackTileId=null
                                 archiveCompositionStarting=false
                                 composedPlaybackStarted=true
@@ -18379,14 +18396,14 @@ class AppState(
                                     validateLiveSelection()
                                     check(protectedCompositionHost === host)
                                 }
-                            } else if(!host.feed.publishProtectedComposedOutput(outputWindow, pssh))
+                            } else if(!host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))
                                 throw kotlinx.coroutines.CancellationException("Live source owner replaced")
                             validateLiveSelection()
                             publication.published(requireNotNull(latestOutputVersion))
                             if (playbackWork.capture === capture) recordProtectedRenditions(labels, outputWindow)
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                             if (geometryChanged) {
-                                publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding)
+                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
                                 firstFrameDeadline = android.os.SystemClock.elapsedRealtime() + 15_000L
                                 android.util.Log.i("GrandVisorSingleDecoder", "F1_LIVE_SCENE_GEOMETRY_CHANGED atlas=" +
                                     layout.atlasWidth + "x" + layout.atlasHeight + " replacement=VALIDATED_SOURCE")
@@ -23232,9 +23249,10 @@ class AppState(
             else programme.feed.playerOrNull?.totalBufferedDuration
         val concurrency = CameraDecision.publishedSlots(allowance,constrained,fast,
             MediaOriginRecovery.preparationReads.get())
-        val pool=previous?.pool?.takeIf { previous.transport===transport }?.also { it.resize(concurrency) }
+        val pool=previous?.pool?.takeIf { previous.transport===transport }
             ?: app.grandvisor.tiled.PublishedReadPool(concurrency)
         pool.retain(feeds,now)
+        pool.resize(concurrency)
         val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,::resourceCurrent) {
             (cameraRecovery.level>=CameraLevel.METADATA || urgent && cameraRecovery.reason=="INPUT") &&
                 authorized() && android.os.SystemClock.elapsedRealtime() - now in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS
@@ -27697,8 +27715,9 @@ class AppState(
     private fun declineUnchangedQuality(labels: List<String>, choices: List<VideoQuality>,
                                         candidate: ProtectedHevcLiveComposition.OutputWindow) {
         val sizes = candidate.fragments.lastOrNull()?.sourceSizes ?: return
-        if (protectedRollingScene?.sourceLabels != labels ||
-            !sameExplicitFallback(labels,choices,protectedActualRenditions,sizes)) return
+        val installed = protectedRollingScene ?: return
+        if (installed.sourceLabels != labels ||
+            !sameExplicitFallback(labels, choices, protectedActualRenditions, sizes, installed.installedQualities)) return
         message = "Quality saved. The available video is unchanged."
         // Existing cancellation handlers wipe the draft and restore the producer.
         throw kotlinx.coroutines.CancellationException("Identical rolling quality fallback")

@@ -2386,6 +2386,32 @@ seg.m4s
         }
     }
 
+    @Test fun missingHeightRefundsOneStaleNetworkReadWithoutBypassingCooldownOrAuthorization() {
+        for (failure in listOf(null, java.io.InterruptedIOException("handover"), java.net.SocketTimeoutException())) {
+            val lane = RollingRungBudget()
+            assertTrue(lane.reserve(0))
+            lane.finish(true, failure)
+            assertFalse(lane.reserve(29_999))
+            assertTrue(lane.reserve(30_000))
+            lane.finish(true, failure)
+            assertTrue(lane.reserve(60_000))
+            lane.finish(true, failure)
+            assertFalse(lane.reserve(90_000))
+        }
+        for (failure in listOf(javax.net.ssl.SSLException("tls"), PermanentCaptureException("invalid"))) {
+            val lane = RollingRungBudget()
+            assertTrue(lane.reserve(0))
+            lane.finish(true, failure)
+            assertFalse(lane.reserve(30_000))
+        }
+        val stable = RollingRungBudget()
+        assertTrue(stable.reserve(0))
+        stable.finish(false, java.io.IOException("temporary"))
+        assertTrue(stable.reserve(30_000))
+        stable.finish(false)
+        assertFalse(stable.reserve(60_000))
+    }
+
     @Test fun rollingIdleProbeRevalidatesOnlyAuthorizedMissingHeightWithoutSwitchingTheGraph() = runBlocking {
         val original = network(2).files
         val camera = feeds(2)[1]
