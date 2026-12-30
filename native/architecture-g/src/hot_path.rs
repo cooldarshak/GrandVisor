@@ -160,8 +160,12 @@ pub fn position_at(
     mut point: impl FnMut(usize) -> Option<(f32, f32)>,
 ) -> Option<Option<(f32, f32)>> {
     if n > MAX_HISTORY || cursor.seeks < 0 || cursor.lower < -1 ||
-        cursor.lower >= 0 && cursor.lower as usize >= n { return None; }
-    if n == 0 { return Some(None); }
+        cursor.lower >= MAX_HISTORY as i32 { return None; }
+    if n == 0 {
+        cursor.lower=-1;
+        cursor.previous=now;
+        return Some(None);
+    }
     let first = time(0)?;
     let last = time(n - 1)?;
     if first > last { return None; }
@@ -188,12 +192,14 @@ pub fn position_at(
     };
     let mut lower = if cursor.lower < 0 {
         find_interval(&mut time)?
-    } else if now < cursor.previous {
+    } else if now < cursor.previous || cursor.lower as usize > n - 2 ||
+        time(cursor.lower as usize)? > now {
+        // A replacement history can shrink or shift the same index into
+        // the future even when the programme clock itself moved forward.
         cursor.seeks = cursor.seeks.saturating_add(1);
         find_interval(&mut time)?
     } else {
         let mut lower = cursor.lower as usize;
-        if lower > n - 2 { return None; }
         let mut advanced = 0;
         while lower < n - 2 && time(lower + 1)? <= now && advanced < 8 {
             lower += 1; advanced += 1;

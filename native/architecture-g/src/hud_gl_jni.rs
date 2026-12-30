@@ -14,7 +14,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     slice,
     sync::atomic::{AtomicI64, Ordering},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     thread::ThreadId,
 };
 
@@ -377,8 +377,14 @@ impl Renderer {
         {
             return None;
         }
-        if self.touch_texture(id) {
+        if self.textures.get(&id).is_some_and(|t| t.size==(w,h)) {
+            self.touch_texture(id);
             return Some(false);
+        }
+        if let Some(old)=self.textures.remove(&id) {
+            self.bytes-=old.bytes;
+            self.retained_valid=false;
+            unsafe { glDeleteTextures(1,&old.name); }
         }
         let need = pixels.len();
         if need > MAX_TEXTURE_BYTES {
@@ -692,21 +698,33 @@ impl Renderer {
             glDeleteBuffers(1, &self.vbo);
             glDeleteProgram(self.program);
         }
-        if unsafe { glGetError() } != GL_NO_ERROR {
-            return false;
-        }
+        // A failing delete can still release individual names. No retry
+        // may delete those names again after the driver recycles them.
+        let clean=unsafe { glGetError() } == GL_NO_ERROR;
         self.textures.clear();
         self.bytes = 0;
         self.program = 0;
         self.vbo = 0;
-        true
+        clean
     }
 }
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
-static OWNERS: OnceLock<Mutex<HashMap<i64, Renderer>>> = OnceLock::new();
-fn owners() -> &'static Mutex<HashMap<i64, Renderer>> {
+type Owner=Arc<Mutex<Option<Renderer>>>;
+static OWNERS: OnceLock<Mutex<HashMap<i64, Owner>>> = OnceLock::new();
+fn owners() -> &'static Mutex<HashMap<i64, Owner>> {
     OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+// An empty slot reserves one of the four owners during context setup.
+// A failed or unwinding create returns its permit before exposing the ID.
+struct PendingOwner(i64);
+impl Drop for PendingOwner {
+    fn drop(&mut self) {
+        if self.0>0 {owners().lock().unwrap_or_else(|e|e.into_inner()).remove(&self.0);}
+    }
+}
+fn owner(id:i64)->Option<Owner> {
+    owners().lock().ok()?.get(&id).cloned()
 }
 fn check_id(
     env: &mut JNIEnv<'_>,
@@ -738,12 +756,14 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlCreate
         if table.len() >= 4 {
             return None;
         }
-        let r = Renderer::create(width, height)?;
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        if id <= 0 {
-            return None;
-        }
-        table.insert(id, r);
+        let id=NEXT.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|n|n.checked_add(1)).ok()?;
+        let handle=Arc::new(Mutex::new(None));
+        table.insert(id,Arc::clone(&handle));
+        drop(table);
+        let mut pending=PendingOwner(id);
+        let renderer=Renderer::create(width,height)?;
+        *handle.lock().ok()?=Some(renderer);
+        pending.0=0;
         Some(id)
     }))
     .ok()
@@ -798,8 +818,9 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlTextur
         // exact extents are validated and neither pointer escapes JNI.
         let input = unsafe { slice::from_raw_parts(input_ptr, input_needed) };
         let output = unsafe { slice::from_raw_parts_mut(output_ptr, output_needed) };
-        let mut table = probe.lock(owners()).ok()?;
-        let renderer = table.get_mut(&id)?;
+        let handle=probe.lock(owners()).ok()?.get(&id)?.clone();
+        let mut active=probe.lock(&handle).ok()?;
+        let renderer=active.as_mut()?;
         // This loop performs no callbacks or EGL operations that can change
         // the calling thread's context. Preserve misses on a stale owner.
         let current = renderer.current();
@@ -841,8 +862,9 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlUpload
         if address.is_null() { return None; }
         let bytes = (info.stride * info.height) as usize;
         let pixels = unsafe { slice::from_raw_parts(address.cast(), bytes) };
-        let mut owners=probe.lock(owners()).ok()?;
-        let result=owners.get_mut(&id)?.upload_rgba(asset,info.width as i32,info.height as i32,pixels)?;
+        let handle=probe.lock(owners()).ok()?.get(&id)?.clone();
+        let mut active=probe.lock(&handle).ok()?;
+        let result=active.as_mut()?.upload_rgba(asset,info.width as i32,info.height as i32,pixels)?;
         probe.accept();
         Some(result)
     })).ok().flatten().map_or(0, i32::from)
@@ -878,8 +900,9 @@ fn upload_texture(env:JNIEnv<'_>,id:jlong,asset:jlong,width:jint,height:jint,pix
         }
         let mut raw = vec![0i32; n];probe.alloc(raw.capacity()*4);
         env.get_int_array_region(&pixels, 0, &mut raw).ok()?;probe.read(n*4);
-        let mut owners=probe.lock(owners()).ok()?;
-        let result=owners.get_mut(&id)?.upload(asset,width,height,&mut raw,premultiply)?;
+        let handle=probe.lock(owners()).ok()?.get(&id)?.clone();
+        let mut active=probe.lock(&handle).ok()?;
+        let result=active.as_mut()?.upload(asset,width,height,&mut raw,premultiply)?;
         probe.accept();Some(result)
     }))
     .ok()
@@ -905,8 +928,9 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlDraw(
         let (ptr, len) = check_id(&mut env, &packet, MAX_PLACEMENTS * SPRITE_BYTES)?;
         // SAFETY: exact-capacity private direct frame buffer; consumed synchronously on EGL owner thread.
         let bytes = unsafe { slice::from_raw_parts(ptr.cast_const(), len) };
-        let mut owners=probe.lock(owners()).ok()?;
-        let result=owners.get_mut(&id)?.draw(width,height,bytes,n)?;
+        let handle=probe.lock(owners()).ok()?.get(&id)?.clone();
+        let mut active=probe.lock(&handle).ok()?;
+        let result=active.as_mut()?.draw(width,height,bytes,n)?;
         probe.direct_read(n*SPRITE_BYTES);probe.accept();Some(result)
     }));
     result.ok().flatten().unwrap_or(-1)
@@ -927,8 +951,9 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlDrawLa
         if n>MAX_PLACEMENTS{return None;}
         let (ptr,len)=check_id(&mut env,&poses,MAX_PLACEMENTS*8)?;
         // SAFETY: private direct pose frame, consumed synchronously on exact EGL owner.
-        let mut owners=probe.lock(owners()).ok()?;
-        let renderer=owners.get_mut(&id)?;
+        let handle=probe.lock(owners()).ok()?.get(&id)?.clone();
+        let mut active=probe.lock(&handle).ok()?;
+        let renderer=active.as_mut()?;
         let before=renderer.validated_poses.capacity();
         let result=renderer.draw_poses(width,height,unsafe{slice::from_raw_parts(ptr.cast_const(),len)},n,usize::try_from(markers).ok()?);
         if renderer.validated_poses.capacity()>before {
@@ -946,7 +971,9 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlTrim(
     id: jlong,
 ) -> jint {
     catch_unwind(AssertUnwindSafe(|| -> Option<bool> {
-        Some(owners().lock().ok()?.get_mut(&id)?.trim())
+        let handle=owner(id)?;
+        let mut active=handle.lock().ok()?;
+        Some(active.as_mut()?.trim())
     }))
     .ok()
     .flatten()
@@ -963,20 +990,19 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlMetric
         if env.get_array_length(&out).ok()? != 5 {
             return None;
         }
-        let table = owners().lock().ok()?;
-        let renderer = table.get(&id)?;
-        env.set_long_array_region(
-            &out,
-            0,
-            &[
+        let handle=owner(id)?;
+        let values={
+            let active=handle.lock().ok()?;
+            let renderer=active.as_ref()?;
+            [
                 renderer.textures.len() as i64,
                 renderer.bytes as i64,
                 renderer.geometry_upload_bytes as i64,
                 renderer.texture_uploads as i64,
                 renderer.drawcalls as i64,
-            ],
-        )
-        .ok()?;
+            ]
+        };
+        env.set_long_array_region(&out,0,&values).ok()?;
         Some(())
     }))
     .ok()
@@ -990,9 +1016,11 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlMemory
     env:JNIEnv<'_>,_class:JClass<'_>,out:JLongArray<'_>)->jint{
     catch_unwind(AssertUnwindSafe(||->Option<()>{
         if env.get_array_length(&out).ok()?!=5{return None;}
-        let table=owners().try_lock().ok()?;
-        let mut words=[0i64;5];words[0]=table.len() as i64;
-        for renderer in table.values(){
+        let handles:Vec<_>=owners().try_lock().ok()?.values().cloned().collect();
+        let mut words=[0i64;5];words[0]=handles.len() as i64;
+        for handle in handles {
+            let active=handle.try_lock().ok()?;
+            let renderer=active.as_ref()?;
             words[1]=words[1].checked_add(renderer.textures.len() as i64)?;
             words[2]=words[2].checked_add(renderer.bytes as i64)?;
             let cpu=renderer.sprites.capacity().checked_mul(std::mem::size_of::<Sprite>())?
@@ -1001,7 +1029,6 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlMemory
             words[3]=words[3].checked_add(i64::try_from(cpu).ok()?)?;
             words[4]=words[4].checked_add((MAX_PLACEMENTS*VERTEX_BYTES) as i64)?;
         }
-        drop(table);
         env.set_long_array_region(&out,0,&words).ok()?;Some(())
     })).ok().flatten().map_or(0,|_|1)
 }
@@ -1012,12 +1039,17 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlDestro
     id: jlong,
 ) -> jint {
     catch_unwind(AssertUnwindSafe(|| {
-        let mut table = owners().lock().ok()?;
-        let owner = table.get_mut(&id)?;
-        if !owner.close() {
-            return None;
-        }
-        table.remove(&id).map(|_| ())
+        let handle=owner(id)?;
+        let mut active=handle.lock().ok()?;
+        if !active.as_ref()?.current() {return None;}
+        // Retire under this handle only. A previously pinned waiter will
+        // see None, including when close reports a GL error.
+        let mut renderer=active.take()?;
+        let clean=renderer.close();
+        drop(renderer);
+        drop(active);
+        owners().lock().ok()?.remove(&id)?;
+        clean.then_some(())
     }))
     .ok()
     .flatten()
@@ -1034,14 +1066,17 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlAbando
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let mut table = owners().lock().ok()?;
-        let owner = table.get(&id)?;
+        let handle=owner(id)?;
+        let mut active=handle.lock().ok()?;
+        let owner=active.as_ref()?;
         if owner.thread != std::thread::current().id()
             || unsafe { eglGetCurrentContext() } as usize == owner.context
         {
             return None;
         }
-        table.remove(&id).map(|_| ())
+        drop(active.take()?);
+        drop(active);
+        owners().lock().ok()?.remove(&id).map(|_| ())
     }))
     .ok()
     .flatten()

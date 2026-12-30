@@ -148,6 +148,10 @@ struct Arena {
     fallback_copy_bytes: u64,
     peak_charged: usize,
     charged: usize,
+    // A detached block has no Java view. Its birth slot, total capacity
+    // and lane-specific allowance remain occupied until the private wipe.
+    wiping_units: usize,
+    wiping_parents: usize,
     allocations: u64,
 }
 #[cfg(any(target_os = "android", test))]
@@ -325,7 +329,7 @@ impl Arena {
     // Caller holds the arena mutex through both admission and transfer.
     // Count actual backing capacities (including packet prefix and slack).
     fn pinned_capacity(&self, slots: &[Birth]) -> usize {
-        slots.iter().flatten().map(|(id, _)| self.live[id].capacity()).sum()
+        slots.iter().flatten().filter_map(|(id, _)| self.live.get(id).map(Vec::capacity)).sum()
     }
 
     fn lane(&self, admission: Admission, offset: usize, capacity: usize) -> Result<Lane, AdoptionError> {
@@ -334,7 +338,7 @@ impl Arena {
                 return Err(AdoptionError::UnitSlots);
             }
             if capacity > MAX_UNIT_BYTES ||
-                capacity > MAX_QUEUE_BYTES.saturating_sub(self.pinned_capacity(&self.unit_birth)) {
+                capacity > MAX_QUEUE_BYTES.saturating_sub(self.pinned_capacity(&self.unit_birth)+self.wiping_units) {
                 return Err(AdoptionError::UnitBytes);
             }
             return Ok(Lane::Unit);
@@ -345,7 +349,7 @@ impl Arena {
         if matches!(admission, Admission::Worker(_)) || self.parent_birth.iter().all(Option::is_some) {
             return Err(AdoptionError::Slots);
         }
-        if capacity > MAX_HANDOFF_BYTES.saturating_sub(self.pinned_capacity(&self.parent_birth)) {
+        if capacity > MAX_HANDOFF_BYTES.saturating_sub(self.pinned_capacity(&self.parent_birth)+self.wiping_parents) {
             return Err(AdoptionError::HandoffBytes);
         }
         Ok(Lane::Handoff)
@@ -409,10 +413,35 @@ impl Arena {
         self.viewed.insert(id);
         true
     }
-    fn release(&mut self, id: i64) -> bool {
-        let Some(mut bytes) = self.live.remove(&id) else { return false; };
+    fn detach(&mut self,id:i64)->Option<Vec<u8>> {
+        let bytes=self.live.remove(&id)?;
+        self.viewed.remove(&id);
+        if self.unit_birth.iter().flatten().any(|(key,_)|*key==id) {
+            self.wiping_units+=bytes.capacity();
+        } else if self.parent_birth.iter().flatten().any(|(key,_)|*key==id) {
+            self.wiping_parents+=bytes.capacity();
+        }
+        Some(bytes)
+    }
+    fn wipe(bytes:&mut Vec<u8>) {
+        let _wipe=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentWipe");
+        bytes.fill(0);
+        // Initialize the spare tail exactly once. Capacity is already owned.
+        bytes.resize(bytes.capacity(),0);
+    }
+    #[cfg(test)]
+    fn release(&mut self,id:i64)->bool {
+        let Some(mut bytes)=self.detach(id) else {return false;};
+        Self::wipe(&mut bytes);
+        self.finish_release(id,bytes)
+    }
+    fn finish_release(&mut self,id:i64,bytes:Vec<u8>)->bool {
+        if self.parent_birth.iter().flatten().any(|(key,_)|*key==id) {
+            self.wiping_parents-=bytes.capacity();
+        }
         let unit = self.unit_birth.iter_mut().find(|slot| slot.is_some_and(|(key,_)| key == id));
         let is_unit = unit.is_some();
+        if is_unit {self.wiping_units-=bytes.capacity();}
         if let Some(slot) = unit.or_else(|| self.birth.iter_mut().chain(&mut self.parent_birth)
             .find(|slot| slot.is_some_and(|(key,_)| key == id))) {
             let (_,born)=slot.take().expect("matched birth");
@@ -420,7 +449,6 @@ impl Arena {
             self.released_age_ms=self.released_age_ms.saturating_add(age);
             self.released_max_age_ms=self.released_max_age_ms.max(age);
         }
-        self.viewed.remove(&id);
         let atlas=self.ranges.remove(&id).is_some();
         // Generic idle backing has no independent permit. The final reader
         // may be an over-limit atlas or a lease from before a pressure trim.
@@ -428,17 +456,8 @@ impl Arena {
         if self.live.is_empty() {
             self.trim_generic();
         }
-        // Final Java owner has retired every view before calling release.
-        // Wipe spare capacity as well, before any reuse across outputs.
-        // Wipe initialized bytes once and initialize the spare tail once.
-        // Resizing first would write the spare tail twice on every reuse.
-        {
-            let _wipe=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentWipe");
-            bytes.fill(0);
-            bytes.resize(bytes.capacity(),0);
-            self.release_count=self.release_count.saturating_add(1);
-            self.release_wiped_bytes=self.release_wiped_bytes.saturating_add(bytes.capacity() as u64);
-        }
+        self.release_count=self.release_count.saturating_add(1);
+        self.release_wiped_bytes=self.release_wiped_bytes.saturating_add(bytes.capacity() as u64);
         // A lease active at an explicit pressure trim must not recreate
         // the idle backing that trim just reclaimed. New leases may still
         // use the normal bounded cache; active readers remain untouched.
@@ -558,8 +577,17 @@ pub fn release(id: i64) -> bool {
     let wait=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentReleaseWait");
     let Ok(mut a)=arena().lock() else{return false;};
     drop(wait);
-    let _hold=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentReleaseHold");
-    a.release(id)
+    let hold=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentReleaseHold");
+    let Some(mut bytes)=a.detach(id) else {return false;};
+    drop(a);
+    drop(hold);
+    Arena::wipe(&mut bytes);
+    let wait=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentReturnWait");
+    let Ok(mut a)=arena().lock() else{return false;};
+    drop(wait);
+    let _hold=crate::engine::NativeTrace::begin(c"PitwallNativeFragmentReturnHold");
+    // Recheck the latest pressure watermark and idle limit under the lock.
+    a.finish_release(id,bytes)
 }
 #[cfg(target_os = "android")]
 pub fn trim() { if let Ok(mut a) = arena().lock() { a.trim_pressure(); } }

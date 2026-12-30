@@ -91,7 +91,7 @@ fn buffer(capacity:usize)->Option<Vec<u8>> {
     Some(out)
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Stage { Free,Queued,Running,Ready,Reading,Failed }
+enum Stage { Free,Filling,Queued,Running,Ready,Reading,Copying,ReleasePending,Failed }
 #[derive(Clone, Copy)]
 enum Command {
     Convert { prefix: usize, count: usize },
@@ -401,65 +401,93 @@ impl Engine {
         let required_input=if owned {len} else {self.budget.input};
         let required_output=if owned {0} else {self.budget.output};
         let Some(index)=s.free_slot_for(required_input,required_output) else {return BACKPRESSURE;};
-        // Free/unallocated is distinct from Running/temporarily owned by the
-        // worker. No active slot can be selected or evicted here.
-        if s.slots[index].buffers.is_none() {
-            let Some(buffers)=(if owned {
-                buffer(len).map(|input|Buffers{input,output:Vec::new()})
-            } else {Buffers::new(self.budget)}) else {return BACKPRESSURE;};
-            s.slots[index].buffers=Some(buffers);
-            s.payload_allocations=s.payload_allocations.saturating_add(1);
-            let pairs=s.slots.iter().filter(|slot|slot.buffers.is_some() || slot.stage==Stage::Running).count();
-            s.peak_pairs=s.peak_pairs.max(pairs);
-        }
-        if Instant::now()>=deadline {
-            if s.compact_atlas {s.slots[index].buffers=None;s.slots[index].small_owned_jobs=0;}
-            return DEADLINE;
-        }
-        // Tokens never repeat across engines, including on 32-bit targets.
+        if Instant::now()>=deadline {return DEADLINE;}
         let Ok(raw)=NEXT_TOKEN.fetch_update(Ordering::Relaxed,Ordering::Relaxed,
             |v|v.checked_add(1).filter(|next|i64::try_from(*next).is_ok())) else {return INVALID;};
         let token=i64::try_from(raw).expect("checked token");
+        let compact=s.compact_atlas;
         let slot=&mut s.slots[index];
-        let buffers=slot.buffers.as_mut().expect("free buffers");
-        if owned {
-            // Owned writer reserves exact packet capacity only after validation.
-            // Do not retain a fixed output slot beside the final fragment.
-            buffers.output=Vec::new();
-        }
-        // Compact owned jobs materialize only the actual submitted input, not
-        // the entire admission ceiling. Retain warm capacity for smaller jobs;
-        // replace insufficient backing before allocation so two input buffers
-        // never coexist. Fixed-output commands retain their existing contract.
-        if buffers.input.capacity()<required_input {
-            buffers.input=Vec::new();
-            let Some(input)=buffer(required_input) else {return BACKPRESSURE;};
-            buffers.input=input;
-        } else {
-            buffers.input.resize(required_input,0);
-        }
-        if !owned && buffers.output.len()!=self.budget.output {
-            let Some(out)=buffer(self.budget.output) else {return BACKPRESSURE;};
-            buffers.output=out;
-        }
-        let destination=&mut buffers.input[..len];
-        let filled={
+        // Reserve: Filling excludes reuse, dispatch, release and seek recycling.
+        // The whole logical slot remains charged until commit or abort.
+        slot.work=Some(Work{token,generation,len,command,foreground,deadline});
+        slot.stage=Stage::Filling;
+        let materializing=slot.buffers.is_none();
+        let mut buffers=slot.buffers.take().unwrap_or_else(||Buffers{input:Vec::new(),output:Vec::new()});
+        // Count only backing guaranteed to survive private growth. Missing
+        // capacity stays in future_commitment until allocation is complete.
+        let grow=buffers.input.capacity()<required_input;
+        slot.running_bytes=if grow {0} else {buffers.input.capacity()};
+        if !owned {slot.running_bytes+=buffers.output.capacity();}
+        drop(s);
+        drop(_lock_hold);
+        let prepared=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _private=NativeTrace::begin(if foreground {c"PitwallNativeForegroundFill"} else {c"PitwallNativeSpeculativeFill"});
+            if owned {buffers.output=Vec::new();}
+            if grow {
+                buffers.input=Vec::new();
+                buffers.input=buffer(required_input).ok_or(BACKPRESSURE)?;
+            } else {
+                buffers.input.resize(required_input,0);
+            }
+            if !owned && buffers.output.len()!=required_output {
+                buffers.output=buffer(required_output).ok_or(BACKPRESSURE)?;
+            }
+            // Publish capacity only. The worker cannot observe unfilled data.
+            {
+                let mut s=self.shared.0.lock().expect("engine mutex");
+                let slot=&mut s.slots[index];
+                slot.running_bytes=buffers.input.capacity()+buffers.output.capacity();
+                if materializing {s.payload_allocations=s.payload_allocations.saturating_add(1);}
+                let pairs=s.slots.iter().filter(|slot|slot.buffers.is_some() || slot.running_bytes>0).count();
+                s.peak_pairs=s.peak_pairs.max(pairs);
+                if s.closed {return Err(CLOSED);}
+                if generation!=s.generation {return Err(STALE);}
+                if s.slots[index].retire_on_recycle {return Err(BACKPRESSURE);}
+            }
+            if Instant::now()>=deadline {return Err(DEADLINE);}
             let _copy=NativeTrace::begin(c"PitwallNativeInputFill");
-            fill(destination)
-        };
-        let rejected=if !filled {Some(INVALID)}
-            else if Instant::now()>=deadline {Some(DEADLINE)} else {None};
+            if fill(&mut buffers.input[..len]) {Ok(())} else {Err(INVALID)}
+        })).unwrap_or(Err(PANIC));
+        let wait=NativeTrace::begin(c"PitwallNativePublishWait");
+        let mut s=self.shared.0.lock().expect("engine mutex");
+        drop(wait);
+        let hold=NativeTrace::begin(c"PitwallNativePublishHold");
+        let rejected=if s.closed {Some(CLOSED)}
+            else if generation!=s.generation {Some(STALE)}
+            else if s.slots[index].retire_on_recycle {Some(BACKPRESSURE)}
+            else if Instant::now()>=deadline {Some(DEADLINE)} else {prepared.err()};
+        let slot=&mut s.slots[index];
+        debug_assert!(slot.stage==Stage::Filling && slot.work.is_some_and(|w|w.token==token));
         if let Some(code)=rejected {
-            destination.fill(0);
-            // No job was admitted. A rejected oversized packet must not
-            // establish a new warm staging allocation or evict an active lease.
-            if owned {slot.buffers=None;slot.small_owned_jobs=0;}
+            drop(s);
+            drop(hold);
+            let wipe=NativeTrace::begin(c"PitwallNativeSubmissionAbort");
+            buffers.input.fill(0);
+            let retained=if compact {drop(buffers);None} else {Some(buffers)};
+            drop(wipe);
+            // Abort only after disposing the private backing. No intervening
+            // generation can take a Filling slot, even while the wipe runs.
+            let mut s=self.shared.0.lock().expect("engine mutex");
+            let slot=&mut s.slots[index];
+            slot.buffers=retained;
+            slot.running_bytes=0;
+            slot.small_owned_jobs=0;
+            slot.retire_on_recycle=false;
+            slot.stage=Stage::Free;
+            slot.work=None;
+            drop(s);
+            self.shared.2.notify_all();
             return code;
         }
-        slot.work=Some(Work{token,generation,len,command,foreground,deadline});
+        // Commit: generation, pressure and absolute deadline checked above.
+        slot.running_bytes=0;
+        slot.buffers=Some(buffers);
         slot.stage=Stage::Queued;
         s.last_admitted_input=required_input;
         s.copied_input=s.copied_input.saturating_add(len as u64);
+        drop(s);
+        drop(hold);
+        let _notify=NativeTrace::begin(c"PitwallNativeSubmitNotify");
         self.shared.1.notify_one();
         token
     }
@@ -479,10 +507,10 @@ impl Engine {
         if s.slots[i].work.expect("active slot").generation!=s.generation {return STALE;}
         let slot=&mut s.slots[i];
         match slot.stage {
-            Stage::Queued|Stage::Running=>0,
+            Stage::Filling|Stage::Queued|Stage::Running=>0,
             Stage::Ready=>{slot.stage=Stage::Reading;slot.result},
             Stage::Failed=>slot.result,
-            Stage::Reading=>INVALID,
+            Stage::Reading|Stage::Copying|Stage::ReleasePending=>INVALID,
             Stage::Free=>STALE,
         }
     }
@@ -498,15 +526,40 @@ impl Engine {
         if slot.stage!=Stage::Reading || count==0{return INVALID;}
         let len=slot.result as usize;
         if offset>len || count>len-offset{return INVALID;}
-        let Some(bytes)=slot.buffers.as_ref().expect("read buffers").output.get(offset..offset+count)
-            else {return INVALID;};
-        if read(bytes) {
-            s.copied_output=s.copied_output.saturating_add(count as u64);
-            count as i64
-        } else { INVALID }
+        if slot.buffers.as_ref().is_none_or(|b|b.output.len()<offset+count) {return INVALID;}
+        // A synchronous copy exclusively pins this exact lease. A concurrent
+        // release records intent; its slot cannot recycle until the copy exits.
+        let slot=&mut s.slots[i];
+        let buffers=slot.buffers.take().expect("read buffers");
+        slot.running_bytes=buffers.input.capacity()+buffers.output.capacity();
+        slot.stage=Stage::Copying;
+        drop(s);
+        let copied=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let _copy=NativeTrace::begin(c"PitwallNativeReadCopy");
+            read(&buffers.output[offset..offset+count])
+        }));
+        let mut s=self.shared.0.lock().expect("engine mutex");
+        let closed=s.closed;
+        let generation=s.generation;
+        let slot=&mut s.slots[i];
+        let stale=slot.work.is_none_or(|w|w.token!=token || w.generation!=generation);
+        slot.running_bytes=0;
+        slot.buffers=Some(buffers);
+        if slot.stage==Stage::ReleasePending {
+            slot.recycle();
+            Self::trim_free_spares(&mut s);
+        } else {slot.stage=Stage::Reading;}
+        let status=match copied {
+            Ok(true)=>{s.copied_output=s.copied_output.saturating_add(count as u64);count as i64},
+            Ok(false)=>INVALID,
+            Err(_)=>PANIC,
+        };
+        drop(s);
+        self.shared.2.notify_all();
+        if closed {CLOSED} else if stale {STALE} else {status}
     }
-    // Two-phase handoff: while the registry serializes JNI calls, inspect
-    // capacity, reserve the destination arena, then take the same Vec.
+    // Two-phase handoff: inspect capacity, reserve the destination arena,
+    // then recheck the exact reading lease and dimensions before transfer.
     pub fn owned_output_dimensions(&self,token:i64,offset:usize,size:usize)->Option<(usize,usize)> {
         let s=self.shared.0.lock().ok()?;
         let slot=&s.slots[s.index(token)?];
@@ -533,6 +586,7 @@ impl Engine {
         if s.closed{return CLOSED;}
         let Some(i)=s.index(token) else {return STALE;};
         let slot=&mut s.slots[i];
+        if slot.stage==Stage::Copying {slot.stage=Stage::ReleasePending;return 1;}
         if !matches!(slot.stage,Stage::Reading|Stage::Ready|Stage::Failed) {return INVALID;}
         slot.recycle();
         Self::trim_free_spares(&mut s);
@@ -557,13 +611,16 @@ impl Engine {
     }
     /// Join outside the state lock; caller must be on a background thread.
     /// JNI never exposes a raw native view, so no external pointer can outlive close.
-    pub fn close(&mut self)->bool {
+    pub(crate) fn request_close(&self) {
         {
             let mut s=self.shared.0.lock().expect("engine mutex");
             s.closed=true;
             self.shared.1.notify_all();
             self.shared.2.notify_all();
         }
+    }
+    pub fn close(&mut self)->bool {
+        self.request_close();
         self.worker.take().is_none_or(|w|w.join().is_ok())
     }
 }
@@ -622,6 +679,7 @@ fn run_worker(shared:Shared,output_ceiling:usize) {
                 },
             }
         }));
+        let publication=NativeTrace::begin(c"PitwallNativeFinishToPublish");
         let mut s=shared.0.lock().expect("engine mutex");
         let obsolete=s.closed || work.generation!=s.generation;
         s.known_workspace_capacity=Some(atlas.known_workspace_capacity());
@@ -638,6 +696,9 @@ fn run_worker(shared:Shared,output_ceiling:usize) {
             slot.small_owned_jobs=0;
         }
         slot.stage=if slot.result>0 {Stage::Ready} else {Stage::Failed};
+        drop(s);
+        drop(publication);
+        let _notify=NativeTrace::begin(c"PitwallNativeCompletionNotify");
         shared.2.notify_all();
     }
 }

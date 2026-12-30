@@ -403,6 +403,9 @@ fn reserve(mode:i32,speculative:bool,cancelled:&mut impl FnMut()->bool)->Result<
         if cancelled(){return Err(CANCELLED);}
         let mut s=state().lock().map_err(|_|RUNTIME_FAILURE)?;
         if expected.superseded.load(Ordering::Acquire){return Err(CANCELLED);}
+        // The cancellation callback and mutex wait share the same budget.
+        // A late wake must not grant a permit after admission expired.
+        if Instant::now()>=deadline {return Err(BUSY);}
         if may_reserve(s.active.len(),speculative) {
             let client=s.client.as_ref().ok_or(CLIENT_MISSING)?.2.clone();
             let id=s.serial.checked_add(1).ok_or(RUNTIME_FAILURE)?;
