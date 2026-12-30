@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun concurrentProgrammeReadNeverAdmitsASecondCameraWorker() {
+        fun slots(reads:Int, reserve:Long=12000, constrained:Boolean=false, thermal:Int=2) =
+            CameraDemand.foregroundLimit(3,reserve,reads,constrained,thermal)
+        assertEquals(3,slots(0))
+        assertEquals(1,slots(1))
+        assertEquals(0,slots(2))
+        assertEquals(0,slots(1,11999))
+        assertEquals(0,slots(1,constrained=true))
+        assertEquals(0,slots(1,thermal=3))
+        assertEquals(0,CameraDemand.foregroundLimit(0,12000,1,false,1))
+    }
+
     private val owner=CameraDecision()
     private val request=owner.run { begin(77,8,1_000_000L,2); requireNotNull(current(77,8)) }
     private val snapshot=request.snapshot(8,true,1,0,false)

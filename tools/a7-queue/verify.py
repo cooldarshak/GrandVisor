@@ -1,6 +1,9 @@
 """Verify every distinct access-unit sequence with a real HEVC decode.
 All queue-policy trials share a small dictionary of byte-checked inputs.
 """
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import csv
 import hashlib
 import struct
@@ -62,7 +65,6 @@ def verify_sequence(ids, units, order, expected):
 
 
 def main():
-    assert __debug__, "Run without -O so the frame assertions execute"
     order, old, primary = reference("old")
     order2, new, primary2 = reference("new")
     assert order == order2 and primary == primary2

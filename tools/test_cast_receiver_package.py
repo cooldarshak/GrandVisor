@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Verify the exact staged CAF receiver contains its complete local module graph."""
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import pathlib
 import re
 import argparse

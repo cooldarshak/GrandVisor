@@ -34,6 +34,16 @@ internal object CameraDemand {
         }
     }
 
+    // An active programme read still permits an exact join. New network
+    // work must fit a single spare lane even when several drivers arrive.
+    fun foregroundLimit(limit:Int, reserve:Long, reads:Int, constrained:Boolean, thermal:Int):Int =
+        CameraDecision.foregroundLimit(limit,reserve,reads,constrained,thermal) ?: when {
+            reads == 0 -> limit
+            reads == 1 && !constrained && thermal in 0..2 &&
+                PickerWarmSelectionPolicy.directVideoAllowed(reserve,1f,reads) -> minOf(limit,1)
+            else -> 0
+        }
+
     // Diagnostic arm only. Spend slack above the programme floor on
     // concurrent transfers when the measured read can complete twice
     // before replenishment. Never expand the broker or TV worker limit.

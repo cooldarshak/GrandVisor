@@ -18619,7 +18619,7 @@ class AppState(
             observedActiveVideoDecoders,MediaOriginRecovery.programmeReads.get(),avcRetentionUnderPressure)
         if (!player.isPlaying || player.playbackParameters.speed!=1f || reserve<4000L || owner.buffering ||
             owner.recoveringProgramme || !owner.programmeAudioReady(mutedAll) || observedActiveVideoDecoders!=1 ||
-            owner.activeVideoDecoderCount!=1 || MediaOriginRecovery.programmeReads.get()!=0) return emptySet()
+            owner.activeVideoDecoderCount!=1) return emptySet()
         val session=sessions[content] ?: return emptySet()
         val principal=api
         val token=principal.ascendon ?: return emptySet()
@@ -18651,7 +18651,8 @@ class AppState(
         val baseline=CameraDemand.requestedSlots(reserve,constrained,0)
         val measured=if (accelerated || DiagnosticLogs.recording)
             CameraDemand.measuredSlots(reserve,estimate,constrained,thermal) else baseline
-        val limit=if (accelerated) measured else baseline
+        val limit=CameraDemand.foregroundLimit(if (accelerated) measured else baseline,
+            reserve,MediaOriginRecovery.programmeReads.get(),constrained,thermal)
         val room=(limit-preparing).coerceAtLeast(0)
         if (DiagnosticLogs.recording) {
             val request=cameraDecisions.current(content,epoch)
@@ -18732,7 +18733,16 @@ class AppState(
                         logCameraSpan("A12_JITTER kind=LANE lane=$lane ms=$jitterMs")
                         kotlinx.coroutines.delay(jitterMs)
                     }
-                    if (!owns() || !cache.snapshotsEnabled() || MediaOriginRecovery.programmeReads.get()!=0) return@selected
+                    if (!owns() || !cache.snapshotsEnabled()) return@selected
+                    // A refill can start between admission and dispatch. Keep the
+                    // subscription within its original budget instead of consuming
+                    // an attempt without reading. Only a single admitted lane overlaps.
+                    if (MediaOriginRecovery.programmeReads.get() != 0 &&
+                        (limit != 1 || CameraDemand.foregroundLimit(limit,reserve,
+                            MediaOriginRecovery.programmeReads.get(),constrained,thermal) == 0)) {
+                        MediaOriginRecovery.awaitProgrammeIdle()
+                        if (!owns() || !cache.snapshotsEnabled()) return@selected
+                    }
                     cache.noteCameraEdit()
                     val budget=app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@selected
                     if (budget.lowMemory || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(budget))
@@ -21946,8 +21956,14 @@ class AppState(
             logCameraSpan("A11_DEMAND active=${demanded.size} dispatched=${channels.size} reason=SHORTLIST")
         }
         if (!isLive && !replayManifestOwner()) selectedInputs.retain { keepInput(it,demanded) }
-        if (blocked) waitForDirectorRead(programme,channels,now)
-        else acquireDirectorDemand(programme,channels)
+        if (blocked) {
+            // Register the subscribers now. A later idle edge re-evaluates
+            // deferred drivers against the advancing programme timeline.
+            if (!isLive && !replayManifestOwner() && settings.cameraLevel >= CameraLevel.COMPRESSED &&
+                a7Job?.isActive != true)
+                requestCameraInputs(programme.contentId,channels,null,true,"DETECTION")
+            waitForDirectorRead(programme,channels,now)
+        } else acquireDirectorDemand(programme,channels)
     }
 
     private fun acquireDirectorDemand(programme:Tile,channels:List<Channel>) {

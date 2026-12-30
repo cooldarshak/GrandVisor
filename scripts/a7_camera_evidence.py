@@ -225,14 +225,15 @@ def camera_runs(snapshots):
             history = row.get("history")
             if history not in ("REFETCH", "UNSEEN_IN_EPOCH"):
                 history = "UNKNOWN"
-            new_body = "history" not in row or history == "UNSEEN_IN_EPOCH"
+            new_body = history == "UNSEEN_IN_EPOCH"
+            cold_origin = (new_body and row.get("coldCamera") is True and row.get("missing") == "MASTER"
+                           and type(row.get("prepMs")) is int and row["prepMs"] == 0)
             ok = (not sender and row.get("verified") is True and row.get("steady") is True and
                   (mode not in ("COLD", "METADATA") or new_body) and
                   (mode != "PREPARED" or source == "PREPARED") and
                   (mode != "METADATA" or (source == "FRESH_NETWORK" and
-                                           ("prerequisites" not in row or prereqs == "CACHE_BEFORE_CHOICE"))) and
-                  (mode != "COLD" or (source == "FRESH_NETWORK" and row.get("coldCamera") is True and
-                                      row.get("prepMs") == 0)))
+                                           prereqs == "CACHE_BEFORE_CHOICE")) and
+                  (mode != "COLD" or (source == "FRESH_NETWORK" and cold_origin)))
             duration = row.get("motionMs") if ok else None
             total = row.get("withPreparationMs") if ms(duration) else None
             clocks[operation + "/" + source].append((duration, ok, None))
@@ -245,14 +246,13 @@ def camera_runs(snapshots):
                 supply = row.get("missing")
                 if supply not in ("MASTER", "PLAYLIST", "INIT", "VIDEO"):
                     supply = "UNKNOWN"
-                kind = ("COLD" if row.get("coldCamera") is True and supply == "MASTER" and
-                        row.get("prepMs") == 0 and history == "UNSEEN_IN_EPOCH" else supply)
+                kind = ("COLD" if cold_origin else supply)
                 key = "/".join((operation, history, kind))
                 delivery[key].append((duration, ok, None))
                 first_bytes[key].append((row.get("firstByteMs"), False, None))
                 dispatch[key].append((row.get("readMs"), False, None))
-            if (source == "FRESH_NETWORK" and new_body and row.get("coldCamera") is True and
-                    row.get("prepMs") == 0 and operation in ("PICKER", "DIRECTOR")):
+            if (source == "FRESH_NETWORK" and cold_origin and not sender and
+                    operation in ("PICKER", "DIRECTOR")):
                 cold[operation].append((duration, ok, None))
             totals.append((total if ms(total) and total >= duration else None, ok, None))
         results.append(dict(mode=mode, route=route, secure=secure, live=live, senderOnly=sender,

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Software Mesa EGL ownership experiment; NOT Android Gralloc or vendor GPU evidence."""
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import ctypes as C, os, json, pathlib, sys
 from synthetic_media_probe import pss
 os.environ['EGL_PLATFORM']='surfaceless'; os.environ['LIBGL_ALWAYS_SOFTWARE']='1'

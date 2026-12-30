@@ -106,7 +106,7 @@ internal object A12Report {
             "senderReceiptNs senderElapsedMs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
         evidence.put("receiver",receiver)
         val returned = receiver?.optLong("senderReceiptNs",-1) ?: -1L
-        val upper = if (id > 0 && id == report.optLong("id",-1) && start > 0 && returned >= start) returned-start else null
+        val upper = if (same && start > 0 && returned >= start) returned-start else null
         row.put("upperBoundNs",upper)
         val pair = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
@@ -146,8 +146,8 @@ internal object A12Report {
             else -> null
         }
         val gap = when {
-            receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
             !same -> "INTENT_MISMATCH"
+            receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
             submitted -> "SUBMISSION_ONLY"
             displayed && !moving -> "INCOMPLETE_FEEDS"
             !moving -> "MISSING_DISPLAY_PAIR"

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Independent clear atlas-shaped decode workload; not a native stitch proof."""
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import argparse
 import hashlib
 import json

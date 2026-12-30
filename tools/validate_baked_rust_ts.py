@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Synthetic AVC/AAC -> production Rust mux -> independent TS/PES parser + FFmpeg."""
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import argparse
 import json
 from pathlib import Path

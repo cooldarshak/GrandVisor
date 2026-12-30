@@ -30,6 +30,22 @@ class A12CoverageTest {
         return A12Coverage(run).apply { include(run) }
     }
 
+    @Test fun checkpointOrderAndOtherRoutesCannotRestoreAnotherOwner() {
+        fun run(route:String,part:Int,restored:Boolean) = JSONObject().put("session","s").put("id","same")
+            .put("surface","MOBILE").put("route",route).put("part",part).put("restored",restored)
+            .put("attempts",JSONArray().put(attempt(part+1)))
+        val data=A12Coverage(JSONObject())
+        assertTrue(data.include(run("PHONE",1,true)))
+        assertTrue(data.include(run("PHONE",0,false)))
+        assertTrue(data.include(run("GOOGLE",1,false)))
+        assertEquals(2,data.detail().length())
+        assertEquals(0,data.duplicateCallbacks)
+        assertEquals(1,(0..1).count { data.detail().getJSONObject(it).getBoolean("unrestored") })
+        assertTrue(!data.include(run("PHONE",1,false)))
+        assertTrue(!data.include(run("PHONE",1,true)))
+        assertTrue((0..1).all { data.detail().getJSONObject(it).getBoolean("unrestored") })
+    }
+
     @Test fun naturalAndInjectedReceiptsNeverShareEvidence() {
         fun row(i:Int) = attempt(i).put("operation","DIRECTOR_NATURAL").put("controller","DIRECTOR")
         val data=coverage("PHONE",row(1).put("injected",true),row(2).put("injected",false),row(3))

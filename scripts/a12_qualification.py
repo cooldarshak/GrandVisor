@@ -179,7 +179,8 @@ def assess(row, remote=False):
     first, end = report.get("firstMovingNs"), report.get("confirmedMovingNs")
     pts, last = report.get("firstMovingCodecPtsUs"), report.get("confirmedMovingCodecPtsUs")
     intent = row.get("intent")
-    same = ns(intent) and intent > 0 and intent == report.get("intent") == a7.get("intent")
+    same = (ns(intent) and intent > 0 and row.get("evidence") != "INTENT_MISMATCH" and
+            all(ns(value) and value == intent for value in (report.get("intent"), a7.get("intent"))))
     category = a7.get("category")
     limit = CEILING if remote or "receiver" in report else LIMITS.get(category, CEILING)
     prep = row.get("prepNs")
@@ -333,7 +334,17 @@ def summarize(paths):
                 remote = cell[1] in ("GOOGLE", "GRANDVISOR")
                 if cell not in CELLS or not all(type(v) is bool for v in cell[2:]) or run["remote"] is not remote:
                     raise ValueError("route")
-                restored[run["id"]] = run.get("restored") is True
+                scope = (cell, run.get("build"), run.get("device"))
+                owner = scope + (run.get("session"), run["id"])
+                part = run.get("part", 0)
+                if not ns(part) or part < 0:
+                    raise ValueError("part")
+                # Only the latest checkpoint can confirm restoration. Conflicting
+                # copies of that checkpoint cannot attest it in either input order.
+                prior, verified = restored.get(owner, (-1, False))
+                if part >= prior:
+                    restored[owner] = (part, not partial and run.get("restored") is True and
+                                       (part > prior or verified))
                 for row in rows:
                     key = cell + (row["experiment"],)
                     entry = assess(row, remote)
@@ -342,7 +353,6 @@ def summarize(paths):
                     elif matrix[key] == "Open" and entry["state"] == "RUNNING":
                         matrix[key] = "Running"
                     session = row.get("session", run.get("session"))
-                    scope = (cell, run.get("build"), run.get("device"))
                     if session and ns(row.get("intent")) and row["intent"] > 0:
                         identity = scope + (session, row["intent"])
                     else:
@@ -358,7 +368,7 @@ def summarize(paths):
                         row.get(k) for k in ("arm", "operation", "controller", "feedCount")) + (
                         (row.get("report") or {}).get("a7", {}).get("category", "UNKNOWN"),
                         entry["history"], run.get("frames", 0) if row["experiment"] == "E6" else 0)
-                    entry.update(run=run["id"], session=row.get("session", run.get("session")), restored=run.get("restored") is True)
+                    entry.update(run=run["id"], session=row.get("session", run.get("session")), _owner=owner)
                     strata[spec].append(entry)
                 if partial:
                     invalid.append(path.name)
@@ -367,7 +377,7 @@ def summarize(paths):
     results = []
     for spec, rows in strata.items():
         for row in rows:
-            row["restored"] = restored[row["run"]]
+            row["restored"] = restored[row.pop("_owner")][1]
         started = [r for r in rows if r["initiated"]]
         sessions = {r["session"] for r in started if r["session"]}
         timed = [r["elapsedNs"] for r in started if r["elapsedNs"] is not None]

@@ -231,6 +231,40 @@ class Qualification(unittest.TestCase):
             self.assertEqual(0, group["remainingSessions"])
             self.assertTrue(all(r["status"] == "Open" for r in output["matrix"]))
 
+    def test_stale_receiver_mismatch_is_neither_a_bound_nor_a_failure(self):
+        row = attempt(100_000_000)
+        row.update(evidence="INTENT_MISMATCH", state="OPEN")
+        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+900_000_000,
+                                          receiverMotionNs=800_000_000, videoDecoders=2)
+        result = assess(row, remote=True)
+        self.assertIsNone(result["upperBoundNs"])
+        self.assertFalse(result["failures"])
+
+    def test_restoration_is_scoped_to_owner_and_latest_part(self):
+        with TemporaryDirectory() as folder:
+            def checkpoint(name, part, restored, route="PHONE"):
+                path = Path(folder) / name
+                run = dict(schema=1, id="run", session="s", surface="MOBILE", route=route,
+                           remote=route=="GOOGLE", secure=False, live=False, part=part, restored=restored,
+                           logs=["events-0.jsonl"], attemptCount=1, truncated=False)
+                with ZipFile(path, "w") as z:
+                    z.writestr("manifest.json", json.dumps(run))
+                    z.writestr("events-0.jsonl", json.dumps(dict(attempt(200_000_000, part+1), run="run")))
+                    for filename in ("matrix.json", "summary.txt"):
+                        z.writestr(filename, "{}")
+                return path
+            first = checkpoint("first.zip",0,False)
+            final = checkpoint("final.zip",1,True)
+            conflict = checkpoint("conflict.zip",1,False)
+            cast = checkpoint("cast.zip",2,False,"GOOGLE")
+            for paths in ([first,final,cast],[cast,final,first]):
+                result = summarize(paths)
+                self.assertFalse(result["incompleteOrInvalid"])
+                self.assertEqual({"PHONE":True,"GOOGLE":False},
+                                 {g["route"]:g["restorationVerified"] for g in result["strata"]})
+            for paths in ([final,conflict],[conflict,final]):
+                self.assertFalse(summarize(paths)["strata"][0]["restorationVerified"])
+
     def test_late_receiver_ack_is_not_a_presentation_measurement(self):
         row = attempt(150_000_000)
         row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+900_000_000,

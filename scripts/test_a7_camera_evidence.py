@@ -86,7 +86,7 @@ class CameraEvidenceTest(unittest.TestCase):
 
     def test_cold_manual_and_director_need_their_own_network_proof(self):
         pick = dict(controller="DIRECTOR", category="FRESH_NETWORK", motionMs=610, prepMs=0,
-                    withPreparationMs=610, coldCamera=True, steady=True, verified=True)
+                    history="UNSEEN_IN_EPOCH", missing="MASTER", withPreparationMs=610, coldCamera=True, steady=True, verified=True)
         rows = [pick, dict(pick, coldCamera=False), dict(pick, prepMs=12),
                 dict(pick, controller="PICKER", motionMs=3493, withPreparationMs=3493)]
         def log(route):
@@ -94,6 +94,9 @@ class CameraEvidenceTest(unittest.TestCase):
                     secure=False, live=False, remote=False, picks=rows))
         for trial in report([log("PHONE"), log("GOOGLE")])["experiments"]:
             groups = trial["coldByController"]
+            if trial["senderOnly"]:
+                self.assertEqual({}, groups)
+                continue
             self.assertEqual(1, groups["DIRECTOR"]["attempts"])
             self.assertEqual(int(trial["route"] == "PHONE"), groups["DIRECTOR"]["under700Continuous"])
             self.assertEqual(0, groups["PICKER"]["under700Continuous"])
@@ -101,7 +104,7 @@ class CameraEvidenceTest(unittest.TestCase):
     def test_cold_requires_matched_post_selection_receipts_and_excludes_preparation(self):
         def pick(proven, prep=0):
             return dict(controller="PICKER",category="FRESH_NETWORK",motionMs=550,
-                        withPreparationMs=550+prep,verified=True,steady=True,coldCamera=proven,prepMs=prep)
+                        history="UNSEEN_IN_EPOCH",missing="MASTER",withPreparationMs=550+prep,verified=True,steady=True,coldCamera=proven,prepMs=prep)
         import json
         line = "A7_EXPERIMENT " + json.dumps(dict(mode="COLD",route="PHONE",run=3,
             secure=False,live=False,remote=False,picks=[pick(True),pick(False),pick(True,10)]))
@@ -340,6 +343,8 @@ class DeliveryEvidenceTest(unittest.TestCase):
                     firstByteMs=442, readMs=42, missing="MASTER", history="UNSEEN_IN_EPOCH",
                     withPreparationMs=699, coldCamera=True, steady=True, verified=True)
         picks = [pick, dict(pick, motionMs=700), dict(pick, history="REFETCH"), dict(pick, history="UNKNOWN")]
+        picks.extend([dict(pick, prepMs=False), dict(pick, missing="VIDEO"),
+                      {k:v for k,v in pick.items() if k != "history"}])
         def checkpoint(route):
             return "A7_EXPERIMENT " + json.dumps(dict(mode="OBSERVE", route=route, run=7, secure=False,
                 live=False, remote=route=="GOOGLE", picks=picks, receiverLayouts=2, lastReceiverMs=402))

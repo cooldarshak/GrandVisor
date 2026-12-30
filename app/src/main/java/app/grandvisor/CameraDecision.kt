@@ -159,6 +159,9 @@ internal class CameraDecision {
         private val native:(LongArray,LongArray)->Int = { input,out ->
             NativeSessionShadow.nativeCameraDecision(1,input,out)
         }
+        fun foregroundLimit(limit:Int,reserve:Long,reads:Int,constrained:Boolean,thermal:Int) =
+            policy(19,limit.toLong(),reserve,reads.toLong(),if (constrained) 1 else 0,thermal.toLong())
+                ?.takeIf { it <= limit }?.toInt()
         fun publishedSlots(reserve:Long?, constrained:Boolean, fast:Boolean, preparing:Int):Int =
             policy(18,reserve ?: -1,if (constrained) 1 else 0,if (fast) 1 else 0,preparing.toLong())
                 ?.takeIf { it in 1..3 }?.toInt() ?: when {

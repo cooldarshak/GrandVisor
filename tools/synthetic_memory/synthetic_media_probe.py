@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Host-only clear synthetic media. No Android, DRM, or compressed-domain proof."""
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import json, os, pathlib, subprocess, sys, tempfile, time, statistics, hashlib, mmap
 import numpy as np
 N=24

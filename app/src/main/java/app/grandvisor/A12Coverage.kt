@@ -23,7 +23,7 @@ internal class A12Coverage(private val current: JSONObject) {
         var failures = 0
         var gaps = 0
         var running = false
-        val runIds = hashSetOf<String>()
+        val runIds = hashSetOf<RunKey>()
         val sessions = hashSetOf<String>()
         val phases = hashSetOf<Int>()
         var worstNs = 0L
@@ -39,14 +39,15 @@ internal class A12Coverage(private val current: JSONObject) {
             if (id <= 0 || report.optLong("intent",-1) != id || row.optString("evidence")=="INTENT_MISMATCH")
                 return false
             val start = row.optLong("intentNs",-1)
+            val a7 = report.optJSONObject("a7") ?: return false
+            if (a7.optLong("intent",-1) != id) return false
             if (!local || report.has("receiver")) {
                 val receipt = report.optJSONObject("receiver")?.optLong("senderReceiptNs",-1) ?: -1L
                 if (!local && start > 0 && receipt >= start && row.optLong("upperBoundNs",-1) == receipt-start)
                     receiverBounds++
                 return false
             }
-            val a7 = report.optJSONObject("a7") ?: return false
-            if (a7.optLong("intent",-1) != id || a7.opt("senderOnly") != false) return false
+            if (a7.opt("senderOnly") != false) return false
             if (!broken && a7.opt("continuityObserved") == true) programmeObserved++
             val end = report.optLong("confirmedMovingNs",-1)
             if (start <= 0 || end <= start) return false
@@ -64,13 +65,15 @@ internal class A12Coverage(private val current: JSONObject) {
         }
     }
     private val strata = linkedMapOf<Key, Counts>()
-    private val runs = hashSetOf<String>()
+    private data class RunKey(val cell:String, val device:String, val session:String, val id:String)
+    private val runs = hashSetOf<Pair<RunKey,Int>>()
+    private val latestPart = hashMapOf<RunKey,Int>()
     private enum class Receipt { OBSERVED, GAP, FAILED }
-    private val intents = hashMapOf<Pair<String,Long>,Receipt>()
+    private val intents = hashMapOf<Triple<Pair<String,String>,String,Long>,Receipt>()
     private var firstFailure: String? = null
     private var worst: String? = null
     private var worstNs = -1L
-    private val unrestored = hashSetOf<String>()
+    private val unrestored = hashSetOf<RunKey>()
     var duplicateCallbacks = 0
         private set
 
@@ -79,11 +82,20 @@ internal class A12Coverage(private val current: JSONObject) {
         .joinToString(" ")
 
     fun include(run: JSONObject): Boolean {
-        if (current.opt("build") != run.opt("build") || !runs.add(run.optString("id")+"-"+run.optInt("part"))) return false
+        if (current.opt("build") != run.opt("build")) return false
         val route = cell(run)
         val local = !run.optBoolean("remote") && run.optString("route") in setOf("PHONE","TV")
         val runId = run.optString("id")
-        if (run.optBoolean("restored")) unrestored.remove(runId) else unrestored.add(runId)
+        val owner = RunKey(route,run.optString("device"),run.optString("session"),runId)
+        val part = run.optInt("part")
+        if (part < 0) return false
+        val priorPart = latestPart[owner] ?: -1
+        if (part >= priorPart) {
+            latestPart[owner] = part
+            if (run.opt("restored") != true) unrestored.add(owner)
+            else if (part > priorPart) unrestored.remove(owner)
+        }
+        if (!runs.add(owner to part)) return false
         fun key(row: JSONObject): Key {
             val op = row.optString("operation")
             val exp = row.optString("experiment")
@@ -112,7 +124,7 @@ internal class A12Coverage(private val current: JSONObject) {
             val session = row.optString("session",run.optString("session"))
             val intent = row.optLong("intent",-1)
             val identity = if (row.optBoolean("initiated") && session.isNotBlank() && intent > 0)
-                session to intent else null
+                Triple(route to owner.device,session,intent) else null
             val failed = A12Campaign.failure(row)
             val prior = identity?.let { intents[it] }
             // A later failure receipt is still binding. Repeated callbacks
@@ -128,7 +140,7 @@ internal class A12Coverage(private val current: JSONObject) {
                 continue
             }
             if (state=="RUNNING") count.running = true
-            count.runIds.add(runId)
+            count.runIds.add(owner)
             if (!row.optBoolean("initiated")) {
                 count.gaps++
                 if (row.optString("continuity")=="Fail") count.setupContinuityFailures++

@@ -123,11 +123,19 @@ internal object ProtectedHevcLiveComposition {
         }
     }
 
+    // Compare protection identities structurally. Their diagnostic strings deliberately
+    // redact every value, so serializing the signature would hide key/IV rotations.
+    internal data class RepresentationSignature(
+        val trackId: Long?, val width: Int?, val height: Int?, val timescale: Long?,
+        val format: String?, val nalLengthSize: Int, val parameterSets: List<String>,
+        val encryption: CmafBoxInspector.TrackEncryptionMetadata
+    )
+
     private class FeedState(val label: String) {
         var initializationSegment: ByteArray? = null
         var initializationReport: CmafBoxInspector.Report? = null
         var track: CmafBoxInspector.TrackMetadata? = null
-        var representationSignature: String? = null
+        var representationSignature: RepresentationSignature? = null
         // A prepared source window belongs to this exact init and POC cursor.
         // A response observer, reset or competing transaction invalidates it.
         var sourceRevision = 0L
@@ -205,7 +213,7 @@ internal object ProtectedHevcLiveComposition {
         val feeds = labels.associateWith(::FeedState)
         @Volatile var status: String = "WAITING_FOR_ACTIVE_PROTECTED_INIT_SEGMENTS"
         var outputInitializationSegment: ByteArray? = null
-        var outputRepresentationSignature: String? = null
+        var outputRepresentationSignature: List<Any?>? = null
         var outputSequenceNumber: Long = 1L
         var lastComposedMasterSequenceOrdinal: Long = -1L
         val outputHistory = mutableListOf<OutputFragment>()
@@ -1333,13 +1341,10 @@ internal object ProtectedHevcLiveComposition {
             track, "active protected F1 initialization"
         )
 
-        val signature = listOf(
-            track.trackId, track.width, track.height, track.timescale,
-            track.originalFormat, configuration.parameterSetFingerprints,
-            encryption.defaultKidIdentity, encryption.perSampleIvSize,
-            encryption.cryptByteBlock, encryption.skipByteBlock,
-            encryption.constantIvSize, encryption.constantIvIdentity
-        ).joinToString("|")
+        val signature = RepresentationSignature(
+            track.trackId, track.width, track.height, track.timescale, track.originalFormat,
+            configuration.nalLengthSize, configuration.parameterSetFingerprints.toList(), encryption
+        )
         if (state.representationSignature != signature) {
             session.invalidateNativeProof()
             state.clearWindow()
@@ -1824,18 +1829,23 @@ internal object ProtectedHevcLiveComposition {
             outputParameters.vps.contentHashCode(),
             outputParameters.sps.contentHashCode(),
             outputParameters.pps.contentHashCode()
-        ).joinToString("|")
+        )
         if (session.outputRepresentationSignature != outputSignature ||
             session.outputInitializationSegment == null) {
-            session.invalidateNativeProof()
-            session.outputInitializationSegment?.fill(0)
-            session.outputInitializationSegment =
-                ProtectedHevcCmafInitSegmentWriter.rewrite(
+            // A first init belongs to the epoch already established by the input
+            // tracks. Advancing it here discarded all early pictures for that cut.
+            // Only replace an existing init after the new rewrite succeeds.
+            val replacement = ProtectedHevcCmafInitSegmentWriter.rewrite(
                     source = requireNotNull(firstState.initializationSegment),
                     output = outputParameters,
                     context = "Live protected F1 composed initialization",
                     requireNativeOutput = session.requireNativeOutput
                 )
+            session.outputInitializationSegment?.let {
+                session.invalidateNativeProof()
+                it.fill(0)
+            }
+            session.outputInitializationSegment = replacement
             session.outputRepresentationSignature = outputSignature
             session.lastComposedMasterSequenceOrdinal = -1L
         }

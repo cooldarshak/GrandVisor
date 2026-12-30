@@ -185,6 +185,20 @@ class A12ReportTest {
         assertTrue(!trace.toString().contains("example"))
     }
 
+    @Test fun staleReceiverCannotFailAnotherIntent() {
+        for (key in listOf("switchTiming","a7")) {
+            val row = attempt()
+            val report = receipt(50_000_000).put("receiver", JSONObject()
+                .put("senderReceiptNs",start+2_000_000_000L)
+                .put("receiverMotionNs",900_000_000L).put("videoDecoders",2))
+            report.getJSONObject(key).put("intent",2)
+            A12Report.observe(row,report)
+            assertEquals("OPEN",row.getString("state"))
+            assertEquals("INTENT_MISMATCH",row.getString("evidence"))
+            assertTrue(!row.has("upperBoundNs"))
+        }
+    }
+
     @Test fun upperBoundIncludesTransportWithoutClaimingReceiverPresentation() {
         val row = attempt()
         val pair = JSONObject().put("senderReceiptNs",start+2_000_000_000L)

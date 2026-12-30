@@ -797,6 +797,14 @@ pub fn policy(op: i32, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
                 e.min(runway - (d + 999) / 1000)
             }
         }
+        // Clamp the existing foreground budget while the programme refills.
+        // Inputs are worker cap, media reserve at 1x, active programme reads,
+        // constrained device and thermal status. Joins need no new slot.
+        19 if (0..=3).contains(&a) => match c {
+            0 => a,
+            1 if b >= 12_000 && d == 0 && (0..=2).contains(&e) => a.min(1),
+            _ => 0,
+        },
         // Published HLS/DASH probes use the actual media owner's reserve.
         // Only the explicit comparison arm can spend a third slot.
         18 if (0..=1).contains(&b) && (0..=1).contains(&c) && d >= 0 => {
@@ -870,6 +878,12 @@ mod policy_tests {
             );
             assert_eq!(policy(17, reserve, 2000, 0, 0, 3), expected.min(1));
         }
+        assert_eq!(policy(19, 3, 12000, 0, 0, 2), 3);
+        assert_eq!(policy(19, 3, 12000, 1, 0, 2), 1);
+        assert_eq!(policy(19, 3, 11999, 1, 0, 2), 0);
+        assert_eq!(policy(19, 3, 12000, 1, 1, 2), 0);
+        assert_eq!(policy(19, 3, 12000, 1, 0, 3), 0);
+        assert_eq!(policy(19, 3, 12000, 2, 0, 2), 0);
         assert_eq!(policy(18, 8000, 1, 1, 0, 0), 1);
         assert_eq!(policy(18, 8000, 0, 1, 0, 0), 3);
         assert_eq!(policy(18, 8000, 0, 1, 1, 0), 2);

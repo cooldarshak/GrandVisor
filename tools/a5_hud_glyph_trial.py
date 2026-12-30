@@ -64,8 +64,8 @@ def compare_fields(distance, distance_glyphs, mask, mask_glyphs, output_size, sc
         reference_pixels = sample(mask, reference, output_size, output)
         colors = pixels.tobytes()
         for index, alpha in enumerate(reference_pixels.tobytes()):
-            distance = median(colors[index * 3:index * 3 + 3]) / 255 - 0.5
-            field_alpha = min(1.0, max(0.0, distance * pixel_range * scale + 0.5))
+            signed_distance = median(colors[index * 3:index * 3 + 3]) / 255 - 0.5
+            field_alpha = min(1.0, max(0.0, signed_distance * pixel_range * scale + 0.5))
             target = alpha / 255
             if field_alpha > 0 or target > 0:
                 visible += 1

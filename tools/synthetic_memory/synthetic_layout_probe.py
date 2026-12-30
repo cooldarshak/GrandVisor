@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Separate layout/packing experiment; no HEVC tile legality or device claim."""
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Run without -O or PYTHONOPTIMIZE.")
+
 import json, pathlib, tempfile, math, sys
 import numpy as np
 import cv2

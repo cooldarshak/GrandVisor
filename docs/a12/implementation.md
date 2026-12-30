@@ -137,3 +137,9 @@ Count a work item once when its described mechanism is implemented for the owner
 | A12 section 07 | 07d bounded reuse, 07g safe queue control investigation | 07a single lifecycle, 07b universal subscription and cancellation, 07c incremental rebase, 07e shared versioned entry plan, 07f proof of prefix use on each capable owner, 07h full measured policy comparison, 07i remaining platform scheduling and receiver integration. |
 
 This table measures two specific lists. It gives no credit for timing results, device acceptance or the remaining whole-branch manual review. The independent review of the 24 playback cells remains open.
+
+### Review follow-up after #204
+
+Policy 19 applies the foreground concurrency cap after the ordinary or measured budget. A busy programme no longer excludes compatible joins on the clear archive owner. New overlap requires one programme transfer, normal speed, an unconstrained device, low thermal pressure and 12 seconds of buffered media. Recheck before starting I/O. A refill racing dispatch waits on the existing release signal inside the worker timeout. This does not extend an intent deadline. The isolated policy tests cannot establish an end-to-end win.
+
+An Android receiver bound requires matching report, intent, timing and A7 identities. Both Android and offline coverage keep owner-specific restoration state, consider the highest checkpoint part and reject contradictory restoration claims on that part. Old exports without a proven new body, missing master and explicit zero preparation cannot contribute to A7 cold controller counts. These changes do not supply physical evidence for any cell.
