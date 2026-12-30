@@ -6,6 +6,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerPredecodeTest {
+    @Test fun expiredApplyDetachesWithoutCancellingClaimedProducer() = kotlinx.coroutines.runBlocking<Unit> {
+        val lane = lane()
+        val end = lane.choiceNs + PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L
+        assertTrue(lane.accept(end - 1_000_000L, true))
+        lane.arm(40, end - 1_000_000L)
+        assertEquals(1L, lane.joinRemainingMs(end - 1_000_000L))
+        val producer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        assertFalse(lane.awaitSettlement(producer, end))
+        assertTrue(producer.isActive)
+        lane.abandon()
+        assertTrue(lane.shouldPrepare(end, true))
+        lane.installed(40, end)
+        assertFalse(lane.mayReveal(end))
+        producer.complete(Unit)
+        assertTrue(lane.awaitSettlement(producer, end))
+    }
+
     private fun lane() = PickerPredecode(1_000_000, 9)
 
     @Test fun onlyOneNewOnboardWithSufficientProgrammeReserve() {

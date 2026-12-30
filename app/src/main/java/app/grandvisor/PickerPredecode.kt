@@ -72,6 +72,23 @@ internal class PickerPredecode(val choiceNs: Long, val tileId: Int) {
         phase != Phase.RETIRED && (mustFinishMasked || !abandoned && (appliedNs != null ||
             nowNs - choiceNs in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS * 1_000_000L))
 
+    // Apply must not restart the producer budget. An armed cut can still
+    // complete behind its mask even after the foreground subscriber detaches.
+    fun joinRemainingMs(nowNs: Long): Long {
+        if (abandoned || appliedNs == null || phase == Phase.RETIRED || expired(nowNs)) return 0
+        val elapsed = nowNs - choiceNs
+        if (elapsed < 0) return 0
+        return (PickerWarmSelectionPolicy.PICKER_BUDGET_MS - elapsed / 1_000_000L).coerceAtLeast(0)
+    }
+
+    suspend fun awaitSettlement(done: kotlinx.coroutines.Deferred<Unit>, nowNs: Long): Boolean {
+        if (done.isCompleted) return true
+        return kotlinx.coroutines.withTimeoutOrNull(joinRemainingMs(nowNs)) {
+            done.await()
+            true
+        } == true || done.isCompleted
+    }
+
     fun expired(nowNs: Long): Boolean {
         val installed = installedNs ?: return false
         val last = lastSubmissionNs ?: installed

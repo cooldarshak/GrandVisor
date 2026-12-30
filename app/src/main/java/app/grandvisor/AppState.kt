@@ -19115,22 +19115,6 @@ class AppState(
                     clearProgrammeStartupOutputAllowed() && externalDisplayGeneration == startupOutputGeneration &&
                     !inPip && !benchmarkSeekPending)
             if(!currentAddition())return@task
-            // Apply joins a matching selection, including when the read has
-            // started but its decoder boundary has not yet been claimed.
-            if (pendingLane != null && !pendingLane.settled.isCompleted) {
-                pendingLane.settled.await()
-                if (!currentAddition()) return@task
-            }
-            // An early Apply may join a reader that has submitted exactly one
-            // masked picture. Wait only for an advancing PTS on that same
-            // atlas. Normal preparation can proceed if the evidence is lost.
-            if (pendingLane?.installed == true && pendingLane.clock.phase == PickerPredecode.Phase.INSTALLED) {
-                kotlinx.coroutines.withTimeoutOrNull(100L) {
-                    while (currentAddition() && pendingLane.authorized() && !observePickerMotion(pendingLane))
-                        kotlinx.coroutines.android.awaitFrame()
-                }
-                if (!currentAddition()) return@task
-            }
             val failures = mutableListOf<String>()
             // For cold local clear replays, give the audible programme the
             // first network and CPU window before fetching the replay HUD.
@@ -19230,6 +19214,39 @@ class AppState(
             )
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if(!currentAddition())return@task
+            // Resolve authorised offers while the matching masked cut is progressing.
+            // Never let a stalled optional producer own Apply indefinitely.
+            if (pendingLane != null) {
+                val clock = pendingLane.clock
+                val joined = clock.awaitSettlement(pendingLane.settled, System.nanoTime())
+                if (!currentAddition()) return@task
+                if (!joined && !pendingLane.installed) {
+                    clock.abandon()
+                    if (clock.phase == PickerPredecode.Phase.ARMED ||
+                        compositionHandoffOwner != null || cameraPublication != null) {
+                        // Media3 may already own this boundary. It must finish masked.
+                        finishSelectionTrace("PICKER_CUT_EXPIRED", actionTrace)
+                        message = "The camera was still preparing. The current selection is playing."
+                        return@task
+                    }
+                    // Reuse this selection's input flights before retiring its speculative capture.
+                    if (streams.isNotEmpty()) requestCameraInputs(contentId, streams.map { it.first },
+                        actionTrace, false, "APPLY")
+                    if (pendingLane.capture != null && playbackWork.capture === pendingLane.capture &&
+                        clock.phase == PickerPredecode.Phase.PREPARING) {
+                        archiveCompositionStarting = false
+                        invalidateCompositionDiagnostic()
+                        playbackWork.cancelCapture()
+                    }
+                }
+                if (pendingLane.installed && clock.phase == PickerPredecode.Phase.INSTALLED) {
+                    kotlinx.coroutines.withTimeoutOrNull(minOf(100L, clock.joinRemainingMs(System.nanoTime()))) {
+                        while (currentAddition() && pendingLane.authorized() && !observePickerMotion(pendingLane))
+                            kotlinx.coroutines.android.awaitFrame()
+                    }
+                    if (!currentAddition()) return@task
+                }
+            }
             if (streams.isEmpty()) {
                 if (!hasVideoPlan) {
                     planPromptOpen = true
