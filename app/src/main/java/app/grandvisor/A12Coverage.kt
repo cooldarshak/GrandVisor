@@ -70,7 +70,8 @@ internal class A12Coverage(private val current: JSONObject) {
     private val runs = hashSetOf<Pair<RunKey,Int>>()
     private val latestPart = hashMapOf<RunKey,Int>()
     private enum class Receipt { OBSERVED, GAP, FAILED }
-    private val intents = hashMapOf<Triple<Pair<String,String>,String,Long>,Receipt>()
+    private data class Seen(val counts: Counts, var receipt: Receipt, var broken: Boolean, val observed: Boolean)
+    private val intents = hashMapOf<Triple<Pair<String,String>,String,Long>,Seen>()
     private var firstFailure: String? = null
     private var worst: String? = null
     private var worstNs = -1L
@@ -128,15 +129,22 @@ internal class A12Coverage(private val current: JSONObject) {
                 Triple(route to owner.device,session,intent) else null
             val failed = A12Campaign.failure(row)
             val prior = identity?.let { intents[it] }
-            // A later failure receipt is still binding. Repeated callbacks
-            // must not multiply failed attempts, gaps or session counts.
-            if (failed!=null && prior!=Receipt.FAILED) {
-                count.failures++
+            // A repeated callback can carry a late audio or decoder failure.
+            // Revoke the original programme credit exactly once, even if the
+            // callback changed its readiness classification or arrived after a miss.
+            val original = prior?.counts ?: count
+            if (failed!=null && prior?.receipt!=Receipt.FAILED) {
+                original.failures++
                 if (firstFailure == null) firstFailure = "$label · $failed"
-                if (prior==Receipt.OBSERVED) count.gaps++
-                if (identity!=null) intents[identity]=Receipt.FAILED
+                if (prior?.receipt==Receipt.OBSERVED) original.gaps++
+                prior?.receipt = Receipt.FAILED
             }
             if (prior!=null) {
+                if (!prior.broken && row.optString("continuity")=="Fail") {
+                    prior.broken = true
+                    if (prior.observed) original.programmeObserved--
+                    original.continuityFailures++
+                }
                 duplicateCallbacks++
                 continue
             }
@@ -149,6 +157,7 @@ internal class A12Coverage(private val current: JSONObject) {
             }
             count.initiated++
             if (session.isNotBlank()) count.sessions.add(session)
+            val before = count.programmeObserved
             val confirmed = count.capture(row,local)
             count.resources.add(row,confirmed)
             if (confirmed) {
@@ -171,7 +180,9 @@ internal class A12Coverage(private val current: JSONObject) {
                 row.optJSONObject("report")?.optJSONObject("a7")?.opt("continuityObserved")!=true ||
                 row.optJSONObject("report")?.optInt("dropped")!=0
             if (gap) count.gaps++
-            if (identity!=null && failed==null) intents[identity]=if (gap) Receipt.GAP else Receipt.OBSERVED
+            if (identity!=null) intents[identity]=Seen(count,
+                when { failed!=null -> Receipt.FAILED; gap -> Receipt.GAP; else -> Receipt.OBSERVED },
+                row.optString("continuity")=="Fail",count.programmeObserved>before)
         }
         if (run.optString("state")=="RUNNING") return true
         val plan = run.optJSONArray("plan") ?: JSONArray()
@@ -205,6 +216,9 @@ internal class A12Coverage(private val current: JSONObject) {
     fun detail() = JSONArray(strata.map { (k,v) ->
         val baseline = strata[k.copy(candidate="BASELINE")]
         val comparison = if (k.candidate=="BASELINE" || baseline==null) null
+            else if (listOf(v,baseline).any { sample ->
+                sample.failures>0 || sample.gaps>0 || sample.running || sample.runIds.any { it in unrestored }
+            }) JSONObject().put("status","INCOMPLETE")
             else v.resources.compare(baseline.resources)
         JSONObject().put("resources",v.resources.report()).put("versusBaseline",comparison).put("cell",k.cell).put("ownerMode",k.owner).put("device",k.device)
             .put("candidate",k.candidate).put("qualification",k.qualification).put("experiment",k.experiment)

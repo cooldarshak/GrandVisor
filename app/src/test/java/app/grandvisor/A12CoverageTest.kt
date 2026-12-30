@@ -141,4 +141,19 @@ class A12CoverageTest {
             assertEquals(0,counts.getInt("programmeObserved"))
         }
     }
+
+    @Test fun continuityFailureIsBindingInEitherOrderEvenAfterDeadlineMiss() {
+        val good = attempt(1)
+        val miss = attempt(1).put("timing","Fail")
+        val broken = attempt(1).put("continuity","Fail")
+        for (rows in listOf(listOf(good,miss,broken,broken),listOf(broken,broken,miss,good))) {
+            val counts = coverage("TV",*rows.toTypedArray()).detail().getJSONObject(0)
+            assertEquals(1,counts.getInt("initiated"))
+            assertEquals(1,counts.getInt("continuityFailed"))
+            assertEquals(0,counts.getInt("programmeObserved"))
+            assertEquals(0,counts.getInt("continuityUnknown"))
+            assertEquals(1,counts.getInt("failed"))
+            assertEquals(1,counts.getInt("gaps"))
+        }
+    }
 }
