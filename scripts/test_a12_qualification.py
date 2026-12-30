@@ -7,6 +7,19 @@ from zipfile import ZipFile
 from a12_qualification import assess, load, summarize, timeline
 
 
+class RemovalIdentityTests(unittest.TestCase):
+    def test_exact_contraction_requires_matching_frame_pair(self):
+        from a12_qualification import removed_windows_match
+        row = dict(intent=3, expectedRemovedIds=[4], feedCount=2)
+        receipt = dict(intent=3, before=[2, 3, 4], visible=[2, 3], removed=[4],
+                       firstNs=100, secondNs=160, atlasGeneration=9)
+        report = dict(firstMovingAtlasGeneration=9, firstMovingNs=100, confirmedMovingNs=160)
+        self.assertTrue(removed_windows_match(row, dict(report, removal=receipt)))
+        for change in [dict(intent=5), dict(removed=[3]), dict(visible=[2, 2]), dict(before=[2, 4]),
+                       dict(secondNs=161), dict(atlasGeneration=8), dict(visible=[2, 3, 4])]:
+            self.assertFalse(removed_windows_match(row, dict(report, removal=dict(receipt, **change))))
+
+
 def attempt(duration, index=1, category="FRESH_NETWORK"):
     start = 9_000_000_000_000_000
     return dict(index=index, feedCount=1, experiment="E4", arm="MATCHED", intent=index, intentNs=start, prepNs=0,

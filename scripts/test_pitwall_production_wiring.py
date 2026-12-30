@@ -43,7 +43,7 @@ class ProductionWiringTests(unittest.TestCase):
                      "localConnection?.secureSession != null", "castPlaybackHandedOff && castSceneConfirmed"):
             self.assertIn(gate, paired)
         self.assertIn("val director = !baked && app.settings.directorMode != DirectorMode.OFF", overlay)
-        self.assertIn("if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc)", overlay)
+        self.assertIn("if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc, priorDirectorUtc, priorPits)", overlay)
         self.assertIn("if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)", overlay)
         self.assertIn("if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc", overlay)
         staged = app.split("if (liveDirectorProgramme != null) {", 1)[1].split("// Prepare new owners", 1)[0]
@@ -371,11 +371,22 @@ class ProductionWiringTests(unittest.TestCase):
         native=contents("native/architecture-g/src/jni_bridge.rs")
         close=native.split("fn Java_app_grandvisor_tiled_NativeStitchingEngine_nativeClose(",1)[1].split("fn Java_app_grandvisor_tiled_NativeStitchingEngine_nativeProtectedHeader",1)[0]
         self.assertLess(close.index("r.retirement.begin(handle)"),close.index("r.active.take()"))
-        self.assertLess(close.index("r.active.take()"),close.index("\n        };\n        let joined=session.engine.close()"))
+        self.assertLess(close.index("r.active.take()"),close.index("\n        };\n        session.engine.request_close()"))
+        self.assertLess(close.index("session.engine.request_close()"),close.index("ENGINE_UNPINNED.wait_while"))
+        self.assertIn("Arc::strong_count(&session)>1",close)
+        join = 'Arc::get_mut(&mut session).expect("drained engine").engine.close()'
+        self.assertLess(close.index("drop(drained)"),close.index(join))
+        self.assertLess(close.index(join),close.index("drop(session)"))
         self.assertLess(close.index("drop(session)"),close.index("r.retirement.finish(handle)"))
-        self.assertIn("if r.active.is_some()||r.retirement.retiring(){return BACKPRESSURE;}",native)
+        admission=native.split("impl Admission {",1)[1].split("impl Drop for Admission",1)[0]
+        self.assertLess(admission.index("if r.reserving || r.retirement.retiring() {return None;}"),
+                        admission.index("r.reserving=true"))
+        opening=native.split("fn open_session(",1)[1].split("#[no_mangle]",1)[0]
+        self.assertLess(opening.index("Admission::reserve() else {return BACKPRESSURE;}"),
+                        opening.index("if r.active.is_some()||r.retirement.retiring(){return BACKPRESSURE;}"))
+        self.assertLess(opening.index("if r.active.is_some()||r.retirement.retiring(){return BACKPRESSURE;}"),opening.index("Engine::new_atlas"))
         self.assertIn("if r.retirement.retiring(){return usize::MAX;}",native)
-        self.assertIn("if r.retirement.retiring(){return std::ptr::null_mut();}",native)
+        self.assertIn("if r.reserving || r.retirement.retiring(){return std::ptr::null_mut();}",native)
         archive=contents("app/src/main/java/app/grandvisor/tiled/HevcArchiveVodSession.kt")
         close_base = archive.split("private fun closeBase(publishedVideo: Boolean)", 1)[1].split(
             "private fun ", 1
@@ -528,7 +539,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("incremental.saturating_sub(committed)",owned)
         self.assertIn("byte_array_from_slice(&descriptor)",owned)
         self.assertNotIn("byte_array_from_slice(&packet)",owned)
-        self.assertIn("fragment_storage::release(id)",owned)
+        pending=jni.split("impl Drop for PendingFragment",1)[1].split("struct DownloadClaim",1)[0]
+        self.assertIn("if self.0>0 {crate::fragment_storage::release(self.0);}",pending)
+        self.assertLess(pending.index("!e.staged && !e.closing"),pending.index("self.0=0"))
+        self.assertLess(pending.index("!confirm()"),pending.index("self.0=0"))
+        self.assertLess(owned.index("adopt_progressive(packet,offset"),owned.index("let lease=PendingFragment(id)"))
+        self.assertLess(owned.index("let lease=PendingFragment(id)"),owned.index("byte_array_from_slice(&descriptor)"))
+        self.assertLess(owned.index("let value=result.ok()?"),owned.index("lease.publish(handle,||true)?"))
+        self.assertLess(owned.index("lease.publish(handle,||true)?"),owned.index("Some(value.into_raw())"))
+        unit=jni.split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_deliveryUnitOwned(",1)[1].split("#[no_mangle]",1)[0]
+        self.assertLess(unit.index("let lease=PendingFragment(id)"),unit.index("byte_array_from_slice(&descriptor)"))
+        self.assertLess(unit.index("let value=result.ok()?"),unit.index("lease.publish(handle,||stream.confirm_delivery(ordinal))?"))
         self.assertIn("NativeProgressiveDownload.finishOwned(owned,incremental)",stream)
         self.assertIn("WindowOutput(init,emptyList(),nativeMedia=owned)",stream)
         self.assertIn("NativeFragmentLease.fromProgressive(id,mediaSize)",stream)
@@ -537,7 +558,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("let mut pending = Some(packet)",arena)
         self.assertIn("Admission::Progressive(incremental), || pending.take()",arena)
         self.assertIn("if let Some(mut unused) = pending { unused.fill(0); }",arena)
-        self.assertIn("MAX_QUEUE_BYTES.saturating_sub(self.pinned_capacity(&self.unit_birth))",arena)
+        self.assertIn("MAX_QUEUE_BYTES.saturating_sub(self.pinned_capacity(&self.unit_birth)+self.wiping_units)",arena)
+        self.assertIn("MAX_HANDOFF_BYTES.saturating_sub(self.pinned_capacity(&self.parent_birth)+self.wiping_parents)",arena)
+        release=arena.split("pub fn release(id: i64)",1)[1].split("pub fn trim()",1)[0]
+        self.assertLess(release.index("a.detach(id)"), release.index("drop(a)"))
+        self.assertLess(release.index("drop(a)"), release.index("Arena::wipe(&mut bytes)"))
+        self.assertLess(release.index("Arena::wipe(&mut bytes)"), release.index("a.finish_release(id,bytes)"))
         self.assertIn("capacity > MAX_BYTES.saturating_sub(self.charged)",arena)
         self.assertIn("capacity > incremental",arena)
         self.assertNotIn("NativeProgressiveDownload.finish(owned)",stream)
@@ -970,7 +996,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(stop.index("playbackWork.pendingSeek.setObserver(null)"), stop.index("selectionTransitions.retireSession()"))
         self.assertLess(stop.index("selectionTransitions.retireSession()"), stop.index("cancelPickerWarmup()"))
         self.assertIn("playbackWork.cancelCastRestart()", state)
-        self.assertIn("if (protectedRollingScene != null) return protectedActualRenditions[label]", state)
+        self.assertIn("val crop = owner.crop ?: return protectedActualRenditions[label]", state)
+        self.assertIn("owner.descriptor -> crop.originalSizes[label]", state)
+        self.assertIn("crop.target -> protectedActualRenditions[label]", state)
         player = contents(prefix + "FeedPlayer.kt")
         self.assertIn("bufferEpisodes.onState", player)
         self.assertIn("cause=UNATTRIBUTED", player)
@@ -1113,13 +1141,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ArchiveFetchDeadline.remainingNs(requestedAt, nowNs())", delivery)
         self.assertIn("if (!flight.finished.isDone)", policy)
         self.assertIn("generationOf()==generation",delivery)
-        self.assertIn("composeAndPublishScoped.invoke(number,requestedAt,owner,generation)",delivery)
+        self.assertIn("composeAndPublishScoped.invoke(number,requestedAt,owner,generation,entry)",delivery)
         self.assertIn("private val delivery = ArchiveSegmentDelivery(", session)
-        self.assertIn("delivery.prove(probe)", session)
-        proof = delivery.split("fun prove(number: Int)", 1)[1].split("fun obtainLease", 1)[0]
-        self.assertIn("obtainInternal(number, true, { if (contains(it)) Unit else null })", proof)
+        self.assertIn("delivery.prove(probe, dispatch)", session)
+        proof = delivery.split("fun prove(number: Int, entry: app.grandvisor.CameraDecision.Transfer? = null)", 1)[1].split("fun obtainLease", 1)[0]
+        self.assertIn("obtainInternal(number, true, { if (contains(it)) Unit else null }, entry = entry)", proof)
         self.assertNotIn("readCopy", proof)
-        self.assertIn("delivery.obtainLease(number, loaderOwnsRetry = true)", session)
+        self.assertIn("delivery.obtainLease(number, loaderOwnsRetry = true, entry = dispatch)", session)
         self.assertIn("delivery.obtain(candidate, copyForCaller = false, owner = receipt)", session)
         self.assertIn("ArchiveWarmupFailurePolicy.classify(", session)
         self.assertIn("ARCHIVE_VOD_PREFETCH_STOP", session)
@@ -1158,14 +1186,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("session.videoChunkDataSource(graph)", chunks)
         self.assertIn("graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)", chunks)
         self.assertIn("cut.source.hasPreparedProgressiveCut(cut, info.playbackPositionUs)", chunks)
-        self.assertIn("graph.localVideoSplice.discardTimeUs()", chunks)
+        self.assertIn("graph.localVideoSplice.discardSpec { cut ->", chunks)
         self.assertIn("it.startTimeUs == cut", chunks)
         self.assertIn("session.pieces(requireNotNull(deliveryNumber),body)", reader)
         self.assertIn("queue.lastOrNull()?.nextChunkIndex", chunks)
-        self.assertIn("graph.localVideoSplice.discardFrom()", chunks)
+        self.assertIn("discardSpec(positionUs) === plan", chunks)
         self.assertIn("val production = source.productionEpoch", session)
         self.assertIn("source.localSegmentLease(number, production)", session)
-        self.assertIn("delivery.obtainLease(number, loaderOwnsRetry = true) { !closed && productionEpoch == epoch }", session)
+        self.assertIn("delivery.obtainLease(number, loaderOwnsRetry = true, entry = dispatch) { !closed && productionEpoch == epoch }", session)
         self.assertIn("if (!currentGeneration() || !foreground", delivery)
         self.assertIn("body.readInto(buffer, offset, cursor, count)", session)
         # Complete-delivery proof is evaluated while the exact read lease is
@@ -1186,7 +1214,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ArrayBlockingQueue<Runnable>", session)
         self.assertIn("admission.run(ArchiveFetchDeadline.remainingNs(", session)
         group = session.split("val foreground = if (warm) null else SpeculativeMemoryAdmission.process.beginGroup(", 1)[1]
-        self.assertRegex(group, r"try \{ composeAndPublishAdmitted\(number, requestedAt, epoch, receipt, foreground\) \}\s+finally \{ foreground\?\.close\(\) \}")
+        self.assertRegex(group, r"try \{ composeAndPublishAdmitted\(number, requestedAt, epoch, receipt, foreground, acquisition\) \}\s+finally \{ foreground\?\.close\(\) \}")
         self.assertIn("capture?.useGroupBudget(foreground)", group)
         self.assertIn("retirement.run { foregroundAdmission.close() }", session)
         self.assertIn("retirement.run { prefetchAdmission.close() }", session)
@@ -2357,7 +2385,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("sourceRevision == revisions[i]",early)
         self.assertIn("candidate.bytes === item.bytes && candidate.report === item.report",early)
         extraction=early.index("prepareMediaFragment(requireNotNull(snapshot), item.bytes, item.report)")
-        self.assertLess(early.index("snapshot=state.inputSnapshot()"),extraction)
+        self.assertLess(early.index("session.feeds.getValue(item.label).inputSnapshot()"),extraction)
+        self.assertLess(early.index("prefixInputs.remove(item.label)"),extraction)
+        self.assertLess(early.index("snapshot=state"),extraction)
+        self.assertIn("prefixInputs.values.forEach(FeedState::clearAll)",early)
         self.assertLess(extraction,early.index("prepared[item.label] = Candidate(item, window)"))
         commit=early.index("publishPrepared(session,session.labels.map { prepared.getValue(it).window })")
         self.assertLess(early.index("candidate.bytes === item.bytes && candidate.report === item.report"),commit)
@@ -2465,7 +2496,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("castResources.restoreLocalMedia(load.incumbent, load.replacement)",rollback)
         self.assertIn("startDirectCastSceneUpdates(incumbent.route)",rollback)
         self.assertIn("startNativeCastSceneUpdates(session)",rollback)
-        self.assertIn("while (nativeComposedCast === session && retainedLocalLoad != null && !castSceneConfirmed)",state)
+        pump=state.split("private fun startNativeCastPump(",1)[1].split("private suspend fun awaitCastLayout",1)[0]
+        self.assertIn("if (nativeComposedCast === session && retainedLocalLoad != null && !castSceneConfirmed)",pump)
+        self.assertLess(pump.index("snapshotFlow { retainedLocalLoad == null || castSceneConfirmed }"),pump.index("session.update(position)"))
+        self.assertIn("pairedClockRevision.first { it != clockBeforeRestore && localLoadId == pumpLoad }",pump)
         resources=contents(prefix+"cast/CastResourceCoordinator.kt")
         restore=resources.split("fun restoreLocalMedia(",1)[1].split("fun closeBakedSession(",1)[0]
         self.assertLess(restore.index("localMedia() != rejected"),restore.index("direct = incumbent.route"))
@@ -2473,7 +2507,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("closeNativeSession(rejected.session)",restore)
         self.assertIn("is LocalCastMedia.Direct -> direct = null",restore)
         connection=contents(prefix+"cast/local/FcastConnection.kt")
-        self.assertIn("if (outgoing.trySend(Outbound(packets)).isSuccess) return true",connection)
+        self.assertIn("if (enqueueControl(Outbound(packets))) return true",connection)
         rolling=state.split("fun retainRollingFallback()",1)[1].split("var lastSnapshot:",1)[0]
         self.assertIn("audioMaster.feed.playerOrNull?.playWhenReady=mayPlay",rolling)
         extractor=contents(prefix+"tiled/ProtectedHevcCmafSampleExtractor.kt")
@@ -2501,8 +2535,8 @@ class ProductionWiringTests(unittest.TestCase):
         state=contents(prefix+"AppState.kt")
         self.assertIn("rollingPublication.shouldPublish(outputVersion)",state)
         self.assertIn("installedRepresentationId = installed.codecFormatId", state)
-        self.assertIn("if(!host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))", state)
-        self.assertLess(state.index("if(!host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))"),
+        self.assertIn("if(!inPlace && !host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))", state)
+        self.assertLess(state.index("if(!inPlace && !host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))"),
                         state.index("rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)"))
         installed = state.index("rollingPublication.published(it,lastSnapshot?.outputTiming)")
         release = state.index("rollingPublication.coversProgramme(", installed)
@@ -3259,7 +3293,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("s.free_slot_for(required_input,required_output)", engine)
         self.assertIn("fn warm_slot_selection_fits_actual_demand_without_retaining_two()", engine)
         self.assertIn("slot.stage==Stage::Free && Some(i)!=warm", engine)
-        self.assertIn("Buffers::new(self.budget)", engine)
+        enqueue=engine.split("fn enqueue_with(",1)[1].split("pub fn acquire(",1)[0]
+        self.assertIn("let required_input=if owned {len} else {self.budget.input}", enqueue)
+        self.assertIn("let required_output=if owned {0} else {self.budget.output}", enqueue)
+        self.assertLess(enqueue.index("slot.stage=Stage::Filling"),enqueue.index("drop(s)"))
+        for allocation in ("buffer(required_input)", "buffer(required_output)"):
+            self.assertLess(enqueue.index("drop(s)"), enqueue.index(allocation))
+            self.assertLess(enqueue.index(allocation), enqueue.index("fill(&mut buffers.input[..len])"))
+        publication=enqueue.split("fill(&mut buffers.input[..len])",1)[1].split("slot.stage=Stage::Queued",1)[0]
+        for check in ("self.shared.0.lock()", "generation!=s.generation", "retire_on_recycle", "Instant::now()>=deadline"):
+            self.assertIn(check, publication)
+        self.assertLess(publication.index("buffers.input.fill(0)"),publication.index("slot.stage=Stage::Free"))
         self.assertIn("Command::ClearAtlasOwned", engine)
         self.assertIn("std::mem::take(output)", engine)
         self.assertIn("submitClearAtlasOwnedParts", job)

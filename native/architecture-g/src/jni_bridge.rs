@@ -206,7 +206,9 @@ fn open_session(slots:jint,input:jint,output:jint,ceiling:jlong,compact:bool)->j
         let Some((_permit,_))=Admission::reserve() else {return BACKPRESSURE;};
         let id={
             let r=registry().lock().expect("engine registry");
-            if r.active.is_some(){return BACKPRESSURE;}
+            // A close may have detached the previous session after reserve.
+            // Recheck both predicates together before materializing an owner.
+            if r.active.is_some()||r.retirement.retiring(){return BACKPRESSURE;}
             let Some(id)=r.serial.checked_add(1) else {return i64::from(INVALID);};
             id
         };

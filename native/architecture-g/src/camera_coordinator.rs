@@ -570,6 +570,26 @@ mod tests {
         assert_eq!(apply(&mut state, &event(2, &[9000, 0, 1, 1])), 0);
         state
     }
+    #[test]
+    fn external_revision_is_exclusive_and_never_proves_scanout() {
+        for route in 1..=3 {
+            let mut state = [0; WORDS];
+            assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 1, 6, route, 40])), 0);
+            for revision in [7, 8] {
+                assert_eq!(apply(&mut state, &event(9, &[route, revision, 40, 6])), 0);
+            }
+            let pending = state;
+            for invalid in [[route, 7, 40, 6], [route, 8, 41, 6], [route, 8, 40, 2], [0, 8, 40, 6]] {
+                assert_ne!(apply(&mut state, &event(10, &invalid)), 0);
+                assert_eq!(state, pending);
+            }
+            let finish = event(10, &[route, 8, 40, 6]);
+            assert_eq!(apply(&mut state, &finish), 0);
+            assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, 0, -1));
+            assert_ne!(apply(&mut state, &finish), 0);
+        }
+    }
+
     fn plan() -> Row {
         event(
             3,
