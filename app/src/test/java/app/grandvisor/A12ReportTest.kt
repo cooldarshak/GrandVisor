@@ -6,6 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private val journalIds = java.util.concurrent.atomic.AtomicLong(998877L)
+
 class A12ReportTest {
     @Test fun retainedAtlasExportKeepsOnlyValidatedNumericCrops() {
         val rect = JSONArray(listOf(0,0,960,540))
@@ -243,7 +245,7 @@ class A12ReportTest {
     }
 
     @Test fun journalIsBoundedAndRejectsFreeText() {
-        val id = 998877L
+        val id = journalIds.getAndIncrement()
         A12Trace.event(id,"https://example.invalid/")
         repeat(130) { A12Trace.event(id,"queue",it.toLong()) }
         val trace = requireNotNull(A12Trace.snapshot(id))
@@ -267,7 +269,7 @@ class A12ReportTest {
     }
 
     @Test fun journalEvictionAndLateCallbackCannotAppearComplete() {
-        val base=10000L
+        val base=journalIds.getAndAdd(33)
         repeat(33) { A12Trace.event(base+it,"acquire") }
         assertTrue(requireNotNull(A12Trace.snapshot(base)).getInt("dropped")>0)
         A12Trace.event(base,"late")

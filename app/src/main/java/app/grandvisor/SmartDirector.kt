@@ -82,6 +82,9 @@ internal class SmartDirector {
             if (moment.driver !in eligibleDrivers || moment.utc !in 1..utc || utc - moment.utc > MAX_AGE_MS) continue
             val key = moment.driver to moment.reason
             val previous = candidates[key]
+            // Repeated samples of the same chase must not restart the dwell clock.
+            if (moment.reason == DirectorReason.BATTLE && previous != null &&
+                previous.opponent == moment.opponent) continue
             if (previous == null || previous.utc < moment.utc) {
                 candidates[key] = moment
             }

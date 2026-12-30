@@ -61,9 +61,9 @@ class DirectorLaneLedgerTest {
             ledger.transfer(1,"51","first","WAITING",1)
             ledger.transfer(1,"51","second","WAITING",2)
             ledger.transfer(1,"51","first","FAILED",3)
-            assertTrue(ledger.publishing("51","second"))
+            assertTrue(ledger.publishing("51","second",3))
             ledger.transfer(1,"51","second",terminal,4)
-            assertFalse(ledger.publishing("51","second"))
+            assertFalse(ledger.publishing("51","second",4))
         }
     }
 }

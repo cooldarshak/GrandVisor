@@ -17,6 +17,7 @@ class CameraDecisionTest {
                     3L -> {
                         if (state[14]!=event[5]) state.fill(0L,33,43)
                         state[6]++; state[14]=event[5]; state[5]=2
+                        state[7]=if (event[19]>0) event[20] else -1L
                     }
                     4L -> {
                         receipts.add(event.slice(7..9))
@@ -33,15 +34,16 @@ class CameraDecisionTest {
             val original=requireNotNull(shot.acquire(11,clock,2_000_000,3_000_000,1,0,90,true))
             val lanes=listOf(CameraDecision.LaneReceipt(true,false,256),
                 CameraDecision.LaneReceipt(false,true,512),CameraDecision.LaneReceipt(false,false,1024))
-            fun arm(proof:List<CameraDecision.LaneReceipt>?)=
-                shot.armVerified(10,1_800_000,2_000_000,clock,proof,original)
+            fun arm(proof:List<CameraDecision.LaneReceipt>?, parent:CameraDecision.Transfer?=null)=
+                shot.armVerified(10,1_800_000,2_000_000,clock,proof,parent)
+            assertNull(arm(lanes,original)) // group 11 cannot authenticate group 10
             assertNull(arm(null))
             assertNull(arm(lanes.dropLast(1)))
             assertNull(arm(lanes+CameraDecision.LaneReceipt(true,false,0)))
             val earlier=requireNotNull(arm(lanes))
             assertFalse(original.submitted(2_000_000))
-            assertNull(arm(lanes.reversed()))
-            val retry=requireNotNull(arm(lanes))
+            assertNull(arm(lanes.reversed(),earlier))
+            val retry=requireNotNull(arm(lanes,earlier))
             assertFalse(earlier.submitted(1_800_000))
             assertFalse(retry.submitted(1_900_000))
             assertEquals(listOf(listOf(0L,2L,256L),listOf(1L,3L,512L),listOf(2L,1L,1024L)),receipts)

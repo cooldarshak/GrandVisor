@@ -1878,6 +1878,15 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     return@runInterruptible null
                                 val candidateMap = playlist.segments[start].initializationSegment
                                     ?: return@runInterruptible null
+                                // A different rendition claiming the very same map and
+                                // range cannot establish new dimensions by reopening it.
+                                // Reject this optional probe before touching the active init.
+                                val activeMap = inits[index]
+                                if (activeMap.uri == UriUtil.resolveToUri(playlist.baseUri, candidateMap.url) &&
+                                    activeMap.offset == candidateMap.byteRangeOffset &&
+                                    activeMap.length == candidateMap.byteRangeLength &&
+                                    offer.format?.height != selected[index].format?.height)
+                                    return@runInterruptible null
                                 val reference = playlists[clockIndex].segments
                                 val first = probes[clockIndex]
                                 val span = minOf(count,reference.size-first)

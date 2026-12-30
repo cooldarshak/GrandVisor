@@ -2,6 +2,8 @@ package app.grandvisor.tiled
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
@@ -94,13 +96,19 @@ class ArchiveFetchOrderTest{
     @Test fun cancelledEditDrainsBlockedProducersWithoutStartingRemainingFeeds() = kotlinx.coroutines.runBlocking<Unit> {
         val started = mutableListOf<Int>()
         val drained = mutableListOf<Int>()
-        val result = kotlinx.coroutines.withTimeoutOrNull(350L) {
-            mapArchiveFeedsBounded((0..7).toList(),1,setOf(4),refreshLimit={2}) { i ->
-                started += i
-                try { kotlinx.coroutines.awaitCancellation() } finally { drained += i }
+        val admitted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        kotlinx.coroutines.withTimeout(2500L) {
+            val edit = launch {
+                mapArchiveFeedsBounded((0..7).toList(),1,setOf(4),refreshLimit={2}) { i ->
+                    started += i
+                    if (started.size == 2) admitted.complete(Unit)
+                    try { kotlinx.coroutines.awaitCancellation() } finally { drained += i }
+                }
             }
+            admitted.await()
+            edit.cancelAndJoin()
+            assertTrue(edit.isCancelled)
         }
-        assertNull(result)
         assertEquals(listOf(4,0),started)
         assertEquals(started.sorted(),drained.sorted())
     }

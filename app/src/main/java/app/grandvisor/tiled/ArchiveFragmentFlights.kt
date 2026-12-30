@@ -383,7 +383,7 @@ internal class ArchiveFragmentFlights {
                         var budget = minOf(timeoutMs - elapsed, runwayMs?.invoke() ?: timeoutMs)
                         if (budget <= 0L || extendedAt >= 0L) {
                             val remaining = completionMs?.invoke() ?: break
-                            if (remaining <= 0L) break
+                            if (remaining <= 0L) return null
                             // #175: a usable response finished just 25 ms after a
                             // timeout. Keep its private observer, owner and receipt
                             // while recent progress justifies staying with it.
