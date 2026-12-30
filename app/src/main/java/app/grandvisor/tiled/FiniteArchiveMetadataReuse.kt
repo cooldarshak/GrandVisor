@@ -2119,6 +2119,13 @@ internal class FiniteArchiveMetadataReuse(
                     val priority = when {
                         candidate.startUs-at <= -10_000_000L-candidate.durationUs -> 4
                         candidate.startUs > key.startUs -> 3
+                        // Prefer an intact preceding parent to unrelated rewind
+                        // or ahead data. This is only an eviction preference.
+                        // Reuse still requires full source and decode validation.
+                        app.grandvisor.CameraDeliveryPolicy.RETAIN_PRIOR && candidate.durationUs in 1L..Long.MAX_VALUE/2 && candidate.startUs <= at &&
+                            at-candidate.startUs in candidate.durationUs until 2*candidate.durationUs &&
+                            candidate.discontinuity == key.discontinuity &&
+                            entry.networkScope == networkScope -> 0
                         candidate.startUs <= at-candidate.durationUs -> 2
                         candidate.startUs == key.startUs -> 0
                         else -> 1

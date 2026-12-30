@@ -272,6 +272,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         internal var spareCut: ((ByteArray, CmafBoxInspector.Report, Float) -> Unit)? = null
         var ordinaryControl=false
         var rangeResult:String?=null
+        var rangeProof:PlanRRangeReader.Verified?=null
         @Volatile var previewCandidates: List<Int> = emptyList()
         @Volatile var sharedHeight: Int? = null
             internal set
@@ -405,7 +406,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
                 if (!finiteReuse.markProbe(probe)) "ALREADY_READ_OR_UNKNOWN"
                 else PickerReadCancellation.read { PlanRRangeReader.checkCamera(rangeFactory,cameraUri,
-                    phase,segment.durationUs,progress.ordinaryControl,::admitted) }
+                    phase,segment.durationUs,progress.ordinaryControl,{ progress.rangeProof=it },::admitted) }
             }
             return@withContext false
         }

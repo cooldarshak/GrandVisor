@@ -369,8 +369,7 @@ internal class CatchUpCodecAdapter(
         val boundedRate = bursts.bounded(source.codedWidth, source.codedHeight, System.nanoTime(), rate)
         val prefix=data.prefix(n)
         val need = RecoveryPictures.requiredReady(prefix.size, boundedRate)
-        val target = if (need != null && lead >= need * RecoveryPictures.STEP)
-            maxOf(RecoveryPictures.DEFAULT_READY, need) else RecoveryPictures.DEFAULT_READY
+        val target = RecoveryPictures.reserveTarget(lead,need)
         sampleReserve(request, target)
         if (barrier!=0) {
             request.blocked("FORMAT_BARRIER")
@@ -426,7 +425,8 @@ internal class CatchUpCodecAdapter(
         request.maskCount=n-run.prefix.size
         if (DiagnosticLogs.recording) request.diagnostic("QUEUE_PLAN",
             "decision=${schedule.queue} overlap=${n-schedule.first} leadUs=$lead coverUs=$cover " +
-                "ownedTailUs=$ownedTail ready=${ready.size} held=$extra " +
+                "ownedTailUs=$ownedTail ready=${ready.size} held=$extra reserveTarget=$target " +
+                "tailTooFar=${ownedTail>=RecoveryPictures.MAX_OVERLAP*RecoveryPictures.STEP} " +
                 "normalPackets=${prefix.size} selectedPackets=${schedule.packets.size} rate=$boundedRate")
         request.record("COMMITTED","startUs=${data.startUs} pivot=$n retained=${run.prefix.size} queued=${n-schedule.first} " +
             "skipped=${request.maskCount} coverUs=$cover held=$extra rate=$boundedRate advertisedFps=$rate " +

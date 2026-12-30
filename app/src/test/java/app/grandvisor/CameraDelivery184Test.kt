@@ -106,7 +106,7 @@ class CameraDelivery184Test {
         assertEquals("NOT_RUN",steps.getJSONObject(2).getString("status"))
     }
 
-    @Test fun allOwnersRunOneSequenceWithNoColdProbeOnLiveProtectedOrHandedOffOutputs() {
+    @Test fun allOwnersExerciseColdIntentWithoutForcingClearOnlyTechniques() {
         val phases=CameraSuite.Phase.entries
         assertEquals("COLD",phases.first().name)
         assertEquals(9,phases.size)
@@ -115,7 +115,7 @@ class CameraDelivery184Test {
             for (secure in listOf(true,false)) for (remote in listOf(true,false)) {
                 val suite=CameraSuite(CameraOutput(route,secure,live,remote),42)
                 val allowed=phases.filter { suite.excluded(it)==null }
-                if (live || secure || remote) assertEquals(listOf("GRID","MANUAL","DIRECTOR"),allowed.map { it.name })
+                if (live || secure || remote) assertEquals(listOf("COLD","GRID","MANUAL","DIRECTOR"),allowed.map { it.name })
                 else assertEquals(phases,allowed)
             }
     }

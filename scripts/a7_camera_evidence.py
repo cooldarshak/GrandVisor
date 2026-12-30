@@ -40,6 +40,8 @@ def cohort(rows):
     return dict(attempts=len(rows), moving=len(times), unconfirmed=len(rows)-len(times),
                 medianMs=round(median(times), 1) if times else None,
                 p50Ms=percentile(0.5), p95Ms=percentile(0.95), worstMs=percentile(1.0),
+                from700To999=sum(700 <= t < 1000 for t in times),
+                atLeast1000=sum(t >= 1000 for t in times),
                 under700=sum(t < 700 for t in times), under1000=sum(t < 1000 for t in times),
                 under700Continuous=sum(ms(t) and t < 700 and ok for t, ok, _ in rows),
                 under1000Continuous=sum(ms(t) and t < 1000 and ok for t, ok, _ in rows),
@@ -194,6 +196,7 @@ def camera_runs(snapshots):
         first_bytes = defaultdict(list)
         dispatch = defaultdict(list)
         sides = defaultdict(list)
+        sizes = defaultdict(list)
         qualifications = Counter()
         prerequisites = Counter()
         for row in rows:
@@ -233,6 +236,9 @@ def camera_runs(snapshots):
             duration = row.get("motionMs") if ok else None
             total = row.get("withPreparationMs") if ms(duration) else None
             clocks[operation + "/" + source].append((duration, ok, None))
+            count = row.get("feedCount")
+            if type(count) is int and 1 <= count <= 10:
+                sizes[f"{operation}/{source}/{count}"].append((duration, ok, None))
             # Build 183+ proves first use in this media epoch independently
             # of a post-Apply request. Preserve legacy reports separately.
             if source == "FRESH_NETWORK" and not sender:
@@ -261,6 +267,7 @@ def camera_runs(snapshots):
                                 lastSideMs=[None if None in group else max(group) for group in groups])
                                 for k, groups in sorted(sides.items())},
                             coldByController={k: cohort(v) for k, v in sorted(cold.items())},
+                            byFeedCount={k: cohort(v) for k, v in sorted(sizes.items())},
                             qualifiedBySource={k: cohort(v) for k, v in sorted(clocks.items())}))
     return results
 
@@ -311,7 +318,7 @@ def report(source):
                 statuses={}
                 for expected, step in zip(phases,data["steps"]):
                     if step["step"]!=expected or step["status"] not in (
-                            "RUNNING","NOT_RUN","OBSERVED","NO_SAMPLE","INTERRUPTED","OFFER_ONLY","UNAVAILABLE"):
+                            "RUNNING","NOT_RUN","OBSERVED","PARTIAL","NO_SAMPLE","INTERRUPTED","OFFER_ONLY","UNAVAILABLE"):
                         raise ValueError
                     statuses[expected]=step["status"]
                 key=(data["id"],route,data["secure"],data["remote"],data["live"])
@@ -324,7 +331,11 @@ def report(source):
                             "PLAYBACK_DID_NOT_SETTLE","LAYOUT_CLEANUP","USER_CANCELLED","OBSERVATION_ENDED",
                             "DIAGNOSTIC_ERROR"):
                         stop_reason = None
+                    missing = [phase for phase, status in statuses.items() if status not in ("OBSERVED", "OFFER_ONLY")]
+                    surface = data.get("surface")
                     suites[key]=dict(state=state,ended=done,steps=statuses,route=route,
+                        surface=surface if surface in ("MOBILE","TV") else "UNKNOWN", missing=missing,
+                        complete=state=="FINISHED" and not missing,
                         secure=key[2],remote=key[3],live=key[4],interruptions=data["interruptions"],
                         sampleWarnings=data["sampleWarnings"],stopReason=stop_reason)
             except (KeyError, ValueError, TypeError):
@@ -378,12 +389,41 @@ def report(source):
                         if not 1 <= rows <= 96:
                             raise ValueError
                         sample["rows"] = rows
+                    if result == "MISS" and fields.get("reason") in ("EMPTY","WINDOW","SHAPE","OWNER","BIND","RETIRED"):
+                        sample["reason"] = fields["reason"]
                     prebuild[result] += 1
                     prebuild_samples.append(sample)
                 except (ValueError,KeyError):
                     counts["malformedPrebuild"] += 1
             elif fields.get("retirement") == "UNCONFIRMED":
                 prebuild["UNCONFIRMED_RETIREMENT"] += 1
+        if "A11_WORKER " in line:
+            status = re.search(r"\bstate=(WAITING|GRANTED|DEFERRED|DUPLICATE|FAILED|CANCELLED|TIMEOUT|RETURNED)\b", line)
+            if status:
+                stages["worker" + status[1].title()] += 1
+        if "A11_PUBLISHED " in line and re.search(r"\bstage=[1-9]\d*\b", line):
+            stages["prebuiltPublished"] += 1
+        if "A11_SUBMISSION " in line:
+            receipt = re.search(r"trace=(\d+) cutUs=(\d+) epoch=(\d+|null) outcome=(\w+)", line)
+            if receipt:
+                mode = "ordinary" if receipt[3] == "null" else "progressive"
+                stages[mode + "Submitted"] += 1
+                staged = re.search(r"\bstage=[1-9]\d*\b", line)
+                if staged:
+                    stages["prebuiltSubmitted"] += 1
+                if receipt[4] == "MOVING_REQUESTED_ATLAS":
+                    if staged:
+                        stages["prebuiltMovingAtlas"] += 1
+                    stages[mode + "MovingAtlas"] += 1
+        if "A11_CUTOFF " in line:
+            stages["eventTruncated"] += 1
+        if "A7_CUT group=" in line:
+            if "progressive=true " in line:
+                stages["progressiveArmed"] += 1
+            elif "progressive=false " in line:
+                stages["ordinaryArmed"] += 1
+        if "A7_PROGRESSIVE_PROBE " in line and "admitted=true " in line:
+            stages["progressiveAdmitted"] += 1
         if "A7_DISPATCH stage=" in line:
             if "dispatchMs=" in line:
                 stages["dispatch"]+=1
@@ -487,7 +527,7 @@ def report(source):
         if "A7_SESSION reason=" in line:
             counts["sessionSamples"] += 1
             values = dict(re.findall(r"(\w+)=(\d+)", line))
-            flags.update(k for k in span_fields if int(values.get(k, 0)) > 0)
+            flags.update(k for k in span_fields + ("clockMissing","clockFaults") if int(values.get(k, 0)) > 0)
             if not all(k in values for k in span_fields):
                 flags.add("missingFields")
         elif "A7_TRIALS planned=" in line:

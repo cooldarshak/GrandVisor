@@ -33,6 +33,13 @@ internal class DirectorEventCoverage {
         return (nowNs-first).takeIf { it >= 0L }?.div(1e6)
     }
 
+    // Snapshot without resetting the live event or its first detection time.
+    fun cutoff(report: (Result) -> Unit) {
+        active.forEach { (key, v) ->
+            report(Result(key, v.detected, v.last, v.first, v.together, v.missing, "TRUNCATED"))
+        }
+    }
+
     fun sample(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>,
                submitted: Set<String>, report: (Result) -> Unit) {
         val reset = epoch != clock || output != route || active.values.any { utc < it.last }

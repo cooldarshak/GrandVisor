@@ -361,10 +361,15 @@ object DiagnosticLogs {
     }
 
     private fun flushSummariesLocked(context: Context, token: Int, closeQueue: Boolean = false) {
+        val started = System.nanoTime()
         val pending = appendQueue.drain(token, close = closeQueue)
+        val encoded = System.nanoTime()
         pending.lines.forEach { writeLocked(context, "$it\n") }
         if (pending.rejected > 0)
             writeLocked(context, "DIAGNOSTIC_DIRECT_QUEUE_OVERFLOW rejected=${pending.rejected}\n")
+        val written = System.nanoTime()
+        if (written-started >= 16_000_000L)
+            writeLocked(context, "A11_LOG_BATCH count=${pending.lines.size} encodeUs=${(encoded-started)/1000} writeUs=${(written-encoded)/1000}\n")
         history.drain().forEach { writeLocked(context, "$it\n") }
         flushLocked()
     }

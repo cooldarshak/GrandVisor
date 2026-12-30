@@ -32,8 +32,13 @@ internal data class NativeSeekResult(val effect:Int,val returned:Long,val pendin
 /** Main-owner fixed-window coalescing. No preview decoder or approximate final seek. */
 internal class ControlSeekBatch {
     companion object { const val WINDOW_MS = 80L }
+    private val mutableBusy = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val busySignal: kotlinx.coroutines.flow.StateFlow<Boolean> get() = mutableBusy
     var targetMs: Long? = null
-        private set
+        private set(value) {
+            field = value
+            mutableBusy.value = value != null
+        }
     private var observer:((Int,Long,Long,Long,Int)->Unit)?=null
     private var authority:((Int,Long)->NativeSeekResult?)?=null
     // A reporting callback can re-enter and install another owner, even

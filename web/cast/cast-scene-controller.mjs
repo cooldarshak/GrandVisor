@@ -40,9 +40,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
   let preparedLayout=null;
   let revision=0, pendingMotion=null;
-  const beginMotion=(id,count,targetUtcMs=null)=>{
+  const beginMotion=(id,count,targetUtcMs=null,lanes=null)=>{
     revision=id;
-    pendingMotion={id,count,targetUtcMs,first:null};
+    pendingMotion={id,count,targetUtcMs,lanes,first:null};
   };
   const timing=new ReceiverTimingState(), capabilities=new Map();
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
@@ -178,7 +178,8 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);
-        if(data.layoutRevision!==undefined)beginMotion(data.layoutRevision,next.windows.length);
+        if(data.layoutRevision!==undefined)beginMotion(data.layoutRevision,next.windows.length,null,
+          [...next.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(','));
       }
     } catch(error){report(error.message,event.senderId,playbackId,sourceByWindow.size>0);}
   });
@@ -232,7 +233,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       if(pts===proof.first)return;
       pendingMotion=null;
       try{context.sendCustomMessage(NAMESPACE,sceneSender,{type:'layoutMoving',playbackId,layoutRevision:proof.id,
-        visibleWindows:proof.count,firstPtsUs:proof.first,nextPtsUs:pts});}catch{/* Observations cannot fail video. */}
+        visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes}:{}),firstPtsUs:proof.first,nextPtsUs:pts});}catch{/* Observations cannot fail video. */}
     },
     rendered:(sources,frameMediaTime)=>{
       // The CAF player must have adopted this exact media, not the previous

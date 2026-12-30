@@ -18,7 +18,6 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.Period
 import androidx.media3.exoplayer.dash.manifest.Representation
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -738,40 +737,51 @@ internal class F1DashFeedCapture(
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
             loaded.map { selectRepresentation(it, it.representationFor(size.first, size.second)) }
         } else null
-        val resolved = List(feeds.size) { CompletableDeferred<LoadedFeed>() }
-        // Common quality is already final. A fifth lane does not have to
-        // wait for one of the first four init requests to finish to join alignment.
-        common?.forEachIndexed { i, item -> resolved[i].complete(item) }
+        // Independent representations have no cross-lane quality decision.
+        // Hand the network permit back before queuing init so a slow init
+        // cannot block discovery of the fifth manifest and delay alignment.
+        val requests = Semaphore(4)
+        val order = feeds.indices.sortedBy { it !in priority }
+        val manifests = order.associateWith { i ->
+            async {
+                common?.get(i) ?: requests.withPermit {
+                    val item = source(feeds[i])
+                    selectRepresentation(item, independentRepresentation(item))
+                }
+            }
+        }
+        val resolved = feeds.indices.map(manifests::getValue)
         val initialization = async {
             val owned = arrayOfNulls<ByteArray>(feeds.size)
             val ready = arrayOfNulls<InitState>(feeds.size)
             try {
-                val selected = mapArchiveFeedsBounded(feeds.indices.toList(),priority=priority) { i ->
-                    val item = common?.get(i) ?: source(feeds[i]).let {
-                        selectRepresentation(it, independentRepresentation(it)).also { selected ->
-                            resolved[i].complete(selected)
-                        }
-                    }
-                    val label = item.feed.label
-                    val key = initializationKey(group, item)
-                    if (initializationByLabel[label]?.key != key) runInterruptible {
-                        val bytes = app.grandvisor.MediaRequestRole.withPrerequisite {
-                            readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
-                                if (positionMs == null) "initialization" else "archive initialization")
-                        }
-                        owned[i] = bytes
-                        val report = CmafBoxInspector.inspect(bytes)
-                        if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
-                            throw PermanentCaptureException("$label: invalid CMAF initialization: " +
-                                report.errors.joinToString("; ").take(180))
-                        HevcArchiveTrace.emit("DASH_INIT") {
-                            val format = item.representation.format
-                            "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
-                                "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
-                        }
-                        ready[i] = InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
-                    }
-                    item
+                val selected = coroutineScope {
+                    val tasks = order.associateWith { i -> async {
+                        val item = resolved[i].await()
+                        val label = item.feed.label
+                        val key = initializationKey(group, item)
+                        if (initializationByLabel[label]?.key != key) requests.withPermit { runInterruptible {
+                            val bytes = app.grandvisor.MediaRequestRole.withPrerequisite {
+                                readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
+                                    if (positionMs == null) "initialization" else "archive initialization")
+                            }
+                            owned[i] = bytes
+                            val report = CmafBoxInspector.inspect(bytes)
+                            if (report.errors.isNotEmpty() || !report.initializationSegmentPresent)
+                                throw PermanentCaptureException("$label: invalid CMAF initialization: " +
+                                    report.errors.joinToString("; ").take(180))
+                            HevcArchiveTrace.emit("DASH_INIT") {
+                                val format = item.representation.format
+                                "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
+                                    "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
+                            }
+                            ready[i] = InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
+                        } }
+                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                            "A11_DASH lane=$i feeds=${feeds.size} height=${item.representation.format.height} initReused=${ready[i]==null}")
+                        item
+                    } }
+                    feeds.indices.map { tasks.getValue(it) }.awaitAll()
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (common == null) android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_SOURCE_RENDITIONS " +

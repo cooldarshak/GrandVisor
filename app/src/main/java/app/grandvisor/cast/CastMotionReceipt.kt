@@ -5,10 +5,10 @@ import org.json.JSONObject
 /** Receipts are evidence only. No incoming packet can authorize playback.
  * Compare media timestamps on one receiver and elapsed time only on the sender. */
 internal class CastMotionReceipt {
-    private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long)
+    private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long, val lanes:String?)
     private var current: Request? = null
-    fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long) {
-        current = Request(owner,load,revision,windows,nowMs).takeIf {
+    fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null) {
+        current = Request(owner,load,revision,windows,nowMs,lanes).takeIf {
             load.isNotBlank() && load.length <= 80 && revision > 0 && windows in 1..24
         }
     }
@@ -23,6 +23,7 @@ internal class CastMotionReceipt {
         }
         val first = number("firstPtsUs")
         val last = number("nextPtsUs")
+        if (wanted.lanes!=null && packet.opt("lanes")!=wanted.lanes) return null
         if (owner !== wanted.owner || wanted.load != load || packet.opt("playbackId") != load ||
             number("layoutRevision") != wanted.revision || number("visibleWindows") != wanted.windows.toLong() ||
             first < 0 || last <= first || last-first > 1_000_000L || nowMs-wanted.sentMs !in 0..15_000L)
@@ -31,3 +32,9 @@ internal class CastMotionReceipt {
         return nowMs-wanted.sentMs
     }
 }
+
+
+// Sender and receiver derive this independently from the accepted scene.
+// These are local numeric window/source IDs, never media or account tokens.
+internal fun motionLanes(scene: app.grandvisor.scene.VideoScene):String =
+    scene.windows.sortedBy { it.id }.joinToString(",") { "${it.id}:${it.source}" }

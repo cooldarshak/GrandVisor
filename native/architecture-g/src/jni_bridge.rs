@@ -2290,14 +2290,15 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeOverlayPres
 // One additional clear-only streaming session, explicitly charged to the
 // Android media admission ledger before open. No Java reference survives JNI.
 struct ProgressiveRegistry{
+    binding:Option<i64>,
     active:Option<(i64,crate::progressive_network::NetworkProgressive)>,
 }
 static PROGRESSIVE:OnceLock<Mutex<ProgressiveRegistry>>=OnceLock::new();
 fn progressive_registry()->&'static Mutex<ProgressiveRegistry>{
-    PROGRESSIVE.get_or_init(||Mutex::new(ProgressiveRegistry{active:None}))
+    PROGRESSIVE.get_or_init(||Mutex::new(ProgressiveRegistry{active:None,binding:None}))
 }
 type StagedProgressive = (i64,crate::progressive_network::StagedNetworkProgressive);
-static PROGRESSIVE_STAGED:Mutex<Option<StagedProgressive>>=Mutex::new(None);
+static PROGRESSIVE_STAGED:Mutex<Vec<StagedProgressive>>=Mutex::new(Vec::new());
 static PROGRESSIVE_SERIAL:std::sync::atomic::AtomicI64=std::sync::atomic::AtomicI64::new(0);
 fn next_progressive_handle()->Option<i64>{
     use std::sync::atomic::Ordering::Relaxed;
@@ -2312,7 +2313,7 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_open(
         let Ok(len)=env.get_array_length(&config)else{return i64::from(INVALID);};
         if len<=0||len as usize>crate::bmff::MAX_ATLAS_BYTES{return i64::from(INVALID);}
         let Ok(mut registry)=progressive_registry().lock()else{return i64::from(PANIC);};
-        if registry.active.is_some(){return BACKPRESSURE;}
+        if registry.active.is_some() || registry.binding.is_some(){return BACKPRESSURE;}
         let Ok(mut packet)=env.convert_byte_array(&config)else{return i64::from(INVALID);};
         let result=crate::progressive_network::NetworkProgressive::open(&packet,input,output);
         packet.fill(0);
@@ -2333,14 +2334,14 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_openS
         let Ok(len)=env.get_array_length(&config)else{return i64::from(INVALID);};
         if len<=0 || len as usize>MAX_STAGED_CONFIG {return i64::from(INVALID);}
         let Ok(mut slot)=PROGRESSIVE_STAGED.lock()else{return i64::from(PANIC);};
-        if slot.as_ref().is_some_and(|(_,stage)|stage.expired()) { slot.take(); }
-        if slot.is_some(){return BACKPRESSURE;}
+        slot.retain(|(_,stage)| !stage.expired());
+        if slot.len() >= 2 {return BACKPRESSURE;}
         let Ok(packet)=env.convert_byte_array(&config)else{return i64::from(INVALID);};
         let window=StagedWindow{owner,start_us,duration_us};
         let Ok(stage)=StagedNetworkProgressive::open(packet,input,output,window)
             else{return i64::from(INVALID);};
         let Some(id)=next_progressive_handle()else{return i64::from(INVALID);};
-        *slot=Some((id,stage));
+        slot.push((id,stage));
         id
     })
 }
@@ -2357,13 +2358,22 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_bindS
         if len<=0 || len as usize>MAX_STAGED_CONFIG{return None;}
         let mut packet=env.convert_byte_array(&config).ok()?;
         let mut active=progressive_registry().lock().ok()?;
-        if active.active.is_some(){return None;}
+        if active.active.is_some() || active.binding.is_some(){return None;}
         let mut slot=PROGRESSIVE_STAGED.lock().ok()?;
-        if slot.as_ref()?.0!=handle{return None;}
-        let (_,stage)=slot.take()?;
+        let index=slot.iter().position(|(id,_)| *id==handle)?;
+        let (_,stage)=slot.swap_remove(index);
+        active.binding=Some(handle);
         drop(slot);
-        let bound=stage.bind(&packet,input,output,StagedWindow{owner,start_us,duration_us});
+        drop(active);
+        // Validation can parse a full atlas. A concurrent close revokes the claim.
+        let bound=catch_unwind(AssertUnwindSafe(||stage.bind(&packet,input,output,
+            StagedWindow{owner,start_us,duration_us})));
         packet.fill(0);
+        let mut active=progressive_registry().lock().ok()?;
+        if active.binding!=Some(handle){return None;}
+        active.binding=None;
+        if active.active.is_some(){return None;}
+        let bound=bound.ok()?;
         active.active=Some((handle,bound.ok()?));
         Some(())
     })){Ok(Some(()))=>1,_=>0}
@@ -2388,7 +2398,7 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(
         }
         drop(registry);
         let mut slot=PROGRESSIVE_STAGED.lock().ok()?;
-        let (_,stage)=slot.as_mut().filter(|(id,_)|*id==handle)?;
+        let (_,stage)=slot.iter_mut().find(|(id,_)|*id==handle)?;
         jint::try_from(stage.push_with(feed as usize,count as usize,fill).ok()?).ok()
     }));
     match result{Ok(Some(value))=>value,Ok(None)=>INVALID,Err(_)=>PANIC}
@@ -2403,7 +2413,7 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_incum
         }
         drop(registry);
         let slot=PROGRESSIVE_STAGED.lock().ok()?;
-        let (_,stage)=slot.as_ref().filter(|(id,_)|*id==handle)?;
+        let (_,stage)=slot.iter().find(|(id,_)|*id==handle)?;
         if stage.expired(){return None;}
         jint::try_from(stage.incumbent_rows()).ok()
     }));
@@ -2585,7 +2595,8 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_close
             // Close and bind take the locks in the same order, so a closed
             // staged handle cannot appear in the active slot after return.
             let mut staged=PROGRESSIVE_STAGED.lock().ok()?;
-            if staged.as_ref().is_some_and(|(id,_)|*id==handle){staged.take();}
+            if registry.binding==Some(handle){registry.binding=None;}
+            staged.retain(|(id,_)| *id!=handle);
         }
         // Empty or different-id state proves this owner is already absent;
         // never remove the successor represented by a different id.

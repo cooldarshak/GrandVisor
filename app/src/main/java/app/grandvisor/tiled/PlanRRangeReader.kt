@@ -53,15 +53,16 @@ internal object PlanRRangeReader {
     }
     /** Explicit clear-replay diagnostic. No response may enter the player,
      * compressed cache or a cold-add timing cohort. */
+    enum class Verified { FULL, RANGE }
     fun checkCamera(factory: DataSource.Factory, uri: android.net.Uri, phaseUs: Long,
-                    durationUs: Long, control:Boolean, current: () -> Boolean): String {
+                    durationUs: Long, control:Boolean, verified:(Verified)->Unit = {}, current: () -> Boolean): String {
         if (uri.scheme != "https") return "UNSUPPORTED_URI"
         if (!admission.tryAcquire()) return "RANGE_LANE_BUSY"
         val start=SystemClock.elapsedRealtime()
         try {
             if (!current()) return "STALE phase=BEFORE_OPEN"
             val spec=DataSpec.Builder().setUri(uri).build()
-            if (control) return measureFull(factory,spec,phaseUs,durationUs,start,current)
+            if (control) return measureFull(factory,spec,phaseUs,durationUs,start,current,verified)
             val prefix=readPart(factory,spec,0,8192)
             val at=SystemClock.elapsedRealtime()
             val probe=try { CameraRangeIndex.probe(prefix.bytes,prefix.total,phaseUs,durationUs) }
@@ -73,6 +74,7 @@ internal object PlanRRangeReader {
             val body=readPart(factory,spec,plan.offset,plan.size,prefix.total,prefix.tag)
             try {
                 if (!current()) return "STALE phase=AFTER_RANGE"
+                verified(Verified.RANGE)
                 return "RANGE_VERIFIED prefixMs=${at-start} rangeMs=${SystemClock.elapsedRealtime()-at} " +
                     "samples=${plan.first}..${plan.end-1}/${plan.count} bytes=${plan.size}/${prefix.total} " +
                     "prefixPrepared=true totalMs=${SystemClock.elapsedRealtime()-start} requests=2 " +
@@ -86,7 +88,7 @@ internal object PlanRRangeReader {
     // Time the progressive byte threshold and EOF on the SAME ordinary
     // request. Keep just 8 KiB. A threshold is not proof of decoding.
     private fun measureFull(factory:DataSource.Factory,spec:DataSpec,phaseUs:Long,durationUs:Long,
-                            start:Long,current:()->Boolean):String {
+                            start:Long,current:()->Boolean, verified:(Verified)->Unit):String {
         val source=factory.createDataSource()
         val buffer=ByteArray(8192)
         try {
@@ -132,6 +134,7 @@ internal object PlanRRangeReader {
             if (!current()) return "STALE phase=BEFORE_EOF"
             if (source.read(buffer,0,1) != C.RESULT_END_OF_INPUT) return "FULL_UNVERIFIED reason=MISSING_EOF"
             if (!current()) return "STALE phase=AFTER_EOF"
+            verified(Verified.FULL)
             return "FULL_VERIFIED firstByteMs=$first windowAvailableMs=$threshold " +
                 "fullMs=${SystemClock.elapsedRealtime()-start} windowEnd=$end bytes=$read " +
                 "entryBytesMs=$entryMs pairBytesMs=$pairMs requests=1 motion=UNVERIFIED"

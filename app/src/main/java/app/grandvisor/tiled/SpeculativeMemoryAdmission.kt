@@ -9,15 +9,52 @@ internal class SpeculativeMemoryAdmission {
     private var peakForeground = 0L
     /** Mandatory media is not rejected by a forecast. Its outstanding charge
      * consumes speculative headroom, including concurrent local/Cast groups. */
-    @Synchronized fun beginForeground(charge: Long): AutoCloseable {
+    fun beginForeground(charge: Long): AutoCloseable = beginGroup(charge)
+
+    @Synchronized fun beginGroup(charge: Long): Group {
         require(charge >= 0)
         foreground = Math.addExact(foreground, charge)
         peakForeground = maxOf(peakForeground, foreground)
-        val released = java.util.concurrent.atomic.AtomicBoolean(false)
-        return AutoCloseable {
-            if (released.compareAndSet(false, true)) synchronized(this) {
-                check(foreground >= charge)
-                foreground -= charge
+        return Group(charge)
+    }
+
+    // The ordinary and progressive producers are alternatives for this
+    // exact group. The latter forecast already includes its input and
+    // output. Keep max(ordinary, progressive) until one owner releases.
+    inner class Group internal constructor(private val base:Long):AutoCloseable {
+        private var active = true
+        private var stream = 0L
+        private var extra = 0L
+
+        fun claim(charge:Long,limit:Long):AutoCloseable? = synchronized(this@SpeculativeMemoryAdmission) {
+            if (!active || stream!=0L || charge<=0L) return null
+            val delta=(charge-base).coerceAtLeast(0L)
+            if (limit<foreground || reserved>limit-foreground || delta>limit-foreground-reserved) return null
+            stream=charge
+            extra=delta
+            reserved+=delta
+            peak=maxOf(peak,reserved)
+            val done=java.util.concurrent.atomic.AtomicBoolean()
+            AutoCloseable {
+                synchronized(this@SpeculativeMemoryAdmission) {
+                    if (done.compareAndSet(false,true)) {
+                        reserved-=extra
+                        extra=0L
+                        stream=0L
+                    }
+                }
+            }
+        }
+
+        override fun close() {
+            synchronized(this@SpeculativeMemoryAdmission) {
+                if (!active) return
+                active=false
+                foreground-=base
+                // A retained result can outlive the foreground operation.
+                reserved+=stream-extra
+                extra=stream
+                peak=maxOf(peak,reserved)
             }
         }
     }

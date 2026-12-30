@@ -69,7 +69,7 @@ internal class NativeClearArchiveBridge(
                         val progressiveProof:Boolean=false,
                         val networkPictures:Int=0,
                         val networkOverlapMs:Long=0,
-                        val nativeIndependent:Boolean=false)
+                        val nativeIndependent:Boolean=false, val stagedId:Long=0L)
 
     private val control = Any()
     @Volatile private var state = State()
@@ -623,7 +623,7 @@ internal class NativeClearArchiveBridge(
                 planRProof=trial, progressiveProof=progressive || networkMatch || reusedProgressive,
                 networkPictures=if(prefix) checkNotNull(streamed).earlyPictures else 0,
                 networkOverlapMs=if(prefix) checkNotNull(streamed).overlapMs else 0L,
-                nativeIndependent=true)
+                nativeIndependent=true, stagedId=if (reusedParent) checkNotNull(streamed).stagedId else 0L)
         } catch (cancelled: InterruptedException) {
             closeOwned()
             throw cancelled

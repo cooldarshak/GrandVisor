@@ -6,7 +6,11 @@ class HevcArchiveVodSession(val codedWidth: Int, val codedHeight: Int) {
     val frameRate = 50.0
     fun initialization(): ByteArray = error("No network in queue fixture")
 }
-class ArchiveFragmentLease
+class ArchiveFragmentLease : AutoCloseable {
+    val size: Int get() = error("Archive input unavailable in the queue fixture")
+    val storageIdentity: Any get() = error("No archive storage in the queue fixture")
+    override fun close() = Unit
+}
 class ArchiveGop(val startUs: Long, val endUs: Long, val size: Int) {
     fun read(lease: ArchiveFragmentLease, dst: ByteArray, pos: Int, a: Int, b: Int): Unit =
         error("No network in queue fixture")

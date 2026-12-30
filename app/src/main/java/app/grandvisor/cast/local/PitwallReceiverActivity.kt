@@ -2852,6 +2852,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     first = frame.ptsUs
                 } else if (frame.ptsUs > before) {
                     owner.send(FcastProtocol.UI_CONTROL, receipt.packet().put("action","retainedLayoutMoving")
+                        .put("lanes",app.grandvisor.cast.motionLanes(model))
                         .put("firstPtsUs",before).put("nextPtsUs",frame.ptsUs))
                     return@launch
                 }

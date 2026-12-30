@@ -108,7 +108,7 @@ assert.equal(messages.length,beforeLayout);
 channel.drawnFrame(1.04);channel.drawnFrame(1.08);
 assert.equal(messages.length,beforeLayout+1);
 assert.deepEqual(messages.at(-1),{type:'layoutMoving',playbackId:'load2',layoutRevision:5,
-  visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000});
+  lanes:[...moved.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+":"+w.source).join(","),visibleWindows:4,firstPtsUs:1000000,nextPtsUs:1040000});
 const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
   playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
 assert.equal(load(nativeLoad),null);

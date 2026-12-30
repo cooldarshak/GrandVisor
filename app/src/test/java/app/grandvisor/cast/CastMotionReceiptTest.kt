@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun sameCountWithWrongLaneMappingCannotProveMotion() {
+        val gate=CastMotionReceipt()
+        val owner=Any()
+        val reply=JSONObject().put("playbackId","load").put("layoutRevision",5)
+            .put("visibleWindows",2).put("firstPtsUs",100L).put("nextPtsUs",20100L)
+        gate.request(owner,"load",5,2,100,"1:0,2:1")
+        assertNull(gate.receive(owner,"load",reply,125))
+        assertNull(gate.receive(owner,"load",reply.put("lanes","1:1,2:0"),126))
+        assertEquals(27L,gate.receive(owner,"load",reply.put("lanes","1:0,2:1"),127))
+    }
     @Test fun revisionLoadConnectionAndAdvancingVideoAreAllRequired() {
         val gate = CastMotionReceipt()
         val owner = Any()

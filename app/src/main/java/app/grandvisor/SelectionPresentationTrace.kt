@@ -20,6 +20,9 @@ internal class SelectionPresentationTrace(
     private val selectionPositionMs:Long? = null,
     outgoingTextureSwapNs:Long? = null,
 ) {
+    var submittedStageId:Long? = null
+    var submittedCutUs: Long? = null
+    var submittedProgressiveEpoch: Long? = null
     val switchTiming = A4SwitchTiming(startNs)
     var directorWaitMs: Double? = null
     var controller: String = "OTHER"

@@ -331,3 +331,34 @@ class DeliveryEvidenceTest(unittest.TestCase):
             self.assertEqual(1, group["choiceToMotion"]["under700Continuous"])
             self.assertEqual(442, group["choiceToFirstByte"]["p95Ms"])
             self.assertEqual(2, run["coldByController"]["PICKER"]["attempts"])
+
+class A11RegressionTest(unittest.TestCase):
+    def test_baseline_summaries_keep_scripted_and_ordinary_distinct(self):
+        from a7_camera_evidence import cohort
+        for times, expected in (
+            ([2405, 2031, 1750, 1449], 1890.5),
+            ([3593, 1706, 3729, 4826], 3661),
+            ([1441, 1342], 1391.5),
+            ([1339, 1069], 1204),
+            ([1735, 1192], 1463.5),
+            ([1109, 1828], 1468.5),
+        ):
+            group = cohort([(t, True, None) for t in times] + [(None, False, None)])
+            self.assertEqual(expected, group["medianMs"])
+            self.assertEqual(len(times), group["atLeast1000"])
+            self.assertEqual(1, group["unconfirmed"])
+            self.assertEqual(0, group["under700"])
+
+    def test_admission_and_submission_are_not_confirmations(self):
+        rows = ["A7_CUT group=9 progressive=true late=false",
+                "A11_SUBMISSION trace=1 cutUs=12 epoch=55 outcome=SUPERSEDED",
+                "A11_SUBMISSION trace=2 cutUs=50 epoch=null outcome=MOVING_REQUESTED_ATLAS",
+                "A11_WORKER driver=4 state=GRANTED elapsedMs=17",
+                "=== CONTEXT FROM PRIOR SEGMENTS",
+                "A11_SUBMISSION trace=2 cutUs=50 epoch=null outcome=MOVING_REQUESTED_ATLAS"]
+        counts = report(rows)["deliveryLogCounts"]
+        self.assertEqual(1, counts["progressiveArmed"])
+        self.assertEqual(1, counts["progressiveSubmitted"])
+        self.assertNotIn("progressiveMovingAtlas", counts)
+        self.assertEqual(1, counts["ordinaryMovingAtlas"])
+        self.assertEqual(1, counts["workerGranted"])

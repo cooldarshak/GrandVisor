@@ -5,9 +5,9 @@ import org.json.JSONObject
 
 /** One suite per playback owner. A checkpoint describes coverage, never a
  * latency pass. The individual CameraTrial reports retain the measured rows. */
-internal class CameraSuite(val output: CameraOutput, val id: Long) {
+internal class CameraSuite(val output: CameraOutput, val id: Long, private val tv: Boolean = output.route == CameraOutput.Route.TV) {
     enum class Phase(val title: String, val needsClearReplay: Boolean = true) {
-        COLD("D · Cold camera"),
+        COLD("D · Cold camera", false),
         RANGE("F · Download and range"),
         METADATA("B · Metadata ready"),
         PREPARED("A · Prepared video"),
@@ -28,6 +28,8 @@ internal class CameraSuite(val output: CameraOutput, val id: Long) {
             record(row.key,"INTERRUPTED",detail.ifBlank { reason })
         }
     }
+    val ownerProbe get() = output.live || output.protected || output.remote
+
     fun excluded(step: Phase): String? = when {
         !step.needsClearReplay -> null
         output.remote -> "Receiver owns playback"
@@ -40,7 +42,30 @@ internal class CameraSuite(val output: CameraOutput, val id: Long) {
         rows[step] = state to detail.take(512)
     }
 
+    val missing get() = Phase.entries.filter { rows[it]?.first !in setOf("OBSERVED", "OFFER_ONLY") }
+    val coverage get() = when {
+        missing.isNotEmpty() -> "INCOMPLETE"
+        rows.values.any { it.first == "OFFER_ONLY" } -> "DISCOVERY_ONLY_GRID"
+        else -> "COMPLETE"
+    }
+    private val cold = mutableMapOf<String,Pair<Int,Int>>()
+    fun evidence(controller:String, trial:CameraTrial?) {
+        if (trial != null) cold[controller] = trial.coldCounts(controller)
+    }
     fun checkpoint(state:String, sampleWarnings:Long=0, interruptions:Long=0) = "A7_SUITE " + JSONObject()
+        .put("surface", if (tv) "TV" else "MOBILE").put("coverage",coverage)
+        .put("coldByController",JSONObject().apply {
+            for (controller in listOf("PICKER","DIRECTOR")) {
+                val (total,fast)=cold[controller] ?: (0 to 0)
+                put(controller,JSONObject().put("verified",total).put("under700",fast)
+                    .put("verdict",when {
+                        total==0 -> "NO_EVIDENCE"
+                        fast<total || interruptions>0 || sampleWarnings>0 -> "MISSED"
+                        state!="FINISHED" || missing.isNotEmpty() -> "INCOMPLETE"
+                        else -> "OBSERVED_UNDER_700"
+                    }))
+            }
+        })
         .put("id", id).put("route",output.route.name).put("live",output.live)
         .put("secure",output.protected).put("remote",output.remote).put("state",state)
         .put("sampleWarnings",sampleWarnings).put("interruptions",interruptions)

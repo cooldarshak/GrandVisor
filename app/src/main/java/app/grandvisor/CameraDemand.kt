@@ -24,13 +24,24 @@ internal object CameraDemand {
         return (cap-preparing).coerceAtLeast(0)
     }
 
+    // All estimates use the incumbent count. A verified measured transfer
+    // already covers byte delivery. Do not charge parallel lanes twice.
+    fun deliveryRunway(readMs:Long, incumbents:Int):Long =
+        if (readMs in 1L..5000L)
+            readMs*5/4 + app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS +
+                (incumbents.coerceIn(1,10)-1)*20L else 700L
+
     // Fetch the parent containing the previous entry while it still has
     // runway. Near its end spend the read on the first safe continuation.
-    fun deliveryParent(position:Long,current:PickerMediaWindow?,next:PickerMediaWindow?):PickerMediaWindow? {
+    fun deliveryParent(position:Long,current:PickerMediaWindow?,next:PickerMediaWindow?,
+                       readMs:Long=0L, lanes:Int=1):PickerMediaWindow? {
         if (current==null || current.durationUs<=0 || position<current.positionMs) return next
         val remaining=current.durationUs/1000-(position-current.positionMs)
         if (remaining<=0) return next
-        return if (remaining>=700 || next==null) current else next
+        // Include reference reconstruction and submission margin. Stale or
+        // absent observations keep the original conservative boundary.
+        val runway = deliveryRunway(readMs,lanes)
+        return if (remaining>=runway || next==null) current else next
     }
 
     // Stable ordering within equal deadlines preserves event pairing. A tap

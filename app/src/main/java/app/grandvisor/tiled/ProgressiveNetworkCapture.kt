@@ -242,8 +242,13 @@ internal class ProgressiveNetworkCapture(
     private val committed=IntArray(inits.size)
     private val arrived=java.util.concurrent.atomic.AtomicIntegerArray(inits.size)
     private val submitted=IntArray(inits.size)
+    private var groupBudget:SpeculativeMemoryAdmission.Group?=null
+    @Synchronized fun useGroupBudget(group:SpeculativeMemoryAdmission.Group) {
+        if (handle==0L && !retired && trial==null && declaredBytes==0L) groupBudget=group
+    }
     private var reservation:AutoCloseable?=null
     private var reservationTransferred=false
+    private var adoptedStage=0L
     private var handle=0L
     private var retired=false
     @Synchronized private fun reject(reason:String){
@@ -272,7 +277,7 @@ internal class ProgressiveNetworkCapture(
         private var reservation:AutoCloseable?,
         private var sourceInits:List<ByteArray>,
         private var sourceBuffers:List<ByteArray>,
-        val indexed: Boolean = false
+        val indexed: Boolean = false, val stagedId:Long = 0L
     ):AutoCloseable {
         /** All source arrays remain owned by this exact completed fetch until
          * the caller finishes independent output inspection. Never match a
@@ -406,7 +411,18 @@ internal class ProgressiveNetworkCapture(
             val charge=4L*total+3L*outputLimit+3L*initBytes+8L*1024*1024
             reservationRequestedBytes=charge
             reservationLimitBytes=SpeculativeMemoryAdmission.limit(h)
-            reservation=SpeculativeMemoryAdmission.process.tryReserve(charge,reservationLimitBytes)
+            val budget=groupBudget
+            fun reserve() = if (budget==null) SpeculativeMemoryAdmission.process.tryReserve(charge,reservationLimitBytes)
+                else budget.claim(charge,reservationLimitBytes)
+            reservation=reserve()
+            // Do not let optional empty-slot stages block foreground assembly.
+            if (reservation==null && budget!=null && prebaked!=null) {
+                prebaked?.first?.clear()
+                prebaked=null
+                reservation=reserve()
+                if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
+                    "A11_STAGE_RECLAIM sequence=$sequence admitted=${reservation!=null}")
+            }
             if(reservation==null){
                 if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
                     "S37_PREFIX_BUDGET sequence=$sequence requestedBytes=$charge availableBudgetBytes=$reservationLimitBytes outputCapBytes=$outputLimit")
@@ -421,16 +437,18 @@ internal class ProgressiveNetworkCapture(
                 if (attempt != null && isCurrent()) {
                     val (store, window) = attempt
                     val start = System.nanoTime()
-                    handle = store.adopt(window, cacheOwners.dropLast(1)) { staged ->
+                    var reason: PrebuiltCameraCut.Miss? = null
+                    handle = store.adopt(window, cacheOwners.dropLast(1), { reason = it }) { staged ->
                         try {
                             NativeProgressiveDownload.bindStaged(staged, packet, inputLimit, outputLimit,
                                 store.owner, window.startUs, window.durationUs)
                         } catch (_: LinkageError) { false }
                     }
                     adopted = handle > 0L
+                    if (adopted) adoptedStage=handle
                     if (app.grandvisor.DiagnosticLogs.recording)
                         Log.i("PitwallPlanS", "A7_PREBUILD result=${if (adopted) "ADOPTED" else "MISS"} " +
-                            "sequence=$sequence feeds=${sizes.size} bindUs=${(System.nanoTime()-start)/1_000}")
+                            "sequence=$sequence feeds=${sizes.size} bindUs=${(System.nanoTime()-start)/1_000} reason=${reason ?: "MATCH"} stage=$handle")
                 }
                 if (adopted) {
                     for (i in 0 until sizes.lastIndex) {
@@ -507,7 +525,7 @@ internal class ProgressiveNetworkCapture(
                 if (latestPictures==0 && app.grandvisor.DiagnosticLogs.recording) {
                     val prepared = NativeProgressiveDownload.incumbentRows(handle)
                     Log.i("PitwallPlanS","A7_ASSEMBLY sequence=$sequence incumbentRows=$prepared " +
-                        "firstBatch=$pictures feeds=${buffers.size} completeInputs=$completedSources")
+                        "stage=$adoptedStage firstBatch=$pictures feeds=${buffers.size} completeInputs=$completedSources")
                 }
                 latestPictures=pictures
                 if(buffers.indices.any{arrived.get(it)<checkNotNull(buffers[it]).size}){
@@ -580,7 +598,7 @@ internal class ProgressiveNetworkCapture(
                 val transferredInitBytes=inits.sumOf{it.size.toLong()}
                 val result=Result(epoch,sequence,track,rate,geometry,trial,earlyPictures,overlap,
                     descriptor.copyOfRange(12,descriptor.size),lease,reservation,
-                    inits,buffers.map{checkNotNull(it)},indexed)
+                    inits,buffers.map{checkNotNull(it)},indexed,adoptedStage)
                 // The capture already owns private immutable initialization
                 // copies. Transfer those exact arrays to the result instead
                 // of duplicating them just before retirement.

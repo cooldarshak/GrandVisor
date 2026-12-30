@@ -311,7 +311,7 @@ internal fun OrdinaryReplayOwners(app: AppState) {
     val installed = if (ordinaryReplay) app.singleDecoderScenePlayer?.installedArchiveAtlas else null
     LaunchedEffect(app, ordinaryReplay, installed) {
         if (ordinaryReplay) {
-            while (app.awaitingOrdinarySelection()) delay(100L)
+            app.awaitOrdinarySelection()
             app.bindOrdinaryReplay(true)
         }
     }

@@ -8,7 +8,14 @@ internal class A7SessionEvidence {
                       val counters: Any?, val drops: Int, val breaks: Long, val under: Long,
                       val audioErrors: Long, val videoEvents: Long, val audioEvents: Long,
                       val decoders: Int, val buffering: Boolean, val playing: Boolean,
-                      val audible: Boolean, val editing: Boolean)
+                      val audible: Boolean, val editing: Boolean,
+                      val videoPtsUs: Long? = null, val sink: ProgrammeSinkTrace.Clock? = null,
+                      val output: CameraOutput? = null)
+
+    private var clockMissing = 0
+    private var clockFaults = 0
+    private var maxSampleGap = 0L
+    private var firstBreakMs: Long? = null
 
     private var last: Sample? = null
     private var started = 0L
@@ -37,7 +44,7 @@ internal class A7SessionEvidence {
 
     fun observe(row: Sample, emit: (String) -> Unit) {
         var old = last
-        if (old != null && (row.video !== old.video || row.audio !== old.audio || row.clock != old.clock ||
+        if (old != null && (row.output != old.output || row.video !== old.video || row.audio !== old.audio || row.clock != old.clock ||
                 row.now < old.now || row.under < old.under || row.breaks < old.breaks ||
                 row.videoEvents < old.videoEvents || row.audioEvents < old.audioEvents || row.audioErrors < old.audioErrors)) {
             finish("NEW_EPOCH", emit)
@@ -56,6 +63,22 @@ internal class A7SessionEvidence {
         val v = row.videoEvents - (old?.videoEvents ?: row.videoEvents)
         val a = row.audioEvents - (old?.audioEvents ?: row.audioEvents)
         val gap = old != null && (!comparable || row.now - old.now > 1_500)
+        if (old != null && row.output != null) {
+            maxSampleGap = maxOf(maxSampleGap, row.now-old.now)
+            val p = old.videoPtsUs
+            val q = row.videoPtsUs
+            val a0 = old.sink
+            val a1 = row.sink
+            if (p == null || q == null || a0 == null || a1 == null || gap) {
+                clockMissing++
+                faults++
+            } else if (q <= p || a1.owner != a0.owner || a1.positionUs <= a0.positionUs ||
+                a1.bytes < a0.bytes || a1.resets != a0.resets) {
+                clockFaults++
+                faults++
+            }
+        }
+        if (b > 0 && firstBreakMs == null) firstBreakMs = row.now-started
         samples++
         if (gap || row.counters == null) unknown++
         if (row.buffering) buffering++
@@ -89,6 +112,8 @@ internal class A7SessionEvidence {
         "A7_SESSION reason=$reason epoch=${row.clock} durationMs=${row.now-started} samples=$samples unknown=$unknown " +
             "drops=$drops outputBreaks=$breaks underruns=$under audioErrors=$errors videoEvents=$videoEvents audioEvents=$audioEvents " +
             "betweenDrops=$outsideDrops betweenUnderruns=$outsideUnder betweenBreaks=$outsideBreaks " +
+            "clockMissing=$clockMissing clockFaults=$clockFaults maxSampleGapMs=$maxSampleGap firstBreakMs=${firstBreakMs ?: -1} " +
+            "route=${row.output?.route} secure=${row.output?.protected} live=${row.output?.live} " +
             "bufferingSamples=$buffering decoderMismatchSamples=$mismatch notPlayingSamples=$interruptions inaudibleSamples=$missingAudio"
 
     fun finish(reason: String, emit: (String) -> Unit) {
@@ -96,6 +121,10 @@ internal class A7SessionEvidence {
         emit(report(reason,row))
         last = null
         faults++
+        clockMissing = 0
+        clockFaults = 0
+        maxSampleGap = 0
+        firstBreakMs = null
         samples = 0
         unknown = 0
         interruptions = 0

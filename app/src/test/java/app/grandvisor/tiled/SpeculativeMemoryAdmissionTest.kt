@@ -4,6 +4,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SpeculativeMemoryAdmissionTest {
+    @Test fun sameGroupSharesOnlyItsOwnForecastAndPreservesOutstandingLeases() {
+        for (releaseStreamFirst in listOf(false,true)) {
+            val gate=SpeculativeMemoryAdmission()
+            val competing=gate.beginForeground(10)
+            val group=gate.beginGroup(60)
+            assertNull(group.claim(91,100))
+            val handle=requireNotNull(group.claim(80,100))
+            assertEquals(10L,gate.budgetSnapshot().optionalRemaining(100))
+            assertNull(group.claim(10,100))
+            if (releaseStreamFirst) {
+                handle.close()
+                assertEquals(30L,gate.budgetSnapshot().optionalRemaining(100))
+            }
+            group.close()
+            group.close()
+            assertEquals(if (releaseStreamFirst) 90L else 10L,gate.budgetSnapshot().optionalRemaining(100))
+            handle.close()
+            handle.close()
+            assertNull(group.claim(10,100))
+            competing.close()
+            assertEquals(100L,gate.budgetSnapshot().optionalRemaining(100))
+        }
+    }
+    @Test fun build190SevenFeedChargeFitsWithoutChargingTheSameInputTwice() {
+        val gate=SpeculativeMemoryAdmission()
+        val group=gate.beginGroup(7L*8*1024*1024)
+        assertNull(gate.tryReserve(121216698,170211264))
+        val handle=requireNotNull(group.claim(121216698,170211264))
+        group.close()
+        handle.close()
+        assertEquals(0L,gate.snapshot().first)
+    }
     @Test fun overlappingForecastsShareOneLimitAndReleaseOnce() {
         val gate = SpeculativeMemoryAdmission()
         val first = requireNotNull(gate.tryReserve(40, 100))

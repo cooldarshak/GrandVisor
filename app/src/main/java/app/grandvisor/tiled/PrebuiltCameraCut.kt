@@ -13,7 +13,7 @@ internal class PrebuiltCameraCut(
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val dispose: (Long) -> Boolean = NativeProgressiveDownload::close,
 ) {
-    data class Window(val scope: Long, val network: Any, val startUs: Long, val durationUs: Long)
+    data class Window(val scope: Long, val network: Any, val startUs: Long, val durationUs: Long, val incumbents: Int = 0)
     data class Input(val bytes: ByteArray, val token: Any, val expiresAtMs: Long)
 
     private data class Staged(
@@ -24,74 +24,83 @@ internal class PrebuiltCameraCut(
     val owner = owners.incrementAndGet()
     private var building: Window? = null
     private var generation = 0L
-    private var staged: Staged? = null
-    private var expiry: ScheduledFuture<*>? = null
+    private val staged = linkedMapOf<Window, Staged>()
+    private val expiry = mutableMapOf<Window, ScheduledFuture<*>>()
+    enum class Miss { EMPTY, WINDOW, SHAPE, OWNER, BIND, RETIRED }
 
-    /** A repeated roster observation never repeats the same preparation. */
+    @Synchronized fun contains(window: Window) = (staged[window]?.expires ?: Long.MIN_VALUE) > now()
+
     fun prepare(window: Window, build: () -> Triple<Long, List<Input>, AutoCloseable>?): Boolean {
-        val generation = synchronized(this) {
-            if (building != null || staged?.let { it.window == window && it.expires > now() } == true)
-                return false
-            discard()
+        val ticket = synchronized(this) {
+            if (building != null || contains(window)) return false
+            staged.values.filter { it.expires <= now() }.forEach { discard(it.window) }
+            // Preserve the nearest useful candidate if the next build fails.
+            val slots = if (app.grandvisor.CameraDeliveryPolicy.TWO_WINDOWS) 2 else 1
+            if (staged.size >= slots) {
+                val victim = staged.keys.firstOrNull { it.incumbents != window.incumbents }
+                    ?: staged.keys.minBy { it.startUs }
+                discard(victim)
+            }
             building = window
-            this.generation
+            generation
         }
         try {
             val (handle, inputs, reservation) = build() ?: return false
             val candidate = Staged(window, inputs.map { it.token }, handle,
                 minOf(now() + HOLD_MS, inputs.minOf { it.expiresAtMs }), reservation)
             return synchronized(this) {
-                if (this.generation != generation || candidate.expires <= now()) {
+                if (generation != ticket || candidate.expires <= now()) {
                     retire(candidate)
                     false
                 } else {
-                    discard()
-                    staged = candidate
-                    expiry = expiryExecutor.schedule({
-                        synchronized(this) { if (staged === candidate) discard() }
+                    staged[window] = candidate
+                    expiry[window] = expiryExecutor.schedule({
+                        synchronized(this) { if (staged[window] === candidate) discard(window) }
                     }, (candidate.expires - now()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                     true
                 }
             }
         } finally {
-            synchronized(this) { if (building == window) building = null }
+            synchronized(this) { building = null }
         }
     }
 
-    /** All bits used to build the candidate came from these precise cache entries.
-     * The native binder still verifies geometry, stream initialization and time. */
-    @Synchronized fun adopt(window: Window, inputs: List<Any?>, bind: (Long) -> Boolean): Long {
-        val candidate = staged ?: return 0L
-        if (candidate.expires <= now()) {
-            discard()
-            return 0L
+    fun adopt(window: Window, inputs: List<Any?>, miss: (Miss) -> Unit = {}, bind: (Long) -> Boolean): Long {
+        fun reject(reason: Miss): Long { miss(reason); return 0L }
+        val (candidate, ticket) = synchronized(this) {
+            val item = staged[window] ?: return reject(when {
+                staged.isEmpty() -> Miss.EMPTY
+                staged.keys.any { it.copy(incumbents=window.incumbents) == window } -> Miss.SHAPE
+                else -> Miss.WINDOW
+            })
+            if (item.expires <= now()) {
+                discard(window)
+                return reject(Miss.RETIRED)
+            }
+            if (inputs.size != item.owners.size) return reject(Miss.SHAPE)
+            if (inputs.indices.any { inputs[it] !== item.owners[it] }) return reject(Miss.OWNER)
+            staged.remove(window)
+            expiry.remove(window)?.cancel(false)
+            item to generation
         }
-        if (window != candidate.window || inputs.size != candidate.owners.size ||
-            inputs.indices.any { inputs[it] !== candidate.owners[it] }) return 0L
-        staged = null
-        expiry?.cancel(false)
-        expiry = null
         var transferred = false
         try {
-            transferred = bind(candidate.handle)
-            return if (transferred) candidate.handle else 0L
+            if (!bind(candidate.handle)) return reject(Miss.BIND)
+            transferred = synchronized(this) { generation == ticket && candidate.expires > now() }
+            return if (transferred) candidate.handle else reject(Miss.RETIRED)
         } finally {
-            // Foreground has already reserved the new arena budget.
             if (transferred) candidate.reservation.close() else retire(candidate)
         }
     }
 
     @Synchronized fun clear() {
         generation++
-        discard()
+        staged.keys.toList().forEach(::discard)
     }
 
-    private fun discard() {
-        expiry?.cancel(false)
-        expiry = null
-        val candidate = staged
-        staged = null
-        if (candidate != null) retire(candidate)
+    private fun discard(window: Window) {
+        expiry.remove(window)?.cancel(false)
+        staged.remove(window)?.let(::retire)
     }
 
     private fun retire(candidate: Staged) {

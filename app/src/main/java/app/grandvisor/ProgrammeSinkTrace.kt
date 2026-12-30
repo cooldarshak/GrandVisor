@@ -140,6 +140,12 @@ internal class ProgrammeSinkTrace {
         pcmWrittenNs = 0L
         pcmWriteEndUs = -1L
     }
+    data class Clock(val owner: Long, val positionUs: Long, val bytes: Long, val resets: Long)
+    @Synchronized fun currentClock(nowNs: Long): Clock? =
+        if (owner > 0 && hasPositionBaseline && positionUs >= 0 && nowNs - sampledNs in 0..750_000_000L)
+            Clock(owner, positionUs, acceptedBytes, flushes + regressions + discontinuities)
+        else null
+
     @Synchronized fun snapshot() = JSONObject().put("scope","MEDIA3_SINK_NOT_ACOUSTIC")
         .put("owner",owner).put("acceptedBytes",acceptedBytes).put("positionUs",positionUs)
         .put("pcmEdges",pcmEdges).put("pcmGapsOver20ms",gapsOver20ms).put("lastPcmGapUs",lastGapUs)

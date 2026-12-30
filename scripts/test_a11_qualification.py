@@ -1,0 +1,46 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from a11_qualification import summarize
+
+
+class RouteEvidence(unittest.TestCase):
+    def session(self, serial=1, route="PHONE", include_clock=True, bad=False):
+        remote = route != "PHONE"
+        output = dict(route=route, secure=False, live=False, remote=remote)
+        steps = ("COLD", "RANGE", "METADATA", "PREPARED", "INDEXED", "ORDINARY", "GRID", "MANUAL", "DIRECTOR")
+        suite = dict(**output, id=serial, surface="MOBILE", state="FINISHED", sampleWarnings=0, interruptions=0,
+                     steps=[dict(step=phase, status="OBSERVED") for phase in steps])
+        picks = [dict(controller="PICKER", coldCamera=True, missing="MASTER", history="UNSEEN_IN_EPOCH",
+                      prepMs=0, category="FRESH_NETWORK", verified=True, steady=True, qualification="VERIFIED",
+                      motionMs=699, withPreparationMs=699) for _ in range(10)]
+        if bad:
+            picks[-1]["motionMs"] = picks[-1]["withPreparationMs"] = 700
+        run = dict(**output, run=serial, mode="OBSERVE", picks=picks)
+        lines = ["A7_SUITE "+json.dumps(suite), "A7_EXPERIMENT "+json.dumps(run)]
+        if include_clock:
+            lines.append("A7_SESSION reason=SAMPLE drops=0 outputBreaks=0 underruns=0 audioErrors=0 videoEvents=0 "
+                         "audioEvents=0 betweenDrops=0 betweenBreaks=0 betweenUnderruns=0 unknown=0 bufferingSamples=0 "
+                         "decoderMismatchSamples=0 notPlayingSamples=0 inaudibleSamples=0 clockMissing=0 clockFaults=0")
+        return "\n".join(lines)
+
+    def test_no_sender_pass_and_no_pooling(self):
+        with TemporaryDirectory() as work:
+            paths = []
+            for i in range(4):
+                path = Path(work) / str(i)
+                path.write_text(self.session(i, "GOOGLE" if i==0 else "PHONE", bad=i==3))
+                paths.append(path)
+            data = summarize(paths + paths)
+            self.assertEqual(4, data["duplicateOrAmbiguous"])
+            self.assertEqual(4, len(data["cells"]))
+            for cell in data["cells"]:
+                self.assertFalse(cell["allObservedColdUnder700"])
+                self.assertEqual(cell["route"]=="PHONE" and cell["controller"]=="PICKER",cell["sampleMinimum"])
+
+    def test_missing_continuity_does_not_pass(self):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "sample"
+            path.write_text(self.session(include_clock=False))
+            self.assertFalse(any(r["allObservedColdUnder700"] for r in summarize([path])["cells"]))

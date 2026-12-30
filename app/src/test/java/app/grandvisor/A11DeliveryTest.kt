@@ -1,0 +1,176 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.PrebuiltCameraCut
+import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class A11DeliveryTest {
+    @Test fun longLeadPollsAdditionalOutputWithinExistingCodecBound() {
+        assertEquals(12,RecoveryPictures.reserveTarget(315000,8))
+        assertEquals(13,RecoveryPictures.reserveTarget(373170,8))
+        assertEquals(15,RecoveryPictures.reserveTarget(565410,10))
+        assertEquals(15,RecoveryPictures.reserveTarget(Long.MAX_VALUE,null))
+    }
+    @Test fun failedSuccessorDoesNotDestroyUsableCutAndRevocationWinsBinding() {
+        val disposed=mutableListOf<Long>()
+        val store=PrebuiltCameraCut({ 1L }) { disposed.add(it) }
+        val key=PrebuiltCameraCut.Window(2,"network",100,20,1)
+        val lane=Any()
+        var releases=0
+        fun build(id: Long) = Triple(id,listOf(PrebuiltCameraCut.Input(byteArrayOf(1),lane,10000)),AutoCloseable { releases++ })
+        assertTrue(store.prepare(key){build(1)})
+        val other=key.copy(startUs=120)
+        assertFalse(store.prepare(other){null})
+        assertTrue(store.contains(key))
+        assertTrue(store.prepare(other){build(2)})
+        assertTrue(store.contains(key))
+        var miss:PrebuiltCameraCut.Miss?=null
+        assertEquals(0L,store.adopt(key.copy(incumbents=2),listOf(lane),{miss=it}){true})
+        assertEquals(PrebuiltCameraCut.Miss.SHAPE,miss)
+        assertEquals(1L,store.adopt(key,listOf(lane)){true})
+        assertEquals(0L,store.adopt(other,listOf(lane)){store.clear();true})
+        store.clear()
+        assertEquals(listOf(2L),disposed)
+        assertEquals(2,releases)
+    }
+    @Test fun subscribersShareOnlyAnIdenticalTransfer() = runBlocking<Unit> {
+        val broker=CameraInputBroker()
+        val key=CameraRequest(1,Channel("Driver",1,racingNumber=77),true,1,2,3,4,"net","scope","private",540,55,22)
+        val gate=CompletableDeferred<Unit>()
+        var starts=0
+        assertTrue(broker.submit(this,key,100,2,{throw it}){ starts++; gate.await() })
+        yield()
+        assertTrue(broker.active(key.copy(director=false)))
+        assertFalse(broker.active(key.copy(height=720)))
+        assertFalse(broker.active(key.copy(permission=5)))
+        broker.retain { !it.director }
+        assertTrue(broker.active(key.copy(director=false)))
+        gate.complete(Unit)
+        withTimeout(1000){while (!broker.drained()) yield()}
+        assertEquals(1,starts)
+    }
+    @Test fun theSameDeadlineGuidesFetchAndStaging() {
+        val a=PickerMediaWindow(0,0,1920000)
+        val b=PickerMediaWindow(1920,1920000,1920000)
+        assertSame(a,CameraDemand.deliveryParent(1100,a,b))
+        assertSame(b,CameraDemand.deliveryParent(1100,a,b,950))
+        assertSame(a,CameraDemand.deliveryParent(1300,a,b,150))
+        assertSame(b,CameraDemand.deliveryParent(1300,a,b,150,9))
+    }
+    @Test fun lifecycleCompletionCannotMaskMissingRangeChecks() {
+        for (route in CameraOutput.Route.entries) for (secure in listOf(false,true)) for(live in listOf(false,true)) {
+            val suite=CameraSuite(CameraOutput(route,secure,live,route==CameraOutput.Route.GOOGLE || route==CameraOutput.Route.GRANDVISOR),1)
+            CameraSuite.Phase.entries.forEach { suite.record(it,if (it==CameraSuite.Phase.RANGE) "NO_SAMPLE" else "OBSERVED","") }
+            assertEquals("INCOMPLETE",suite.coverage)
+            assertTrue(suite.checkpoint("FINISHED").contains("NO_EVIDENCE"))
+            suite.record(CameraSuite.Phase.RANGE,"OBSERVED","")
+            assertEquals("COMPLETE",suite.coverage)
+        }
+    }
+    @Test fun boundedRetryRequiresTransientReadAndKeepsOriginalWindow() = runBlocking<Unit> {
+        val states = mutableListOf<String>()
+        val workers = ParallelCameraPreparation<String>(foreground=true) { _,state,_ -> states += state }
+        suspend fun awaitDrain() = withTimeout(2000) { while (!workers.drained()) yield() }
+        fun failRead(at:Long, error:Exception) =
+            workers.submit(this,"request",at,1,{}) { throw error }
+        assertTrue(failRead(0,java.net.SocketTimeoutException()))
+        awaitDrain()
+        assertFalse(failRead(1,java.net.SocketTimeoutException()))
+        assertTrue(failRead(500,java.net.SocketTimeoutException()))
+        awaitDrain()
+        assertFalse(failRead(1000,java.net.SocketTimeoutException()))
+        assertTrue(failRead(3000,java.net.ProtocolException()))
+        awaitDrain()
+        assertFalse(failRead(3500,java.net.SocketTimeoutException()))
+        assertEquals(3,states.count { it=="FAILED" })
+    }
+
+    @Test fun latePartnerAndCutoffKeepOriginalDetection() {
+        val coverage = DirectorEventCoverage()
+        val output = CameraOutput(CameraOutput.Route.TV,false,true,false)
+        val key = DirectorEventCoverage.Key(DirectorView.CLOSE_BATTLES,100,listOf("44","87"))
+        val results = mutableListOf<DirectorEventCoverage.Result>()
+        for (time in listOf(100L,400L,900L)) {
+            coverage.sample(1,output,time,setOf(key),if(time==100L) setOf("44") else key.drivers.toSet(),results::add)
+        }
+        coverage.cutoff(results::add)
+        assertEquals("TRUNCATED",results.single().reason)
+        assertEquals(500L,results.single().togetherMs)
+        coverage.sample(1,output,1200,setOf(key),key.drivers.toSet(),results::add)
+        coverage.sample(1,output,1400,emptySet(),emptySet(),results::add)
+        assertEquals(800L,results.last().togetherMs)
+        assertEquals(100L,results.last().detected)
+    }
+
+    @Test fun staleSinkAndMissingVideoClockCannotQualify() {
+        val evidence = A7SessionEvidence()
+        val route = CameraOutput(CameraOutput.Route.PHONE,false,false,false)
+        val seed = A7SessionEvidence.Sample(100,1,Any(),Any(),Any(),0,0,0,0,0,0,1,false,true,true,false,
+            1000, ProgrammeSinkTrace.Clock(4,1000,50,0),route)
+        val lines = mutableListOf<String>()
+        evidence.observe(seed,lines::add)
+        evidence.observe(seed.copy(now=600,videoPtsUs=1500),lines::add)
+        evidence.observe(seed.copy(now=1100,videoPtsUs=null),lines::add)
+        assertEquals(2L,evidence.faults)
+        evidence.finish("STOP",lines::add)
+        assertTrue(lines.last().contains("clockMissing=1 clockFaults=1"))
+    }
+
+    @Test fun sweepEveryFrameAcrossParentForOneThroughNineIncumbents() {
+        val current = PickerMediaWindow(0,0,1_920_000)
+        val next = PickerMediaWindow(1920,1_920_000,1_920_000)
+        for (n in 1..9) for (read in listOf(0L,54L,181L,751L,2697L)) {
+            var switched = false
+            for (at in 0L until 1920L step 20) {
+                val parent = CameraDemand.deliveryParent(at,current,next,read,n)
+                assertTrue(parent===current || parent===next)
+                if (switched) assertSame(next,parent)
+                if (parent===next) switched = true
+                if (read==0L) assertEquals(1920-at>=700,parent===current)
+                if (read>=1920L) assertSame(next,parent)
+            }
+        }
+    }
+
+    @Test fun membershipChangeAndReorderCannotBorrowASiblingsPictures() {
+        val store=PrebuiltCameraCut({ 0L }) { true }
+        val group=PrebuiltCameraCut.Window(1,"authorized",331L*1920000L,1920000L,1)
+        val owners=List(9) { Any() }
+        for (n in 1..9) {
+            val key=group.copy(incumbents=n)
+            val inputs=owners.take(n)
+            assertTrue(store.prepare(key) {
+                Triple(n.toLong(),inputs.map { PrebuiltCameraCut.Input(byteArrayOf(1),it,5000L) },AutoCloseable {})
+            })
+            assertEquals(0L,store.adopt(key.copy(scope=2),inputs){error("stale grant")})
+            assertEquals(0L,store.adopt(key.copy(network="changed"),inputs){error("stale network")})
+            assertEquals(0L,store.adopt(key,inputs.dropLast(1)+Any()){error("wrong incumbent")})
+            if (n>1) assertEquals(0L,store.adopt(key,inputs.reversed()){error("wrong order")})
+            assertEquals(n.toLong(),store.adopt(key,inputs){true})
+            assertEquals(0L,store.adopt(key,inputs){error("duplicate consumption")})
+        }
+    }
+
+    @Test fun independentWorkersCanFinishBeforeASlowLeader() = runBlocking<Unit> {
+        for (width in 1..3) {
+            val pool=ParallelCameraPreparation<Int>(width,foreground=true)
+            val finish=CompletableDeferred<Unit>()
+            val seen=mutableListOf<Int>()
+            try {
+                repeat(width) { id ->
+                    assertTrue(pool.submit(this,id,0L,width,{throw it}) {
+                        if (id==0) finish.await()
+                        seen.add(id)
+                    })
+                }
+                yield()
+                assertEquals((1 until width).toList(),seen)
+                assertFalse(pool.submit(this,0,0L,width,{throw it}) { fail() })
+            } finally { finish.complete(Unit) }
+            withTimeout(2000) { while (!pool.drained()) yield() }
+            assertEquals(0,seen.last())
+        }
+    }
+}

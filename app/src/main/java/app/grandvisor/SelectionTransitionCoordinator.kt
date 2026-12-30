@@ -220,8 +220,13 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
 
     @Volatile var installed: Installed? = null
         private set
+    private val mutableBusy = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val busySignal: kotlinx.coroutines.flow.StateFlow<Boolean> get() = mutableBusy
     @Volatile var pending: Pending<Request>? = null
-        private set
+        private set(value) {
+            field = value
+            mutableBusy.value = value != null
+        }
 
     @Synchronized fun begin(actual: Installed?, request: Request): Long {
         platformTickets.fill(null)

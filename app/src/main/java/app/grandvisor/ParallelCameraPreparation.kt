@@ -14,15 +14,33 @@ import kotlinx.coroutines.withTimeoutOrNull
  * One slow or unsuccessful child must never form a barrier for another or
  * cancel the active player. A job's completion is never a readiness proof.
  */
-internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) {
+internal class ParallelCameraPreparation<K : Any>(
+    private val workers: Int = 2,
+    private val foreground: Boolean = false,
+    private val observe: (K, String, Long) -> Unit = { _, _, _ -> }
+) {
+    private val retries = mutableMapOf<K,Long>()
+    private val started = mutableMapOf<K,Long>()
     private val permits = Semaphore(workers)
     private val jobs = linkedMapOf<K, Job>()
     private val attempted = linkedMapOf<K, Long>()
+
+    private fun retryable(error:Exception):Boolean {
+        val causes = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+        return causes.none { it is java.net.ProtocolException || it is javax.net.ssl.SSLException ||
+            it is java.util.concurrent.CancellationException ||
+            it is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ||
+            it is app.grandvisor.tiled.PermanentCaptureException } &&
+            causes.any { it is java.net.SocketTimeoutException || it is java.net.SocketException ||
+                it is java.io.EOFException }
+    }
 
     fun clear() {
         jobs.values.toList().forEach { it.cancel() }
         jobs.clear()
         attempted.clear()
+        retries.clear()
+        started.clear()
     }
 
     // Cancelled IO can outlive clear(). Every permit is returned only when
@@ -44,20 +62,45 @@ internal class ParallelCameraPreparation<K : Any>(private val workers: Int = 2) 
     fun hasRoom(limit: Int, now: Long): Boolean {
         if (jobs.size >= minOf(workers, limit)) return false
         attempted.entries.removeAll { now - it.value !in 0 until PickerWarmSelectionPolicy.PICKER_BUDGET_MS }
-        return attempted.size < workers * 2
+        started.entries.removeAll { now - it.value !in 0 until PickerWarmSelectionPolicy.PICKER_BUDGET_MS }
+        retries.keys.retainAll(started.keys)
+        return attempted.size < (if (foreground) 20 else workers * 2)
     }
 
     fun submit(scope: CoroutineScope, key: K, now: Long, limit: Int,
                failed: (Exception) -> Unit, run: suspend () -> Unit): Boolean {
         val budget = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
-        if (!hasRoom(limit,now) || key in jobs || key in attempted) return false
+        if (!hasRoom(limit,now) || key in jobs || key in attempted || (retries[key] ?: 0L) > now) {
+            observe(key, if (key in attempted) "DUPLICATE" else "DEFERRED", 0L)
+            return false
+        }
+        val first = started.getOrPut(key) { now }
+        val remaining = budget - (now-first)
+        val enqueued = System.nanoTime()
+        observe(key,"WAITING",0L)
         attempted[key] = now
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                withTimeoutOrNull(budget) { permits.withPermit { run() } }
+                val done = withTimeoutOrNull(remaining) {
+                    permits.withPermit {
+                        observe(key,"GRANTED",(System.nanoTime()-enqueued)/1_000_000L)
+                        run()
+                        true
+                    }
+                }
+                observe(key,if (done == true) "RETURNED" else "TIMEOUT",(System.nanoTime()-enqueued)/1_000_000L)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
+                observe(key,"CANCELLED",(System.nanoTime()-enqueued)/1_000_000L)
                 throw cancel
             } catch (failure: Exception) {
+                val elapsed=(System.nanoTime()-enqueued)/1_000_000L
+                observe(key,"FAILED",elapsed)
+                if (foreground && retryable(failure) && jobs[key] === coroutineContext[Job] &&
+                    key !in retries && remaining > elapsed + 100) {
+                    // A later interest can retry once, under the original window deadline.
+                    retries[key] = now + elapsed + 100
+                    attempted.remove(key)
+                }
                 failed(failure)
             } finally {
                 jobs.remove(key, coroutineContext[Job])

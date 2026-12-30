@@ -19,8 +19,15 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
 
     private val localOutput get() = !owner.remote && owner.route in setOf(CameraOutput.Route.PHONE, CameraOutput.Route.TV)
     val qualifiedCount get() = rows.count { it.qualified }
+    fun coldCounts(controller:String):Pair<Int,Int> {
+        val verified = rows.filter { it.controller==controller && it.qualified && it.cold && it.category=="FRESH_NETWORK" && it.steady && it.elapsed!=null }
+        return verified.size to verified.count { requireNotNull(it.elapsed)<700 }
+    }
+    fun complete(controller:String) = rows.any { it.controller==controller } &&
+        rows.none { it.controller==controller && !it.qualified }
     fun hasAttempts(controller: String) = rows.any { it.controller == controller }
     private val rows = ArrayList<Row>()
+    private val counts = mutableMapOf<Long,Int>()
     private val laneReceipts=mutableMapOf<Long,List<Double?>>()
 
     // In the same order as addedSources. A partial pair is useful evidence
@@ -87,6 +94,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
             id >= 0 && it.id == id && (it.status == "INTERRUPTED" || it.status == "UNCONFIRMED")
         }
         if (full && pending < 0) return
+        if (id >= 0) report.optJSONArray("requestedSources")?.length()?.takeIf { it in 1..10 }?.let { counts[id]=it }
         if (id >= 0) laneMotion(report).takeIf { it.isNotEmpty() }?.let { laneReceipts[id] = it }
         val clockLead = when (controller) {
             "DIRECTOR" -> report.optJSONObject("a6")?.optDouble("detectionToTraceMs")
@@ -165,7 +173,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         }
     }
 
-    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows); it.laneReceipts.putAll(laneReceipts); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
+    fun freeze() = CameraTrial(mode,owner,startedNs).also { it.rows.addAll(rows); it.counts.putAll(counts); it.laneReceipts.putAll(laneReceipts); it.lastReceiver=lastReceiver; it.receiverCount=receiverCount }
 
     fun summary(): String {
         val times = rows.filter { it.qualified }.mapNotNull { it.elapsed }.sorted()
@@ -210,6 +218,7 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         .put("receiverLayouts",receiverCount).put("lastReceiverMs",lastReceiver ?: JSONObject.NULL)
         .put("picks",JSONArray().apply {
             for (r in rows) put(JSONObject().put("id",r.id).put("driver",r.driver).put("controller",r.controller)
+                .put("feedCount",counts[r.id] ?: JSONObject.NULL)
                 .put("laneConfirmationMs",laneReceipts[r.id]?.let { lanes ->
                     JSONArray().apply { lanes.forEach { value -> put(value ?: JSONObject.NULL) } }
                 } ?: JSONObject.NULL)

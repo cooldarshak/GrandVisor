@@ -356,6 +356,14 @@ internal class RecoveryPictures private constructor(
         const val GROUP_US = 96 * STEP
         const val MIN_FRAMES = 8
         const val MIN_GAIN_US = 160_000L
+        // A large lead can put the last owned frame outside the replacement
+        // window even when a normal burst fits. Poll only available output.
+        fun reserveTarget(leadUs:Long, required:Int?):Int {
+            val minimum = if (required!=null && leadUs>=required*STEP) required else DEFAULT_READY
+            if (!CameraDeliveryPolicy.ADAPTIVE_RESERVE) return maxOf(DEFAULT_READY,minimum)
+            val runway = ((leadUs.coerceIn(0L, GROUP_US)+STEP-1)/STEP).toInt()-MAX_OVERLAP
+            return maxOf(DEFAULT_READY,minimum,runway).coerceAtMost(MAX_READY)
+        }
         const val DEFAULT_READY = 12
         const val MAX_READY = 15
 
