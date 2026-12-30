@@ -1,8 +1,7 @@
 package app.grandvisor.tiled
 
 import app.grandvisor.DefaultNetworkEpochReducer
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
+import org.junit.Assert.*
 import org.junit.Test
 
 class RollingFeedPreparationTest {
@@ -38,5 +37,43 @@ class RollingFeedPreparationTest {
         val changed = staged()
         assertNull(changed.take(programme, authority, network.copy(generation = 3), 1_200))
         assertNull(changed.take(programme, authority, network, 1_300))
+    }
+
+    @Test fun extendingASelectionPreservesOnlyExactUnclaimedInputs() {
+        var epoch=network
+        val owner=RollingFeedAuthority("ua","account","entitlement",transport) { epoch }
+        val receipt=RollingFeedHandoff(programme,owner,network,1000,2200,window,body)
+        val probe=object:RollingFeedPreparation {
+            override val window=receipt.window
+            override fun reusable(nowMs:Long)=receipt.reusable(nowMs)
+            override fun close()=receipt.clear()
+        }
+        val previous=mutableMapOf<F1DashFeedCapture.Feed,RollingFeedPreparation>(programme to probe)
+        val next=mutableMapOf<F1DashFeedCapture.Feed,RollingFeedPreparation>()
+        fun move(feed:F1DashFeedCapture.Feed=programme, at:Long=1100, same:Boolean=true)=
+            PublishedProbeReuse.move(previous,next,listOf(feed),at,same)
+        assertEquals(0,move(same=false))
+        assertEquals(0,move(programme.copy(preferredHeight=720)))
+        assertEquals(0,move(programme.copy(manifestUrl="https://example.test/new.mpd")))
+        assertEquals(0,move(at=999))
+        epoch=network.copy(generation=9)
+        assertEquals(0,move())
+        epoch=network
+        assertEquals(1,move())
+        assertTrue(previous.isEmpty())
+        assertSame(probe,next[programme])
+        assertTrue(probe.reusable(2199))
+        assertFalse(probe.reusable(2200))
+        assertSame(body,receipt.take(programme,owner,network,2199))
+        assertFalse(probe.reusable(2199))
+    }
+
+    @Test fun failedManifestIsRetriedWithoutRestartingActiveOrReadyWork() {
+        assertTrue(PublishedProbeReuse.skipLookup(false,199,false))
+        assertFalse(PublishedProbeReuse.skipLookup(false,200,false))
+        assertTrue(PublishedProbeReuse.skipLookup(true,500,false))
+        assertTrue(PublishedProbeReuse.skipLookup(false,500,true))
+        assertFalse(PublishedProbeReuse.skipLookup(true,2500,true))
+        assertFalse(PublishedProbeReuse.skipLookup(true,-1,true))
     }
 }

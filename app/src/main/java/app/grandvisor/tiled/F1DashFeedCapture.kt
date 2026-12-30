@@ -104,6 +104,7 @@ internal class F1DashFeedCapture(
         val availabilityStartMs: Long,
         val handoff: RollingFeedHandoff<LoadedFeed>,
     ) : RollingFeedPreparation {
+        override fun reusable(nowMs:Long) = handoff.reusable(nowMs)
         override fun close() = handoff.clear()
     }
 

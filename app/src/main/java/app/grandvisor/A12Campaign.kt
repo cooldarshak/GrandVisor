@@ -33,6 +33,40 @@ internal object A12Campaign {
         if (start<0 || positionUs !in start until end || end-start>512_000_000L) return null
         return ((positionUs-start)*frames/(end-start)).toInt()
     }
+    // An unseen camera is only a candidate. Qualification still requires
+    // the complete network chain and body provenance from the displayed lane.
+    fun isolateCold(c:A12Case) = c.experiment=="E3" && c.arm=="COLD" && !c.director
+
+    fun matchingDriver(run:JSONObject, offered:List<Int>):Int? {
+        val selected=if (run.has("matchedDriver")) run.getInt("matchedDriver") else offered.firstOrNull() ?: return null
+        if (selected !in offered) return null
+        run.put("matchedDriver",selected)
+        return selected
+    }
+
+    fun matchedGap(run:JSONObject,row:JSONObject,live:Boolean,remote:Boolean):String? {
+        if (live || remote) return "UNPAIRED_POSITION"
+        val at=row.optLong("positionMs",-1L)
+        val anchor=run.optLong("matchedPosition",-1L)
+        if (anchor<0 || at<0 || kotlin.math.abs(at-anchor)>50) return "UNPAIRED_POSITION"
+        val readiness=row.optJSONObject("report")?.optJSONObject("a7")?.optString("category").orEmpty()
+        if (readiness.isBlank() || readiness=="UNKNOWN" || row.optInt("actualHeight")<=0) return "UNPAIRED_READINESS"
+        val signature=listOf("driver","feedCount","actualHeight","requestedHeight","map","tower")
+            .joinToString("|") { row.optString(it) }+"|"+readiness
+        if (!run.has("matchedInputs")) run.put("matchedInputs",signature)
+        return if (run.getString("matchedInputs")==signature) null else "UNPAIRED_READINESS"
+    }
+
+    fun naturalGap(expected:String,actual:String):String? {
+        val targets=expected.split(',').filter { it.isNotBlank() }.toSet()
+        val visible=actual.split(',').filter { it.isNotBlank() }.toSet()
+        return when {
+            targets.isEmpty() -> "ELIGIBILITY_UNOBSERVED"
+            visible.none { it in targets } -> "CAMERA_MISMATCH"
+            !visible.containsAll(targets) -> "PARTIAL_COVERAGE_PENDING"
+            else -> null
+        }
+    }
     val experiments = listOf("E3","E2","E1","E4","E5","E6")
     fun phases(frames: Int, qualification: Boolean, seed: Long): List<Int> {
         if (frames !in 2..512) return emptyList()

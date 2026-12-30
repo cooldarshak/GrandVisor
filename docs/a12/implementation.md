@@ -51,3 +51,15 @@ A waiting Director request can resume when the final programme read closes. The 
 For finite clear HEVC replay, an installed advancing main-only graph can identify retired cache entries. Under pressure the cache can replace up to four unreserved camera copies with a requested programme parent. The owner hint expires after 750 ms. The cache retains its byte and slot limits. A visible multi-camera layout, optional read, stale clock, active copy, reservation or unverified owner cannot grant this exception. The diagnostic eviction reason is RETIRED_ONBOARD. Secure sessions, live streams and opaque receivers do not expose these replay bodies.
 
 The motivating phone log had programme-read gaps of roughly 84 and 66 ms during a Director wait and a bypassed 3,977,107-byte programme body at group 425. These are historical observations. Compare detection-to-read delay and repeated programme requests on a fresh run before attributing a speedup to these changes.
+
+## After build 199
+
+The [reclassified phone evidence](build-196.md) separates a new upstream request from the way its result was consumed. A transfer started by the same edit can be joined internally. The app and offline report separate incoming lane joins, body reuse and fully cold chains. Legacy exports missing lane identities can remain unverified. Sender preparation cannot establish a receiver's residency. E3 suspends idle header work during scripted cold selection and samples available clear replay inputs without clearing caches. E4 saves the paired driver and playhead across resume and records unpaired arms when equivalence cannot be established.
+
+| Playback owner | Applicable change | Evidence still required |
+|---|---|---|
+| Clear local HEVC replay | On eligible two-feed edits, begin the missing exact programme parent after the selected camera reserves its request. Existing init verification, resource ceilings and renderer ownership still apply. | Match both reads to one parent, measure ready time, verify the main programme and check fallback under pressure. |
+| Phone and TV live, authorized protected rolling or manifest replay | Reuse fresh, single-use manifest probes across overlapping requests. A failed completed lookup no longer blocks the entire 2.5 second window. | Confirm same manifest, representation, window, network and credentials. Confirm secure output and timing on the owner. |
+| GrandVisor Cast and Google Cast | Apply the same manifest rules where the sender or paired atlas owns preparation. Keep receiver timing separate from sender estimates on handoff. | Receiver-owned reads and presentation require receiver instrumentation. A sender cannot modify the receiver decoder queue. |
+
+The overlap needs spare measured capacity, an advancing programme and an exact known quality. Constrained devices including Android TV keep the ordinary scheduling path. No route creates an extra decoder. No renderer or DRM enforcement check is relaxed. Validate all 24 owner, timeline and protection cells separately. Treat unsupported or absent evidence as open.

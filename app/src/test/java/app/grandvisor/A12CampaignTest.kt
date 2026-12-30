@@ -222,4 +222,43 @@ class A12CampaignTest {
         assertEquals("DEADLINE",row.getString("reason"))
         assertEquals(3505817968L,row.getLong("elapsedNs"))
     }
+
+    @Test fun coldIsolationIncludesStartupButNeverSuppressesNaturalDirector() {
+        val isolated=A12Campaign.plan(null,false,96,1L).filter(A12Campaign::isolateCold)
+        assertEquals(listOf("STARTUP","ADD","REPLACE","BATCH"),isolated.map { it.operation })
+        assertTrue(isolated.all { it.experiment=="E3" })
+    }
+
+    @Test fun matchedDriverSurvivesResumeAndReorderedOffersWithoutSubstitution() {
+        val run=JSONObject()
+        assertEquals(44,A12Campaign.matchingDriver(run,listOf(44,5)))
+        val resumed=JSONObject(run.toString())
+        assertEquals(44,A12Campaign.matchingDriver(resumed,listOf(5,44)))
+        assertNull(A12Campaign.matchingDriver(resumed,listOf(5)))
+    }
+
+    @Test fun matchedReplayRejectsSeekDriftWarmReadinessAndUnknownOwnerPosition() {
+        val run=JSONObject().put("matchedPosition",30000L)
+        val a7=JSONObject().put("category","FRESH_NETWORK")
+        val row=JSONObject().put("report",JSONObject().put("a7",a7)).put("driver","44")
+            .put("actualHeight",540).put("requestedHeight",540).put("feedCount",2).put("positionMs",30000L)
+        assertNull(A12Campaign.matchedGap(run,row,false,false))
+        assertEquals("UNPAIRED_POSITION",A12Campaign.matchedGap(run,row,true,false))
+        assertEquals("UNPAIRED_POSITION",A12Campaign.matchedGap(run,row,false,true))
+        row.put("positionMs",31000L)
+        assertEquals("UNPAIRED_POSITION",A12Campaign.matchedGap(run,row,false,false))
+        row.put("positionMs",30003L)
+        a7.put("category","PREPARED")
+        assertEquals("UNPAIRED_READINESS",A12Campaign.matchedGap(run,row,false,false))
+        a7.put("category","FRESH_NETWORK")
+        row.put("actualHeight",360)
+        assertEquals("UNPAIRED_READINESS",A12Campaign.matchedGap(run,row,false,false))
+    }
+
+    @Test fun naturalCoverageRequiresWitnessedDriversAndSeparatesPartialPublication() {
+        assertEquals("ELIGIBILITY_UNOBSERVED",A12Campaign.naturalGap("","44"))
+        assertEquals("CAMERA_MISMATCH",A12Campaign.naturalGap("44,5","4"))
+        assertEquals("PARTIAL_COVERAGE_PENDING",A12Campaign.naturalGap("44,5","44"))
+        assertNull(A12Campaign.naturalGap("44,5","5,44"))
+    }
 }

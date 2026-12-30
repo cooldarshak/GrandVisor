@@ -76,6 +76,34 @@ class Qualification(unittest.TestCase):
         self.assertEqual("REFETCH", assess(row)["history"])
         self.assertEqual("UNKNOWN", assess(row, remote=True)["history"])
 
+    def test_origin_tracks_the_actual_camera_instead_of_trusting_a7_or_the_arm(self):
+        row = attempt(625_000_000)
+        row.update(arm="COLD", origin="COLD")
+        report = row["report"]
+        report["a7"].update(coldCamera=True, bodyHistory="UNSEEN_IN_EPOCH", missingAtApply="MASTER")
+        report["atIntent"] = dict(incomingCount=1, visibleCount=2)
+        reads = [dict(role=role, lane=2, completed=True, bytes=100, requestId=i+1)
+                 for i, role in enumerate(("MASTER", "VIDEO_PLAYLIST", "INIT", "VIDEO"))]
+        report["reads"] = reads
+        reads.append(dict(lane=0, role="VIDEO", source="CACHE"))
+        self.assertEqual("COLD", assess(row)["history"])
+        reads.append(dict(lane=2, role="VIDEO", source="JOINED"))
+        self.assertEqual("JOINED", assess(row)["history"])
+        self.assertIn("COLD_CONTAMINATION", assess(row)["gaps"])
+        reads[-1]["source"] = "CACHE"
+        self.assertEqual("BODY_REUSED", assess(row)["history"])
+        reads.pop()
+        reads.pop(0)
+        self.assertEqual("FRESH_BODY_ONLY", assess(row)["history"])
+        report["a7"]["missingAtApply"] = "VIDEO"
+        self.assertEqual("METADATA_AT_APPLY", assess(row)["history"])
+
+    def test_receiver_does_not_inherit_the_senders_moving_deadline(self):
+        row = attempt(90_000_000, category="MOVING")
+        row["report"]["receiver"] = dict(senderReceiptNs=row["intentNs"]+600_000_000,
+                                         receiverMotionNs=450_000_000)
+        self.assertNotIn("RECEIVER_DEADLINE", assess(row, remote=True)["failures"])
+
     def test_video_breakdown_does_not_mix_requests_or_programme(self):
         row = attempt(600_000_000)
         row.update(operation="ADD", feedCount=2, actualDriver="23")

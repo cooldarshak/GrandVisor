@@ -8343,7 +8343,7 @@ class AppState(
 
     private fun maintainCameraHeaders(now: Long, stable: Boolean, reserve: Long) {
         maintainPrebuiltCameraCut(stable, reserve)
-        if (!stable || cameraSuiteRunning && !observingCameraChanges || a7Job?.isActive == true || settings.cameraLevel == CameraLevel.OFF || picker != null ||
+        if (!stable || a12ColdControl || cameraSuiteRunning && !observingCameraChanges || a7Job?.isActive == true || settings.cameraLevel == CameraLevel.OFF || picker != null ||
             cameraPublication != null || !planA22SelectionSettled || archiveCompositionStarting || busy ||
             browsing || arranging || benchmarkSeekPending || speedHeld || playbackSpeed != 1f || castBusy ||
             !settings.nativeRustStitching || settings.decoderMode != DecoderMode.SINGLE || !api.hasMultiview ||
@@ -10098,6 +10098,7 @@ class AppState(
     private val suiteUsed = mutableSetOf<Channel>()
     private var suiteRandom: kotlin.random.Random? = null
 
+    private var a12ColdControl=false
     private var a12Replay=false
     @Volatile private var a12ReadJitterMs=0L
     private val a12Session = java.util.UUID.randomUUID().toString()
@@ -10268,7 +10269,6 @@ class AppState(
         private var changedPosition = false
         private lateinit var run: JSONObject
         private var overrideLabel: String? = null
-        private var matched: Channel? = null
         private var beforeSwap: List<Channel>? = null
         private var baselineFaults = cameraEvidence.interruptionsObserved
 
@@ -10405,8 +10405,6 @@ class AppState(
             run.optInt("round")<99 && run.optString("state")=="FINISHED" &&
             run.optBoolean("restored") && valid() && run.optInt("initiatedCount")>0
         suspend fun continueQualification() {
-            matched=null
-            matchedPosition=null
             expectedSeek=benchmarkSeekDispatch
             ownSeek=null
             beforeSwap=null
@@ -10466,6 +10464,7 @@ class AppState(
             mode(DirectorMode.OFF)
             var finished=false
             try {
+                a12ColdControl=A12Campaign.isolateCold(A12Case.from(plan.getJSONObject(todo.first())))
                 if (!observingCameraChanges) observeCameraChanges()
                 if (!stabilize("INITIAL")) return
                 val retried=mutableSetOf<Int>()
@@ -10473,6 +10472,7 @@ class AppState(
                     if (!safe()) break
                     val index=todo.removeFirst()
                     var trial=A12Case.from(plan.getJSONObject(index))
+                    a12ColdControl=A12Campaign.isolateCold(trial)
                     // Startup may be the first time an index becomes available.
                     // Expand the previously declared E6 placeholder before use.
                     if (trial.experiment=="E6" && trial.phase<0 && index==plan.length()-1) {
@@ -10547,6 +10547,7 @@ class AppState(
                 }
                 finished=reason.isEmpty()
             } finally {
+                a12ColdControl=false
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                     try {
                         cameraObservation?.let(::publishTrial)
@@ -10605,7 +10606,6 @@ class AppState(
                 }
             }
         }
-        private var matchedPosition: Long?=null
         /** E1/E2 setup runs before intent. A settled seek can still have
          * CameraRecovery OFF. Wait for actual admission, never override it. */
         private suspend fun prepareTrial(additions:List<Channel>, removals:List<Channel>,
@@ -10713,11 +10713,12 @@ class AppState(
             overrideLabel?.let { clearA12Quality(it,sameOwner()); overrideLabel=null }
             if (!waitFor { settled() }) return "QUALITY_RESET_PENDING"
             if (c.arm=="MATCHED" && !output.live && !output.remote) {
-                val position=matchedPosition
-                if (position==null) matchedPosition=a12Position()
-                else if (position>=0L) {
-                    changedPosition=true
-                    if (!setupSeek(position)) return "UNPAIRED_POSITION"
+                // Stabilize before the event. Seeking to the event itself
+                // would move every later arm at least one second past it.
+                val position=run.optLong("matchedPosition",-1L)
+                if (position>=0L) {
+                    if (!setupSeek((position-3000L).coerceAtLeast(0L)) ||
+                        !waitFor(5000L) { settled() && a12Position()>=position }) return "UNPAIRED_POSITION"
                 }
             }
             val seed=run.getLong("seed")+c.round*4096L
@@ -10762,7 +10763,34 @@ class AppState(
             } else if (requested.isNotEmpty()) {
                 requested.map { code -> candidates.firstOrNull { it.tla==code } ?: return "MISSING_$code" }
             } else if (c.arm=="MATCHED") {
-                listOf(matched ?: candidates.firstOrNull()?.also { matched=it } ?: return "NO_MATCH")
+                val number=A12Campaign.matchingDriver(run,candidates.mapNotNull { it.racingNumber }) ?: return "NO_MATCH"
+                listOf(candidates.first { it.racingNumber==number })
+            } else if (A12Campaign.isolateCold(c) && !output.live && !output.remote && !output.protected) {
+                // Use only the active epoch. Do not create a scope, clear a
+                // cache or touch the network to discover the cold roster.
+                val cache=finiteArchiveMetadataReuse.activeScope(userAgent,api.ascendon ?: return "COLD_SCOPE_UNKNOWN",
+                    api.entitlement ?: return "COLD_SCOPE_UNKNOWN") ?: return "COLD_SCOPE_UNKNOWN"
+                val flights=cache.metadataFlights() ?: return "COLD_SCOPE_UNKNOWN"
+                fun idle()=idleHeaderWorkers.drained() && parallelCameras.drained() &&
+                    selectedInputs.drained() && flights.idleForTrial()
+                if (!waitFor(4000L) { settled() && idle() }) return "COLD_WORK_IN_FLIGHT"
+                val host=runningClearProgramme(content,allowDirectorOutput=true) ?: return "COLD_OWNER_UNKNOWN"
+                val graph=host.archiveVideoGraph ?: return "COLD_OWNER_UNKNOWN"
+                val window=graph.nextPickerMediaWindow(host.player.currentPosition,1f) ?: return "COLD_WINDOW_UNKNOWN"
+                val networkScope=PlanRMediaTransport.metadataCacheScope() ?: return "COLD_SCOPE_UNKNOWN"
+                val session=sessions[content] ?: return "COLD_SCOPE_UNKNOWN"
+                val sheet=FeedPicker(content,"Camera timing")
+                val vacant=candidates.asSequence().filter { channel ->
+                    val stream=runCatching { session.channelStream(channel,content) }.getOrNull() ?: return@filter false
+                    val label=stream.profileLabel
+                    val request=label to ((stream.authorizedHlsCandidateUrl ?: stream.url) to
+                        pickerMetadataHeight(sheet,label,c.feedCount))
+                    graph.incomingSupply(window,mapOf(request),networkScope,System.nanoTime(),null)?.singleOrNull()==
+                        app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.MASTER
+                }.take(needed).toList()
+                if (!idle()) return "COLD_WORK_IN_FLIGHT"
+                if (vacant.size<needed) return "NO_UNUSED_CAMERA"
+                vacant
             } else candidates.take(needed)
             val target=when (c.operation) {
                 "REPLACE" -> { beforeSwap=current; current.dropLast(1)+incoming }
@@ -10827,6 +10855,8 @@ class AppState(
             }
             if (!valid() || !settled()) return "SETUP_CHANGED"
             used.addAll(additions)
+            if (c.arm=="MATCHED" && !output.live && !output.remote && !run.has("matchedPosition"))
+                run.put("matchedPosition",a12Position())
             if (c.director) return director(c,row,additions,title)
             if (paired) {
                 val position=a12Position()
@@ -11086,6 +11116,16 @@ class AppState(
             a12Replay=injected
             try {
                 mode(DirectorMode.AUTO)
+                fun naturalEvent() {
+                    if (injected || row.optBoolean("initiated")) return
+                    val eligible=directorCoverageShots.filter { it.view in settings.directorViews }.flatMap { it.drivers } +
+                        if (directorPitEnabled()) directorPitVisits.map { it.driver } else emptyList()
+                    val offered=drivers.filter { it.racingNumber.toString() in eligible }
+                    if (offered.isEmpty()) return
+                    row.put("initiated",true).put("intentNs",System.nanoTime()).put("positionMs",a12Position())
+                        .put("driver",offered.joinToString(",") { it.racingNumber.toString() })
+                    used.addAll(offered)
+                }
                 val found=kotlinx.coroutines.withTimeoutOrNull(if (injected) 15000L else 45000L) {
                     while (valid() && latestSelectionId==before) {
                         if (injected) {
@@ -11102,15 +11142,15 @@ class AppState(
                                 return@withTimeoutOrNull false
                             }
                             if (!row.optBoolean("initiated")) row.put("initiated",true).put("intentNs",System.nanoTime())
+                                .put("positionMs",a12Position())
                             val epoch=hudClockEpoch
                             applyDirectorCoverageTick(epoch,time,shots,false,pits)
                             if (pits!=null) applyDirectorPitTick(epoch,pits)
-                        } else if (!row.optBoolean("initiated") && directorCoverageShots.isNotEmpty()) {
-                            row.put("initiated",true).put("intentNs",System.nanoTime())
-                                .put("driver",directorCoverageShots.flatMap { it.drivers }.distinct().joinToString(","))
-                        }
+                        } else naturalEvent()
                         kotlinx.coroutines.delay(50)
                     }
+                    // A decision can open and dispatch within one sampler tick.
+                    if (latestSelectionId==before+1) naturalEvent()
                     latestSelectionId==before+1
                 }==true
                 if (!found) return when {
@@ -11195,11 +11235,16 @@ class AppState(
                         .joinToString("|") { row.optString(it) } else null
                 if (pairable && pairKey!=null && proof?.qualifiedCount==1 && !run.has("pairedProof"))
                     run.put("pairedProof",pairKey)
+                val natural=if (row.optString("operation")=="DIRECTOR_NATURAL")
+                    A12Campaign.naturalGap(row.optString("driver"),row.optString("actualDriver")) else null
                 val gap=when {
                     report.optJSONObject("a6")?.optString("controller")!=row.optString("controller") -> "CONTROLLER_MISMATCH"
                     target!=null && chosen.map { it.channel }.toSet()!=target.toSet() -> "CAMERA_MISMATCH"
+                    natural!=null -> natural
                     proof!=null && proof.qualifiedCount!=1 -> row.optString("arm")+"_UNVERIFIED"
                     pairable && (pairKey==null || run.optString("pairedProof")!=pairKey) -> "UNMATCHED_ENTRY_OR_QUALITY"
+                    row.optString("arm")=="MATCHED" -> A12Campaign.matchedGap(run,row,output.live,output.remote)
+                        ?: if (row.optBoolean("injected")) "INJECTED_DIAGNOSTIC_ONLY" else "MATCHED_DIAGNOSTIC_ONLY"
                     row.optBoolean("injected") -> "INJECTED_DIAGNOSTIC_ONLY"
                     else -> null
                 }
@@ -22643,8 +22688,6 @@ class AppState(
             publishedFeedHandoff?.authorized?.invoke() == true &&
             (livePreparation?.isActive == true || publishedFeedHandoff?.probes?.isNotEmpty()==true)) return
         if (!urgent && sheet == null && livePreparation?.isActive == true && livePreparedCurrent?.invoke() == true) return
-        if (livePreparedChannels.containsAll(channels) && now-livePreparedAt in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS &&
-            livePreparedCurrent?.invoke() == true) return
         val principal = api
         val session = sessions[programme.contentId] ?: return
         val token = principal.ascendon ?: return
@@ -22691,9 +22734,24 @@ class AppState(
                 settings.directorMode == DirectorMode.AUTO && shot.view in settings.directorViews)
         fun current() = authorized() && owners == tiles.map { it.id to it.feed }
         if (!current()) return
+        val previous=publishedFeedHandoff?.takeIf {
+            it.content==programme.contentId && it.receiver==receiver &&
+                livePreparedCurrent?.invoke()==true && it.authorized()
+        }
+        if (previous!=null && livePreparedChannels.containsAll(channels)) {
+            // A completed request can have no usable input after an IO error,
+            // an expired manifest, an empty HLS handoff or a consumed claim.
+            val utc=if (replay) null else mapTimeMs()
+            val complete=channels.indices.all { index ->
+                previous.probes[feeds[owners.size+index]]?.reusable(now)==true &&
+                    (replay || utc!=null && liveOfferReady(channels[index],utc))
+            }
+            if (app.grandvisor.tiled.PublishedProbeReuse.skipLookup(
+                    livePreparation?.isActive==true,now-livePreparedAt,complete)) return
+        }
         livePreparation?.cancel()
-        publishedFeedHandoff?.close()
         val transport = if (receiver) {
+            previous?.transport ?:
             nativeComposedCast?.takeIf {
                 it.contentId == programme.contentId && it.ownsInstalledOffer(programme.feed.sourceStream)
             }?.successorTransport(userAgent, token, entitlement) ?: PlanRMediaTransport.factory(userAgent,
@@ -22702,6 +22760,9 @@ class AppState(
         val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport) {
             authorized() && android.os.SystemClock.elapsedRealtime() - now in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }
+        val inherited=if (previous==null) 0 else app.grandvisor.tiled.PublishedProbeReuse.move(
+            previous.probes,prepared.probes,feeds,now,previous.transport===transport)
+        publishedFeedHandoff?.close()
         publishedFeedHandoff = prepared
         adoptedLiveSheet = null
         livePreparedAt = now
@@ -22726,6 +22787,8 @@ class AppState(
                 try {
                     if (!current() || livePreparedAt != now || MediaOriginRecovery.programmeReads.get() > 0 ||
                         !directorLiveProgrammeHasReserve()) return null
+                    prepared.probes[feeds[index]]?.takeIf { it.reusable(android.os.SystemClock.elapsedRealtime()) }
+                        ?.let { return it.window }
                     val player = owners.getOrNull(index)?.second?.playerOrNull
                         ?.takeIf { !receiver && it.isPlaying && it.isCurrentMediaItemLive }
                     val manifest = player?.currentManifest
@@ -22807,7 +22870,7 @@ class AppState(
                 }
             }
             if (DiagnosticLogs.recording && livePreparedAt == now) android.util.Log.i("PitwallPlanT",
-                "A6_LIVE_WINDOWS active=$reused requested=${feeds.size} ready=${livePreparedUntil.size}")
+                "A6_LIVE_WINDOWS active=$reused inherited=$inherited requested=${feeds.size} ready=${livePreparedUntil.size}")
         }
     }
 

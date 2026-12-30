@@ -18,6 +18,101 @@ class A12ReportTest {
         .put("a7",JSONObject().put("intent",1).put("category","FRESH_NETWORK").put("senderOnly",false)
             .put("continuityObserved",true))
 
+    private fun transfer(category: String = "FRESH_NETWORK", missing: String = "MASTER",
+                         history: String = "UNSEEN_IN_EPOCH", source: String? = null) =
+        receipt(150_000_000L).apply {
+            getJSONObject("a7").put("category",category).put("bodyHistory",history)
+                .put("missingAtApply",missing).put("coldCamera",missing=="MASTER")
+            val reads = JSONArray()
+            for (role in listOf("MASTER","VIDEO_PLAYLIST","INIT","VIDEO")) {
+                val read = JSONObject().put("lane",1).put("role",role).put("completed",true).put("bytes",2048)
+                if (role=="VIDEO" && source!=null) read.put("source",source)
+                else read.put("requestId",reads.length()+1).put("bodyHistory",history)
+                reads.put(read)
+            }
+            // Reuse on the existing programme lane cannot taint the new camera.
+            reads.put(JSONObject().put("lane",0).put("role","VIDEO").put("source","JOINED"))
+            getJSONObject("switchTiming").put("atIntent",JSONObject().put("visibleCount",1).put("incomingCount",1))
+                .put("reads",reads)
+        }
+
+    @Test fun preparationOriginsAreIndependentOfRequestedArmAndPreservedInCoverage() {
+        val rows = JSONArray()
+        val origins = listOf("COLD","METADATA_AT_APPLY","REFETCH","JOINED","PREWORK","BODY_RESIDENT")
+        val signals = listOf(transfer(),transfer(missing="VIDEO"),transfer(history="REFETCH"),
+            transfer(source="JOINED"),transfer(),transfer(category="PREPARED",source="CACHE"))
+        for ((i,signal) in signals.withIndex()) {
+            val row = attempt().put("arm","COLD").put("index",i).put("session","s$i")
+                .put("prepNs",if (i==4) 1L else 0L)
+            A12Report.observe(row,signal)
+            assertEquals(origins[i],row.getString("origin"))
+            assertEquals(if (i==0) "OBSERVED" else "OPEN",row.getString("state"))
+            assertEquals(if (i==2) "REFETCH" else "UNSEEN_IN_EPOCH",
+                row.getJSONObject("report").getJSONArray("reads").getJSONObject(0).getString("bodyHistory"))
+            rows.put(row)
+        }
+        val run = JSONObject().put("attempts",rows)
+        val detail = A12Coverage(run).apply { include(run) }.detail()
+        assertEquals(origins.size,detail.length())
+        for (i in origins.indices) {
+            assertEquals(origins[i],detail.getJSONObject(i).getString("origin"))
+            assertEquals(1,detail.getJSONObject(i).getInt("initiated"))
+        }
+        assertTrue(A12Report.summary(run).contains("Origin COLD · 1 initiated"))
+    }
+
+    @Test fun truncatedOrIncompleteNetworkReceiptsCannotEstablishCold() {
+        val partial = transfer()
+        partial.getJSONObject("switchTiming").getJSONArray("reads").getJSONObject(0).put("completed",false)
+        val truncated = transfer()
+        truncated.getJSONObject("switchTiming").put("dropped",1)
+        for (report in listOf(partial,truncated)) {
+            val row = attempt().put("arm","COLD")
+            A12Report.observe(row,report)
+            assertTrue(row.getString("origin")!="COLD")
+            assertEquals("OPEN",row.getString("state"))
+        }
+    }
+
+    @Test fun residentSubmissionAtThePreparedLimitIsReportedAsLate() {
+        val row = attempt().put("arm","RESIDENT")
+        val report = transfer(category="PREPARED",source="CACHE")
+            .put("confirmedMovingNs",start+300_000_000L).put("frameEvidenceScope","TEXTURE_VIEW_SWAP_SUBMISSION")
+        A12Report.observe(row,report)
+        assertEquals("FAIL",row.getString("state"))
+        assertTrue(A12Report.summary(JSONObject().put("attempts",JSONArray().put(row))).contains("Already late at submission · 1"))
+    }
+
+    @Test fun receiverEvidenceDoesNotInheritSenderReadinessOrReceiptLatency() {
+        val row = attempt()
+        val report = transfer(category="PREPARED",source="CACHE").put("receiver",
+            JSONObject().put("senderReceiptNs",start+1_500_000_000L).put("receiverMotionNs",400_000_000L))
+        A12Report.observe(row,report)
+        assertEquals("OWNER_UNVERIFIED",row.getString("origin"))
+        assertEquals("OPEN",row.getString("state"))
+        assertTrue(!A12Report.summary(JSONObject().put("attempts",JSONArray().put(row))).contains("over 800000000 ns"))
+    }
+
+    @Test fun everySurfaceOwnerProtectionAndPlaybackModeHasAnIndependentCell() {
+        val coverage = A12Coverage(JSONObject())
+        var id = 0
+        for (surface in listOf("MOBILE","TV")) {
+            for (route in listOf(if (surface=="TV") "TV" else "PHONE","GRANDVISOR","GOOGLE")) {
+                for (secure in listOf(false,true)) for (live in listOf(false,true)) {
+                    val row = attempt().put("state","FAIL").put("session","session${++id}")
+                    val run = JSONObject().put("id",id.toString()).put("route",route).put("surface",surface)
+                        .put("secure",secure).put("live",live).put("attempts",JSONArray().put(row))
+                    assertTrue(coverage.include(run))
+                    val name = "$surface $route " + (if (secure) "protected" else "clear") + (if (live) " live" else " replay")
+                    val grid = coverage.matrix()
+                    assertEquals("Fail",grid.getJSONObject(name).getString("E3"))
+                    assertEquals(id,grid.keys().asSequence().count { grid.getJSONObject(it).getString("E3")=="Fail" })
+                }
+            }
+        }
+        assertEquals(24,coverage.detail().length())
+    }
+
     @Test fun usesExactDeadlineAndKeepsFailures() {
         val a = attempt()
         A12Report.observe(a,receipt(699_999_999L))

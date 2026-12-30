@@ -69,13 +69,47 @@ def acquisition(row, report, a7, same, remote):
             row.get("evidence") == "INTENT_MISMATCH" or a7.get("senderOnly") is not False):
         return "UNKNOWN"
     category = a7.get("category")
-    if category in ("PREPARED", "MOVING"):
+    if category in ("MOVING", "INSTALLED"):
+        return category
+    intent = report.get("atIntent") or {}
+    lane = intent.get("visibleCount")
+    reads = report.get("reads") or []
+    if intent and intent.get("incomingCount") != 1:
+        return "MULTIPLE_OR_REMOVAL"
+    if intent and (not ns(lane) or lane == 0):
+        return "UNKNOWN"
+    # Older exports did not contain the lane map. A join on an unknown
+    # lane prevents proof of cold delivery, even if A7 found a new body.
+    incoming = [read for read in reads if lane is None or read.get("lane") == lane]
+    video = [read for read in incoming if read.get("role") == "VIDEO"]
+    if any(read.get("source") == "JOINED" for read in incoming):
+        return "JOINED" if intent else "JOINED_LANE_UNKNOWN"
+    def successful(read):
+        return read.get("completed") is True and ns(read.get("bytes")) and read["bytes"] > 0
+    if category == "PREPARED" and video and all(
+            successful(read) and read.get("source") == "CACHE" for read in video):
+        return "BODY_RESIDENT" if intent else "PREPARED"
+    if any(read.get("source") == "CACHE" for read in video):
+        return "BODY_REUSED" if intent else "REUSE_LANE_UNKNOWN"
+    if category == "PREPARED" and not intent:
         return category
     if category != "FRESH_NETWORK":
         return "UNKNOWN"
     if a7.get("bodyHistory") == "REFETCH":
         return "REFETCH"
     prep = row.get("prepNs")
+    if intent:
+        roles = {read.get("role") for read in incoming if successful(read)
+                 and ns(read.get("requestId")) and read["requestId"] > 0}
+        if a7.get("bodyHistory") != "UNSEEN_IN_EPOCH" or "VIDEO" not in roles:
+            return "UNKNOWN"
+        missing = a7.get("missingAtApply")
+        if (ns(prep) and prep == 0 and a7.get("coldCamera") is True and missing == "MASTER"
+                and {"MASTER", "VIDEO_PLAYLIST", "INIT"} <= roles
+                and all("source" not in read for read in incoming)):
+            return "COLD"
+        return {"VIDEO": "METADATA_AT_APPLY", "INIT": "PLAYLIST_AT_APPLY",
+                "PLAYLIST": "MASTER_AT_APPLY"}.get(missing, "PREWORK" if ns(prep) and prep else "FRESH_BODY_ONLY")
     if ns(prep) and prep > 0:
         return "PREPARATION_BEFORE_INTENT"
     if (ns(prep) and prep == 0 and a7.get("coldCamera") is True and
@@ -125,7 +159,7 @@ def assess(row, remote=False):
     intent = row.get("intent")
     same = ns(intent) and intent > 0 and intent == report.get("intent") == a7.get("intent")
     category = a7.get("category")
-    limit = LIMITS.get(category, CEILING)
+    limit = CEILING if remote or "receiver" in report else LIMITS.get(category, CEILING)
     prep = row.get("prepNs")
     reasons, gaps = [], []
     receiver = report.get("receiver") or {}
@@ -189,11 +223,11 @@ def assess(row, remote=False):
         gaps.append("TRUNCATED")
     reads = report.get("reads", [])
     history = acquisition(row, report, a7, same, remote)
-    if history == "UNSEEN_IN_EPOCH" or row.get("arm") == "COLD":
-        if (category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or prep != 0 or
+    if history in ("COLD", "UNSEEN_IN_EPOCH") or row.get("arm") == "COLD":
+        if (history != "COLD" or category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or prep != 0 or
                 a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):
             gaps.append("COLD_CONTAMINATION")
-        # The legacy A7 master chain omits offer, licensing and final lane adoption.
+        # Network history alone does not prove licensing or final lane adoption.
         gaps.append("COLD_OWNER_CHAIN")
     if row.get("arm") == "RESIDENT":
         gaps.append("RESIDENCY_AT_ADOPTION")

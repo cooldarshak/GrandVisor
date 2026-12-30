@@ -10,6 +10,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraInitTest {
+    @Test fun build196ProgrammeParentOnlyOverlapsOnAnExactIdlePair() {
+        fun allowed(capacity:Int=5, workers:Int=2, exact:Int?=1080, height:Int?=1080,
+                    reserve:Long=50_310L, heat:Int=0, programme:Int=0, preparing:Int=2, owned:Int=2) =
+            ArchiveCameraInit.pairOverlap(capacity,workers,exact,height,reserve,heat,programme,preparing,owned)
+        assertTrue(allowed())
+        assertTrue(allowed(exact=720,height=720,reserve=12_000L,heat=2,preparing=3,owned=3))
+        assertFalse(allowed(capacity=4))
+        assertFalse(allowed(capacity=9))
+        assertFalse(allowed(workers=1))
+        assertFalse(allowed(workers=3))
+        assertFalse(allowed(exact=null))
+        assertFalse(allowed(height=null))
+        assertFalse(allowed(height=540))
+        assertFalse(allowed(exact=2160,height=2160))
+        assertFalse(allowed(reserve=11_999L))
+        assertFalse(allowed(heat=-1))
+        assertFalse(allowed(heat=3))
+        assertFalse(allowed(programme=1))
+        assertFalse(allowed(preparing=3))
+        assertFalse(allowed(owned=4))
+    }
+
     @Test fun limitedWindowDoesNotChangeMediaIdentityOrModifyAnotherRequest() {
         val shared = F1HlsFeedCapture.PickerMediaWindow(2500L, 0L, 1920000L)
         val limited = shared.withSelectedOnly(true)

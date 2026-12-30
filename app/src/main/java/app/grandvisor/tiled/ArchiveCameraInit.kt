@@ -22,6 +22,16 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var sibling: ArchiveCameraInit<T>? = null
 
     companion object {
+        // Two map requests, one selected camera body, one missing programme
+        // parent, and one slot kept idle for real playback demand. Count
+        // network work, not cameras. A four-slot fallback cannot qualify.
+        fun pairOverlap(capacity: Int, workers: Int, exactHeight: Int?, height: Int?,
+                        reserveMs: Long, thermal: Int, programme: Int,
+                        preparations: Int, owned: Int): Boolean =
+            capacity in 5..8 && workers == 2 && exactHeight != null && exactHeight in 1..1080 &&
+                height == exactHeight && reserveMs >= 12_000L && thermal in 0..2 &&
+                programme == 0 && owned in 0..3 && preparations in 0..owned
+
         // Metadata may finish while Main is sampling the producer clock.
         // Recompute the two independent video lanes at dispatch, charging
         // unfinished maps and actual programme traffic at that instant.

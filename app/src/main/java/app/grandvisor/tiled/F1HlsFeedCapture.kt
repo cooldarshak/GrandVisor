@@ -153,6 +153,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private class PublishedInput(
         override val window: PublishedMediaWindow, val handoff: RollingFeedHandoff<PreparedOffers>?,
     ) : RollingFeedPreparation {
+        override fun reusable(nowMs:Long) = handoff?.reusable(nowMs)==true
         override fun close() { handoff?.clear() }
     }
     private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
@@ -685,6 +686,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val retryPrior = java.util.concurrent.atomic.AtomicReference<PendingPrior?>()
             val waiting = LinkedHashMap<Int, Pair<LoadedVod, ArchiveCameraInit<CameraMap>>>()
             val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
+            // #196: a two-feed edit reused the incoming body, then waited
+            // another full transfer for its missing clock parent. The two
+            // metadata workers are not the device's transport ceiling.
+            val pairHeight = exactHeights[clockLabel]?.takeIf {
+                feeds.size == 2 && incoming.size == 1 && incumbentLabels.singleOrNull() == clockLabel &&
+                    primaryProgramme == clockLabel && editNetwork != null && currentReserve != null &&
+                    productionContext != null && !speculativeMetadata && competing == 0 &&
+                    programmeReserveMs >= 12_000L && initialThermalStatus in 0..2
+            }
+            val pairCapacity = if (pairHeight != null) ArchiveNetworkParallelism.measured(productionContext,5) else 0
+            val pairTarget = if (pairCapacity >= 5) kotlinx.coroutines.CompletableDeferred<PickerMediaWindow>() else null
+            val programmeTask = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>()
             fun overlapIncoming(exact: LoadedVod?, active: java.util.concurrent.atomic.AtomicInteger,
                                 workers: Int): ArchiveCameraInit<CameraMap>? {
                 // Single-programme replay can start the first body while the
@@ -717,6 +730,45 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 val window = earlyWindow ?: return null
                 if (editNetwork == null || editNetwork != metadataScope()) return null
+                fun pairRoom(height: Int?) = ArchiveCameraInit.pairOverlap(pairCapacity,workers,pairHeight,height,
+                    overlapUntil.get()-android.os.SystemClock.elapsedRealtime()+ArchiveCameraChange.METADATA_OVERLAP_MS,
+                    initialThermalStatus,app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                    app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get())
+                if (pairTarget != null && exact != null && exact.offer.feed.label == clockLabel &&
+                    pairRoom(exact.offer.format?.height)) {
+                    val index = feeds.indexOfFirst { it.label == clockLabel }
+                    if (index < 0) return null
+                    val binding = ArchiveCameraInit<CameraMap>()
+                    // A separate child never takes the selected camera's
+                    // slot. Its map may finish first. Never wait on this
+                    // child before starting the mandatory probe.
+                    val task = overlapOwner.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                        try {
+                            val target = pairTarget.await()
+                            val fresh = window() ?: return@launch
+                            if (fresh.selectedOnly || target.selectedOnly ||
+                                !app.grandvisor.PickerWarmSelectionPolicy.sameParent(target,fresh) ||
+                                !pairRoom(exact.offer.format?.height)) return@launch
+                            val owner = coroutineContext[kotlinx.coroutines.Job] ?: return@launch
+                            runInterruptible {
+                                readEarlyCamera(exact,fresh,index,null,pending=binding,programme=true) {
+                                    owner.isActive && editNetwork == metadataScope()
+                                }
+                            }
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (failure: Exception) {
+                            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                "A12_PROGRAMME_OVERLAP fallback=${failure.javaClass.simpleName}")
+                        } finally { binding.close() }
+                    }
+                    if (!programmeTask.compareAndSet(null,task)) {
+                        task.cancel()
+                        binding.close()
+                        return null
+                    }
+                    task.start()
+                    return binding
+                }
                 if (exact == null && active.get() <= workers - 2) retryPrior.get()?.let {
                     if (it.phase === active && retryPrior.compareAndSet(it, null)) it.schedule()
                 }
@@ -747,7 +799,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     // Queued prerequisites cannot consume more than the
                     // active worker limit. Keep a lane for programme refill.
                     fun selected(lane:LoadedVod) = !speculativeMetadata && currentReserve!=null &&
-                        ArchiveCameraInit.selectedOverlap(minOf(workers,workerLimit),active.get(),
+                        ArchiveCameraInit.selectedOverlap(if (pairRoom(pairHeight)) 4 else minOf(workers,workerLimit),active.get(),
                             app.grandvisor.MediaOriginRecovery.programmeReads.get(),
                             app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get(),
                             remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height)
@@ -823,6 +875,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                                 "A12_SELECTED_OVERLAP lane=$index workers=$workers active=${active.get()} reserveMs=${remaining()}")
                                     }
                                     readEarlyCamera(lane, target, index, null, pending = pending,
+                                        afterReservation = { pairTarget?.complete(target) },
                                         spareRead = { !limited && slots == 1 && spare() }) {
                                         task?.isActive == true && editNetwork == metadataScope()
                                     }
@@ -1140,6 +1193,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         }
                     } else runInterruptible(Dispatchers.IO) { preparedSession.prepare(probePosition,observedClock) }
                     earlyReads.forEach { it.cancel() }
+                    programmeTask.get()?.cancel()
                     val probeReadyMs = android.os.SystemClock.elapsedRealtime()
                     // Optional catch-up shares the existing bounded prefetch lane
                     // and overlaps remaining sidecar work; it never blocks preflight.
@@ -1212,6 +1266,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private fun readEarlyCamera(lane: LoadedVod, target: PickerMediaWindow, index: Int, digest: String?,
                                 replay: FiniteArchiveMetadataReuse.Scope? = null,
                                 pending: ArchiveCameraInit<CameraMap>? = null,
+                                programme: Boolean = false,
+                                afterReservation: (() -> Unit)? = null,
                                 spareRead: () -> Boolean = { false },
                                 admitted: () -> Boolean = { true }) {
         val reuse = replay ?: finiteReuse ?: return
@@ -1251,11 +1307,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val reservation = reuse.reserveCameraBody(resource, ticket, network, estimate, known?.let { resource.key(it.digest) })
             ?: return
         try {
-            if (!current() || !binding.attach { init ->
+            if (!current() || (programme && !flights.vacantForTrial(resource)) || !binding.attach { init ->
                     val key = resource.key(init.digest)
                     if (init.network != network || !current() || reuse.hasFragments(listOf(key), budget, network)) null
                     else flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label, target.programmeStartUs))
                 }) return
+            afterReservation?.invoke()
             val read = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.VIDEO, number, index, 0L)
             if (read != null) read.history = reuse.bodyHistory(resource)
             val response = reader.read(uri, limit, segment.byteRangeOffset, segment.byteRangeLength,
@@ -1282,10 +1339,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     ::current, store = { remaining ->
                         read?.published(early)
                         reuse.rememberReplayFragment(key, body, remaining, budget, ticket, network,
-                            optional = true, expiresAtMs = expiry, early = early)
+                            optional = true, expiresAtMs = expiry, early = early, programme = programme)
                     }, publish = { publisher.finish(body, response.metadataFreshness, network, early) }) ?: return
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                    "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored parallelInit=${pending != null}")
+                    "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored parallelInit=${pending != null} programme=$programme")
             } finally {
                 binding.close()
                 response.bytes.fill(0)

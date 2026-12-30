@@ -25,6 +25,44 @@ internal object A12Report {
         }
     }
 
+    // The requested arm is a plan, not evidence of where the bytes came from.
+    // A7 verifies the network chain but may also see its own early video read
+    // used via a cache or join. Preserve those paths separately from cold.
+    private fun origin(evidence: JSONObject, prep: Long, same: Boolean): String {
+        val a7 = evidence.getJSONObject("a7")
+        if (!same || evidence.optInt("dropped") > 0) return "UNKNOWN"
+        if (evidence.has("receiver") || a7.opt("senderOnly") != false) return "OWNER_UNVERIFIED"
+        val category = a7.optString("category")
+        if (category == "MOVING" || category == "INSTALLED") return category
+        val intent = evidence.optJSONObject("atIntent") ?: return "UNKNOWN"
+        if (intent.optInt("incomingCount",-1) != 1) return "MULTIPLE_OR_REMOVAL"
+        val lane = intent.optInt("visibleCount",-1)
+        if (lane <= 0) return "UNKNOWN"
+        val incoming = evidence.rows("reads").filter { it.optInt("lane",-1) == lane }
+        val video = incoming.filter { it.optString("role") == "VIDEO" }
+        val history = a7.optString("bodyHistory")
+        val fetched = incoming.filter { it.optLong("requestId") > 0 &&
+            it.optBoolean("completed") && it.optLong("bytes") > 0 }.map { it.optString("role") }.toSet()
+        return when {
+            incoming.any { it.optString("source") == "JOINED" } -> "JOINED"
+            category == "PREPARED" && video.isNotEmpty() && video.all {
+                it.optString("source") == "CACHE" && it.optBoolean("completed") && it.optLong("bytes") > 0
+            } -> "BODY_RESIDENT"
+            video.any { it.optString("source") == "CACHE" } -> "BODY_REUSED"
+            category != "FRESH_NETWORK" -> "UNKNOWN"
+            history == "REFETCH" -> "REFETCH"
+            history != "UNSEEN_IN_EPOCH" || "VIDEO" !in fetched -> "UNKNOWN"
+            a7.optBoolean("coldCamera") && a7.optString("missingAtApply") == "MASTER" &&
+                prep == 0L && incoming.none { it.has("source") } &&
+                fetched.containsAll(listOf("MASTER","VIDEO_PLAYLIST","INIT")) -> "COLD"
+            a7.optString("missingAtApply") == "VIDEO" -> "METADATA_AT_APPLY"
+            a7.optString("missingAtApply") == "INIT" -> "PLAYLIST_AT_APPLY"
+            a7.optString("missingAtApply") == "PLAYLIST" -> "MASTER_AT_APPLY"
+            prep > 0L -> "PREWORK"
+            else -> "FRESH_BODY_ONLY"
+        }
+    }
+
     fun observe(row: JSONObject, report: JSONObject) {
         if (row.has("report")) return // Duplicate terminal callbacks cannot rewrite evidence.
         val start = row.optLong("intentNs",-1)
@@ -38,15 +76,16 @@ internal object A12Report {
         val same = id > 0 && report.optLong("intent",-1) == id && report.optLong("id",-1) == id &&
             timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
-            .put("a7",a7.select("intent category coldCamera bodyHistory continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
+            .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("events",trace?.optJSONArray("events"))
             .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
                 "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
             .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports worstNs"))
-            .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs predecodeAtApply"))
+            .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingAlreadyInstalled pendingPreviouslySelected"))
+            .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs choiceToApplyMs applyToTraceMs predecodeAtApply"))
             .put("reads",JSONArray(timing.rows("reads").map {
-                it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs completed source bytes discardedBodyBytes beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
+                it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs beginMs endMs storedFromTraceMs waitMs completed source bodyHistory bytes discardedBodyBytes beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
             }))
         for (key in listOf("groups","arms","missedCuts","boundaries","forecasts","abandonedParents")) {
             evidence.put(key,JSONArray(timing.rows(key).map {
@@ -79,12 +118,15 @@ internal object A12Report {
         // A fast submission cannot prove presentation.
         if (submitted) row.put("submissionNs",end-start)
         val category = a7.optString("category")
-        val limit = when (category) {
+        // Sender-side residency does not establish receiver-side residency.
+        val limit = if (receiver != null) CEILING else when (category) {
             "MOVING" -> 100_000_000L
             "PREPARED" -> 300_000_000L
             else -> CEILING
         }
         val prep = row.optLong("prepNs",-1)
+        val origin = origin(evidence,prep,same)
+        row.put("origin",origin)
         val elapsed = end - start
         val late = (moving || submitted) && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
             upper != null && receiver != null && receiver.optLong("receiverMotionNs",-1) >= limit
@@ -110,9 +152,8 @@ internal object A12Report {
             evidence.optInt("dropped") > 0 -> "TRUNCATED"
             a7.opt("continuityObserved") != true -> "CONTINUITY_UNVERIFIED"
             prep < 0 -> "PREPARATION_UNKNOWN"
-            row.optString("arm") == "COLD" && (!a7.optBoolean("coldCamera") ||
-                a7.optString("bodyHistory") != "UNSEEN_IN_EPOCH" || prep > 0) -> "COLD_UNVERIFIED"
-            row.optString("arm") == "RESIDENT" && category != "PREPARED" -> "RESIDENCY_UNVERIFIED"
+            row.optString("arm") == "COLD" && origin != "COLD" -> "COLD_UNVERIFIED"
+            row.optString("arm") == "RESIDENT" && origin != "BODY_RESIDENT" -> "RESIDENCY_UNVERIFIED"
             else -> null
         }
         if (moving) {
@@ -195,13 +236,22 @@ internal object A12Report {
             "$verdict " + rows.count { (if (it.optBoolean("missed")) "Fail" else it.optString("timing","Open")) == verdict }
         })
         appendLine("Intent " + distribution(times))
+        for ((origin,group) in rows.groupBy { it.optString("origin","UNKNOWN") }.toSortedMap()) {
+            val observed = group.mapNotNull { (it.opt("elapsedNs") as? Number)?.toLong() }
+            appendLine("Origin $origin · ${group.size} initiated · ${observed.size} confirmed · " + distribution(observed))
+        }
         val submissions=rows.mapNotNull { (it.opt("submissionNs") as? Number)?.toLong() }
         if (submissions.isNotEmpty()) {
             appendLine("TextureView submissions only · display unverified · "+distribution(submissions))
-            appendLine("Already late at submission · "+submissions.count { it>=CEILING })
+            appendLine("Already late at submission · "+rows.count {
+                val ns = it.optLong("submissionNs",-1)
+                ns >= 0 && (ns >= it.optLong("limitNs",CEILING) ||
+                    it.optString("origin") != "MOVING" && it.optLong("prepNs",-1) >= CEILING-ns)
+            })
         }
         appendLine("With preparation " + distribution(rows.mapNotNull {
-            if (it.has("elapsedNs") && it.optLong("prepNs",-1) >= 0) it.optLong("elapsedNs")+it.optLong("prepNs") else null
+            if (it.has("elapsedNs") && it.optLong("prepNs",-1) >= 0 && it.optString("origin") != "MOVING")
+                it.optLong("elapsedNs")+it.optLong("prepNs") else null
         }))
         val remote = rows.filter { it.optJSONObject("report")?.has("receiver")==true }.mapNotNull { (it.opt("upperBoundNs") as? Number)?.toLong() }
         if (remote.isNotEmpty()) {
@@ -215,9 +265,15 @@ internal object A12Report {
         for ((title,row) in listOf("First failure" to first,"Worst" to worst,"First gap" to all.firstOrNull { it.optString("state")=="OPEN" })) {
             if (row == null) continue
             val receipt = row.optJSONObject("report")
-            val elapsed = row.optLong("elapsedNs",row.optLong("submissionNs",row.optLong("upperBoundNs")))
-            val over = maxOf(0L,elapsed-row.optLong("limitNs",CEILING),elapsed+row.optLong("prepNs")-CEILING)
-            appendLine("$title · ${row.optString("experiment")} #${row.optInt("index")} ${row.optString("reason")} · over $over ns")
+            val local = receipt?.optJSONObject("receiver")?.optLong("receiverMotionNs",-1) ?: -1L
+            val elapsed = row.optLong("elapsedNs",row.optLong("submissionNs",local))
+            val prep = if (row.optString("origin")=="MOVING" || local >= 0) 0L else row.optLong("prepNs")
+            val over = when {
+                elapsed < 0 || local in 0L until CEILING -> "unknown"
+                local >= CEILING -> "at least ${local-CEILING} ns"
+                else -> "${maxOf(0L,elapsed-row.optLong("limitNs",CEILING),elapsed+prep-CEILING)} ns"
+            }
+            appendLine("$title · ${row.optString("experiment")} #${row.optInt("index")} ${row.optString("reason")} · over $over")
             appendLine("${row.optString("driver","?")} → ${row.optString("actualDriver","?")} · ${row.optInt("feedCount")} feeds · ${row.optString("requestedHeight","?")} → ${row.optString("actualHeight","?")}p")
             appendLine("Intent → first → second ns · ${row.optString("intentNs","?")} → ${receipt?.optString("firstMovingNs","?")} → ${receipt?.optString("confirmedMovingNs","?")}")
             val picker = receipt?.optJSONObject("picker")
@@ -298,7 +354,7 @@ internal object A12Report {
                         val name = "events-$index.jsonl"
                         logs.put(name)
                         write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
                                 .put("report",row.optJSONObject("report")).put("run",serial).toString()
                         })
                     }

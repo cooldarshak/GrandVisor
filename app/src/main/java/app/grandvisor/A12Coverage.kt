@@ -9,7 +9,7 @@ internal class A12Coverage(private val current: JSONObject) {
     private data class Key(
         val cell: String, val owner: String, val device: String, val candidate: String,
         val qualification: Boolean, val experiment: String, val arm: String, val operation: String,
-        val controller: String, val readiness: String, val feeds: Int, val phaseCount: Int
+        val controller: String, val readiness: String, val origin: String, val feeds: Int, val phaseCount: Int
     )
     private class Counts {
         var initiated = 0
@@ -48,7 +48,7 @@ internal class A12Coverage(private val current: JSONObject) {
             return Key(route,run.optString("ownerMode"),run.optString("device"),
                 row.optString("candidate",run.optString("candidate")),run.optBoolean("qualification"),exp,
                 row.optString("arm"),op,row.optString("controller",if (op.startsWith("DIRECTOR")) "DIRECTOR" else "PICKER"),
-                readiness,row.optInt("feedCount"),if (exp=="E6") run.optInt("frames") else 0)
+                readiness,row.optString("origin","UNKNOWN"),row.optInt("feedCount"),if (exp=="E6") run.optInt("frames") else 0)
         }
         val attempted = hashSetOf<Int>()
         val previous = run.optJSONObject("done")
@@ -121,7 +121,7 @@ internal class A12Coverage(private val current: JSONObject) {
         JSONObject().put("cell",k.cell).put("ownerMode",k.owner).put("device",k.device)
             .put("candidate",k.candidate).put("qualification",k.qualification).put("experiment",k.experiment)
             .put("arm",k.arm).put("operation",k.operation).put("feedCount",k.feeds)
-            .put("controller",k.controller).put("readiness",k.readiness)
+            .put("controller",k.controller).put("readiness",k.readiness).put("origin",k.origin)
             .put("initiated",v.initiated).put("confirmed",v.confirmed).put("failed",v.failures)
             .put("gaps",v.gaps).put("sessions",v.sessions.size).put("unrestored",v.runIds.any { it in unrestored })
             .put("remainingAttempts",(100-v.initiated).coerceAtLeast(0))
@@ -138,7 +138,7 @@ internal class A12Coverage(private val current: JSONObject) {
             (current.optString("candidate")=="BASELINE" || it.candidate == current.optString("candidate")) &&
             it.device == current.optString("device") &&
             it.qualification == current.optBoolean("qualification") }
-        for ((experiment, entries) in groups.entries.groupBy { it.key.experiment+" · "+it.key.candidate }.toSortedMap()) {
+        for ((experiment, entries) in groups.entries.groupBy { it.key.experiment+" · "+it.key.candidate+" · "+it.key.origin }.toSortedMap()) {
             val counts = entries.map { it.value }
             val started = counts.sumOf { it.initiated }
             val failed = counts.sumOf { it.failures }

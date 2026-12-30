@@ -8,6 +8,7 @@ import app.grandvisor.PickerWarmSelectionPolicy
  * path remains authoritative when timing, request identity or freshness changes. */
 internal interface RollingFeedPreparation : AutoCloseable {
     val window: PublishedMediaWindow
+    fun reusable(nowMs:Long):Boolean
 }
 
 internal class RollingFeedAuthority(
@@ -39,6 +40,13 @@ internal class RollingFeedHandoff<T : Any>(
     private val expiresMs = minOf(responseExpiryMs, startedMs + PickerWarmSelectionPolicy.PICKER_BUDGET_MS)
     private val beginsMs = startedMs
 
+    // Checking eligibility does not consume the single-use offer or extend
+    // its TTL. take() still checks the actual transport, offer and timeline.
+    @Synchronized fun reusable(nowMs:Long):Boolean {
+        val owned=pending ?: return false
+        return nowMs in beginsMs until expiresMs && network.known && owned.authority.network()==network
+    }
+
     @Synchronized fun clear() { pending = null }
 
     /** Internal labels may be rebound to the successor graph's lane labels.
@@ -62,4 +70,27 @@ internal class RollingFeedHandoff<T : Any>(
         pending = null
         return prepared.value
     }
+}
+
+/** Main-thread ownership transfer between consecutive selections on the same
+ * output. No new cache, media body, licence, subscriber or deadline. */
+internal object PublishedProbeReuse {
+    fun move(previous:MutableMap<F1DashFeedCapture.Feed,RollingFeedPreparation>,
+             next:MutableMap<F1DashFeedCapture.Feed,RollingFeedPreparation>,
+             requests:List<F1DashFeedCapture.Feed>,nowMs:Long,sameOwner:Boolean):Int {
+        if (!sameOwner || previous===next) return 0
+        var count=0
+        for (feed in requests) {
+            val probe=previous[feed] ?: continue
+            if (feed in next || !probe.reusable(nowMs)) continue
+            previous.remove(feed)
+            next[feed]=probe
+            count++
+        }
+        return count
+    }
+
+    fun skipLookup(active:Boolean,ageMs:Long,complete:Boolean):Boolean =
+        ageMs in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS &&
+            (active || complete || ageMs<200L)
 }
