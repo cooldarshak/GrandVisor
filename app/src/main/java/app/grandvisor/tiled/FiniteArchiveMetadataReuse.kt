@@ -1397,6 +1397,17 @@ internal class FiniteArchiveMetadataReuse(
                                    expiresAtMs:Long=Long.MAX_VALUE,early:EarlyInput?=null):Boolean =
             snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
                 networkScope=network,optional=optional,positionUs=positionUs,programme=programme,expiresAtMs=expiresAtMs,early=early)
+        // Only the committed playback graph can attest to retirement. The
+        // predicate must read volatile identities only, never acquire a lock.
+        // It is checked at admission and never stored in the cache.
+        fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
+                                   network:Any,optional:Boolean,positionUs:Long?=null,programme:Boolean=false,
+                                   expiresAtMs:Long=Long.MAX_VALUE,early:EarlyInput?=null,
+                                   committedMainOnly: () -> Boolean):Boolean =
+            snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
+                networkScope=network,optional=optional,positionUs=positionUs,programme=programme,
+                expiresAtMs=expiresAtMs,early=early,
+                committedMainOnly=committedMainOnly.takeIf { pickerArchiveAccess?.staging != true && expectedReceipt == null })
         // Capture the exact new holder and its parents in the store's
         // critical section. A missing or stale prerequisite loses evidence,
         // without changing normal retention or later demand validation.
@@ -1945,7 +1956,8 @@ internal class FiniteArchiveMetadataReuse(
                                                 positionUs:Long?=null,programme:Boolean=false,
                                                 // Default arguments run before this synchronized method acquires the lock.
                                                 receivedAt:Long=nowMs(),expiresAtMs:Long=Long.MAX_VALUE,
-                                                early:EarlyInput?=null):Boolean{
+                                                early:EarlyInput?=null,
+                                                committedMainOnly:(() -> Boolean)?=null):Boolean{
         fun reject(reason:String):Boolean {
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
@@ -2089,10 +2101,49 @@ internal class FiniteArchiveMetadataReuse(
             var freeSlots=slots-fragments.size
             var priorSize = 0
             for ((old,value) in fragments) {
+                // A borrowed backing stays charged even after retirement.
+                // Never count it during preflight or evict others for a
+                // same-key replacement which cannot be published.
+                if (value.copies != 0) {
+                    if (old==key) return reject("COPY_IN_PROGRESS")
+                    continue
+                }
                 if (old==key || reclaimable(old,value)) {
                     if (old == key) priorSize = value.bytes.size
                     free+=value.bytes.size
                     freeSlots++
+                }
+            }
+            // #195 group 425. After a committed switch back to the
+            // programme, a 32 MiB tier still held ten retired camera
+            // copies. Only on an otherwise unavoidable bypass, trade at
+            // most four of those for one requested parent. Never borrow
+            // programme, preview, in-flight, undo or selected capacity.
+            var retiredCameras: Set<FragmentKey>? = null
+            if ((free<bytes.size || freeSlots<1) && editing && programme && !nextProgramme &&
+                committedMainOnly != null && cursor(now) == at && key !in fragments &&
+                pendingCameraBytes.isEmpty() && committedMainOnly()) {
+                val victims = fragments.entries.asSequence().filter { (old, value) ->
+                    !value.programme && !value.optional && !value.reserved(now) && value.copies == 0 &&
+                        value.networkScope == networkScope && old.discontinuity == key.discontinuity &&
+                        old.durationUs == key.durationUs && old.startUs >= 0 && old.startUs < key.startUs &&
+                        (key.startUs-old.startUs) % key.durationUs == 0L &&
+                        old.startUs-at > -old.durationUs && (old.startUs-at)/old.durationUs < 2L
+                }.sortedByDescending { it.value.bytes.size }.take(4)
+                // Prove this trade independently. Never mix in a different
+                // network, programme or a reservation from the normal plan.
+                free=cap-fragmentBytes
+                freeSlots=slots-fragments.size
+                val planned = linkedSetOf<FragmentKey>()
+                for ((old, value) in victims) {
+                    planned.add(old)
+                    free+=value.bytes.size
+                    freeSlots++
+                    if (free>=bytes.size && freeSlots>=1) break
+                }
+                if (free>=bytes.size && freeSlots>=1) {
+                    if (!committedMainOnly() || nowMs()>=expires) return reject("RETIRED_OWNER_CHANGED")
+                    retiredCameras=planned
                 }
             }
             if (free<bytes.size || freeSlots<1) {
@@ -2116,7 +2167,10 @@ internal class FiniteArchiveMetadataReuse(
                 var old: FragmentKey? = null
                 var best = -1
                 for ((candidate, entry) in fragments) {
-                    if (candidate == key || entry.copies != 0 || !reclaimable(candidate,entry)) continue
+                    if (candidate == key || entry.copies != 0) continue
+                    if (retiredCameras != null) {
+                        if (candidate !in retiredCameras) continue
+                    } else if (!reclaimable(candidate,entry)) continue
                     val priority = when {
                         candidate.startUs-at <= -10_000_000L-candidate.durationUs -> 4
                         candidate.startUs > key.startUs -> 3
@@ -2146,7 +2200,10 @@ internal class FiniteArchiveMetadataReuse(
                 fragmentBytes-=victim.bytes.size
                 if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size
                 retireFragment(victim)
-                if (rotated(old,victim)) {
+                if (retiredCameras != null) {
+                    rolling=true
+                    removed(old,"RETIRED_ONBOARD")
+                } else if (rotated(old,victim)) {
                     rolling=true
                     removed(old,"LAYOUT_ROTATION")
                 } else removed(old,"CLOSER_DEMAND")

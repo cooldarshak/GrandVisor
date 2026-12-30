@@ -7,6 +7,88 @@ class ArchiveSourceRetentionTest {
     private fun key(n:Int) = FiniteArchiveMetadataReuse.FragmentKey(
         "source$n",0,1,"init",n*5_760_000L,5_760_000L,0)
 
+    @Test fun build195MainOnlyCanReplaceRetiredOnboardsButNeverUndoOrSelectedCameras() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=true) { 100L }
+        val scope = cache.scope("ua","auth","ent")
+        val ticket = scope.fragmentTicket()!!
+        val main = (420..421).map(::key)
+        val cameras = (0..5).map { key(421+it%2).copy(uri="driver$it") }
+        val cap = (main.size+cameras.size).toLong()
+        for (k in main+cameras) assertTrue(scope.rememberReplayFragment(k,byteArrayOf(1),
+            30_000L,cap,ticket,"wifi",false,programme=k in main))
+        scope.playbackPosition(key(421).startUs+500_000L)
+        scope.noteCameraEdit()
+        assertEquals(1,scope.retainForUndo(listOf(cameras[0]),"wifi"))
+        assertEquals(setOf(0),scope.prioritizeCamera(listOf(cameras[1]),cap,"wifi"))
+        val target = key(425).copy(length=4)
+        fun store(proof: () -> Boolean) = scope.rememberReplayFragment(target,ByteArray(4),
+            30_000L,cap,ticket,"wifi",false,programme=true,committedMainOnly=proof)
+        assertFalse(store { false })
+        var current=true
+        assertFalse(store { current.also { current=false } })
+        assertTrue(scope.hasFragments(main+cameras,cap,"wifi"))
+        assertTrue(store { true })
+        assertEquals(cap,scope.retainedBytes())
+        assertTrue(scope.hasFragments(main+cameras.take(2)+target,cap,"wifi"))
+        assertNull(scope.fragment(cameras.last(),cap,"wifi"))
+        cache.clear()
+    }
+
+    @Test fun mainOnlyBypassIsAtomicAcrossStaleClockForeignTimelineAndInsufficientVictims() {
+        for (reason in listOf("paused","stale","foreign","discontinuity","unaligned","expiredEdit",
+            "overLimit","undo","optional","staleTicket")) {
+            var now=0L
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots=true) { now }
+            val scope = cache.scope("ua","auth","ent")
+            val ticket = scope.fragmentTicket()!!
+            val cameras = (0..4).map { key(421).copy(uri="driver$it") }
+            for (k in cameras) assertTrue(scope.rememberReplayFragment(k,byteArrayOf(1),
+                30_000L,5L,ticket,"wifi",reason=="optional"))
+            scope.noteCameraEdit()
+            if (reason=="expiredEdit") now=10_001L
+            scope.playbackPosition(key(421).startUs,reason!="paused")
+            if (reason=="stale") now=2_001L
+            if (reason=="undo") assertEquals(2,scope.retainForUndo(cameras.take(2),"wifi"))
+            val size = if (reason=="overLimit") 5 else 4
+            val target = key(425).copy(length=size.toLong(),
+                discontinuity=if (reason=="discontinuity") 1 else 0,
+                startUs=key(425).startUs+if (reason=="unaligned") 1 else 0)
+            assertFalse(reason,scope.rememberReplayFragment(target,ByteArray(size),
+                30_000L,5L,if (reason=="staleTicket") ticket+1 else ticket,
+                if (reason=="foreign") "other" else "wifi",false,programme=true,committedMainOnly={true}))
+            assertTrue(reason,scope.hasFragments(cameras,5L,"wifi"))
+            cache.clear()
+        }
+    }
+
+    @Test fun borrowedCopyCannotFundAnotherEvictionDuringPreflight() {
+        var check: (() -> Unit)? = null
+        var reads=0
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true) {
+            if (++reads==2) check?.invoke()
+            0L
+        }
+        val scope=cache.scope("ua","auth","ent")
+        val ticket=scope.fragmentTicket()!!
+        val cameras=listOf(key(421),key(422))
+        for (k in cameras) assertTrue(scope.rememberReplayFragment(k,byteArrayOf(1),
+            30_000L,2L,ticket,"wifi",false))
+        scope.noteCameraEdit()
+        scope.playbackPosition(key(421).startUs)
+        var ran=false
+        check={
+            ran=true
+            assertFalse(scope.rememberReplayFragment(key(425).copy(length=2),ByteArray(2),
+                30_000L,2L,ticket,"wifi",false,programme=true,committedMainOnly={true}))
+        }
+        reads=0
+        val window=PrebuiltCameraCut.Window(ticket,"wifi",key(421).startUs,key(421).durationUs)
+        assertNotNull(scope.prebuiltInputs(cameras.take(1),window))
+        assertTrue(ran)
+        assertTrue(scope.hasFragments(cameras,2L,"wifi"))
+        cache.clear()
+    }
+
     @Test fun build30ProgrammeAdmissionPreservesCompanionsBeforeSpentOnboards() {
         val cache = FiniteArchiveMetadataReuse(replaySnapshots=true) { 100L }
         val scope = cache.scope("ua","auth","ent")

@@ -43,3 +43,11 @@ E4 runs the matched picker and injected Director pair under both baseline and ac
 E5 now rotates baseline, admission and reuse over a four-step sequence. Each block starts on the main programme, adds three cameras, adds a fourth, replaces one and returns to main only. The driver ordering is seeded per round across paths. A missing setup leaves the dependent step open. The original 1–10 feed network and resident sweeps still run. A single explicitly selected path still runs by itself.
 
 The acquisition path requires local or sender-owned delivery. Admission and reuse require a local clear archive with control over the video graph. A remote or protected owner that cannot support a comparison reports that limitation. No arm forces a second decoder or changes ordinary playback policy. Having a scheduled case proves neither that its optimisation was used nor that the result met the deadline.
+
+## Programme refill and retention after build 196
+
+A waiting Director request can resume when the final programme read closes. The notification grants no permission to read. The sender rechecks the epoch, programme, account, network, output, recent demand, current assignment and normal admission checks. The waiter expires after five seconds, can be replaced on a fresh observation and is cancelled on reset. This applies to shared Director preparation, including published windows where the app owns acquisition. A receiver that owns its own transport still controls that transport.
+
+For finite clear HEVC replay, an installed advancing main-only graph can identify retired cache entries. Under pressure the cache can replace up to four unreserved camera copies with a requested programme parent. The owner hint expires after 750 ms. The cache retains its byte and slot limits. A visible multi-camera layout, optional read, stale clock, active copy, reservation or unverified owner cannot grant this exception. The diagnostic eviction reason is RETIRED_ONBOARD. Secure sessions, live streams and opaque receivers do not expose these replay bodies.
+
+The motivating phone log had programme-read gaps of roughly 84 and 66 ms during a Director wait and a bypassed 3,977,107-byte programme body at group 425. These are historical observations. Compare detection-to-read delay and repeated programme requests on a fresh run before attributing a speedup to these changes.

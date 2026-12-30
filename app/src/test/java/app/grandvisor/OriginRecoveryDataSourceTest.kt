@@ -5,6 +5,12 @@ import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import java.io.FileNotFoundException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -63,6 +69,77 @@ class OriginRecoveryDataSourceTest {
     }
     private fun wrap(source: Source, gate: OriginRecoveryGate, speculative: Boolean = false) =
         OriginRecoveryDataSource(source, gate, ::observe, speculative)
+
+    @Test fun directorWakesOnlyOnLastConfirmedProgrammeRelease() = runBlocking {
+        val gate = OriginRecoveryGate()
+        val transport = Source(uri)
+        val first = OriginRecoveryDataSource(Source(uri),gate,::observe,nativeAdmission=true)
+        val second = OriginRecoveryDataSource(transport,gate,::observe,nativeAdmission=true)
+        val extra = OriginRecoveryDataSource(Source(uri),gate,::observe,
+            priority=OriginRecoveryPriority.PREPARATION,nativeAdmission=true)
+        withTimeout(2_000L) {
+            MediaOriginRecovery.awaitProgrammeIdle()
+            try {
+                first.open(spec)
+                second.open(spec)
+                extra.open(spec)
+                var wakes = 0
+                val pending = launch(start=CoroutineStart.UNDISPATCHED) {
+                    MediaOriginRecovery.awaitProgrammeIdle()
+                    wakes++
+                }
+                extra.close()
+                first.close()
+                first.close()
+                yield()
+                assertEquals(0,wakes)
+                transport.closeFailure = java.io.IOException("close not confirmed")
+                assertThrows(java.io.IOException::class.java) { second.close() }
+                yield()
+                assertEquals(0,wakes)
+                transport.closeFailure = null
+                second.close()
+                pending.join()
+                second.close()
+                assertEquals(1,wakes)
+                assertEquals(0,MediaOriginRecovery.programmeReads.get())
+                MediaOriginRecovery.awaitProgrammeIdle()
+            } finally {
+                transport.closeFailure = null
+                first.close()
+                second.close()
+                extra.close()
+            }
+        }
+    }
+
+    @Test fun cancelledWaiterAndImmediateRefillCannotWakeStaleDemand() = runBlocking {
+        val gate = OriginRecoveryGate()
+        val programme = OriginRecoveryDataSource(Source(uri),gate,::observe,nativeAdmission=true)
+        withTimeout(2_000L) {
+            try {
+                programme.open(spec)
+                val stale = launch(start=CoroutineStart.UNDISPATCHED) {
+                    MediaOriginRecovery.awaitProgrammeIdle()
+                    fail("revoked demand resumed")
+                }
+                val pending = launch(start=CoroutineStart.UNDISPATCHED) {
+                    MediaOriginRecovery.awaitProgrammeIdle()
+                }
+                stale.cancelAndJoin()
+                programme.close()
+                programme.open(spec) // another refill before the waiting looper runs
+                yield()
+                assertTrue(pending.isActive)
+                programme.close()
+                pending.join()
+                assertTrue(stale.isCancelled)
+                assertTrue(pending.isCompleted)
+            } finally {
+                programme.close()
+            }
+        }
+    }
 
     @Test fun forwardsOpenedHeadersThroughBothArchiveWrappers() {
         val headers = mapOf("Cache-Control" to listOf("max-age=120"), "Accept-Ranges" to listOf("bytes"))

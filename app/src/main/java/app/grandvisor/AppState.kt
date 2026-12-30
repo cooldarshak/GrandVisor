@@ -12240,6 +12240,7 @@ class AppState(
 
     private fun traceSelection(contentId: Long, channels: List<Channel>, origin: String,
                                input: PlanA31InputReceipt? = null): SelectionPresentationTrace? {
+        singleDecoderScenePlayer?.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
         // A new tap can beat the 200 ms trace finalizer after frames already
         // arrived. Preserve that evidence instead of classifying a completed edit as cancelled.
         finishSelectionTrace(selectionTrace?.motionOutcome() ?: "SUPERSEDED")
@@ -13132,7 +13133,10 @@ class AppState(
     }
 
     private fun withdrawCameraWork(keepInstalledPicker: Boolean = false, keepRequested: Boolean = false) {
-        if (!keepRequested) selectedInputs.clear()
+        if (!keepRequested) {
+            cancelDirectorReadWait()
+            selectedInputs.clear()
+        }
         idleHeaders.cancel(android.os.SystemClock.elapsedRealtime())
         idleHeaderWorkers.clear()
         if (!keepRequested || publishedFeedHandoff?.authorized?.invoke() != true) clearPublishedPreparation()
@@ -15799,6 +15803,16 @@ class AppState(
                         val speed = playbackSpeed
                         val advancing = player.isPlaying
                         val readEpoch = activeScene.playbackDemandEpoch()
+                        val committed=installedOwner.installedArchiveAtlas
+                        val submitted=submittedClearScene
+                        activeScene.observeMainOnlyCommit(readEpoch,
+                            advancing && !isLive && !castPlaybackHandedOff && !archiveCompositionStarting &&
+                            cameraPublication==null && !selectionLayoutPending && planA22SelectionSettled &&
+                            observedActiveVideoDecoders==1 && tiles.singleOrNull()===host && host.audible &&
+                            picker==null && priorCameraDemand.isEmpty() && !installedOwner.recoveringProgramme &&
+                            committed!=null && submitted!=null && isInstalledClearSceneOwner(installedOwner,committed) &&
+                            submitted.atlasGeneration==committed.generation && submitted.sourceRevision==committed.sourceRevision &&
+                            submitted.windows.singleOrNull()?.id==host.id && videoSpliceVisibleSlots(committed)==null)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             activeScene.updateNativePlaybackDemand(position, buffered, speed, advancing,
                                 optionalDemand.first, optionalDemand.second, optionalDemand.third, readEpoch)
@@ -20250,6 +20264,7 @@ class AppState(
     }
 
     private fun resetDirector(mode: DirectorMode) {
+        cancelDirectorReadWait()
         smartDirector.reset()
         directorSuggestion = null
         directorEdit = null
@@ -21587,9 +21602,62 @@ class AppState(
     private var priorCameraDemand: List<Channel> = emptyList()
     private var priorCameraDemandMs = -1L
     private var priorCameraEpoch = -1L
+    private var directorReadWait: Job? = null
+    private var directorReadOwner: Tile? = null
+    private var directorReadObservedMs = -1L
+
+    private fun cancelDirectorReadWait() {
+        directorReadWait?.cancel()
+        directorReadWait=null
+        directorReadOwner=null
+        directorReadObservedMs=-1L
+    }
+
+    // A programme read may finish between consecutive timing samples.
+    // Re-enter normal admission once, with the current playback window.
+    private fun waitForDirectorRead(programme:Tile,channels:List<Channel>,now:Long) {
+        if (directorReadOwner !== programme || priorCameraEpoch!=hudClockEpoch || channels!=priorCameraDemand)
+            cancelDirectorReadWait()
+        directorReadObservedMs=now
+        if (directorReadWait?.isActive==true) return
+        val epoch=hudClockEpoch
+        val network=DefaultNetworkEpoch.snapshot()
+        val cast=castPreparationGeneration
+        val display=externalDisplayGeneration
+        val account=api
+        directorReadOwner=programme
+        val job=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val waiter=coroutineContext[Job]
+                kotlinx.coroutines.withTimeoutOrNull(5000L) {
+                    MediaOriginRecovery.awaitProgrammeIdle()
+                    if (directorReadWait !== waiter || directorReadOwner !== programme) return@withTimeoutOrNull
+                    if (epoch!=hudClockEpoch || network!=DefaultNetworkEpoch.snapshot() || cast!=castPreparationGeneration ||
+                        display!=externalDisplayGeneration || api!==account || auth!=AuthState.SIGNED_IN ||
+                        channels!=priorCameraDemand || settings.directorMode!=DirectorMode.AUTO ||
+                        cameraRecovery.level<CameraLevel.METADATA || programme !in tiles || !programme.audible ||
+                        !playing || inPip || benchmarkSeekPending ||
+                        android.os.SystemClock.elapsedRealtime()-directorReadObservedMs !in 0L..500L) return@withTimeoutOrNull
+                    val pending=channels.filterNot { isPlaying(programme.contentId,it) }
+                    if (pending.isNotEmpty()) acquireDirectorDemand(programme,pending)
+                }
+            } finally {
+                if (directorReadWait === coroutineContext[Job]) {
+                    directorReadWait=null
+                    directorReadOwner=null
+                }
+            }
+        }
+        directorReadWait=job
+        job.start()
+    }
+
     private fun prepareDirectorDemand(programme: Tile, visits: List<DirectorPitVisit>, shots: List<DirectorShot>) {
         if (settings.directorMode != DirectorMode.AUTO ||
-            cameraRecovery.level < CameraLevel.METADATA) return
+            cameraRecovery.level < CameraLevel.METADATA) {
+            cancelDirectorReadWait()
+            return
+        }
         val assigned = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
         val wanted = buildList {
             for (shot in shots) if (shot.view == DirectorView.INCIDENT || shot.view == DirectorView.RESTART)
@@ -21604,6 +21672,7 @@ class AppState(
                 (key.channel in demanded || directorCoverageRequests.publishing(
                     key.channel.racingNumber.toString(),key.copy(director=false)))
         if (wanted.isEmpty()) {
+            cancelDirectorReadWait()
             priorCameraDemand = emptyList()
             selectedInputs.retain { keepInput(it,emptyList()) }
             return
@@ -21613,19 +21682,31 @@ class AppState(
         // The permit count bounds simultaneous I/O. A shortlist should
         // limit predictions only, never hide active pits behind earlier pairs.
         val channels = demanded.take(9)
+        programme.feed.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
         val now = android.os.SystemClock.elapsedRealtime()
+        val blocked=channels.isNotEmpty() && MediaOriginRecovery.programmeReads.get()>0
+        val released=!blocked && directorReadWait!=null
+        if (!blocked) cancelDirectorReadWait()
+        else if (priorCameraEpoch == hudClockEpoch && channels==priorCameraDemand)
+            waitForDirectorRead(programme,channels,now)
         // Coalesce identical 10 Hz timing snapshots, never a new request.
-        if (priorCameraEpoch == hudClockEpoch && channels == priorCameraDemand &&
+        if (!released && priorCameraEpoch == hudClockEpoch && channels == priorCameraDemand &&
             now - priorCameraDemandMs in 0L until 200L) return
+        if (priorCameraEpoch!=hudClockEpoch || priorCameraDemand!=channels) cancelDirectorReadWait()
         priorCameraEpoch = hudClockEpoch
         priorCameraDemand = channels
         priorCameraDemandMs = now
         if (DiagnosticLogs.recording && demanded.size > channels.size) {
             logCameraSpan("A11_DEMAND active=${demanded.size} dispatched=${channels.size} reason=SHORTLIST")
         }
+        if (!isLive && !replayManifestOwner()) selectedInputs.retain { keepInput(it,demanded) }
+        if (blocked) waitForDirectorRead(programme,channels,now)
+        else acquireDirectorDemand(programme,channels)
+    }
+
+    private fun acquireDirectorDemand(programme:Tile,channels:List<Channel>) {
         if (isLive || replayManifestOwner()) preparePublishedWindows(programme, channels, hudClockEpoch, urgent=true, eventDemand=true)
         else {
-            selectedInputs.retain { keepInput(it,demanded) }
             val covered = if (settings.cameraLevel >= CameraLevel.COMPRESSED &&
                 cameraRecovery.level >= CameraLevel.METADATA && a7Job?.isActive != true) {
                 requestCameraInputs(programme.contentId,channels,null,true,"DETECTION")
@@ -21687,7 +21768,10 @@ class AppState(
         val pairedOwner = canDirectPairedAtlas()
         if (automatic && programme != null) {
             prepareDirectorDemand(programme, activeVisits, detected)
-        } else selectedInputs.retain { !it.director }
+        } else {
+            cancelDirectorReadWait()
+            selectedInputs.retain { !it.director }
+        }
         if (pairedOwner) {
             nativeDirectorCoverageTick(epoch, utc, detected, yellowOnly)
             return
@@ -26556,6 +26640,7 @@ class AppState(
     fun stopAll() = stopAllInternal(cancelOffer = true)
 
     private fun stopAllInternal(cancelOffer: Boolean) {
+        cancelDirectorReadWait()
         cameraEvidence.finish("STOP", ::logCameraSpan)
         directorCoverageFeeds.clear()
         directorLatestPublicationMs = null

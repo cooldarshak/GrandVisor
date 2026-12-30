@@ -6,6 +6,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import java.io.EOFException
 import java.io.InterruptedIOException
 import java.net.ProtocolException
@@ -23,6 +26,21 @@ internal object MediaOriginRecovery {
     // consume no transport capacity. The programme never waits on a candidate.
     internal val programmeReads = java.util.concurrent.atomic.AtomicInteger()
     internal val preparationReads = java.util.concurrent.atomic.AtomicInteger()
+    private val programmeReleases = MutableStateFlow(0L)
+
+    // StateFlow replays the latest edge on subscription. Checking the live
+    // count on every emission also covers a refill that beat the waiting
+    // dispatcher back to the looper. first() unregisters on return or cancel.
+    // This is a wake-up only. Acquisition must still recheck all admission gates.
+    internal suspend fun awaitProgrammeIdle() {
+        programmeReleases.first { programmeReads.get() == 0 }
+    }
+
+    internal fun releaseRead(counter: java.util.concurrent.atomic.AtomicInteger) {
+        if (counter.decrementAndGet() == 0 && counter === programmeReads)
+            programmeReleases.update { it + 1L }
+    }
+
     // An admitted preparation socket is already consuming one worker from
     // its own batch. Charge it only to other batches when resizing.
     val batchReads = ThreadLocal<java.util.concurrent.atomic.AtomicInteger?>()
@@ -303,8 +321,9 @@ internal class OriginRecoveryDataSource(
         upstreamClosed=true
         batchRead?.decrementAndGet()
         batchRead=null
-        activeReads?.decrementAndGet()
+        val ownedReads = activeReads
         activeReads=null
+        if (ownedReads != null) MediaOriginRecovery.releaseRead(ownedReads)
         optionalLease?.let(optionalSlots::release);optionalLease=null
         // A provider can discover failure while retiring the body and then
         // swallow the exception. Preserve any more specific read/open result.

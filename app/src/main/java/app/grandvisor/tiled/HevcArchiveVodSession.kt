@@ -418,6 +418,27 @@ internal class HevcArchiveVodSession(
 
     internal fun playbackDemandEpoch(): Long = productionEpoch
 
+    // Only the installed owner may publish this hint. Expire between monitor
+    // samples if the owner disappears, and revoke before the next edit.
+    @Volatile private var mainOnlyEpoch = -1L
+    @Volatile private var mainOnlyAtMs = -1L
+    internal fun observeMainOnlyCommit(epoch:Long, confirmed:Boolean) {
+        if (!confirmed || closed || epoch!=productionEpoch || sourceInputs.size!=1 ||
+            sourceInputs[0].label!=clockLabel || committedSeek.get()!=null || cameraGroupBeingPrepared!=null) {
+            mainOnlyAtMs=-1L
+            return
+        }
+        mainOnlyEpoch=epoch
+        mainOnlyAtMs=android.os.SystemClock.elapsedRealtime()
+    }
+    private fun mainOnlyCurrent(epoch:Long):Boolean {
+        val sampled=mainOnlyAtMs
+        return sampled>=0L && android.os.SystemClock.elapsedRealtime()-sampled in 0L..750L &&
+            !closed && productionEpoch==epoch && mainOnlyEpoch==epoch && committedSeek.get()==null &&
+            cameraGroupBeingPrepared==null && nativeDemand?.advancing==true && !baseReleased.get() &&
+            mainOnlyAtMs==sampled
+    }
+
     fun updateNativePlaybackDemand(positionMs: Long, bufferedMs: Long, speed: Float, advancing: Boolean,
                                    allocatorBytes: Long = 0L, softBudgetBytes: Long = 0L, qualifiedHighMs: Long = 0L,
                                    observedEpoch: Long = productionEpoch) {
@@ -4446,7 +4467,9 @@ internal class HevcArchiveVodSession(
                             until-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket,network,
                             optional=optionalStore,early=transfer,expiresAtMs=until,programme=input.label==clockLabel,positionUs=nativeDemand?.takeIf {
                                 it.advancing && android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..2_000L
-                            }?.let { ArchiveTimelineSearch.msToUs(it.positionMs) }) == true
+                            }?.let { ArchiveTimelineSearch.msToUs(it.positionMs) },
+                            committedMainOnly={ !candidate && lane===fetchers && !aborted.get() &&
+                                !Thread.currentThread().isInterrupted && mainOnlyCurrent(fetchEpoch) }) == true
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                             "CAMERA_SOURCE_STORE group=$number lane=$i optional=$optionalStore cameraHash=${input.label.hashCode()} startUs=${segment.relativeStartTimeUs} bytes=${bytes.size} " +
                                 "freshness=${response.metadataFreshness} stored=$stored auxiliaryLane=${lane!==fetchers} " +
