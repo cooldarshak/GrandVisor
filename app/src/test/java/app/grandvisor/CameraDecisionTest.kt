@@ -63,6 +63,33 @@ class CameraDecisionTest {
         assertEquals(listOf(1L,2L,3L,2L,3L,4L,5L,5L,8L,7L),operations)
     }
 
+    @Test fun lateArmCannotCommitANewerPlanForTheSameGroup() {
+        val d = CameraDecision { state, event ->
+            when (event[0]) {
+                1L -> {
+                    state[1]=event[2]; state[2]=event[3]; state[3]=event[5]
+                    state[4]=event[5]+700_000_000L
+                }
+                3L -> { state[6]++; state[14]=event[5] }
+            }
+            0
+        }
+        assertTrue(d.begin(77, 8, System.nanoTime(), 3, 2, 1))
+        val request = requireNotNull(d.current(77, 8))
+        val snapshot = request.snapshot(8, true, 1, 0, false)
+        fun arm() = requireNotNull(snapshot.acquire(10, clock, 1_000_000, 2_000_000, 1, 0, 60, true)).also {
+            assertTrue(it.received(1, false, false, 8192))
+            assertTrue(it.usable())
+            assertTrue(it.staged())
+        }
+        val old = arm()
+        val current = arm()
+        assertFalse(old.submitted(1_800_000))
+        assertFalse(request.awaitingMotion())
+        assertTrue(current.submitted(1_800_000))
+        assertTrue(request.awaitingMotion())
+    }
+
     @Test fun manualOwnerSurvivesDirectorAndSubmissionCannotCertifyPhysicalOutput() {
         val ops=mutableListOf<Long>()
         val d=CameraDecision { state,event ->

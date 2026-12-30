@@ -131,6 +131,7 @@ class CameraDelivery183Test {
             .put("coldCamera",true).put("continuityObserved",true)
         val event=JSONObject().put("outcome","MOVING_REQUESTED_ATLAS").put("a7",evidence)
             .put("a6",JSONObject().put("controller","DIRECTOR").put("detectionToTraceMs",20))
+        attachColdNetworkChain(event)
         for (history in listOf("REFETCH","UNSEEN_IN_EPOCH")) {
             evidence.put("bodyHistory",history)
             local.record(event,"44",0,true,true)

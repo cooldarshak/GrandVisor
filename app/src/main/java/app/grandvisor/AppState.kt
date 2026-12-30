@@ -15581,6 +15581,8 @@ class AppState(
                                             if (standby.previewHeights.any { (label,h) -> session.actualSourceDimensions[label]?.second != h })
                                                 throw IOException("Preview rendition changed")
                                         }
+                                        val armedTransfer = boundary.source.cameraTransferAtArm(boundary.group)
+                                        val armedStage = boundary.source.submittedStage(boundary.group)
                                         if (!host.feed.beginArchiveVideoSplice(previousVideoGraph, boundary, canvasW, canvasH,
                                                 selected.mapIndexed { slot, tile ->
                                                     app.grandvisor.scene.VideoWindow(tile.id, slot, tile.x, tile.y, tile.w, tile.h, tile.z)
@@ -15680,9 +15682,11 @@ class AppState(
                                                 if (!confirmed) throw IOException("Camera decoder receipt unavailable " +
                                                     "count=$observedActiveVideoDecoders state=${player.playbackState} " +
                                                     "frame=${host.feed.hasRenderedFirstFrame} reuse=${host.feed.archiveReuseResult}")
-                                                actionTrace?.submittedStageId = boundary.source.submittedStage(boundary.group)
+                                                actionTrace?.submittedStageId = armedStage?.takeIf {
+                                                    it == boundary.source.submittedStage(boundary.group)
+                                                }
                                                 actionTrace?.submittedCutUs = boundary.startUs
-                                                boundary.source.cameraSubmitted(boundary.group,boundary.startUs)
+                                                armedTransfer?.submitted(boundary.startUs)
                                                 CameraCoordinator.submitted(actionTrace,boundary.group,boundary.startUs)
                                                 actionTrace?.let { A12Trace.event(it.id,"submitted",System.nanoTime(),"cutUs" to boundary.startUs) }
                                                 actionTrace?.submittedProgressiveEpoch = boundary.progressiveEpoch
@@ -23866,7 +23870,11 @@ class AppState(
         val top = tiles.firstOrNull { it.id == bigTileId } ?: return false
         if (!top.audible || top.channel.racingNumber != null || channel.racingNumber == null || roomForFeeds <= 0) return false
         // Already starting from the last tap.
-        if (!busy) addFeeds(top.contentId, listOf(channel)) { putOnTop(it) }
+        if (!busy) {
+            val channels = tiles.filter { it.contentId == top.contentId }.map { it.channel } + channel
+            addFeeds(top.contentId, listOf(channel),
+                actionTrace = cameraInput(top.contentId, channels, "COMMENTARY_ONBOARD_ADD")) { putOnTop(it) }
+        }
         return true
     }
 

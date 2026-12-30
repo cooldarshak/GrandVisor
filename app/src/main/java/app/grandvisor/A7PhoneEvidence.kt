@@ -59,12 +59,15 @@ internal object A7PhoneEvidence {
         for (i in 0 until reads.length()) {
             val read = reads.optJSONObject(i) ?: return false
             if (read.optInt("lane",-1) != lane) continue
+            // A self-prefetch can be a fresh transfer, but its replayed
+            // bytes must stay in the same reuse cohort as the A12 export.
+            if (read.has("source")) return false
             val role=read.optString("role")
             if (role !in roles) continue
             val id = read.optLong("requestId",-1)
             val begin = read.optDouble("beginMs")
             val end = read.optDouble("endMs")
-            if (read.has("source") || id <= 0 || !attempts.add(id) || !begin.isFinite() ||
+            if (id <= 0 || !attempts.add(id) || !begin.isFinite() ||
                 !end.isFinite() || begin < 0 || end < begin) return false
             // An unsuccessful, empty master request did not supply any
             // metadata. Require the subsequent network success on this lane

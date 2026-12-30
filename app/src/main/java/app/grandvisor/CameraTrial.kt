@@ -115,8 +115,13 @@ internal class CameraTrial(val mode: Mode, val owner: CameraOutput, private val 
         val category = evidence.optString("category","UNVERIFIED")
         val history = evidence.optString("bodyHistory","UNKNOWN")
         val firstUse = history == "UNSEEN_IN_EPOCH"
-        val cold = evidence.optBoolean("coldCamera") && firstUse && prepMs == 0L
         val incoming = incomingReads(timing)
+        // A fresh network transfer subsequently consumed via a joined or
+        // cached body is useful, but belongs outside the strict cold cohort.
+        val cold = category == "FRESH_NETWORK" && firstUse && prepMs == 0L &&
+            evidence.optBoolean("coldCamera") && evidence.optString("missingAtApply") == "MASTER" &&
+            incoming.isNotEmpty() && incoming.none { it.has("source") } &&
+            A7PhoneEvidence.coldCamera(report)
         val prerequisites = prerequisiteEvidence(timing, incoming, clockLead, controller)
         val reason = when {
             !localOutput || evidence.optBoolean("senderOnly") -> "RECEIVER_UNVERIFIED"

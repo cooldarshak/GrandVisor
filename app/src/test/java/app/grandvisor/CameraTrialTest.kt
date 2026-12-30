@@ -5,6 +5,23 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
+internal fun attachColdNetworkChain(row: JSONObject) {
+    row.put("addedSources", JSONArray().put("driver"))
+    row.getJSONObject("a7").put("missingAtApply", "MASTER")
+    val timing = row.optJSONObject("switchTiming") ?: JSONObject().also { row.put("switchTiming", it) }
+    timing.put("atIntent", JSONObject().put("incomingCount",1).put("visibleCount",1)
+        .put("incomingAlreadyInstalled",0).put("pendingPreviouslySelected",0))
+    if (row.getJSONObject("a6").optString("controller") == "DIRECTOR") {
+        row.put("input", JSONObject().put("source","DIRECTOR_PIT_OPEN"))
+    } else timing.getJSONObject("pickerActivation").put("freshOnboardAtChoice", true).put("predecodeAtApply","NONE")
+    timing.put("verifiedReadinessAtActivation", JSONObject().put("incomingSupply", JSONArray().put("MASTER")))
+    val reads = JSONArray()
+    for ((i, role) in listOf("MASTER","VIDEO_PLAYLIST","INIT","VIDEO").withIndex())
+        reads.put(JSONObject().put("role",role).put("lane",1).put("requestId",i+1)
+            .put("completed",true).put("bytes",50).put("beginMs",i*10).put("endMs",i*10+9))
+    timing.put("reads",reads)
+}
+
 class CameraTrialTest {
     private val phone = CameraOutput(CameraOutput.Route.PHONE,false,false,false)
     private fun report(category: String, ms: Double, lane: Int = 1, op: String = "PICKER") =
@@ -148,6 +165,7 @@ class CameraTrialTest {
         val capture = CameraTrial(CameraTrial.Mode.OBSERVE,phone,42L)
         fun record(controller: String, cold: Boolean, healthy: Boolean) {
             val row = report("FRESH_NETWORK",680.0,op=controller)
+            if (cold) attachColdNetworkChain(row)
             row.getJSONObject("a7").put("coldCamera",cold)
             capture.record(row,"5",0L,healthy,null)
         }
@@ -157,6 +175,23 @@ class CameraTrialTest {
         record("DIRECTOR",false,true)
         assertTrue(capture.summary().contains("Manual cold · 1/1 verified · 1 under 700 ms"))
         assertTrue(capture.summary().contains("Director cold · 1/2 verified · 0 under 700 ms · 1 under 1 s"))
+    }
+
+    @Test fun joinedOrCachedBodyCannotBorrowAnOtherwiseColdChain() {
+        for (source in listOf("JOINED","CACHE")) {
+            val row = report("FRESH_NETWORK", 400.0)
+            attachColdNetworkChain(row)
+            row.getJSONObject("a7").put("coldCamera", true)
+            row.getJSONObject("switchTiming").getJSONArray("reads").put(JSONObject()
+                .put("role","VIDEO").put("source",source).put("lane",1).put("earlyRequestId",4)
+                .put("bytes",50).put("completed",true).put("endMs",40))
+            assertEquals("FRESH_NETWORK", A7PhoneEvidence.category(row))
+            assertFalse(A7PhoneEvidence.coldCamera(row))
+            val trial = CameraTrial(CameraTrial.Mode.COLD,phone,42L)
+            trial.record(row,"44",0,true,null)
+            assertFalse(trial.picks().getJSONObject(0).getBoolean("coldCamera"))
+            assertEquals(0 to 0, trial.coldCounts("PICKER"))
+        }
     }
 
     @Test fun coldCameraRequiresEveryRequestOnThisLaneAndIncludesChoiceTime() {
@@ -198,7 +233,7 @@ class CameraTrialTest {
         val d=CameraTrial(CameraTrial.Mode.COLD,phone,42L)
         val e=r.getJSONObject("a7")
         d.record(r,"1",0,true,false)
-        e.put("coldCamera",A7PhoneEvidence.coldCamera(r))
+        e.put("missingAtApply","MASTER").put("coldCamera",A7PhoneEvidence.coldCamera(r))
         d.record(r,"2",0,true,false)
         d.record(r,"3",10,true,false)
         d.record(r,"4",0,false,false)

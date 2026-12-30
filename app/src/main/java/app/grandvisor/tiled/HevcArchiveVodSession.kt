@@ -1472,9 +1472,9 @@ internal class HevcArchiveVodSession(
     // successor runs on IO and must observe real network-worker retirement.
     private val retiringCameraBatch = java.util.concurrent.atomic.AtomicReference<ArchiveFetchBatch<*>?>()
     @Volatile private var activeTransfer: app.grandvisor.CameraDecision.Transfer? = null
-    internal fun cameraSubmitted(group:Int,cutUs:Long) {
-        activeTransfer?.takeIf { it.group==group }?.submitted(cutUs)
-    }
+    // Capture at arm, never resolve a plan by group after the asynchronous
+    // splice. A retry may already own this same group when the surface fires.
+    internal fun cameraTransferAtArm(group: Int) = activeTransfer?.takeIf { it.group == group }
 
     @Volatile private var cameraGroupBeingPrepared: Int? = null
     @Volatile private var cameraPriorIndex: CameraPriorIndex? = null

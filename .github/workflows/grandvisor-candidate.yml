@@ -232,6 +232,8 @@ jobs:
           required = {
               "parkedDraftOnlyReusesPreviouslyParsedLanesUnderExactAuthority",
               "prebuildPartialReceiptNeverInventsAMissingLaneOrChangesItsOwner",
+              "joinedOrCachedBodyCannotBorrowAnOtherwiseColdChain",
+              "lateArmCannotCommitANewerPlanForTheSameGroup",
               "claimedCutRetainsTheOriginalApplyThroughLatePublication",
               "interruptedBackoffReleasesBothLocksAndRestoresOriginalOrder",
               "transferAndWorkerRetriesShareOneDeadline",
