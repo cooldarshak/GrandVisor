@@ -315,7 +315,10 @@ def assess(row, remote=False):
                 receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
-                observations={k: row[k] for k in ("driver", "actualDriver", "requestedHeight", "actualHeight",
+                uiWindow={k: report["uiWindow"][k] for k in (
+                    "frames", "overDeadline", "lostReports", "stalls100Ms", "p50Ms", "p95Ms", "p99Ms", "worstNs")
+                    if isinstance(report.get("uiWindow"), dict) and ns(report["uiWindow"].get(k))},
+                observations={k: row[k] for k in ("round", "attemptCpuMs", "attemptWallNs", "continuity", "driver", "actualDriver", "requestedHeight", "actualHeight",
                               "positionMs", "phase", "offsetUs", "entryUs", "map", "tower", "thermal", "pssKb",
                               "decoders", "bufferMs", "setupNs", "injected", "process", "readyNs") if k in row})
 
@@ -412,6 +415,32 @@ def load(path):
     return iter((run, rows, False) for run, rows in parts)
 
 
+def legacy_snapshot(run, entries):
+    # Legacy exports could save the same run during interruption and again
+    # after resuming. Never infer continuation across numbered checkpoints.
+    if "part" in run or not run.get("session") or not entries:
+        return None
+    fixed = {k: v for k, v in run.items() if k not in {"logs", "attemptCount", "state", "restored"}}
+    return run.get("state"), fingerprint(fixed), tuple(entry[3] for entry in entries)
+
+
+def collapse_prefixes(copies):
+    if len(copies) < 2 or any(c[2] or c[4] is None for c in copies):
+        return copies
+    finished = [c for c in copies if c[4][0] == "FINISHED" and c[1]]
+    if not finished or len({c[0] for c in finished}) != 1:
+        return copies
+    _, meta, full = finished[0][4]
+    for copy in copies:
+        state, fixed, rows = copy[4]
+        if copy[0] != finished[0][0] and (
+                state != "INTERRUPTED" or copy[1] or fixed != meta
+                or len(rows) >= len(full) or full[:len(rows)] != rows):
+            return copies
+    # All attempts still enter deduplication, including early failures.
+    return finished
+
+
 def summarize(paths):
     matrix = {cell + (exp,): "Open" for cell in CELLS for exp in EXPERIMENTS}
     strata, attempts, checkpoints = defaultdict(list), defaultdict(list), defaultdict(dict)
@@ -445,12 +474,12 @@ def summarize(paths):
                     entry.update(run=run["id"], session=session, _owner=owner)
                     hash((spec, identity, entry["state"]))
                     entries.append((identity, spec, entry, fingerprint((spec, row))))
-                prepared.append((owner, part, run.get("restored") is True, fingerprint((run, rows)), entries))
+                prepared.append((owner, part, run.get("restored") is True, fingerprint((run, rows)), entries, legacy_snapshot(run, entries)))
             if partial:
                 invalid.add(path.name)
-            for owner, part, restored, signature, entries in prepared:
+            for owner, part, restored, signature, entries, snapshot in prepared:
                 copies = checkpoints[owner].setdefault(part, [])
-                copies.append((signature, restored, partial, path.name))
+                copies.append((signature, restored, partial, path.name, snapshot))
                 for identity, spec, entry, signature in entries:
                     attempts[identity].append((spec, entry, signature, path.name))
         except (KeyError, ValueError, TypeError, AttributeError, OSError, BadZipFile, RuntimeError, RecursionError):
@@ -459,6 +488,8 @@ def summarize(paths):
     restored, quarantined = {}, set()
     for owner, parts in checkpoints.items():
         latest = max(parts)
+        if latest == 0:
+            parts[0] = collapse_prefixes(parts[0])
         complete = len(parts) == latest+1
         for copies in parts.values():
             complete &= len({c[0] for c in copies}) == 1 and not any(c[2] for c in copies)
@@ -481,7 +512,12 @@ def summarize(paths):
             for _, other, _, name in variants:
                 invalid.add(name)
                 restored[other["_owner"]] = False
-            entry["gaps"].append("CONFLICTING_ATTEMPT")
+            # Preserve every failure reason even when the first selected
+            # receipt shows only a deadline miss and a later one loses audio.
+            entry["failures"] = sorted({x for v in variants for x in v[1]["failures"]})
+            entry["gaps"] = sorted({"CONFLICTING_ATTEMPT"} | {x for v in variants for x in v[1]["gaps"]})
+            entry["overrunNs"] = None
+            entry["timeline"] = []
             entry["elapsedNs"] = entry["inclusiveNs"] = entry["submissionNs"] = entry["upperBoundNs"] = None
             entry["videoStages"] = entry["submissionStages"] = {}
         if entry["_owner"] in quarantined:
@@ -509,6 +545,7 @@ def summarize(paths):
             remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions)),
             missingPhases=sorted(set(range(spec[-1]))-set(phases)) if ns(spec[-1]) and spec[-1] <= 512 else None,
             gaps=Counter(reason for r in rows for reason in r["gaps"]),
+            failureReasons=Counter(reason for r in rows for reason in r["failures"]),
             videoStages={k: distribution([r["videoStages"][k] for r in started if k in r["videoStages"]])
                          for k in ("intentToReadNs", "readToDispatchNs", "dispatchToBodyNs", "bodyToMotionNs")},
             submissionNs=distribution([r["submissionNs"] for r in started if r["submissionNs"] is not None]),
@@ -520,7 +557,8 @@ def summarize(paths):
             inclusiveNs=distribution([r["inclusiveNs"] for r in started if r["inclusiveNs"] is not None]),
             phases={p: dict(worstNs=max((r["elapsedNs"] or 0 for r in group), default=0) or None,
                             misses=sum(bool(r["failures"]) for r in group)) for p, group in phases.items()}, attempts=rows))
-    return dict(incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
+    from a12_pairs import matched
+    return dict(pairedResources=matched(results), incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
                 matrix=[dict(surface=s, route=r, secure=p, live=l, experiment=e, status=status)
                         for (s, r, p, l, e), status in sorted(matrix.items())])
 

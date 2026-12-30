@@ -334,16 +334,42 @@ class Qualification(unittest.TestCase):
                     next(load(path))
                 self.assertEqual([path.name], summarize([path])["incompleteOrInvalid"])
 
+    def test_interrupted_legacy_checkpoint_requires_exact_prefix(self):
+        with TemporaryDirectory() as folder:
+            def export(name, durations, finished=False, **metadata):
+                path = Path(folder) / name
+                run = dict(schema=1, id="run", session="s", surface="MOBILE", route="PHONE",
+                           remote=False, secure=False, live=False, restored=finished,
+                           state="FINISHED" if finished else "INTERRUPTED", logs=["events-0.jsonl"],
+                           attemptCount=len(durations), truncated=False, **metadata)
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("manifest.json", json.dumps(run))
+                    archive.writestr("events-0.jsonl", "\n".join(
+                        json.dumps(dict(attempt(d, i), run="run")) for i, d in enumerate(durations, 1)))
+                    for filename in ("matrix.json", "summary.txt"):
+                        archive.writestr(filename, "{}")
+                return path
+            prefix = export("prefix.zip", [700000000])
+            final = export("final.zip", [700000000, 500000000], True)
+            good = summarize([prefix, final])
+            self.assertEqual(good, summarize([final, prefix]))
+            self.assertFalse(good["incompleteOrInvalid"])
+            self.assertTrue(good["strata"][0]["restorationVerified"])
+            self.assertEqual(1, good["strata"][0]["failed"])
+            for other in (export("changed.zip", [700000001]), export("meta.zip", [700000000], seed=9),
+                          export("equal.zip", [700000000, 500000000]), export("part.zip", [700000000], part=0)):
+                self.assertTrue(summarize([other, final])["incompleteOrInvalid"])
+
     def test_conflicts_fail_closed_and_order_is_irrelevant(self):
         with TemporaryDirectory() as folder:
-            def checkpoint(name, part, duration):
+            def checkpoint(name, part, duration, **changes):
                 path = Path(folder) / name
                 run = dict(schema=1, id="run", session="s", surface="MOBILE", route="PHONE",
                            remote=False, secure=False, live=False, part=part, restored=True,
                            logs=["events-0.jsonl"], attemptCount=1, truncated=False)
                 with ZipFile(path, "w") as archive:
                     archive.writestr("manifest.json", json.dumps(run))
-                    archive.writestr("events-0.jsonl", json.dumps(dict(attempt(duration), run="run")))
+                    archive.writestr("events-0.jsonl", json.dumps(dict(attempt(duration), run="run", **changes)))
                     for filename in ("matrix.json", "summary.txt"):
                         archive.writestr(filename, "{}")
                 return path
@@ -358,6 +384,23 @@ class Qualification(unittest.TestCase):
             self.assertEqual((1, 0, 1), (group["initiated"], group["confirmed"], group["failed"]))
             self.assertIn("CONFLICTING_ATTEMPT", group["gaps"])
             self.assertFalse(group["restorationVerified"])
+
+            broken = checkpoint("audio.zip", 2, 550_000_000, continuity="Fail")
+            both = summarize([success, failed, broken])
+            self.assertEqual(both, summarize([broken, failed, success]))
+            group, = both["strata"]
+            self.assertEqual(1, group["failed"])
+            self.assertEqual(1, group["failureReasons"]["CONTINUITY"])
+            self.assertEqual(1, group["failureReasons"]["DEADLINE"])
+            self.assertFalse(group["attempts"][0]["timeline"])
+            self.assertIsNone(group["attempts"][0]["overrunNs"])
+
+    def test_profile_fields_are_scoped_and_numeric(self):
+        row = dict(attempt(500_000_000), attemptCpuMs=13, attemptWallNs=520_000_000)
+        row["report"]["uiWindow"] = dict(p95Ms=15, lostReports=False, frames=25, p99Ms=-1, extra=100)
+        result = assess(row)
+        self.assertEqual({"p95Ms":15, "frames":25}, result["uiWindow"])
+        self.assertEqual(13, result["observations"]["attemptCpuMs"])
 
     def test_natural_requires_explicit_noninjection(self):
         row = dict(attempt(1000), operation="DIRECTOR_NATURAL")
@@ -386,3 +429,50 @@ class Qualification(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairedResourceTest(unittest.TestCase):
+    def strata(self):
+        from a12_pairs import CONDITIONS, DIMENSIONS
+        def arm(name, delay):
+            attempts = []
+            for session in range(6):
+                obs = dict.fromkeys(CONDITIONS, 1)
+                obs.update(continuity="Observed", attemptCpuMs=30, attemptWallNs=1000000000, pssKb=14000)
+                attempts.append(dict(run="run"+str(session), session=str(session), observations=obs,
+                    uiWindow=dict(frames=40, lostReports=0, overDeadline=1, p95Ms=15, stalls100Ms=0),
+                    actualPhase=None, initiated=True, gaps=[], failures=[], restored=True, state="OBSERVED",
+                    elapsedNs=delay, inclusiveNs=delay+10))
+            return dict(dict.fromkeys(DIMENSIONS, "same"), candidate=name, attempts=attempts)
+        return [arm("BASELINE", 500000000), arm("QUEUE", 400000000)]
+
+    def test_pair_by_owner_and_conditions_never_export_order(self):
+        from a12_pairs import matched
+        arms = self.strata()
+        a, = matched(arms)
+        arms[0]["attempts"].reverse()
+        self.assertEqual([a], matched(arms[::-1]))
+        self.assertEqual("DESCRIPTIVE_ONLY", a["status"])
+        self.assertEqual([-100000000]*2, a["sessionMedians"]["motionNs"]["medianDelta95"])
+        self.assertEqual(500000010, a["sessionMedians"]["motionNs"]["baselineP95"])
+
+    def test_never_cherry_pick_a_survivor(self):
+        from a12_pairs import matched
+        for change in ("loss", "extra", "clock", "driver", "phase", "rollback"):
+            arms = self.strata()
+            rows = arms[1]["attempts"]
+            if change == "loss":
+                rows[0]["uiWindow"]["lostReports"] = 1
+            elif change == "extra":
+                rows.append(rows[0])
+            elif change == "clock":
+                rows[0]["gaps"].append("CLOCK")
+            elif change == "driver":
+                rows[0]["observations"]["actualDriver"] = 3
+            elif change == "phase":
+                rows[0]["actualPhase"] = 3
+            else:
+                rows[0]["restored"] = False
+            a, = matched(arms)
+            self.assertEqual("INCOMPLETE", a["status"])
+            self.assertFalse(a["sessionMedians"])
