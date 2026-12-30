@@ -162,7 +162,7 @@ pub fn position_at(
     if n > MAX_HISTORY || cursor.seeks < 0 || cursor.lower < -1 ||
         cursor.lower >= MAX_HISTORY as i32 { return None; }
     if n == 0 {
-        cursor.lower=-1;
+        cursor.lower = -1;
         cursor.previous=now;
         return Some(None);
     }
