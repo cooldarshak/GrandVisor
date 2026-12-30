@@ -78,6 +78,11 @@ internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val 
             if(field!==value) sampledEpoch=Long.MIN_VALUE
             field=value
         }
+    private var producerDelayMs=0L
+    fun producerRearm(frame:Long, independent:Boolean):Long =
+        if (independent || paused || frame!=producerFrame || sampledEpoch==Long.MIN_VALUE ||
+            sampledEpoch!=epoch.longValue) 0L else producerDelayMs
+
     var producerFrame = Long.MIN_VALUE
     private var sampledEpoch=Long.MIN_VALUE
     fun beforeProducer(frame: Long): Long {
@@ -86,7 +91,8 @@ internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val 
         if (!paused && frame==producerFrame && sampledEpoch!=Long.MIN_VALUE && sampledEpoch==epoch.longValue) return current
         producerFrame = frame
         val active=tick
-        active?.invoke(frame)
+        // Shared by tower and map, never a gate on a dirty structural change.
+        producerDelayMs=(active?.invoke(frame) ?: 0L).coerceIn(0L,48L)
         if(active!=null && active===tick) sampledEpoch=epoch.longValue
         return current
     }
@@ -210,12 +216,11 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
                 if(sampled)probe.record(System.nanoTime()-started,1,if(changed)1 else 0)
                 if(!motionRequired) hudMetadataRearmMs(previous, System.nanoTime())
                 else if(stationary>=4)48L
-                else if (tvPacing != null && effectiveInterval > OVERLAY_DRAW_INTERVAL_NS)
-                    tvPacing.rearmMs(frame,System.nanoTime(),effectiveInterval)
-                else overlayDrawRearmDelayMs(frame,System.nanoTime())
+                else markerRearmMs(frame,System.nanoTime(),effectiveInterval)
             }else if(!motionRequired) {
                 hudMetadataRearmMs(previous, System.nanoTime())
-            }else tvPacing?.rearmMs(previous,tickNs,effectiveInterval) ?: 0L
+            }else if (effectiveInterval>OVERLAY_DRAW_INTERVAL_NS)
+                markerRearmMs(previous,System.nanoTime(),effectiveInterval) else 0L
         }
         clock.tick = sample
         try {

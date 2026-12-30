@@ -9,9 +9,13 @@ import org.junit.Test
 class A12ReportTest {
     private val start = 9_010_000_000_000_000L
     private fun attempt() = JSONObject().put("intent",1).put("intentNs",start).put("prepNs",0)
-        .put("initiated",true).put("experiment","E3").put("index",0)
+        .put("feedCount",1).put("initiated",true).put("experiment","E3").put("index",0)
     private fun receipt(ns: Long) = JSONObject().put("id",1).put("intent",1).put("clock","MONOTONIC")
         .put("tapMonotonicNs",start+1).put("firstMovingNs",start+2).put("confirmedMovingNs",start+ns)
+        .put("requestedSources",JSONArray().put("main"))
+        .put("firstMovingCodecEpoch",1).put("firstMovingAtlasGeneration",2)
+        .put("firstMovingFrameByFeed",JSONObject().put("main",JSONObject()
+            .put("firstNs",start+2).put("secondNs",start+ns).put("codecEpoch",1).put("atlasGeneration",2)))
         .put("firstMovingCodecPtsUs",0).put("confirmedMovingCodecPtsUs",1)
         .put("frameEvidenceScope","EGL_COMPOSITOR_TIMESTAMP").put("outcome","MOVING_REQUESTED_ATLAS")
         .put("switchTiming",JSONObject().put("intent",1))
@@ -111,6 +115,16 @@ class A12ReportTest {
             }
         }
         assertEquals(24,coverage.detail().length())
+    }
+
+    @Test fun partialDirectorAtlasCannotPassOrHideLateDisplay() {
+        for (time in listOf(400_000_000L,701_000_000L)) {
+            val a=attempt().put("feedCount",3)
+            A12Report.observe(a,receipt(time))
+            assertEquals("INCOMPLETE_FEEDS",a.getString("evidence"))
+            assertEquals(if(time<700_000_000L) "Open" else "Fail",a.getString("timing"))
+            assertTrue(!a.has("elapsedNs"))
+        }
     }
 
     @Test fun usesExactDeadlineAndKeepsFailures() {
@@ -254,6 +268,57 @@ class A12ReportTest {
             auto.committed(JSONObject().put("id","different"))
             val stale=runCatching { auto.finish(journal) { _,_ -> throw AssertionError() } }
             assertTrue(stale.exceptionOrNull() is IllegalStateException)
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun unchangedExportReusesVerifiedSnapshotAcrossReloadButChangedAndLostEvidenceRecover() {
+        val folder=java.nio.file.Files.createTempDirectory("a12-dedup").toFile()
+        try {
+            val saved=mutableListOf<ByteArray>()
+            val checkpoint=JSONObject().put("id",java.util.UUID.randomUUID().toString())
+                .put("surface","MOBILE").put("route","PHONE").put("build",199)
+                .put("state","INTERRUPTED").put("attempts",JSONArray())
+            fun export(input:JSONObject):Int {
+                val run=JSONObject(input.toString())
+                return BenchmarkPublication.a12Snapshot(folder,{ output ->
+                    A12Report.writeArchive(output,run,sequenceOf(run))
+                },{ size,matches ->
+                    saved.indices.reversed().firstOrNull { index ->
+                        val bytes=saved[index]
+                        bytes.size.toLong()==size && bytes.inputStream().use(matches)
+                    }
+                }) { snapshot ->
+                    saved.add(snapshot.readBytes())
+                    saved.lastIndex
+                }
+            }
+            assertEquals(0,export(checkpoint))
+            assertEquals(0,export(checkpoint))
+            assertEquals(1,saved.size)
+            checkpoint.put("state","FINISHED")
+            assertEquals(1,export(checkpoint))
+            assertEquals(1,export(checkpoint))
+            // Same length and file name are insufficient if even the last
+            // byte of the central directory has changed.
+            val stored=saved.last()
+            stored[stored.lastIndex]=(stored.last().toInt() xor 1).toByte()
+            assertEquals(2,export(checkpoint))
+            assertEquals(2,export(checkpoint))
+            saved.clear()
+            assertEquals(0,export(checkpoint))
+            assertTrue(folder.listFiles().orEmpty().isEmpty())
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun lookupFailureStillPublishesAndCleansTemporarySnapshot() {
+        val folder=java.nio.file.Files.createTempDirectory("a12-dedup").toFile()
+        try {
+            for (error in listOf(java.io.IOException(), SecurityException(), IllegalArgumentException())) {
+                val result = BenchmarkPublication.a12Snapshot<Int>(folder,{ it.write(7) },
+                    { _,_ -> throw error }) { it.readBytes().single().toInt() }
+                assertEquals(7,result)
+                assertTrue(folder.listFiles().orEmpty().isEmpty())
+            }
         } finally { folder.deleteRecursively() }
     }
 }

@@ -81,7 +81,7 @@ internal object A12Report {
             .put("events",trace?.optJSONArray("events"))
             .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
                 "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
-            .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports worstNs"))
+            .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports worstNs layoutNs drawNs syncNs commandNs swapNs textureUpdates firstUpdateFromTraceNs maxUpdateGapNs windowCommitCallbackFromTraceNs physicalPresentation"))
             .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingAlreadyInstalled pendingPreviouslySelected"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs choiceToApplyMs applyToTraceMs predecodeAtApply"))
             .put("reads",JSONArray(timing.rows("reads").map {
@@ -112,7 +112,8 @@ internal object A12Report {
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
             report.optLong("tapMonotonicNs") in start..first && end > first && pts >= 0 &&
             report.optLong("confirmedMovingCodecPtsUs",-1) > pts
-        val moving = pair && report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP"
+        val displayed = pair && report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP"
+        val moving = displayed && completeA12Feeds(evidence,row.optInt("feedCount"),start)
         val submitted = pair && report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION"
         // TextureView gives a lower bound only. A late submission proves a miss.
         // A fast submission cannot prove presentation.
@@ -128,7 +129,7 @@ internal object A12Report {
         val origin = origin(evidence,prep,same)
         row.put("origin",origin)
         val elapsed = end - start
-        val late = (moving || submitted) && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
+        val late = (displayed || submitted) && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
             upper != null && receiver != null && receiver.optLong("receiverMotionNs",-1) >= limit
         val interrupted = row.optString("continuity") == "Fail" ||
             receiver != null && upper != null && (receiver.optInt("videoDecoders") > 1 ||
@@ -148,6 +149,7 @@ internal object A12Report {
             receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
             !same -> "INTENT_MISMATCH"
             submitted -> "SUBMISSION_ONLY"
+            displayed && !moving -> "INCOMPLETE_FEEDS"
             !moving -> "MISSING_DISPLAY_PAIR"
             evidence.optInt("dropped") > 0 -> "TRUNCATED"
             a7.opt("continuityObserved") != true -> "CONTINUITY_UNVERIFIED"
@@ -332,42 +334,50 @@ internal object A12Report {
     // from outside the run. Rotate at row boundaries and verify every byte.
     fun export(context: Context, run: JSONObject, history: Sequence<JSONObject> = sequenceOf(run)): Uri {
         val id = java.util.UUID.fromString(run.getString("id")).toString()
-        val coverage = A12Coverage(run)
         return BenchmarkPublication.writeA12(context,"GrandVisor-A12-$id.zip") { stream ->
-            ZipOutputStream(stream.buffered()).use { zip ->
-                fun write(name: String, text: String) {
-                    zip.putNextEntry(ZipEntry(name))
-                    zip.write(text.toByteArray())
-                    zip.closeEntry()
-                }
-                val manifests = JSONArray()
-                for (checkpoint in history) {
-                    if (!coverage.include(checkpoint)) continue
-                    val serial = java.util.UUID.fromString(checkpoint.getString("id")).toString()
-                    val prefix = "runs/$serial-${checkpoint.optInt("part")}/"
-                    val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
-                        .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
-                        .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
-                    val rows = checkpoint.rows("attempts")
-                    val logs = JSONArray()
-                    for ((index,part) in rows.chunked(50).withIndex()) {
-                        val name = "events-$index.jsonl"
-                        logs.put(name)
-                        write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                            row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
-                                .put("report",row.optJSONObject("report")).put("run",serial).toString()
-                        })
-                    }
-                    manifest.put("logs",logs).put("attemptCount",rows.size)
-                        .put("truncated",rows.any { (it.optJSONObject("report")?.optInt("dropped") ?: 0) > 0 })
-                    manifests.put(prefix)
-                    write(prefix+"manifest.json",manifest.toString())
-                }
-                write("summary.txt",summary(run,coverage))
-                write("matrix.json",coverage.matrix().toString())
-                write("strata.json",coverage.detail().toString())
-                write("manifest.json",JSONObject().put("schema",2).put("id",id).put("runs",manifests).toString())
+            writeArchive(stream,run,history)
+        }
+    }
+
+    internal fun writeArchive(stream:java.io.OutputStream,run:JSONObject,history:Sequence<JSONObject>) {
+        val id=java.util.UUID.fromString(run.getString("id")).toString()
+        val coverage=A12Coverage(run)
+        // ZIP encodes local wall time. A fixed local DOS date keeps identical
+        // reports byte-identical even after a timezone change or process death.
+        val archiveTime=java.util.GregorianCalendar(2000,0,1,12,0,0).timeInMillis
+        ZipOutputStream(stream.buffered()).use { zip ->
+            fun write(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name).apply { time=archiveTime })
+                zip.write(text.toByteArray())
+                zip.closeEntry()
             }
+            val manifests = JSONArray()
+            for (checkpoint in history) {
+                if (!coverage.include(checkpoint)) continue
+                val serial = java.util.UUID.fromString(checkpoint.getString("id")).toString()
+                val prefix = "runs/$serial-${checkpoint.optInt("part")}/"
+                val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
+                    .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
+                    .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
+                val rows = checkpoint.rows("attempts")
+                val logs = JSONArray()
+                for ((index,part) in rows.chunked(50).withIndex()) {
+                    val name = "events-$index.jsonl"
+                    logs.put(name)
+                    write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
+                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs pssKb thermal decoders map tower bufferMs upperBoundNs")
+                            .put("report",row.optJSONObject("report")).put("run",serial).toString()
+                    })
+                }
+                manifest.put("logs",logs).put("attemptCount",rows.size)
+                    .put("truncated",rows.any { (it.optJSONObject("report")?.optInt("dropped") ?: 0) > 0 })
+                manifests.put(prefix)
+                write(prefix+"manifest.json",manifest.toString())
+            }
+            write("summary.txt",summary(run,coverage))
+            write("matrix.json",coverage.matrix().toString())
+            write("strata.json",coverage.detail().toString())
+            write("manifest.json",JSONObject().put("schema",2).put("id",id).put("runs",manifests).toString())
         }
     }
 

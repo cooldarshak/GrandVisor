@@ -10,6 +10,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraInitTest {
+    @Test fun measuredSpareOverlapsOneExactCameraWhileAllFiveMapsRemainBusy() {
+        fun room(capacity: Int = 7, reserve: Long = 16_748, incoming: Int = 3, height: Int? = 540,
+                 thermal: Int = 0, programme: Int = 0, preparations: Int = 5) =
+            ArchiveCameraInit.extraSelectedRoom(capacity,5,reserve,incoming,height,thermal,programme,preparations,5)
+        assertTrue(room())
+        assertTrue(room(incoming=1))
+        assertFalse(room(capacity=6))
+        assertFalse(room(capacity=4))
+        assertFalse(room(thermal=3))
+        assertFalse(room(reserve=11_999))
+        assertFalse(room(programme=1))
+        assertFalse(room(preparations=6))
+        assertFalse(room(incoming=0))
+        assertFalse(room(height=null))
+        assertFalse(room(height=1080))
+    }
+
     @Test fun build196ProgrammeParentOnlyOverlapsOnAnExactIdlePair() {
         fun allowed(capacity:Int=5, workers:Int=2, exact:Int?=1080, height:Int?=1080,
                     reserve:Long=50_310L, heat:Int=0, programme:Int=0, preparing:Int=2, owned:Int=2) =

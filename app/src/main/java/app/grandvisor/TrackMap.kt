@@ -285,10 +285,14 @@ internal fun localMapMotionIntervalNs(app: AppState): Long =
     thermalMarkerInterval(app.thermal,
         if (app.isTv && app.bakedCastSession == null && !app.castingActive && !app.castPlaybackHandedOff)
             app.tvHudPacing.localMarkerNs(OVERLAY_DRAW_INTERVAL_NS, app.constrainedTv, app.towerOpen || app.tiles.size > 1)
-        else OVERLAY_DRAW_INTERVAL_NS)
+        else OVERLAY_DRAW_INTERVAL_NS,
+        busyHud = (app.tiles.size > 4 || app.pendingLocalScenePreparation) && app.towerOpen && !app.castingActive &&
+            !app.castPlaybackHandedOff && app.bakedCastSession == null && !app.externalDisplayActive)
 
-internal fun thermalMarkerInterval(thermal: Int, baseNs: Long): Long = when {
+internal fun thermalMarkerInterval(thermal: Int, baseNs: Long, busyHud:Boolean=false): Long = when {
     thermal >= 4 -> maxOf(baseNs,64_000_000L)
+    busyHud && thermal == 3 -> maxOf(baseNs,48_000_000L)
+    busyHud && thermal == 2 -> maxOf(baseNs,32_000_000L)
     thermal == 3 -> maxOf(baseNs,32_000_000L)
     else -> baseNs
 }

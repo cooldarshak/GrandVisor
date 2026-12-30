@@ -492,11 +492,15 @@ def report(source):
             if origin in {"COMPARISON", "MANUAL", "DIRECTOR", "LEGACY"} and stage in {
                 "ARMED", "PREPARED", "COMMITTED", "DECODED", "EARLY_SWAP", "NORMAL_SWAP",
                 "QUEUE_REPLACED", "QUEUE_RETAINED", "QUEUE_FORMAT_STAGED",
+                "RESERVE_CONTROL", "RESERVE_FORMAT_STAGED",
                 "RUST_REJECT", "PREPARE_DECLINED", "PREVIOUS_PARENT_UNAVAILABLE",
                 "NO_RETAINED_PREVIOUS", "BURST_HEADROOM", "INVALID_PRELUDE", "UNSUPPORTED_GOP",
             }:
                 stats = recovery[origin]
                 stats[stage] += 1
+                if stage == "RESERVE_CONTROL":
+                    stats[{"-2": "outputFormatChanged", "-3": "outputBuffersChanged"}.get(
+                        fields.get("code"), "unknownControl")] += 1
                 if stage == "PREPARED":
                     for key in ("trailN", "depYes", "depNo", "depUnknown", "depReserved", "skippedDepYes"):
                         if re.fullmatch(r"[0-9]{1,2}", fields.get(key, "")):

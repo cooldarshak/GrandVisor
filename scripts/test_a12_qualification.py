@@ -9,15 +9,29 @@ from a12_qualification import assess, summarize, timeline
 
 def attempt(duration, index=1, category="FRESH_NETWORK"):
     start = 9_000_000_000_000_000
-    return dict(index=index, experiment="E4", arm="MATCHED", intent=index, intentNs=start, prepNs=0,
+    return dict(index=index, feedCount=1, experiment="E4", arm="MATCHED", intent=index, intentNs=start, prepNs=0,
                 requestedHeight=540, actualHeight=540, elapsedNs=duration, state="OBSERVED", initiated=True,
                 report=dict(intent=index, dropped=0, clock="MONOTONIC", frameEvidenceScope="EGL_COMPOSITOR_TIMESTAMP",
+                            firstMovingCodecEpoch=1, firstMovingAtlasGeneration=2,
+                            feeds=[dict(source="main", codecEpoch=1, atlasGeneration=2,
+                                        firstNs=start+100, secondNs=start+duration)],
                             outcome="MOVING_REQUESTED_ATLAS", firstMovingCodecPtsUs=20, confirmedMovingCodecPtsUs=40,
                             tapMonotonicNs=start+10, firstMovingNs=start+100, confirmedMovingNs=start+duration,
                             a7=dict(intent=index, senderOnly=False, continuityObserved=True, category=category)))
 
 
 class Qualification(unittest.TestCase):
+    def test_partial_atlas_is_not_confirmed_but_still_misses_deadline(self):
+        for count in (1, 3):
+            row = attempt(850_000_000)
+            row["feedCount"] = count
+            if count == 1:
+                row["report"]["feeds"][0]["codecEpoch"] = 99
+            verdict = assess(row)
+            self.assertIn("INCOMPLETE_FEEDS", verdict["gaps"])
+            self.assertIsNone(verdict["elapsedNs"])
+            self.assertIn("DEADLINE", verdict["failures"])
+
     def test_strict_limits(self):
         for category, deadline in (("FRESH_NETWORK", 700_000_000), ("MOVING", 100_000_000), ("PREPARED", 300_000_000)):
             self.assertEqual([], assess(attempt(deadline-1, category=category))["failures"])

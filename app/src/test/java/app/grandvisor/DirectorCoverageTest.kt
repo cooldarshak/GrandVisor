@@ -8,6 +8,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectorCoverageTest {
+    @Test fun replayContinuesOnlyAfterAnOwnedPartialSubmissionWithinTheOriginalWindow() {
+        val receipt=org.json.JSONObject().put("a6",org.json.JSONObject().put("controller","DIRECTOR"))
+            .put("outcome","MOVING_REQUESTED_ATLAS").put("requestedSources",org.json.JSONArray().put("main").put("1"))
+        fun tick(op:String,shown:Set<String>,ns:Long=2000000000L)=
+            continueDirectorReplay(op,setOf("1","2"),shown,receipt,ns)
+        assertTrue(tick("DIRECTOR_PIT",setOf("1")))
+        assertTrue(tick("DIRECTOR_PAIRS",setOf("1")))
+        assertFalse(tick("DIRECTOR_PIT",setOf("1","2")))
+        assertFalse(tick("DIRECTOR_PIT",setOf("8")))
+        assertFalse(tick("DIRECTOR_PIT",setOf("1"),15000000000L))
+        assertFalse(tick("DIRECTOR_NATURAL",setOf("1")))
+        receipt.getJSONObject("a6").put("controller","PICKER")
+        assertFalse(tick("DIRECTOR_PAIRS",setOf("1")))
+    }
+
     @Test fun dismissedPairNeverBlocksTheNextPassOrAnotherViewOfTheSameDriver() {
         val cooldown = DirectorEventCooldown()
         val first = DirectorShot(DirectorView.OVERTAKES, listOf("4", "16"), 1_000L)

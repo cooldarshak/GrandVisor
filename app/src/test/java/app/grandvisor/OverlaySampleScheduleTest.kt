@@ -131,4 +131,19 @@ class OverlaySampleScheduleTest {
         assertEquals(10, published)
         assertFalse(isOverlaySampleDue(952L, lastPublishedMs))
     }
+
+    @Test fun sharedProducerHintCannotDelayIndependentMotionOrSurviveAnEpochChange() {
+        val epoch=androidx.compose.runtime.mutableLongStateOf(1L)
+        val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),epoch)
+        clock.tick={ 31L }
+        clock.beforeProducer(1L)
+        assertEquals(31L,clock.producerRearm(1L,false))
+        assertEquals(0L,clock.producerRearm(1L,true))
+        assertEquals(0L,clock.producerRearm(2L,false))
+        epoch.longValue++
+        assertEquals(0L,clock.producerRearm(1L,false))
+        clock.beforeProducer(2L)
+        clock.signalDemand()
+        assertEquals(0L,clock.producerRearm(2L,false))
+    }
 }

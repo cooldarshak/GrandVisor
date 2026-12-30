@@ -150,6 +150,28 @@ def video_stages(row, reads, start, end):
                 dispatchToBodyNs=body-sent, bodyToMotionNs=end-body)
 
 
+def complete_feeds(row, report, start, end):
+    feeds = report.get("feeds")
+    count = row.get("feedCount")
+    epoch = report.get("firstMovingCodecEpoch")
+    atlas = report.get("firstMovingAtlasGeneration")
+    if (not isinstance(feeds, list) or not ns(count) or not 1 <= count <= 10 or
+            len(feeds) != count or not ns(epoch) or not ns(atlas)):
+        return False
+    seen = set()
+    for feed in feeds:
+        if not isinstance(feed, dict):
+            return False
+        key = feed.get("source")
+        first, second = feed.get("firstNs"), feed.get("secondNs")
+        if (not isinstance(key, str) or not key.strip() or key == "REDACTED" or key in seen or
+                feed.get("codecEpoch") != epoch or feed.get("atlasGeneration") != atlas or
+                not ns(first) or not ns(second) or not start <= first < second <= end):
+            return False
+        seen.add(key)
+    return True
+
+
 def assess(row, remote=False):
     report = row.get("report") or {}
     a7 = report.get("a7") or {}
@@ -189,6 +211,9 @@ def assess(row, remote=False):
             reasons.append("DEADLINE")
         if "submissionNs" in row and submission != row["submissionNs"]:
             gaps.append("SUBMISSION_MISMATCH")
+    partial = (proof or submitted) and not complete_feeds(row, report, start, end)
+    if partial:
+        gaps.append("INCOMPLETE_FEEDS")
     if row.get("continuity") == "Fail":
         reasons.append("CONTINUITY")
     elapsed = end - start if proof else None
@@ -235,12 +260,15 @@ def assess(row, remote=False):
         gaps.append("METADATA_REUSE_AND_FRESH_BODY")
     if row.get("experiment") == "E6" and (not ns(row.get("actualPhase")) or row.get("actualPhase") != row.get("phase")):
         gaps.append("PHASE")
+    overrun = max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None
+    if partial:
+        elapsed = inclusive = None
     return dict(index=row.get("index"), intent=intent, state=row.get("state"), initiated=row.get("initiated") is True,
                 failures=sorted(set(reasons)), gaps=sorted(set(gaps)), elapsedNs=elapsed, inclusiveNs=inclusive,
                 history=history, submissionNs=submission,
                 submissionStages=video_stages(row, reads, start, end) if submitted else {},
                 videoStages=video_stages(row, reads, start, end) if proof else {},
-                receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None,
+                receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
                 observations={k: row[k] for k in ("driver", "actualDriver", "requestedHeight", "actualHeight",

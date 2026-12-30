@@ -18,6 +18,36 @@ internal class CameraWindowTiming(private val startedNs: Long) {
     private var swap = 0L
     private var closed = false
 
+    private var textureOwner=-1L
+    private var lifetime=-1L
+    private var updates=0
+    private var firstUpdate=0L
+    private var lastUpdate=0L
+    private var longestGap=0L
+    private var commit=0L
+
+    // HWUI consuming a TextureView is downstream of EGL submission. These
+    // callbacks identify neither the incoming atlas nor physical scanout.
+    // Request one ordinary window commit callback per edit at most.
+    @Synchronized fun textureUpdated(owner:Long,epoch:Long,now:Long):Boolean {
+        if (closed || current.get()!==this || now<startedNs || now<=lastUpdate) return false
+        if (updates==0) {
+            textureOwner=owner
+            lifetime=epoch
+            firstUpdate=now
+        } else {
+            if (owner!=textureOwner || epoch!=lifetime) return false
+            longestGap=maxOf(longestGap,now-lastUpdate)
+        }
+        lastUpdate=now
+        return ++updates==1
+    }
+
+    @Synchronized fun windowCommitted(owner:Long,epoch:Long,now:Long) {
+        if (!closed && current.get()===this && owner==textureOwner && epoch==lifetime &&
+            updates>0 && now>=firstUpdate && commit==0L) commit=now
+    }
+
     fun start() { current.set(this) }
     @Synchronized fun stop() {
         closed = true
@@ -45,6 +75,12 @@ internal class CameraWindowTiming(private val startedNs: Long) {
             .put("lostReports",lost).put("scope","PLAYER_WINDOW_SAMPLED_DURING_EDIT")
         if (frames > 0) result.put("worstNs",worst).put("layoutNs",layout).put("drawNs",draw)
             .put("syncNs",sync).put("commandNs",command).put("swapNs",swap)
+        if (updates>0) {
+            result.put("textureUpdates",updates).put("firstUpdateFromTraceNs",firstUpdate-startedNs)
+                .put("physicalPresentation","UNVERIFIED")
+            if (updates>1) result.put("maxUpdateGapNs",longestGap)
+            if (commit>0) result.put("windowCommitCallbackFromTraceNs",commit-startedNs)
+        }
         return result
     }
 

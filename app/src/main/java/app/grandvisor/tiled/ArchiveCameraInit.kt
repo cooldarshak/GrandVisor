@@ -22,6 +22,16 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var sibling: ArchiveCameraInit<T>? = null
 
     companion object {
+        // A batch of N metadata requests is not a device ceiling. Charge
+        // every map slot even when some callbacks have already finished.
+        // Grant at most one extra selected body, reserving another slot
+        // for playback. A fallback budget of four cannot qualify.
+        fun extraSelectedRoom(capacity: Int, workers: Int, reserveMs: Long, incoming: Int, height: Int?,
+                              thermal: Int, programme: Int, preparations: Int, owned: Int): Boolean =
+            capacity in 5..8 && workers in 2..capacity-2 && incoming in 1..workers &&
+                app.grandvisor.CameraDemand.smallCameraRung(height) && reserveMs >= 12_000L &&
+                thermal in 0..2 && programme == 0 && owned in 0..workers && preparations in 0..owned
+
         // Two map requests, one selected camera body, one missing programme
         // parent, and one slot kept idle for real playback demand. Count
         // network work, not cameras. A four-slot fallback cannot qualify.

@@ -1,0 +1,86 @@
+package app.grandvisor
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class A12CoverageTest {
+    private fun attempt(id:Int, submitted:Boolean = false): JSONObject {
+        val feeds = JSONArray()
+        for (source in listOf("main","onboard")) {
+            feeds.put(JSONObject().put("source",source).put("firstNs",120L).put("secondNs",150L)
+                .put("codecEpoch",6).put("atlasGeneration",2))
+        }
+        val scope = if (submitted) "TEXTURE_VIEW_SWAP_SUBMISSION" else "EGL_COMPOSITOR_TIMESTAMP"
+        val report = JSONObject().put("intent",id).put("frameEvidenceScope",scope)
+            .put("confirmedMovingNs",150L).put("firstMovingCodecEpoch",6).put("firstMovingAtlasGeneration",2)
+            .put("feeds",feeds).put("a7",JSONObject().put("intent",id).put("senderOnly",false)
+                .put("continuityObserved",true))
+        return JSONObject().put("intent",id).put("intentNs",100L).put("report",report)
+            .put("experiment","E4").put("feedCount",2).put("initiated",true)
+            .put(if (submitted) "submissionNs" else "elapsedNs",50L)
+            .put("state",if (submitted) "OPEN" else "OBSERVED")
+    }
+
+    private fun coverage(route:String, vararg rows:JSONObject): A12Coverage {
+        val run = JSONObject().put("session","s").put("surface",if (route=="TV") "TV" else "MOBILE")
+            .put("route",route).put("secure",true).put("live",true).put("attempts",JSONArray(rows.toList()))
+        return A12Coverage(run).apply { include(run) }
+    }
+
+    @Test fun naturalAndInjectedReceiptsNeverShareEvidence() {
+        fun row(i:Int) = attempt(i).put("operation","DIRECTOR_NATURAL").put("controller","DIRECTOR")
+        val data=coverage("PHONE",row(1).put("injected",true),row(2).put("injected",false),row(3))
+        val detail=data.detail()
+        assertEquals(setOf("NATURAL","INJECTED","UNVERIFIED"),
+            (0 until detail.length()).map { detail.getJSONObject(it).getString("signal") }.toSet())
+    }
+
+    @Test fun programmeObservationsDoNotTurnTextureSubmissionsIntoDisplayProof() {
+        val submitted = attempt(1,true)
+        val fault = attempt(2,true).put("continuity","Fail").put("state","FAIL")
+        val setup = attempt(3).put("initiated",false).put("continuity","Fail").put("state","FAIL")
+        val missing = attempt(4).apply { getJSONObject("report").getJSONObject("a7").put("intent",5) }
+        val coverage = coverage("PHONE",submitted,submitted,fault,setup,missing)
+        val counts = coverage.detail().getJSONObject(0)
+        assertEquals(3,counts.getInt("initiated"))
+        assertEquals(1,counts.getInt("programmeObserved"))
+        assertEquals(1,counts.getInt("continuityFailed"))
+        assertEquals(1,counts.getInt("setupContinuityFailed"))
+        assertEquals(1,counts.getInt("continuityUnknown"))
+        assertEquals(2,counts.getInt("textureSubmissions"))
+        assertEquals(0,counts.getInt("confirmed"))
+        assertTrue(coverage.progress().contains("2 TextureView submissions"))
+    }
+
+    @Test fun allRequestedFeedsMustAdvanceWithinTheSameGeneration() {
+        val partial = attempt(1).apply { getJSONObject("report").getJSONArray("feeds").remove(1) }
+        val stale = attempt(2).apply {
+            getJSONObject("report").getJSONArray("feeds").getJSONObject(0).put("codecEpoch",5)
+        }
+        val repeated = attempt(3).apply {
+            getJSONObject("report").getJSONArray("feeds").getJSONObject(1).put("source","main")
+        }
+        val late = attempt(4).apply {
+            getJSONObject("report").getJSONArray("feeds").getJSONObject(0).put("secondNs",151L)
+        }
+        val counts = coverage("TV",partial,stale,repeated,late,attempt(5)).detail().getJSONObject(0)
+        assertEquals(5,counts.getInt("programmeObserved"))
+        assertEquals(4,counts.getInt("incompleteFeedReceipts"))
+        assertEquals(1,counts.getInt("confirmed"))
+    }
+
+    @Test fun neitherCastRouteInheritsSenderContinuityOrDisplayProof() {
+        for (route in listOf("GRANDVISOR","GOOGLE")) {
+            val receiver = attempt(1).put("upperBoundNs",200L)
+            receiver.getJSONObject("report").put("receiver",JSONObject().put("senderReceiptNs",300L))
+            val counts = coverage(route,receiver,attempt(2)).detail().getJSONObject(0)
+            assertEquals(1,counts.getInt("receiverBounds"))
+            assertEquals(2,counts.getInt("continuityUnknown"))
+            assertEquals(0,counts.getInt("confirmed"))
+            assertEquals(0,counts.getInt("programmeObserved"))
+        }
+    }
+}

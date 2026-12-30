@@ -40,4 +40,39 @@ class TvHudPacingTest {
         assertFalse(p.canStartCamera(1_000_000_000))
         assertTrue(p.canStartCamera(2_300_000_000))
     }
+
+    @Test fun hotOverlayAvoidsRedundantVsyncWithoutChangingCameraOrVideoTiming() {
+        val normal=15_000_000L
+        assertEquals(normal,thermalMarkerInterval(2,normal,false))
+        assertEquals(32_000_000L,thermalMarkerInterval(2,normal,true))
+        assertEquals(48_000_000L,thermalMarkerInterval(3,normal,true))
+        assertEquals(64_000_000L,thermalMarkerInterval(4,normal,true))
+        assertEquals(47L,markerRearmMs(0,0,64_000_000L))
+        assertEquals(15L,markerRearmMs(0,16_000_000L,48_000_000L))
+        assertEquals(0L,markerRearmMs(0,49_000_000L,48_000_000L))
+        assertEquals(0L,markerRearmMs(Long.MIN_VALUE,5L,48_000_000L))
+        assertEquals(9L,markerRearmMs(0,0,normal))
+    }
+
+    @Test fun textureUpdatesAndHwuiCommitsCannotQualifyPhysicalDisplay() {
+        val timing=CameraWindowTiming(100L)
+        timing.start()
+        try {
+            assertFalse(timing.textureUpdated(1,2,90))
+            assertTrue(timing.textureUpdated(1,2,110))
+            assertFalse(timing.textureUpdated(1,2,112))
+            assertFalse(timing.textureUpdated(1,3,113))
+            timing.windowCommitted(1,3,114)
+            timing.windowCommitted(2,2,115)
+            assertFalse(timing.snapshot().has("windowCommitCallbackFromTraceNs"))
+            timing.windowCommitted(1,2,116)
+            timing.windowCommitted(1,2,120)
+            val report=timing.snapshot()
+            assertEquals(2,report.getInt("textureUpdates"))
+            assertEquals(2L,report.getLong("maxUpdateGapNs"))
+            assertEquals(16L,report.getLong("windowCommitCallbackFromTraceNs"))
+            assertEquals("UNVERIFIED",report.getString("physicalPresentation"))
+        } finally { timing.stop() }
+        assertFalse(timing.textureUpdated(1,2,121))
+    }
 }

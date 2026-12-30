@@ -10,6 +10,27 @@ import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import java.util.ArrayDeque
 
+/** A repeated notification can be buffered with its incumbent pictures.
+ * Compare every key, including vendor keys. Unknown types and real changes
+ * remain Media3 barriers. Never infer compatibility from dimensions alone. */
+internal fun repeatedClearFormat(old: MediaFormat, next: MediaFormat, width: Int, height: Int): Boolean =
+    runCatching {
+        old.getString("mime") == "video/raw" &&
+            old.getInteger("width") in 1..width && old.getInteger("height") in 1..height &&
+            old.features.isEmpty() && next.features.isEmpty() &&
+            old.keys == next.keys && old.keys.all { key ->
+                val type = old.getValueTypeForKey(key)
+                !key.startsWith("csd-") && type == next.getValueTypeForKey(key) && when (type) {
+                    MediaFormat.TYPE_INTEGER -> old.getInteger(key) == next.getInteger(key)
+                    MediaFormat.TYPE_LONG -> old.getLong(key) == next.getLong(key)
+                    MediaFormat.TYPE_FLOAT -> old.getFloat(key).toRawBits() == next.getFloat(key).toRawBits()
+                    MediaFormat.TYPE_STRING -> old.getString(key) == next.getString(key)
+                    MediaFormat.TYPE_BYTE_BUFFER -> old.getByteBuffer(key) == next.getByteBuffer(key)
+                    else -> false
+                }
+            }
+    }.getOrDefault(false)
+
 /** Scope is one clear, hardware HEVC renderer. Never touch an audio or secure input.
  * The normal IDR is already claimed in Media3. Bridge only its preceding GOP. */
 @OptIn(UnstableApi::class)
@@ -114,7 +135,22 @@ internal class CatchUpCodecAdapter(
                 val info=MediaCodec.BufferInfo()
                 val index=delegate.dequeueOutputBufferIndex(info)
                 if(index<0) {
-                    if(index!=MediaCodec.INFO_TRY_AGAIN_LATER)barrier=index
+                    if (index == MediaCodec.INFO_TRY_AGAIN_LATER) break
+                    // One control boundary at most. Older pictures leave first,
+                    // then the notification, then the newly sampled pictures.
+                    val old = rendererFormat
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && old != null &&
+                        ready.isNotEmpty() && stagedFormat == null) {
+                        val next = delegate.getOutputFormat()
+                        if (repeatedClearFormat(old, next, adaptiveWidth, adaptiveHeight)) {
+                            stagedFormat = next
+                            beforeFormat = ready.size
+                            request.diagnostic("RESERVE_FORMAT_STAGED", "before=$beforeFormat")
+                            continue
+                        }
+                    }
+                    barrier = index
+                    request.diagnostic("RESERVE_CONTROL", "code=$index ready=${ready.size} staged=${stagedFormat!=null}")
                     break
                 }
                 ready.addLast(Output(index,info))
@@ -412,7 +448,9 @@ internal class CatchUpCodecAdapter(
             return null
         }
         val ownedTail = reveal - ready.last.info.presentationTimeUs
-        val schedule = data.schedule(n, prefix, lead, cover, ownedTail, boundedRate)
+        // Recover from the prefix without replacing any incumbent across
+        // an unpublished control event. The renderer still sees that event.
+        val schedule = data.schedule(n, prefix, lead, cover, if (stagedFormat == null) ownedTail else 0L, boundedRate)
         val earliest = base + schedule.first * RecoveryPictures.STEP
         if(request.plan !== data || !request.commit(earliest-shift)) {
             request.blocked("FENCE_OR_PRESSURE")

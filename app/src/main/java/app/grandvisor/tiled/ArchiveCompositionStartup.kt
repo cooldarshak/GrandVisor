@@ -100,6 +100,24 @@ internal data class ArchiveStartupClock(
 /** A streamed parent is indivisible. If its first timestamp is likely
  * to pass during the read, keep the same request indexable through its
  * remaining IDRs. This decides the resource form only, never a cut. */
+internal fun preferCompleteCameraEdit(clock: ArchiveStartupClock, labels: List<String>, startUs: Long): Boolean {
+    if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
+        clock.positionMs < 0L || clock.incumbentLabels.isEmpty() || startUs !in clock.queuedParentsUs) return false
+    val incoming = labels.count { it !in clock.incumbentLabels }
+    // #199 intent 58 had two complete incoming bodies and a third still
+    // streaming. The transient tail proof passed during capture but failed
+    // at handoff, leaving no independent fallback. Keep the ordinary index
+    // for batches, including replacements with unchanged total feed count.
+    if (incoming > 1) return true
+    // Intent 19 lost an entire 5760 ms parent after a 977 ms read on
+    // a 949 ms runway. A recent fast programme read is a poor estimate
+    // of the first transfer from a different camera. Keep inner IDRs.
+    val remainingUs = startUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
+    return incoming == 1 && clock.ordinaryRecovery && clock.programmeFrameRate == 50.0 &&
+        remainingUs in 1..1_100_000L && clock.rendererReadUs >= 0L &&
+        (clock.programmeBufferMs ?: 0L) >= 12_000L
+}
+
 internal fun protectInnerCameraCuts(clock: ArchiveStartupClock, startUs: Long, endUs: Long): Boolean {
     if (!clock.upcomingCameraChange || !clock.advancing || clock.speed != 1f ||
         clock.positionMs < 0 || clock.rendererReadUs < 0 || startUs !in clock.queuedParentsUs ||
@@ -152,6 +170,32 @@ internal fun preferIndexedCameraParent(clock: ArchiveStartupClock, startUs: Long
  * is still completing the earlier swap. Never fetch two groups back. */
 private fun previousParentRunwayUs(cutUs: Long, reservedThroughUs: Long): Long =
     if (reservedThroughUs >= 0L && cutUs - reservedThroughUs == 1_920_000L) 3_840_000L else 2_520_000L
+
+/** #199 groups 270 and 305 were checked 10 and 572 ms before the
+ * lookback window opened. Permit the ordinary probe watcher to reconsider
+ * this same parent once. This is not permission to read or extend a probe. */
+internal fun priorWindowOpensInUs(clock: ArchiveStartupClock, cutUs: Long): Long? {
+    if (!clock.ordinaryRecovery || !clock.upcomingCameraChange || !clock.advancing ||
+        clock.speed != 1f || clock.programmeFrameRate != 50.0 || clock.positionMs < 0L ||
+        clock.rendererReadUs < 0L || cutUs <= clock.reservedThroughUs ||
+        cutUs !in clock.queuedParentsUs || (clock.programmeBufferMs ?: 0L) < 12_700L) return null
+    val lead = cutUs - ArchiveTimelineSearch.msToUs(clock.positionMs)
+    val opens = lead - previousParentRunwayUs(cutUs, clock.reservedThroughUs)
+    return opens.takeIf { it in 1L..600_000L && cutUs - clock.rendererReadUs >= it + 300_000L }
+}
+
+/** A cache-only two-feed proof took ~120 ms in #199. Spend additional
+ * CPU time only after the socket wait ends and the exact successor is
+ * retained. This never increases the download or combined wait deadline. */
+internal fun priorLocalProofMs(clock: ArchiveStartupClock, cutUs: Long, lanes: Int,
+                               heatOk: Boolean, programmeReads: Int): Long {
+    val base = priorCompletionBudgetMs(clock, cutUs, heatOk, programmeReads, pinnedLocalOnly = true)
+    if (base != 85L || lanes != 2 || !clock.ordinaryRecovery ||
+        (clock.programmeBufferMs ?: 0L) < 18_000L || cutUs / 1_000L - clock.positionMs < 900L ||
+        cutUs - clock.rendererReadUs < 350_000L) return base
+    return minOf(140L, cutUs / 1_000L - clock.positionMs - ArchiveCameraChange.PINNED_IDR_LEAD_US / 1_000L - 115L,
+        (cutUs - clock.rendererReadUs - ArchiveCameraChange.UNREAD_MARGIN_US) / 1_000L - 90L)
+}
 
 /** One optional read at the selected onboard rung may overlap the successor.
  * The prior uses the identical rendition, byte cap and body reservation. Every

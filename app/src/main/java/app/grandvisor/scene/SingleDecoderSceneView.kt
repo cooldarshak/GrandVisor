@@ -804,7 +804,24 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             recordGraphicsOwner(); scheduleDisplayFrame()
         } }
     }
-    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+        if (released || castGroup!=null || !app.grandvisor.DiagnosticLogs.recording) return
+        val timing=app.grandvisor.CameraWindowTiming.active() ?: return
+        if (surfaceTexture!==surface || !isAttachedToWindow) return
+        val lifetime=surfaceLifetime.generation()
+        if (!timing.textureUpdated(graphicsOwnerId,lifetime,System.nanoTime())) return
+        // No invalidation, readback, extra surface or blocking wait. A window
+        // commit can arrive after the edit ends and must then be ignored.
+        val tree=viewTreeObserver
+        if (tree.isAlive && isHardwareAccelerated) {
+            try {
+                tree.registerFrameCommitCallback {
+                    if (!released && surfaceLifetime.matches(lifetime))
+                        timing.windowCommitted(graphicsOwnerId,lifetime,System.nanoTime())
+                }
+            } catch (_:IllegalStateException) { /* detached during observation */ }
+        }
+    }
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         surfaceLifetime.advance()
         outputReadiness.invalidate()

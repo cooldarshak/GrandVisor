@@ -124,6 +124,14 @@ internal fun overlayDrawRearmDelayMs(frameNanos: Long, nowNanos: Long): Long {
     return ((9_000_000L - elapsed).coerceAtLeast(0L) + 999_999L) / 1_000_000L
 }
 
+// A hot map can sample at 32–64 ms. Avoid scheduling every 120 Hz
+// callback just to discover that the next sample is still not due.
+internal fun markerRearmMs(frame:Long, now:Long, interval:Long):Long {
+    if (frame==Long.MIN_VALUE || now<frame) return 0L
+    if (interval<=OVERLAY_DRAW_INTERVAL_NS) return overlayDrawRearmDelayMs(frame,now)
+    return ((interval-(now-frame)-16_666_667L)/1_000_000L).coerceAtLeast(0L)
+}
+
 /** Retained producer rearm uses the existing 60 Hz motion gate. Dirty
  * source revisions wake independently; stationary/incomplete scenes retain
  * the bounded retry interval. No new frame is dropped or duplicated here. */
@@ -144,7 +152,7 @@ internal fun rememberOverlayDrawClock(
     intervalNs: Long = OVERLAY_DRAW_INTERVAL_NS,
     television: Boolean = false,
 ): State<Long> {
-    require(intervalNs in OVERLAY_DRAW_INTERVAL_NS..50_000_000L)
+    require(intervalNs in OVERLAY_DRAW_INTERVAL_NS..64_000_000L)
     val clock by rememberUpdatedState(readVideoTimeMs)
     val position = remember(owner) { mutableLongStateOf(clock()) }
     val probe = remember(probeOwner) { OverlayPerformanceProbe(probeOwner) }
@@ -165,8 +173,9 @@ internal fun rememberOverlayDrawClock(
                     // bounded 48ms poll still catches paused seeks and recovery.
                     val now = System.nanoTime()
                     tvOverlayYieldMs(television,frame,now,
-                        if (unchanged >= 4) 48L else overlayDrawRearmDelayMs(frame, now))
-                } else 0L
+                        if (unchanged >= 4) 48L else markerRearmMs(frame, now, intervalNs))
+                } else if (intervalNs>OVERLAY_DRAW_INTERVAL_NS)
+                    markerRearmMs(previousFrame,System.nanoTime(),intervalNs) else 0L
             }
             if (rearm > 0L) delay(rearm)
         }

@@ -20,6 +20,37 @@ class FiniteCameraTimelineTest {
         assertEquals(1, FiniteCameraTimeline.guardLast(0, 2) { it * (Long.MAX_VALUE - 1) })
     }
 
+    @Test fun channel1012KeepsItsFittingRenditionUntilTheTransitionEntersTheGuard() {
+        // #199: 540p was available but a full-playlist comparison chose 360p
+        // even though that playlist also changed period at group 421.
+        fun needsAlternate(probe: Int, adaptive: Boolean, boundary: Int = 421) =
+            FiniteCameraTimeline.periodMismatch(1_302 - probe, adaptive,
+                startUs = { (probe + it) * duration },
+                clockPeriod = { 3 },
+                cameraPeriod = { if (probe + it >= boundary) 8 else 7 })
+        for (probe in listOf(250,262,269,273)) {
+            assertFalse(needsAlternate(probe,true))
+            assertTrue(needsAlternate(probe,false))
+        }
+        assertFalse(needsAlternate(404,true))
+        assertTrue(needsAlternate(405,true))
+        assertTrue(needsAlternate(420,true))
+        assertFalse(needsAlternate(420,true,Int.MAX_VALUE))
+        assertFalse(needsAlternate(421,true))
+    }
+
+    @Test fun compareEveryTransitionWithinTheRunwayAndIgnorePlaylistLocalSequenceOffsets() {
+        fun mismatch(transition: Int) = FiniteCameraTimeline.periodMismatch(500,true,
+            startUs = { it * 200_000L },
+            clockPeriod = { if (it >= 140) 6 else 5 },
+            cameraPeriod = { if (it >= transition) 11 else 10 })
+        assertFalse(mismatch(140))
+        // Both streams end on their respective next period, one changed late.
+        assertTrue(mismatch(141))
+        assertTrue(mismatch(139))
+        assertFalse(FiniteCameraTimeline.periodMismatch(1,true,{ 0L },{ 0 },{ 15 }))
+    }
+
     @Test fun addingACameraWithAnUnmatched421TransitionIsUnsafeBeforeClaim() {
         // Model a finite replay with seven aligned tracks and two new ones.
         // Sequence offsets are arbitrary per playlist, even for aligned media.

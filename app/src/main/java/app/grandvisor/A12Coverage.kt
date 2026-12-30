@@ -9,11 +9,17 @@ internal class A12Coverage(private val current: JSONObject) {
     private data class Key(
         val cell: String, val owner: String, val device: String, val candidate: String,
         val qualification: Boolean, val experiment: String, val arm: String, val operation: String,
-        val controller: String, val readiness: String, val origin: String, val feeds: Int, val phaseCount: Int
+        val controller: String, val readiness: String, val signal: String, val origin: String, val feeds: Int, val phaseCount: Int
     )
     private class Counts {
         var initiated = 0
         var confirmed = 0
+        var submissions = 0
+        var receiverBounds = 0
+        var incompleteFeeds = 0
+        var programmeObserved = 0
+        var continuityFailures = 0
+        var setupContinuityFailures = 0
         var failures = 0
         var gaps = 0
         var running = false
@@ -21,6 +27,38 @@ internal class A12Coverage(private val current: JSONObject) {
         val sessions = hashSetOf<String>()
         val phases = hashSetOf<Int>()
         var worstNs = 0L
+
+        // Programme sink and decoder observations survive a TextureView swap.
+        // They say nothing about when those pixels reached the display. A Cast
+        // sender's own decoder and sink cannot stand in for the receiving owner.
+        fun capture(row: JSONObject, local: Boolean): Boolean {
+            val broken = row.optString("continuity") == "Fail"
+            if (broken) continuityFailures++
+            val report = row.optJSONObject("report") ?: return false
+            val id = row.optLong("intent",-1)
+            if (id <= 0 || report.optLong("intent",-1) != id || row.optString("evidence")=="INTENT_MISMATCH")
+                return false
+            if (!local || report.has("receiver")) {
+                if (report.has("receiver") && row.optLong("upperBoundNs",-1) >= 0) receiverBounds++
+                return false
+            }
+            val a7 = report.optJSONObject("a7") ?: return false
+            if (a7.optLong("intent",-1) != id || a7.opt("senderOnly") != false) return false
+            if (!broken && a7.opt("continuityObserved") == true) programmeObserved++
+            val display = report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP" &&
+                (row.optLong("elapsedNs",-1)>0 || row.optString("evidence")=="INCOMPLETE_FEEDS")
+            val submission = report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION" &&
+                row.optLong("submissionNs",-1)>0
+            if (!display && !submission) return false
+            if (submission) submissions++
+            if (!completeA12Feeds(report,row.optInt("feedCount"),row.optLong("intentNs",-1))) {
+                incompleteFeeds++
+                return false
+            }
+            return display && row.optLong("elapsedNs",-1)>0
+        }
+
+
     }
     private val strata = linkedMapOf<Key, Counts>()
     private val runs = hashSetOf<String>()
@@ -39,6 +77,7 @@ internal class A12Coverage(private val current: JSONObject) {
     fun include(run: JSONObject): Boolean {
         if (current.opt("build") != run.opt("build") || !runs.add(run.optString("id")+"-"+run.optInt("part"))) return false
         val route = cell(run)
+        val local = !run.optBoolean("remote") && run.optString("route") in setOf("PHONE","TV")
         val runId = run.optString("id")
         if (run.optBoolean("restored")) unrestored.remove(runId) else unrestored.add(runId)
         fun key(row: JSONObject): Key {
@@ -48,7 +87,12 @@ internal class A12Coverage(private val current: JSONObject) {
             return Key(route,run.optString("ownerMode"),run.optString("device"),
                 row.optString("candidate",run.optString("candidate")),run.optBoolean("qualification"),exp,
                 row.optString("arm"),op,row.optString("controller",if (op.startsWith("DIRECTOR")) "DIRECTOR" else "PICKER"),
-                readiness,row.optString("origin","UNKNOWN"),row.optInt("feedCount"),if (exp=="E6") run.optInt("frames") else 0)
+                readiness,when {
+                    row.optBoolean("injected") -> "INJECTED"
+                    op=="DIRECTOR_NATURAL" && row.opt("injected")==false -> "NATURAL"
+                    op.startsWith("DIRECTOR") -> "UNVERIFIED"
+                    else -> "PICKER"
+                },row.optString("origin","UNKNOWN"),row.optInt("feedCount"),if (exp=="E6") run.optInt("frames") else 0)
         }
         val attempted = hashSetOf<Int>()
         val previous = run.optJSONObject("done")
@@ -68,7 +112,10 @@ internal class A12Coverage(private val current: JSONObject) {
             if (state=="RUNNING") count.running = true
             if (state!="OBSERVED") count.gaps++
             count.runIds.add(runId)
-            if (!row.optBoolean("initiated")) continue
+            if (!row.optBoolean("initiated")) {
+                if (row.optString("continuity")=="Fail") count.setupContinuityFailures++
+                continue
+            }
             val session = row.optString("session",run.optString("session"))
             val intent = row.optLong("intent",-1)
             if (session.isNotEmpty() && intent > 0 && !intents.add(session to intent)) {
@@ -77,7 +124,7 @@ internal class A12Coverage(private val current: JSONObject) {
             }
             count.initiated++
             if (session.isNotEmpty()) count.sessions.add(session)
-            if (row.has("elapsedNs")) {
+            if (count.capture(row,local)) {
                 count.confirmed++
                 count.worstNs = maxOf(count.worstNs,row.optLong("elapsedNs"))
                 if (count.worstNs > worstNs) {
@@ -121,8 +168,12 @@ internal class A12Coverage(private val current: JSONObject) {
         JSONObject().put("cell",k.cell).put("ownerMode",k.owner).put("device",k.device)
             .put("candidate",k.candidate).put("qualification",k.qualification).put("experiment",k.experiment)
             .put("arm",k.arm).put("operation",k.operation).put("feedCount",k.feeds)
-            .put("controller",k.controller).put("readiness",k.readiness).put("origin",k.origin)
+            .put("controller",k.controller).put("signal",k.signal).put("readiness",k.readiness).put("origin",k.origin)
             .put("initiated",v.initiated).put("confirmed",v.confirmed).put("failed",v.failures)
+            .put("textureSubmissions",v.submissions).put("receiverBounds",v.receiverBounds)
+            .put("incompleteFeedReceipts",v.incompleteFeeds).put("programmeObserved",v.programmeObserved)
+            .put("continuityFailed",v.continuityFailures).put("setupContinuityFailed",v.setupContinuityFailures)
+            .put("continuityUnknown",v.initiated-v.programmeObserved-v.continuityFailures)
             .put("gaps",v.gaps).put("sessions",v.sessions.size).put("unrestored",v.runIds.any { it in unrestored })
             .put("remainingAttempts",(100-v.initiated).coerceAtLeast(0))
             .put("remainingSessions",(3-v.sessions.size).coerceAtLeast(0)).put("phaseCount",k.phaseCount)
@@ -138,7 +189,16 @@ internal class A12Coverage(private val current: JSONObject) {
             (current.optString("candidate")=="BASELINE" || it.candidate == current.optString("candidate")) &&
             it.device == current.optString("device") &&
             it.qualification == current.optBoolean("qualification") }
-        for ((experiment, entries) in groups.entries.groupBy { it.key.experiment+" · "+it.key.candidate+" · "+it.key.origin }.toSortedMap()) {
+        val active = groups.values
+        val observed = active.sumOf { it.programmeObserved }
+        val broken = active.sumOf { it.continuityFailures }
+        val unknown = active.sumOf { it.initiated }-observed-broken
+        appendLine("Current owner · programme continuity · $observed local observations · $broken failed · $unknown unknown")
+        appendLine("Continuity failures before intent · ${active.sumOf { it.setupContinuityFailures }}")
+        appendLine("Presentation · ${active.sumOf { it.confirmed }} complete display pairs · " +
+            "${active.sumOf { it.submissions }} TextureView submissions · ${active.sumOf { it.receiverBounds }} receiver bounds")
+        appendLine("Incomplete feed receipts · ${active.sumOf { it.incompleteFeeds }}")
+        for ((experiment, entries) in groups.entries.groupBy { it.key.experiment+" · "+it.key.candidate+" · "+it.key.signal+" · "+it.key.origin }.toSortedMap()) {
             val counts = entries.map { it.value }
             val started = counts.sumOf { it.initiated }
             val failed = counts.sumOf { it.failures }
@@ -154,4 +214,26 @@ internal class A12Coverage(private val current: JSONObject) {
             appendLine("$experiment · ${entries.size} strata · $started initiated · $confirmed timed · $failed failed$timing$phase$workload")
         }
     }
+}
+
+// A Director decision may initially publish only a subset of the
+// requested pairs. Keep the actual receipt but don't credit the batch.
+internal fun completeA12Feeds(report: JSONObject, expected: Int, start: Long): Boolean {
+    val feeds = report.optJSONArray("feeds") ?: return false
+    val end = report.optLong("confirmedMovingNs",-1)
+    val epoch = report.optLong("firstMovingCodecEpoch",-1)
+    val atlas = report.optLong("firstMovingAtlasGeneration",-1)
+    if (start <= 0 || end <= start || expected !in 1..10 || feeds.length()!=expected ||
+        epoch < 0 || atlas < 0) return false
+    val sources = hashSetOf<String>()
+    for (i in 0 until expected) {
+        val feed = feeds.optJSONObject(i) ?: return false
+        val source = feed.optString("source")
+        val first = feed.optLong("firstNs",-1)
+        val second = feed.optLong("secondNs",-1)
+        if (source.isBlank() || source=="REDACTED" || !sources.add(source) ||
+            feed.optLong("codecEpoch",-1)!=epoch || feed.optLong("atlasGeneration",-1)!=atlas ||
+            first < start || second <= first || second > end) return false
+    }
+    return true
 }

@@ -63,3 +63,44 @@ The [reclassified phone evidence](build-196.md) separates a new upstream request
 | GrandVisor Cast and Google Cast | Apply the same manifest rules where the sender or paired atlas owns preparation. Keep receiver timing separate from sender estimates on handoff. | Receiver-owned reads and presentation require receiver instrumentation. A sender cannot modify the receiver decoder queue. |
 
 The overlap needs spare measured capacity, an advancing programme and an exact known quality. Constrained devices including Android TV keep the ordinary scheduling path. No route creates an extra decoder. No renderer or DRM enforcement check is relaxed. Validate all 24 owner, timeline and protection cells separately. Treat unsupported or absent evidence as open.
+
+## Follow-up to the build 199 clear phone sweep
+
+The SM-S908E quick check contained 165 records at 163 distinct trial indices. The two final ZIPs were equivalent. Match the full incoming lane receipts to the scripted choices. Intents 49, 64 and 182 were strict cold additions at 2735, 1920 and 1105 ms. Intent 162 joined a transfer. Timings are lower bounds from two application submissions. No ordinary human cold pick or natural cold Director session qualified here.
+
+* The diagnostic Director loop previously stopped driving paired-pass and pit scenarios when the first selection was dispatched. On 199 the only matching submissions were 3/5 and 2/3 feeds. Keep driving the same injected event after an owned partial submission within a bounded 15-second window. Preserve the first partial intent, its relative submission time and the original deadline. Do not replay unrelated edits or natural events. Verify the second edit adds the remaining participants without removing earlier ones. This does not change the natural event algorithm.
+* Separate decoder and sink observations from app submissions, receiving-owner bounds and complete display receipts. An incomplete display group cannot earn a successful duration. Keep late partial receipts as deadline failures. Check all lane IDs, advancing pairs, codec epochs and atlas generations. The Android exporter stages a deterministic snapshot and reuses an identical published ZIP after content verification. A missing, changed or corrupt file requires a fresh verified publication. An unavailable MediaStore lookup does not prevent saving a new ZIP.
+* The 566 ms ready group in intent 182 encountered a generic FORMAT_BARRIER. The old label cannot distinguish a changed format from another codec control notification. Capture the actual control code on new runs. An exact repeated clear raw format within configured bounds can now remain queued in order behind older outputs. Prevent replacement across that marker. Changed formats and unknown controls still drain in order. Compare RESERVE_FORMAT_STAGED, RESERVE_CONTROL, QUEUE_REPLACED and the terminal swap separately. Check renderer motion and sound before attributing a speedup.
+* A preceding group just outside the admissible interval can be checked again by the running probe watcher. The existing transfer guards still apply. Two-feed replay can spend up to 140 ms on a locally resident predecessor proof with a retained successor, measured runway and spare capacity. Network wait limits are unchanged.
+
+### Verification by owner
+
+| Owner | Code path | Outstanding checks |
+|---|---|---|
+| Android phone and TV, clear replay | Shared Director runner and report. Previous group lookup only on eligible HEVC archives. Repeated format handling requires adaptive hardware and configured dimensions. | Check old and new format ordering, thermal load, one decoder and programme audio, including low-memory TV. |
+| Android phone and TV, authorized protected replay | Shared runner and receipt checks. Secure decoder buffers remain with their owner. | Verify both requested groups and secure output independently. |
+| Android live, either protection | Natural Director observation and evidence tracking. Synthetic replay signals and archive lookback are disabled. | Measure real publication boundaries, live additions and output clocks. |
+| GrandVisor Cast and Google Cast | Shared Android sweep and export. Receiver observations stay separate from sender timing. No sender-side codec intervention on remote ownership. | Verify each receiver's supported replay and live paths, including secure output. Handoff and sender acknowledgements do not prove remote presentation. |
+
+No result above enables global coordinator rollout. Physical motion, one decoder, programme continuity and the strict latency target remain release gates.
+
+### Build 199 engineering checklist
+
+The changes below are candidates for comparison. The last column describes the evidence needed on the new build.
+
+| Item | Implemented change | Retest |
+|---|---|---|
+| Codec control | Retain an identical adaptive raw video notification in order. Record the control code if it blocks. | Intent 182 style cold selection, including true format changes, slow output and stale ownership. |
+| Predecessor | Renew only a matching live proof once at claim. Permit one runway recheck and a bounded local proof. | Count unavailable predecessor reasons and lifetime through commit and cancellation. |
+| Early request | On 3–6 feed edits with measured spare capacity overlap the selected small camera with metadata. Retain a programme lane. | Compare choice, master, map, first video byte and completion. Do not count joins as cold. |
+| Director wait | Preserve an indexed parent when an ordinary edit may miss its first entry. | Check earlier inner entry use against the 7456 ms replay. A safe fallback may still wait. |
+| Pair continuity | Keep complete indexed handoffs for multi-input replacements. Reduce hot map overhead during local scene preparation and continue observing partial group publication. | Confirm every participant, sink and video gaps independently, including the 268 ms gap from the prior run. |
+| UI and heat | Reduce redundant scheduling in the shared HUD and retained sprite path. Accept the existing 64 ms critical marker interval. | Compare player window deadline misses, GC, actual thermal status and video cadence. |
+| Missing group | Retain complete indexable input for multi-camera replacements before proof. Never manufacture an independent picture. | Repeat intent 58 and verify the programme remains available if no candidate is safe. |
+| Channel 1012 | Restrict the adaptive period comparison to its guarded timeline and require a replacement to improve alignment. | Compare 540p with actual selected source at later discontinuities. Check fixed and relay modes separately. |
+| Presentation | Record scoped TextureView updates and one window commit callback per edit. | Compare app submission, texture update and physical owner evidence separately. A callback is insufficient to certify scanout. |
+| Exports | Verify unchanged published files before reuse. | Repeat export, delete or corrupt the file and retry, then resume the same run. |
+| Startup | Begin eligible primary text proof during video initialization on high-capacity clear replay. Preserve exact master, playlist and network scope. | Separate PLAY response time from local startup. The prior offer alone took 1392 ms. |
+| Natural Director | Separate injected, natural, unknown and picker receipts in the Android report. | Observe live and replay independently. Absence of a natural event stays open. |
+
+The media optimizations require exact local ownership. They do not modify F1 encoding, authorize extra PLAY sessions, expose secure buffers or change a remote receiver's output policy. Paired and standalone receivers need their own evidence. Test programme-first startup with primary audio, position-zero replay and seek, and correlate controller, selection, output owner and protection type across each test.

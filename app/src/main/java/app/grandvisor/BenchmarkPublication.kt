@@ -1,11 +1,13 @@
 package app.grandvisor
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.os.SystemClock
 import android.provider.MediaStore
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
@@ -20,7 +22,67 @@ internal object BenchmarkPublication {
     const val A12_FOLDER = "Download/Pitwall/"
 
     fun writeA12(context:Context, name:String, emit:(OutputStream)->Unit):android.net.Uri =
-        publish(context,name,"application/zip",A12_FOLDER,emit).second
+        a12Snapshot(context.cacheDir,emit,{ size,matches ->
+            val resolver=context.contentResolver
+            val downloads=MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val stem=name.removeSuffix(".zip")
+            require(stem.matches(Regex("GrandVisor-A12-[0-9a-f-]{36}")))
+            val columns=arrayOf(MediaStore.MediaColumns._ID,MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH,MediaStore.MediaColumns.OWNER_PACKAGE_NAME,MediaStore.MediaColumns.SIZE)
+            // MediaStore itself is the durable index. Only inspect published
+            // files for this run, including Android's numbered conflict suffix.
+            val where="${columns[1]} LIKE ? AND ${columns[2]}=? AND ${columns[3]}=? AND "+
+                "${MediaStore.MediaColumns.IS_PENDING}=0 AND ${MediaStore.MediaColumns.IS_TRASHED}=0"
+            val allowed=Regex(Regex.escape(stem)+"""( \([0-9]+\))?\.zip""")
+            checkNotNull(resolver.query(downloads,columns,where,arrayOf("$stem%.zip",A12_FOLDER,context.packageName),
+                "${columns[0]} DESC")).use { cursor ->
+                var found:android.net.Uri?=null
+                var checked=0
+                while (found==null && checked++<32 && cursor.moveToNext()) {
+                    if (!allowed.matches(cursor.getString(1)) || cursor.getString(2)!=A12_FOLDER ||
+                        cursor.getString(3)!=context.packageName || cursor.getLong(4)>0 && cursor.getLong(4)!=size) continue
+                    val uri=ContentUris.withAppendedId(downloads,cursor.getLong(0))
+                    try {
+                        if (checkNotNull(resolver.openInputStream(uri)).use(matches)) found=uri
+                    } catch (_:Exception) {
+                        // Removed or unreadable since the query. Never modify an old row.
+                    }
+                }
+                found
+            }
+        }) { snapshot ->
+            publish(context,name,"application/zip",A12_FOLDER) { output ->
+                snapshot.inputStream().use { it.copyTo(output,64*1024) }
+            }.second
+        }
+
+    /** Both entry points run on IO. Serialize lookup plus publication, consume
+     * history once, and bound memory even for multi-round qualification. */
+    private val a12Lock=Any()
+    internal fun <T:Any> a12Snapshot(cache:File, emit:(OutputStream)->Unit,
+                                    lookup:(Long,(InputStream)->Boolean)->T?, create:(File)->T):T =
+        synchronized(a12Lock) {
+            val snapshot=File.createTempFile("a12-export-",".tmp",cache)
+            try {
+                val expected=MessageDigest.getInstance("SHA-256")
+                DigestOutputStream(snapshot.outputStream(),expected).use(emit)
+                val digest=expected.digest()
+                // A provider may deny metadata queries even though it accepts
+                // new downloads. A lookup failure must not lose the export.
+                val existing = try {
+                    lookup(snapshot.length()) { PlanA22Zip.verifyArchive(it,digest) }
+                } catch (cancelled:java.util.concurrent.CancellationException) {
+                    throw cancelled
+                } catch (_:java.io.IOException) {
+                    null
+                } catch (_:RuntimeException) {
+                    null
+                }
+                existing ?: create(snapshot)
+            } finally {
+                snapshot.delete()
+            }
+        }
 
     private fun publish(context:Context, name:String, type:String, folder:String,
                         emit:(OutputStream)->Unit):Pair<String,android.net.Uri> {

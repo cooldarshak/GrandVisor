@@ -696,8 +696,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     programmeReserveMs >= 12_000L && initialThermalStatus in 0..2
             }
             val pairCapacity = if (pairHeight != null) ArchiveNetworkParallelism.measured(productionContext,5) else 0
+            val editCapacity = if (editingReplay && editNetwork != null && currentReserve != null &&
+                !speculativeMetadata && productionContext != null && competing == 0 &&
+                feeds.size in 3..6 && incoming.isNotEmpty() && programmeReserveMs >= 12_000L &&
+                initialThermalStatus in 0..2) ArchiveNetworkParallelism.measured(productionContext,feeds.size+2)
+                else 0
             val pairTarget = if (pairCapacity >= 5) kotlinx.coroutines.CompletableDeferred<PickerMediaWindow>() else null
             val programmeTask = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>()
+            // The first programme caption playlist depends on its exact
+            // media timeline, not on the HEVC init or first compressed GOP.
+            class StartupText(val lane: LoadedVod, val network: Any,
+                              val task: kotlinx.coroutines.Deferred<ArchiveCaptionSource?>)
+            var startupText: StartupText? = null
             fun overlapIncoming(exact: LoadedVod?, active: java.util.concurrent.atomic.AtomicInteger,
                                 workers: Int): ArchiveCameraInit<CameraMap>? {
                 // Single-programme replay can start the first body while the
@@ -726,6 +736,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 "A11_STARTUP_EARLY fallback=${failure.javaClass.simpleName}")
                         } finally { binding.close() }
                     })
+                    if (exact.offer.subtitleGroupId != null && exact.playlist.hasEndTag &&
+                        exact.offer.master?.sessionKeyDrmInitData?.isEmpty()==true &&
+                        ArchiveNetworkParallelism.measured(productionContext,5) == 5 &&
+                        app.grandvisor.MediaOriginRecovery.programmeReads.get()==0) {
+                        startupText = StartupText(exact,network,overlapOwner.async(Dispatchers.IO) {
+                            if (metadataScope()!=network) return@async null
+                            try {
+                                archiveCaptionSource(exact.offer,exact.playlist,exact.playlist,workers=1)
+                            } catch (cancel:CancellationException) { throw cancel }
+                            catch (_:Exception) { null }
+                        })
+                    }
                     return binding
                 }
                 val window = earlyWindow ?: return null
@@ -799,10 +821,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     // Queued prerequisites cannot consume more than the
                     // active worker limit. Keep a lane for programme refill.
                     fun selected(lane:LoadedVod) = !speculativeMetadata && currentReserve!=null &&
+                        (ArchiveCameraInit.extraSelectedRoom(editCapacity,workers,remaining(),incoming.size,
+                            lane.offer.format?.height,initialThermalStatus,
+                            app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                            app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get()) ||
                         ArchiveCameraInit.selectedOverlap(if (pairRoom(pairHeight)) 4 else minOf(workers,workerLimit),active.get(),
                             app.grandvisor.MediaOriginRecovery.programmeReads.get(),
                             app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get(),
-                            remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height)
+                            remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height))
                     val ordinarySlots = if (idle == 0 && spare()) 1 else idle
                     val selectedOnly = ordinarySlots==0 && selected(waiting.values.first().first)
                     val slots = if (selectedOnly) 1 else ordinarySlots
@@ -1131,8 +1157,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val requiredOffers = indexedOffers.filter { it.second.feed.label in required }
                 val optionalOffers = indexedOffers.filter { it.second.feed.label in selectableAudioUris && it.second.feed.label !in required }
                     .associateBy { it.second.feed.label }
-                suspend fun captions(index: Int, offer: Offer, workers: Int = 1): ArchiveCaptionSource? =
-                    archiveCaptionSource(offer, playlists[index], clockPlaylist, workers)
+                suspend fun captions(index: Int, offer: Offer, workers: Int = 1): ArchiveCaptionSource? {
+                    val early=startupText
+                    if (early!=null && index==0) {
+                        if (early.lane.offer === offer && early.lane.playlist === playlists[index] &&
+                            clockPlaylist === playlists[index] && metadataScope()==early.network) {
+                            val ready=early.task.await()
+                            if (ready!=null && metadataScope()==early.network) return ready
+                        } else early.task.cancel()
+                    }
+                    return archiveCaptionSource(offer, playlists[index], clockPlaylist, workers)
+                }
                 coroutineScope {
                     val requiredTracks = async {
                         val audioTask = async {
@@ -1576,31 +1611,30 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         it > 0f && kotlin.math.abs(it - clockRate) > 0.001f
                     } == true
                 }.mapTo(mutableSetOf()) { it.feed.label }
-            // A single advertised camera rendition can have an unmatched future
-            // discontinuity (#172, group 421). Use the existing single bounded
-            // fallback before claiming the decoder. Only incoming automatic
-            // heights can change. The full group and load checks remain mandatory.
+            // Quick onboards with a running clock are additions to an
+            // adaptive graph. Don't discard a fitting 540p lane because of
+            // a transition many laps away (#199). Fixed graph and relay
+            // preflight, per-group checks and decoder admission still apply.
             val clockIndex = selected.indexOfFirst { it.feed.label == clockLabel }
-            val alternate = if (independent && !retriedInitialOffer && clockIndex >= 0 &&
-                quickOnboards.isNotEmpty() && conflicting.isEmpty() && fits && fittedWidth != null && withinLocalCap) {
+            fun needsAlternate(playlist: HlsMediaPlaylist, start: Int): Boolean {
                 val reference = playlists[clockIndex].segments
                 val first = probes[clockIndex]
+                val lane = playlist.segments
+                return FiniteCameraTimeline.periodMismatch(
+                    minOf(lane.size-start,reference.size-first),
+                    adaptive = runningFrameRate != null && runningFrameRate > 0,
+                    startUs = { reference[first+it].relativeStartTimeUs },
+                    clockPeriod = { reference[first+it].relativeDiscontinuitySequence },
+                    cameraPeriod = { lane[start+it].relativeDiscontinuitySequence },
+                )
+            }
+            val alternate = if (independent && !retriedInitialOffer && clockIndex >= 0 &&
+                quickOnboards.isNotEmpty() && conflicting.isEmpty() && fits && fittedWidth != null && withinLocalCap) {
                 incoming.mapNotNull { index ->
                     val offer = selected[index]
                     if (index == clockIndex || offer.feed.label !in quickOnboards ||
                         offer.feed.label in exactHeights) return@mapNotNull null
-                    val lane = playlists[index].segments
-                    val start = probes[index]
-                    val count = minOf(lane.size-start,reference.size-first)
-                    if (count < 2) return@mapNotNull null
-                    val base = reference[first].relativeDiscontinuitySequence
-                    val own = lane[start].relativeDiscontinuitySequence
-                    if (base == reference[first+count-1].relativeDiscontinuitySequence &&
-                        own == lane[start+count-1].relativeDiscontinuitySequence) return@mapNotNull null
-                    if ((1 until count).none { offset ->
-                            lane[start+offset].relativeDiscontinuitySequence.toLong()-own !=
-                                reference[first+offset].relativeDiscontinuitySequence.toLong()-base
-                        }) return@mapNotNull null
+                    if (!needsAlternate(playlists[index],probes[index])) return@mapNotNull null
                     val ceiling = minOf(540, preferredHeights[offer.feed.label]?.takeIf { it > 0 } ?: preferredHeight)
                     val other = perFeed[index].filter { entry ->
                         val fps = entry.format?.frameRate ?: -1f
@@ -1616,8 +1650,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     refreshLimit = if (dynamic) mediaWorkers else null) { (index, offer) ->
                     index to runInterruptible { loadVodPlaylistAndSharedInit(offer) }
                 }.toMap()
-                individual = loaded.mapIndexed { index, existing -> replacements[index] ?: existing }
-                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_PERIOD_ALTERNATE count=${alternate.size}")
+                // Some ladders carry the very same discontinuity on every
+                // rendition. A lower resolution is useful only if it fixes it.
+                val comparable = replacements.filter { (index, replacement) ->
+                    replacement.playlist.hasEndTag && replacement.playlist.segments.isNotEmpty() &&
+                        replacement.playlist.hasProgramDateTime == playlists[index].hasProgramDateTime
+                }
+                val candidates = playlists.mapIndexed { index, existing -> comparable[index]?.playlist ?: existing }
+                val candidateProbes = probeSegmentIndexes(selected,candidates,positionMs,clockLabel)
+                val aligned = comparable.filter { (index, replacement) ->
+                    val start = candidateProbes[index]
+                    replacement.playlist.segments.size-start >= playlists[index].segments.size-probes[index] &&
+                        !needsAlternate(replacement.playlist,start)
+                }
+                individual = loaded.mapIndexed { index, existing -> aligned[index] ?: existing }
+                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_PERIOD_ALTERNATE count=${aligned.size} inspected=${alternate.size}")
                 continue
             }
             if (fits && withinLocalCap && fittedWidth != null && conflicting.isEmpty())

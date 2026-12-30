@@ -11160,7 +11160,41 @@ class AppState(
                     injected -> "INJECTED_SIGNAL_REJECTED"
                     else -> "NO_ELIGIBLE_EVENT"
                 }
-                val result=observe(row,before+1,title,chosen.takeIf { injected })
+                var terminal=before+1
+                val stream=replay
+                if (stream!=null && (op=="DIRECTOR_PAIRS" || op=="DIRECTOR_PIT")) {
+                    // One decision may issue several edits. Keep the original
+                    // intent clock and never close the scenario on its first tile.
+                    val expected=participants.toSet()
+                    val startNs=row.optLong("intentNs")
+                    while (valid() && terminal-before<=expected.size &&
+                        System.nanoTime()-startNs in 0L until 15_000_000_000L) {
+                        val receipt=completedSelection(terminal)
+                        if (receipt!=null) {
+                            val shown=tiles.filter { it!==main }.map { it.channel.racingNumber.toString() }.toSet()
+                            if (!continueDirectorReplay(op,expected,shown,receipt,System.nanoTime()-startNs)) break
+                            if (!row.has("partialIntent")) {
+                                row.put("partialIntent",terminal)
+                                val second=receipt.optLong("confirmedMovingNs",-1)
+                                if (second>startNs) row.put("partialSubmissionNs",second-startNs)
+                            }
+                            if (latestSelectionId==terminal) {
+                                val time=mapTimeMs() ?: break
+                                val epoch=hudClockEpoch
+                                val pits=stream.pits
+                                applyDirectorCoverageTick(epoch,time,stream.shots(time,required),false,pits)
+                                if (pits!=null) applyDirectorPitTick(epoch,pits)
+                            }
+                            if (latestSelectionId==terminal+1 && terminal-before<expected.size) {
+                                terminal++
+                                continue
+                            }
+                            if (latestSelectionId!=terminal) break
+                        }
+                        kotlinx.coroutines.delay(50)
+                    }
+                }
+                val result=observe(row,terminal,title,chosen.takeIf { injected })
                 if (op=="DIRECTOR_PIT" && valid()) mapTimeMs()?.let { exit ->
                     val epoch=hudClockEpoch
                     val frame=DirectorPitFrame(emptyList(),participants.associateWith { exit })

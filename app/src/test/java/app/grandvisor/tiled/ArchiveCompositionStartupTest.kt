@@ -8,6 +8,70 @@ import org.junit.Test
 import java.io.IOException
 
 class ArchiveCompositionStartupTest {
+    @Test fun build199RetainsTheIndexForReplacementBatchesAndShortDirectorReads() {
+        val parent = 1_537_920_000L
+        val clock = ArchiveStartupClock(1_536_531,1f,true,upcomingCameraChange=true,
+            incumbentLabels=setOf("main","a","b","c","d"),queuedParentsUs=listOf(parent),
+            rendererReadUs=1_536_840_000L,recentReadMs=818L,programmeBufferMs=16_748L,
+            ordinaryRecovery=true,programmeFrameRate=50.0)
+        val replacement=listOf("main","e","b","f","g")
+        assertTrue(preferCompleteCameraEdit(clock,replacement,parent))
+        assertFalse(preferCompleteCameraEdit(clock.copy(advancing=false),replacement,parent))
+        assertFalse(preferCompleteCameraEdit(clock,clock.incumbentLabels.toList(),parent))
+        val director=clock.copy(incumbentLabels=setOf("main"),positionMs=1_536_971,recentReadMs=316)
+        val pair=listOf("main","a")
+        assertTrue(preferCompleteCameraEdit(director,pair,parent))
+        assertFalse(preferCompleteCameraEdit(director.copy(ordinaryRecovery=false),pair,parent))
+        assertFalse(preferCompleteCameraEdit(director.copy(positionMs=1_536_531),pair,parent))
+        assertFalse(preferCompleteCameraEdit(director.copy(queuedParentsUs=emptyList()),pair,parent))
+    }
+
+    @Test fun build199RechecksOnlyAnApproachingWindowThenRequiresOrdinaryAdmission() {
+        val cut=1_756_800_000L
+        val sample=ArchiveStartupClock(1_753_708L,1f,true,upcomingCameraChange=true,
+            queuedParentsUs=listOf(cut),rendererReadUs=1_754_280_000L,programmeFrameRate=50.0,
+            ordinaryRecovery=true,programmeBufferMs=31_891L,incumbentLabels=setOf("main"))
+        fun opens(c:ArchiveStartupClock)=priorWindowOpensInUs(c,cut)
+        fun lane(c:ArchiveStartupClock,hits:Set<Int> = setOf(0),busy:Int=0)=
+            priorCameraLane(c,cut,listOf("main","driver"),listOf(1080,540),hits,0,busy)
+        assertEquals(572_000L,opens(sample))
+        assertEquals(10_000L,opens(sample.copy(positionMs=cut/1_000L-2_530L)))
+        assertNull(lane(sample))
+        val next=sample.copy(positionMs=sample.positionMs+600L,rendererReadUs=sample.rendererReadUs+600_000L)
+        assertNull(opens(next))
+        assertEquals(1,lane(next))
+        assertNull(lane(next,emptySet()))
+        assertNull(lane(next,busy=1))
+        assertNull(opens(sample.copy(positionMs=sample.positionMs-29L)))
+        assertNull(opens(sample.copy(queuedParentsUs=emptyList())))
+        assertNull(opens(sample.copy(programmeBufferMs=12_699L)))
+        assertNull(opens(sample.copy(rendererReadUs=cut-871_999L)))
+        assertNull(opens(sample.copy(reservedThroughUs=cut)))
+        assertNull(opens(sample.copy(speed=2f)))
+        assertNull(opens(sample.copy(advancing=false)))
+        assertNull(opens(sample.copy(ordinaryRecovery=false)))
+    }
+
+    @Test fun build199LocalIndexGetsTimeOnlyFromRetainedPairAndNeverExtendsNetworkBudget() {
+        val cut=1_722_240_000L
+        val sample=ArchiveStartupClock(cut/1_000L-948L,1f,true,upcomingCameraChange=true,
+            queuedParentsUs=listOf(cut),rendererReadUs=cut-360_000L,programmeFrameRate=50.0,
+            ordinaryRecovery=true,programmeBufferMs=50_867L)
+        fun proof(c:ArchiveStartupClock=sample,lanes:Int=2,heat:Boolean=true,reads:Int=0)=
+            priorLocalProofMs(c,cut,lanes,heat,reads)
+        assertEquals(140L,proof())
+        assertEquals(140L,proof(sample.copy(positionMs=cut/1_000L-1_822L,rendererReadUs=cut-1_500_000L)))
+        assertEquals(145L,priorCompletionBudgetMs(sample,cut,true,0))
+        assertEquals(85L,proof(lanes=3))
+        assertEquals(85L,proof(sample.copy(programmeBufferMs=17_999L)))
+        assertEquals(85L,proof(sample.copy(positionMs=cut/1_000L-899L)))
+        assertEquals(85L,proof(sample.copy(rendererReadUs=cut-349_999L)))
+        assertEquals(0L,proof(heat=false))
+        assertEquals(0L,proof(reads=1))
+        assertEquals(0L,proof(sample.copy(queuedParentsUs=emptyList())))
+        assertEquals(0L,proof(sample.copy(reservedThroughUs=cut)))
+    }
+
     @Test fun edit88NeedsExactPublisherAndIndependentProgrammeMargins() {
         assertEquals(325L,priorPublisherBudgetMs(205,true,1645,1320000,24684))
         assertEquals(205L,priorPublisherBudgetMs(205,false,1645,1320000,24684))

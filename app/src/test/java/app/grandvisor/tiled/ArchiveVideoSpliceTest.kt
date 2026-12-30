@@ -349,6 +349,26 @@ class ArchiveVideoSpliceTestGop {
         assertEquals(0L, cache.memorySnapshot().retiredPinned)
     }
 
+    @Test fun matchingCommitExtendsTheExactLiveLeaseOnceOnly() {
+        val bytes = parent()
+        val index = cuts(bytes)
+        val network = Any()
+        var now = 0L
+        var releases = 0
+        val held = app.grandvisor.RecoveryPredecessor { now }
+        val lease = ArchiveFragmentLease(bytes) { releases++ }
+        assertTrue(held.install(3,5_760_000L,4,network,lease,index))
+        now = 3_990L
+        assertFalse(held.claim(4,5_760_000L,4,network))
+        assertTrue(held.claim(3,5_760_000L,4,network))
+        now = 4_001L
+        assertSame(lease.storageIdentity,held.identity(3,5_760_000L,4,network))
+        assertTrue(held.claim(3,5_760_000L,4,network))
+        now = 7_990L
+        assertFalse(held.claim(3,5_760_000L,4,network))
+        assertEquals(1,releases)
+    }
+
     @Test fun predecessorLeaseExpiresOnSeekNetworkChangeTimeoutAndReplacement() {
         val bytes = parent()
         val index = cuts(bytes)

@@ -56,7 +56,7 @@ internal class RecoveryPredecessor(private val nowMs: () -> Long) {
         override fun close() = lease.close()
     }
     private data class Entry(val successor: Int, val cutUs: Long, val epoch: Long, val network: Any,
-                             val expiresMs: Long, val proof: Proof)
+                             val expiresMs: Long, val proof: Proof, val claimed: Boolean = false)
     private var entry: Entry? = null
     val holding get() = entry != null
 
@@ -79,6 +79,15 @@ internal class RecoveryPredecessor(private val nowMs: () -> Long) {
 
     fun identity(successor: Int, cutUs: Long, epoch: Long, network: Any?): Any? =
         match(successor, cutUs, epoch, network)?.proof?.lease?.storageIdentity
+
+    // Transfer the live proof from preflight to the matching commit. A
+    // queued loader gets its own bounded window, even when preflight used
+    // most of the original TTL. Retries cannot keep extending this lease.
+    fun claim(successor: Int, cutUs: Long, epoch: Long, network: Any?): Boolean {
+        val active = match(successor, cutUs, epoch, network) ?: return false
+        if (!active.claimed) entry = active.copy(expiresMs = nowMs() + TTL_MS, claimed = true)
+        return true
+    }
 
     fun take(successor: Int, cutUs: Long, epoch: Long, network: Any?): Proof? {
         val match = match(successor, cutUs, epoch, network) ?: return null

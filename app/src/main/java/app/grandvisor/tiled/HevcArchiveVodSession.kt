@@ -1567,7 +1567,7 @@ internal class HevcArchiveVodSession(
         // Propagate a brief programme read deferral to the existing probe
         // watcher. It already receives a fresh owner clock every 50 ms, and
         // does not have to start a timer, block the normal probe or retry IO.
-        data class DeferredPrior(val group: Int, val expiresNs: Long)
+        data class DeferredPrior(val group: Int, val expiresNs: Long, val opening: Boolean)
         val deferredPrior = java.util.concurrent.atomic.AtomicReference<DeferredPrior?>()
         fun launchPrior(group: Int, choice: Pair<Int, F1HlsFeedCapture.PickerMediaWindow>, reason: String) {
             lookbackGroup = group - 1
@@ -1636,10 +1636,11 @@ internal class HevcArchiveVodSession(
                     usesProgressiveParentResource(pending.group))) {
                     deferredPrior.compareAndSet(pending, null)
                 } else if (pending != null && app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0 &&
+                    (!pending.opening || priorWindowOpensInUs(currentClock,groups[pending.group].startUs)==null) &&
                     deferredPrior.compareAndSet(pending, null)) {
                     priorWindow(currentClock, pending.group)?.let {
-                        deferredByProgramme = true
-                        launchPrior(pending.group, it, "PROGRAMME_IDLE")
+                        deferredByProgramme = !pending.opening
+                        launchPrior(pending.group, it, if (pending.opening) "WINDOW_OPEN" else "PROGRAMME_IDLE")
                     }
                 }
                 choice
@@ -1668,6 +1669,7 @@ internal class HevcArchiveVodSession(
                     fragmentNetworkScope() == null -> "NETWORK_SCOPE"
                     parentBlock != null -> parentBlock
                     localCameraInputs(spec.group) -> "ALL_INPUTS_RESIDENT"
+                    preferCompleteCameraEdit(sample,sourceLabels,group.startUs) -> "COMPLETE_EDIT_PROOF"
                     protectInnerCameraCuts(sample, group.startUs, group.startUs + group.durationUs) ->
                         "PRESERVE_UNREAD_IDRS"
                     // The experiment may prefer a prefix to a speculative prior
@@ -1717,11 +1719,19 @@ internal class HevcArchiveVodSession(
                 // (no early unit). Keep the exact prior in flight for that
                 // case. Never wait for it if a streaming resource won.
                 if (considerPrior) {
+                    val opensUs = priorWindowOpensInUs(sample,group.startUs)
                     when {
                         priorIndexed -> lookbackGroup = spec.group - 1
                         prior != null -> launchPrior(spec.group, prior, if (progressiveMoving) "STREAM_PROBE" else "INDEXED")
+                        opensUs != null && recoveryThermalRoom -> {
+                            // No delay. The regular 50 ms watcher can do one
+                            // fresh full admission check up to two ticks late.
+                            deferredPrior.set(DeferredPrior(spec.group, System.nanoTime() + (opensUs+100_000L)*1_000L, true))
+                            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                "A7_PRIOR group=${spec.group-1} stage=DEFERRED reason=WINDOW opensUs=$opensUs")
+                        }
                         programmeBusy -> {
-                            deferredPrior.set(DeferredPrior(spec.group, System.nanoTime() + 300_000_000L))
+                            deferredPrior.set(DeferredPrior(spec.group, System.nanoTime() + 300_000_000L, false))
                             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                                 "A7_PRIOR group=${spec.group-1} stage=DEFERRED reason=PROGRAMME_READ")
                         }
@@ -1905,7 +1915,8 @@ internal class HevcArchiveVodSession(
             // The prior can have completed during the normal probe or
             // our clock refresh. A zero socket wait budget does not
             // invalidate a local proof that still fits the unread margin.
-            val localProof = remaining(currentClock, local = true)
+            val localProof = priorLocalProofMs(currentClock, prepared.startUs, sourceLabels.size,
+                recoveryThermalRoom, app.grandvisor.MediaOriginRecovery.programmeReads.get())
             val proofMs = if (!waited) localProof
                 else minOf(localProof, budget + grace - elapsedMs)
             val result = when {
@@ -1924,7 +1935,7 @@ internal class HevcArchiveVodSession(
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "A7_PRIOR group=$lookbackGroup stage=$result slackMs=$slackMs waited=$waited observedPublisher=${observed!=null} " +
-                    "budgetMs=$budget graceMs=$grace beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000} " +
+                    "budgetMs=$budget graceMs=$grace proofBudgetMs=$proofMs beforeProofMs=$elapsedMs elapsedUs=${(System.nanoTime()-started)/1000} " +
                     "programmeReads=${app.grandvisor.MediaOriginRecovery.programmeReads.get()} localInputs=$resident " +
                     "reserveMs=${currentClock.programmeBufferMs} rendererLeadUs=${prepared.startUs-currentClock.rendererReadUs} " +
                     "queued=${prepared.startUs in currentClock.queuedParentsUs}")
@@ -2347,8 +2358,8 @@ internal class HevcArchiveVodSession(
 
     internal fun finishUnclaimedRecoveryParent(request: app.grandvisor.CatchUpRequest?) = synchronized(cacheLock) {
         if (recoveryPredecessor.holding && (request == null || request.source !== this ||
-                recoveryPredecessor.identity(request.group, request.cutUs, productionEpoch,
-                    fragmentNetworkScope()) == null)) recoveryPredecessor.clear()
+                !recoveryPredecessor.claim(request.group, request.cutUs, productionEpoch,
+                    fragmentNetworkScope()))) recoveryPredecessor.clear()
     }
 
     private fun previousRecoveryRead(request: app.grandvisor.CatchUpRequest, epoch: Long,

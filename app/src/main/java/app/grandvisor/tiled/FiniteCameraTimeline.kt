@@ -16,6 +16,21 @@ internal object FiniteCameraTimeline {
         return ArchiveTimelineSearch.floorIndex(count, until, startUs)
     }
 
+    /** Automatic additions to an adaptive session need the same runway as
+     * the session preflight. The owner checks later transitions as it advances.
+     * A fixed timeline must stay compatible all the way to the end. */
+    internal inline fun periodMismatch(
+        count: Int, adaptive: Boolean, startUs: (Int) -> Long,
+        clockPeriod: (Int) -> Int, cameraPeriod: (Int) -> Int,
+    ): Boolean {
+        if (count < 2) return false
+        val last = if (adaptive) guardLast(0, count, startUs) else count - 1
+        val clock = clockPeriod(0)
+        val camera = cameraPeriod(0)
+        if (clockPeriod(last) == clock && cameraPeriod(last) == camera) return false
+        return (1..last).any { clockPeriod(it).toLong() - clock != cameraPeriod(it).toLong() - camera }
+    }
+
     enum class Conflict { PERIOD, DURATION, GAP, MISSING_INIT }
 
     fun conflict(

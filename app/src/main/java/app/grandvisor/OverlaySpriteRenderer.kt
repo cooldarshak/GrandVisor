@@ -506,7 +506,9 @@ internal class OverlayFrameTicker(private val view: View,
                         System.nanoTime(),unchangedFrames,dirty)
                     // Worker drain wakes a deferred motion frame; bounded
                     // fallback recheck still observes structural revisions.
-                    schedule(if(motionDeferred)maxOf(16L,delay)else delay)
+                    val sampleDelay=if (!dirty && !motionDeferred && clock!=null)
+                        clock.producerRearm(frameTimeNanos,current.hasIndependentMotion) else 0L
+                    schedule(if(motionDeferred)maxOf(16L,delay)else maxOf(delay,sampleDelay))
                 }
             }
         }

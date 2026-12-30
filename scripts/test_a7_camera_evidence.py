@@ -115,6 +115,18 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(1,data["decoderStagesByEdit"]["DIRECTOR"]["QUEUE_REPLACED"])
         self.assertEqual(1,data["decoderStagesByEdit"]["MANUAL"]["QUEUE_RETAINED"])
 
+    def test_reserve_events_are_not_replacement_or_delivery(self):
+        data = report(["A7_CATCH_UP stage=RESERVE_CONTROL edit=MANUAL code=-2",
+                       "A7_CATCH_UP stage=RESERVE_CONTROL edit=MANUAL code=-3",
+                       "A7_CATCH_UP stage=RESERVE_CONTROL edit=MANUAL code=-7",
+                       "A7_CATCH_UP stage=RESERVE_FORMAT_STAGED edit=DIRECTOR"])
+        stages = data["decoderStagesByEdit"]
+        self.assertEqual(3, stages["MANUAL"]["RESERVE_CONTROL"])
+        for key in ("outputFormatChanged", "outputBuffersChanged", "unknownControl"):
+            self.assertEqual(1, stages["MANUAL"][key])
+        self.assertEqual(1, stages["DIRECTOR"]["RESERVE_FORMAT_STAGED"])
+        self.assertNotIn("QUEUE_REPLACED", stages["DIRECTOR"])
+
     def test_indexed_and_ordinary_clocks_remain_separate_across_rotations(self):
         def sample(duration, mode="INDEXED", route="screen=TV senderOnly=false",
                    qualified="true", category="FRESH_NETWORK"):

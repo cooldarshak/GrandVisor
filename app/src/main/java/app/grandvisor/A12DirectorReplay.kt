@@ -40,3 +40,16 @@ internal class A12DirectorReplay(
             .filter { it.view == view && it.hasParticipants && it.drivers.all(participants::contains) }
     }
 }
+
+/** Only drive another synthetic tick after the preceding edit has actually
+ * advanced a strict subset of this scenario. Never retry a failed edit,
+ * unrelated camera, user selection, or a completed group. */
+internal fun continueDirectorReplay(operation:String, intended:Set<String>, shown:Set<String>,
+                                    receipt:org.json.JSONObject, elapsedNs:Long):Boolean {
+    if (operation!="DIRECTOR_PAIRS" && operation!="DIRECTOR_PIT") return false
+    if (elapsedNs !in 0L until 15_000_000_000L || shown.isEmpty() ||
+        shown.size>=intended.size || !intended.containsAll(shown)) return false
+    return receipt.optJSONObject("a6")?.optString("controller")=="DIRECTOR" &&
+        receipt.optString("outcome")=="MOVING_REQUESTED_ATLAS" &&
+        receipt.optJSONArray("requestedSources")?.length()==shown.size+1
+}
