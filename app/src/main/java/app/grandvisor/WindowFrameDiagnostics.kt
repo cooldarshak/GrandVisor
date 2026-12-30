@@ -244,8 +244,12 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             gpuDurations.clear()
             windowVsyncIntervals.clear()
         }
-        previousWindowVsyncNs = 0L
-        lastFrameTimelineVsyncId = -1L
+        // The first frame of the next summary closes the last interval
+        // of this one. Only a capture boundary breaks continuity.
+        if (!bucketsDrained) {
+            previousWindowVsyncNs = 0L
+            lastFrameTimelineVsyncId = -1L
+        }
         frameTimelineIdGaps = 0
     }
 

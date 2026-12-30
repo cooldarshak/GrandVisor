@@ -203,6 +203,8 @@ class MapPanel {
     }
 
     fun scale(factor: Float) {
+        // A pan must preserve even a fitted panel below the resize minimum.
+        if (factor == 1f || !factor.isFinite() || factor <= 0f) return
         val cx = x + w / 2
         val cy = y + h / 2
         w = (w * factor).coerceIn(MIN_SIZE, 5000f)

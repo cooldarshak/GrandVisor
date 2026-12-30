@@ -56,15 +56,16 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
         if (current != epoch) return
         for ((lane,state) in active) {
             if (lane.driver != driver || state.submitted) continue
+            val changed = key != state.transfer
             if (phase == "WAITING" || phase == "JOINED" || phase == "RESIDENT") {
                 if (key == state.transfer && phase == "JOINED") continue
-                if (phase == "WAITING" || key != state.transfer) state.transferStart = now
+                if (changed) state.transferStart = now
                 state.transfer = key
             }
             if (key != state.transfer) continue
             if (phase == "FAILED" || phase == "CANCELLED" || phase == "TIMEOUT" ||
                 phase == "RETURNED" || phase == "RESIDENT") state.transfer = null
-            if (phase == state.phase) continue
+            if (!changed && phase == state.phase) continue
             state.phase = phase
             emit(lane,state,now,phase)
         }
@@ -74,9 +75,9 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
     // Keep its exact in-flight resource until submission or departure. Repeated
     // Apply joins never refresh the original worker budget. The broker still
     // enforces its independent timeout and all owner/authorization checks.
-    fun publishing(driver: String, resource: Any): Boolean = active.any { (lane,state) ->
+    fun publishing(driver: String, resource: Any, now: Long = last): Boolean = active.any { (lane,state) ->
         lane.driver == driver && !state.submitted && state.transfer == resource &&
-            state.transferStart >= 0 && last - state.transferStart < PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+            state.transferStart >= 0 && now - state.transferStart in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS
     }
 
     fun bind(current: Long, drivers: Set<String>, trace: Long, now: Long) {

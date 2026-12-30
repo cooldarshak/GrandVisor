@@ -45,6 +45,7 @@ internal class OverlayTowerSampler(
     // changed polling epoch. This map never escapes the single owner worker.
     private val previousRowsByNumber = HashMap<String, CardState>()
     private var last: TowerSample? = null
+    private var publicationChanged = false
     private var lastMs = Long.MIN_VALUE
     private var lastSpeedSource: Map<String, SpeedLog>? = null
     private var lastNativeSpeeds = false
@@ -63,10 +64,9 @@ internal class OverlayTowerSampler(
             return false
         if (timing !== next) {
             timing = next
-            lastMs = Long.MIN_VALUE
-            speedsValidThrough = Long.MIN_VALUE
-            jvmRowsUntil = Long.MIN_VALUE
-            jvmSpeedsUntil = Long.MIN_VALUE
+            // Recompute session header even on a paused clock, retaining
+            // valid row intervals from the identical lap and tyre owners.
+            publicationChanged = true
         }
         return true
     }
@@ -77,7 +77,7 @@ internal class OverlayTowerSampler(
     private fun sampleFrame(now: Long, speedSource: Map<String, SpeedLog>): TowerSample {
         // Speeds can finish loading while video is paused at the SAME time.
         // A clock-only cache would freeze newly available gear/speed values.
-        if (last != null && now == lastMs && lastSpeedSource === speedSource)
+        if (!publicationChanged && last != null && now == lastMs && lastSpeedSource === speedSource)
             return requireNotNull(last)
         val sampled=probe?.wantsSample()==true
         if(!sampled&&previousRowsByNumber.isNotEmpty())previousRowsByNumber.clear()
@@ -249,6 +249,7 @@ internal class OverlayTowerSampler(
         if (previousSample != null && publishedRows === previousSample.rows &&
             publishedHeader === previousSample.header && publishedTyres === previousSample.tyres &&
             publishedSpeeds === previousSample.speeds && publishedSectors === previousSample.normalizedSectors) {
+            publicationChanged = false
             lastMs = now
             lastSpeedSource = speedSource
             if(sampled)probe?.record(System.nanoTime() - started, rows.size, 0, mediaTimeMs=now)
@@ -268,6 +269,7 @@ internal class OverlayTowerSampler(
             }
         }
         last = candidate
+        publicationChanged = false
         lastMs = now
         lastSpeedSource = speedSource
         if(sampled)probe?.record(System.nanoTime() - started, rows.size, changedRows, mediaTimeMs=now)
@@ -326,34 +328,56 @@ private class NativeTowerLookup(private val laps: List<DriverLaps>, tyres: List<
         ranks.begin()
         if (failed) return false
         if (source !== speedSource) {
-            indicesValid = false
             speedSource = source
             speedEntries = source.entries.toList()
-            val total = speedOffset + speedEntries.size * 2
-            val prior = indices
-            timeOwners = Array(total) { index ->
-                if (index < speedOffset) baseOwners[index] else {
-                    val slot = index - speedOffset
-                    val log = speedEntries[slot / 2].value
-                    if (slot % 2 == 0) log.speedTimeline else log.gearTimeline
+            // A telemetry publication can replace values at the same
+            // timestamps. Only the floor owner is reusable in that case.
+            val sameFloors = timeOwners.size == speedOffset + speedEntries.size * 2 &&
+                speedEntries.indices.all { i ->
+                    val slot = speedOffset + 2*i
+                    val log = speedEntries[i].value
+                    timeOwners[slot] === log.speedTimeline && timeOwners[slot+1] === log.gearTimeline &&
+                        counts[slot] == log.speedCount && counts[slot+1] == log.validGearCount
                 }
-            }
-            times = Array(total) { index ->
-                timeOwners[index]?.array
-            }
-            compactHandles = LongArray(total) { timeOwners[it]?.handle ?: 0L }
-            counts = IntArray(total) { index ->
-                if (index < speedOffset) baseCounts[index] else {
-                    val slot = index - speedOffset
-                    val log = speedEntries[slot / 2].value
-                    if (slot % 2 == 0) log.speedCount else log.validGearCount
-                }
-            }
-            floorLookup.close()
-            floorLookup=RetainedFloorLookup(times,counts,compactHandles,timeOwners)
-            // Only unchanged histories keep their prior search hints on the mixed fallback.
-            indices = IntArray(total) { if (it < speedOffset) prior[it] else -1 }
+            if (!sameFloors) replaceFloors()
         }
+        return sampleFloors(now)
+    }
+
+    private fun replaceFloors() {
+        indicesValid = false
+        val priorOwners = timeOwners
+        val priorCounts = counts
+        val total = speedOffset + speedEntries.size * 2
+        val prior = indices
+        timeOwners = Array(total) { index ->
+            if (index < speedOffset) baseOwners[index] else {
+                val slot = index - speedOffset
+                val log = speedEntries[slot / 2].value
+                if (slot % 2 == 0) log.speedTimeline else log.gearTimeline
+            }
+        }
+        times = Array(total) { index ->
+            timeOwners[index]?.array
+        }
+        compactHandles = LongArray(total) { timeOwners[it]?.handle ?: 0L }
+        counts = IntArray(total) { index ->
+            if (index < speedOffset) baseCounts[index] else {
+                val slot = index - speedOffset
+                val log = speedEntries[slot / 2].value
+                if (slot % 2 == 0) log.speedCount else log.validGearCount
+            }
+        }
+        floorLookup.close()
+        floorLookup=RetainedFloorLookup(times,counts,compactHandles,timeOwners)
+        // Only unchanged histories keep their prior search hints on the mixed fallback.
+        indices = IntArray(total) { slot ->
+            if (slot < prior.size && priorOwners[slot] === timeOwners[slot] &&
+                priorCounts[slot] == counts[slot]) prior[slot] else -1
+        }
+    }
+
+    private fun sampleFloors(now: Long): Boolean {
         val inInterval = indicesValid && now >= validity[0] && (validity[2] != 0L || now < validity[1])
         val found = if (inInterval) {
             reusedInterval=true

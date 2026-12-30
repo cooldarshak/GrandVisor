@@ -447,7 +447,8 @@ class Settings(context: Context) {
     internal val configuredDirectorMode get() = storedDirectorMode
     private var storedDirectorMode by mutableStateOf(
         when (prefs.getString("smartDirectorMode", null)) {
-            "SUGGEST", "AUTO" -> DirectorMode.AUTO
+            "SUGGEST" -> DirectorMode.SUGGEST
+            "AUTO" -> DirectorMode.AUTO
             "SHADOW" -> DirectorMode.SHADOW
             else -> DirectorMode.OFF
         }

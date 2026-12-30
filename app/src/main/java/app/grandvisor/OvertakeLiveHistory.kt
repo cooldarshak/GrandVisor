@@ -13,6 +13,8 @@ internal data class OvertakeLiveRow(
     val primaryLapUtc:Long?=null,val primaryPitUtc:Long?=null,
     val primaryStoppedUtc:Long?=null,val primaryRetiredUtc:Long?=null,
     val primaryRankUtc:Long?=null,val primaryGapUtc:Long?=null,
+    val rankUtc:Long?=null,val lapUtc:Long?=null,val pitUtc:Long?=null,
+    val stoppedUtc:Long?=null,val retiredUtc:Long?=null,
 )
 internal class OvertakeLiveHistory {
     private val rows=HashMap<String,ArrayDeque<OvertakeLiveRow>>()
@@ -43,8 +45,9 @@ internal class OvertakeLiveHistory {
             val rank=d.optString("Position").toIntOrNull()?.takeIf{it in 1..32 && (primary||old?.primaryRankUtc!=utc)}
             val rawLap=d.optString("NumberOfLaps").toIntOrNull()?.takeIf{it in 0..200}?.plus(1)
             val staleLap=rawLap!=null&&old?.lap?.let{rawLap<it}==true
-            if(staleLap)continue
-            val lap=rawLap.takeIf{primary||old?.primaryLapUtc!=utc}
+            // A delayed lap cannot veto an independent pit, interval or
+            // classification update in the same packet.
+            val lap=rawLap.takeIf{!staleLap && (primary||old?.primaryLapUtc!=utc)}
             val interval=d.optJSONObject("IntervalToPositionAhead")
             val gapPresent=(interval?.has("Value")==true || d.has("TimeDiffToPositionAhead")) &&
                 (primary || old?.primaryGapUtc != utc)
@@ -55,7 +58,8 @@ internal class OvertakeLiveHistory {
             if(!opening&&rank==null&&lap==null&&!gapPresent&&!pitPresent&&!stoppedPresent&&!retiredPresent)continue
             val pit=if(pitPresent&&d.optBoolean("PitOut"))false else if(pitPresent&&d.has("InPit"))d.optBoolean("InPit")else old?.inPit
             val crossing=lap!=null&&old?.lap?.let{lap>it}==true
-            val stopped=if(stoppedPresent)d.optBoolean("Stopped")else if((crossing||pitPresent&&d.optBoolean("PitOut"))&&(primary||old?.primaryStoppedUtc!=utc))false else old?.stopped
+            val moving=(crossing||pitPresent&&d.optBoolean("PitOut"))&&(primary||old?.primaryStoppedUtc!=utc)
+            val stopped=if(stoppedPresent)d.optBoolean("Stopped")else if(moving)false else old?.stopped
             val row=OvertakeLiveRow(utc,rank?:old?.rank,lap?:old?.lap,
                 if(gapPresent)OvertakeGap.feed(rawGap)else old?.gap,
                 if(opening)null else if(gapPresent)utc else old?.gapUtc,
@@ -64,12 +68,17 @@ internal class OvertakeLiveHistory {
                 if(pitPresent&&old?.inPit!=pit)utc else old?.pitChangedUtc,
                 if(primary)utc else old?.primaryUtc,gapPresent||old?.gapKnown==true,
                 if(opening)utc else old?.subscriptionUtc,
-                if(primary&&rawLap!=null)utc else old?.primaryLapUtc,
+                if(primary&&lap!=null)utc else old?.primaryLapUtc,
                 if(primary&&pitPresent)utc else old?.primaryPitUtc,
                 if(primary&&stoppedPresent)utc else old?.primaryStoppedUtc,
                 if(primary&&retiredPresent)utc else old?.primaryRetiredUtc,
                 if(primary&&rank!=null)utc else old?.primaryRankUtc,
-                if(primary&&gapPresent)utc else old?.primaryGapUtc)
+                if(primary&&gapPresent)utc else old?.primaryGapUtc,
+                if(rank!=null)utc else old?.rankUtc,
+                if(lap!=null)utc else old?.lapUtc,
+                if(pitPresent)utc else old?.pitUtc,
+                if(stoppedPresent||moving)utc else old?.stoppedUtc,
+                if(retiredPresent)utc else old?.retiredUtc)
             val list=existing?:ArrayDeque<OvertakeLiveRow>().also{rows[id]=it}
             if(list.lastOrNull()?.utc==utc)list.removeLast()
             list.addLast(row)

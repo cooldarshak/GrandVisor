@@ -119,11 +119,25 @@ internal class OvertakeEngine(private val options: OvertakeOptions) {
         val events = ArrayList<OvertakeEvent>()
         if (options.predictor) for (i in 1 until ranked.size) {
             val a=ranked[i]; val b=ranked[i-1]; val pair=a.id to b.id; val gap=a.gap
-            if (a.rank != b.rank+1 || gap == null || !near(a,b) || a.distance > b.distance+.001 ||
-                !options.permits(a.id,b.id)) { suppressed++; continue }
-            val close=gap<=options.thresholdMs
             val state=battles[pair]
+            if (a.rank != b.rank+1 || gap == null || !options.permits(a.id,b.id)) {
+                state?.apart = null
+                suppressed++
+                continue
+            }
             val gapAt=a.gapUtc
+            // Separation can exceed the spatial gate for an approach. Count
+            // elapsed timing evidence, never repeated display of one sample.
+            if (state?.latched == true) {
+                if (gap > options.thresholdMs+max(50,options.thresholdMs/4) &&
+                    gapAt != null && frame.utc-gapAt in 0..2500L) {
+                    val since = state.apart ?: gapAt.also { state.apart = it }
+                    if (gapAt-since >= 1000L) { state.latched=false; state.apart=null }
+                } else state.apart=null
+                continue
+            }
+            if (!near(a,b) || a.distance > b.distance+.001) { suppressed++; continue }
+            val close=gap<=options.thresholdMs
             val fresh=before!=null&&gapAt!=null&&frame.utc-gapAt in 0..2500L&&
                 gapAt> (old[a.id]?.gapUtc?:Long.MIN_VALUE)&&gapAt>before.utc-200L
             fun emit() {
@@ -133,17 +147,13 @@ internal class OvertakeEngine(private val options: OvertakeOptions) {
             if (state == null) {
                 battles[pair]=Battle(close&&(before==null||fresh||gapAt==null)); if(close && fresh) emit()
             }
-            else if (state.latched) {
-                if (gap > options.thresholdMs+max(50,options.thresholdMs/4) && gapAt?.let{frame.utc-it in 0..2500L}==true) {
-                    val since=state.apart ?: frame.utc.also { state.apart=it }
-                    if (frame.utc-since>=1000) { state.latched=false; state.apart=null }
-                } else state.apart=null
-            } else if (close && fresh) { state.latched=true; emit() }
+            else if (close && fresh) { state.latched=true; emit() }
         }
         // A short missing/stale timing row must not re-arm a close battle.
         val knownRanks=ranked.associate{it.id to it.rank}
         battles.keys.removeAll{pair->
             val a=knownRanks[pair.first];val b=knownRanks[pair.second]
+            if (a == null || b == null) battles[pair]?.apart = null
             a!=null&&b!=null&&a!=b+1
         }
         if (!options.confirmed) return events

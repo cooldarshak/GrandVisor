@@ -22456,7 +22456,7 @@ class AppState(
             if (!selectNativeDirectorScene(epoch,view,drivers.associateWith { available.getValue(it) },
                     shot = shot, visits = installed) || nativeDirectorScene?.presented != true) return
         }
-        if (installed.size == slots || directorPendingShot?.let { it.view.priority > view.priority &&
+        if (installed.size == slots || directorPendingShot?.let { it.priority > view.priority &&
                 directorCoverageShots.any(it::sameEvent) } == true) return
         val incoming = active.firstOrNull { it.driver !in available && !frame.hasExited(it) } ?: return
         prepareColdNativeDirector(epoch,view,drivers + incoming.driver,shot = shot,visits = installed + incoming)
@@ -22499,7 +22499,7 @@ class AppState(
         }
         val session = retainedCastUndo?.session
         val eligible = shots.filter { shot -> shot.view in settings.directorViews &&
-            directorAttempts.none(shot::sameEvent) && (nativeDirectorScene?.view?.priority ?: 0) <= shot.view.priority }
+            directorAttempts.none(shot::sameEvent) && (nativeDirectorScene?.view?.priority ?: 0) <= shot.priority }
         val candidatesDrivers = eligible.flatMapTo(hashSetOf()) { it.drivers }
         val available = session?.let { nativeDirectorSources(it, candidatesDrivers) }.orEmpty()
         val visibleDrivers = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
@@ -23007,7 +23007,8 @@ class AppState(
                 "drivers=${r.key.drivers.joinToString(",")} eventUtc=${r.key.utc} detectedUtc=${r.detected} " +
                 "firstTogetherMs=${r.first?.minus(r.detected)} remainingMs=${r.first?.let { r.ended-it }} " +
                 "togetherMs=${r.togetherMs} observedSpanMs=${r.ended-r.detected} unsampledMs=${r.unobservedMs} " +
-                "reason=${r.reason} route=${route.route} protected=${route.protected} live=${route.live}")
+                "observed=${r.observedDrivers.joinToString(",")} missed=${(r.key.drivers-r.observedDrivers).joinToString(",")} " +
+                "reason=${r.reason} epoch=${r.epoch} route=${r.owner.route} protected=${r.owner.protected} live=${r.owner.live}")
         }
     }
 
@@ -23084,7 +23085,7 @@ class AppState(
         fun keepInput(key:CameraRequest, demanded:List<Channel>):Boolean =
             !key.director || key.content==programme.contentId && key.epoch==hudClockEpoch &&
                 (key.channel in demanded || directorCoverageRequests.publishing(
-                    key.channel.racingNumber.toString(),key.copy(director=false)))
+                    key.channel.racingNumber.toString(),key.copy(director=false),android.os.SystemClock.elapsedRealtime()))
         if (wanted.isEmpty()) {
             cancelDirectorReadWait()
             priorCameraDemand = emptyList()
@@ -23387,9 +23388,11 @@ class AppState(
         }
         val freeSlots = directorEventSlots(availableSlots,installed,detected,pendingPits)
         val eligible = detected.filter { shot ->
-            // The pit queue runs immediately after this one. Spare slots alone
-            // cannot help it if a cold battle has taken the edit owner.
-            (directorAttempts.none(shot::sameEvent) || shot.drivers.any { it !in installed && !directorEventCooldown.blocks(shot,it) })
+            // Whole-shot receipts describe an earlier picture. Only the
+            // current lane, its pending edit or a viewer cooldown can
+            // suppress a missing participant on this owner.
+            shot.drivers.any { it !in installed && it !in pendingDrivers &&
+                !directorEventCooldown.blocks(shot,it) && !directorRetryPending(shot,it) }
         }.directorAdmissionOrder(installed)
         val candidates = eligible.flatMap { shot ->
             // A retrying or unavailable partner must not discard a valid
@@ -23416,7 +23419,18 @@ class AppState(
             shot.view == DirectorView.INCIDENT || shot.view == DirectorView.RESTART ||
                 shot.view == DirectorView.PIT_EXIT || shot.drivers.any(pendingPits::contains) || feeds.any(::ready)
         }
-        val batch = directorWholeShots(playable, freeSlots, canBatch = canBatch,
+        // Keep the event intact in the ledger but only claim lanes the
+        // active editor can publish. Ready survivors lead each subset.
+        val editLimit = if (canBatch) freeSlots else minOf(1, freeSlots)
+        val cut = playable.map { (shot, feeds) ->
+            if (feeds.size <= editLimit) shot to feeds
+            else shot to feeds.sortedBy { when {
+                ready(it) -> 0
+                it.first in preparedCameras -> 1
+                else -> 2
+            } }.take(editLimit)
+        }
+        val batch = directorWholeShots(cut, freeSlots, canBatch = canBatch,
             programmeUtc = utc, prepared = { it.first in preparedCameras }, ready = ::ready,
             recoveryEligible = !protectedComposed && !independentPlayers && !isLive &&
                 graph?.adaptiveVideoEligible == true && graph.frameRate == 50.0 && !isTclG09(),
@@ -23429,10 +23443,10 @@ class AppState(
                 pendingPits.isNotEmpty() && candidates.any { it.first == shot } &&
                     playable.none { it.first == shot } -> "PIT_QUEUE_FIRST"
                 freeSlots == 0 -> "NO_FREE_CAMERA_SLOT"
-                missing.size > freeSlots -> "WAITING_FOR_WHOLE_EVENT"
+                missing.size > freeSlots -> "PARTIAL_CAPACITY"
                 missing.any { directorEventCooldown.blocks(shot, it) } -> "COOLDOWN"
                 missing.any { directorRetryPending(shot, it) } -> "RETRY_INTERVAL"
-                directorAttempts.any(shot::sameEvent) -> "ALREADY_ATTEMPTED"
+                missing.all { it in pendingDrivers } -> "EDIT_PENDING"
                 candidates.any { it.first.sameEvent(shot) } -> "DEFERRED_TO_OTHER_SHOTS"
                 else -> "AUTHORIZED_CAMERA_UNAVAILABLE"
             }
@@ -23445,16 +23459,9 @@ class AppState(
         }
         val selected = candidate.first
         directorPendingShot = selected
-        if (policy.minimumScoreGap > 0 && !canBatch && freeSlots == 1) {
-            val competitor = candidates.firstOrNull { (shot, _) -> batch.none { it.first.sameEvent(shot) } &&
-                shot.drivers.none(selected.drivers::contains) }
-            val waitingMs = utc - (directorDetectedAt[selected.identity()] ?: utc)
-            if (competitor != null && waitingMs in 0L until 500L &&
-                selected.view.priority - competitor.first.view.priority < policy.minimumScoreGap) {
-                logDirectorWait(selected,"PREDICTION_TIE")
-                return
-            }
-        }
+        // Admission already resolves equal ranks deterministically within
+        // readiness classes. A cold competitor cannot block a retained
+        // window. Tentative cold predictions still observe policy dwell.
         val offers = batch.flatMap { it.second }.toMap()
         val coverageByChannel = batch.flatMap { (shot, feeds) -> feeds.map { (channel, _) -> channel to shot } }.toMap()
         val programmeFeed = programme.feed
@@ -23639,6 +23646,13 @@ class AppState(
         val mode = settings.directorMode
         val visits = if (directorPitEnabled() || observeOnly && settings.directorPitOnboards)
             pits?.visits.orEmpty() else emptyList()
+        if (directorPitEnabled() || observeOnly && settings.directorPitOnboards) {
+            for ((visit,exit) in pits?.crossed.orEmpty()) {
+                android.util.Log.i("GrandVisorDirector","DIRECTOR_PIT_CROSSED epoch=$epoch " +
+                    "driver=${visit.driver} enteredUtc=${visit.enteredUtc} exitedUtc=$exit " +
+                    "route=${cameraOutput().route} observation=BETWEEN_SAMPLES")
+            }
+        }
         val reason = signals.reason(epoch, mode, observeOnly, alerts, moments, shots, visits) ?: return
         android.util.Log.i("GrandVisorDirector","DIRECTOR_SIGNAL epoch=$epoch mode=$mode alerts=$alerts " +
             "directorEvents=$moments shots=${shots.size} pits=${visits.size} reason=$reason route=${cameraOutput().route}")

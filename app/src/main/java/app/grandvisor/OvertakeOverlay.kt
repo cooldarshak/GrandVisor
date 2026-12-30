@@ -34,6 +34,7 @@ import kotlinx.coroutines.channels.Channel as ForecastChannel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -230,6 +231,9 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             val sampler = OvertakeFrameSampler()
             val coverage = DirectorCoverage()
             val signals = DirectorSignalLog()
+            var sampledProgress: OvertakeFrameSampler.Progress? = null
+            var forecastChecks = 0L
+            var stalePublications = 0L
             val forecastViews = views.toSet()
             val predictions = if (!pitDirector || !director) null else {
                 var forecast = CameraPrediction(directorOptions)
@@ -250,6 +254,13 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                 }) { request, result ->
                     val now = clock.value
                     val current = app.timing
+                    if (DiagnosticLogs.recording && result != null) {
+                        forecastChecks++
+                        if (current !== request.timing) stalePublications++
+                        if (forecastChecks % 20L == 0L)
+                            android.util.Log.i("GrandVisorDirector", "DIRECTOR_FORECAST live=${request.timing.live} " +
+                                "epoch=${request.epoch} checked=$forecastChecks stalePublication=$stalePublications")
+                    }
                     if (result != null && current === request.timing &&
                         currentTimingOverlayKey(app.timingOverlayOwner, current) == owner &&
                         app.hudClockEpoch == request.epoch && app.overtakePlaybackReady() &&
@@ -271,7 +282,11 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             var lastProcessedUtc=Long.MIN_VALUE
             var lastTiming:SessionTiming?=null
             var directorUtc: Long? = null
+            var priorPits: DirectorPitFrame? = null
             var lastForecastUtc: Long? = null
+            var lastForecastMs: Long? = null
+            var forecastVisits = emptyList<DirectorPitVisit>()
+            var crossingPending = false
             try{
                 snapshotFlow{OvertakeTick(app.timing,clock.value,app.hudClockEpoch,app.overtakePlaybackReady())}.collect{tick->
                     if (!tick.ready || tick.timing == null || tick.utc <= 0 || epoch != tick.epoch)
@@ -291,7 +306,14 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         observedYellow = false
                         lastProcessedUtc=Long.MIN_VALUE;lastTiming=null
                         directorUtc=null
+                        priorPits=null
+                        sampledProgress=null
+                        forecastChecks=0L
+                        stalePublications=0L
                         lastForecastUtc=null
+                        lastForecastMs=null
+                        forecastVisits=emptyList()
+                        crossingPending=false
                         if(director && !observeOnly)app.clearDirectorSuggestion()
                         if(!tick.ready||tick.timing==null||tick.utc<=0)return@collect
                     }
@@ -332,14 +354,31 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         }
                         val shots = if (director && views.isNotEmpty())
                             coverage.sample(t, tick.utc, result?.frame, events, views, held) else emptyList()
-                        val pits = if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null
+                        val pits = if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc, priorDirectorUtc, priorPits) else null
                         val yellow = (pitDirector || observeOnly && director && DirectorView.INCIDENT in views) &&
                             t.flags.at(tick.utc, native).yellow.isNotEmpty()
                         DirectorOvertakeSample(result, events, shots, pits, yellow)
                     }
+                    // The worker advanced the ordered detector. Dropping this
+                    // batch on a buffering edge would consume the crossing.
+                    if (!app.overtakePlaybackReady() && app.hudClockEpoch == tick.epoch) {
+                        predictions?.invalidate()
+                        visible = emptyList()
+                        snapshotFlow {
+                            app.overtakePlaybackReady() || app.hudClockEpoch != tick.epoch ||
+                                currentTimingOverlayKey(app.timingOverlayOwner, app.timing) != owner ||
+                                currentViews != views
+                        }.first { it }
+                    }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
                         currentTimingOverlayKey(app.timingOverlayOwner, app.timing) != owner ||
                         currentViews!=views)return@collect
+                    if (!baked && DiagnosticLogs.recording && sampledProgress != sampler.progress &&
+                        (alerts.enabled || directorEngine != null)) {
+                        sampledProgress = sampler.progress
+                        android.util.Log.i("GrandVisorDirector", "DIRECTOR_SAMPLE live=${t.live} epoch=${tick.epoch} " +
+                            "utc=${tick.utc} latestPosition=${t.lastTrackUtc} state=$sampledProgress")
+                    }
                     if (!baked && DiagnosticLogs.recording) app.recordDirectorSignals(tick.epoch,
                         batch?.events?.size ?: 0, moments.size, shots, pits, observeOnly, signals)
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow, pits)
@@ -348,12 +387,13 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         val pitShot = pits?.visits?.takeIf { it.isNotEmpty() }?.let { visits ->
                             DirectorShot(DirectorView.PIT_STOPS, visits.map { it.driver }, visits.first().enteredUtc, "In the pits")
                         }
-                        val shot = if (coverageShot == null || pitShot != null && pitShot.view.priority > coverageShot.view.priority)
+                        val shot = if (coverageShot == null || pitShot != null && pitShot.priority > coverageShot.priority)
                             pitShot else coverageShot
                         observedShot = shot
                         observedYellow = shot == null && DirectorView.INCIDENT in views && yellow
                         if (shot != null) app.observeDirectorOnOutput(shot)
                     }
+                    priorPits = pits
                     if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)
                     if(director){
                         directorUtc = tick.utc
@@ -362,10 +402,21 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     }
                     // A forecast can never delay a real event, including the
                     // next tick. Do not withdraw warm work on a skipped sample.
-                    if (predictions != null && lastForecastUtc?.let { tick.utc - it in 0L until 300L } != true) {
+                    if (predictions != null) {
+                        val visits = pits?.visits.orEmpty()
+                        if (visits != forecastVisits || !pits?.crossed.isNullOrEmpty() || moments.any { it.reason == DirectorReason.BATTLE })
+                            crossingPending = true
+                        forecastVisits = visits
+                    }
+                    val scanMs = SystemClock.elapsedRealtime()
+                    val scanInterval = if (crossingPending) 150L else 300L
+                    if (predictions != null && lastForecastUtc?.let { tick.utc - it in 0L until scanInterval } != true &&
+                        lastForecastMs?.let { scanMs - it in 0L until 150L } != true) {
                         val ahead = app.predictionLeadMs(tick.utc)
                         if (ahead > 0L) {
                             lastForecastUtc = tick.utc
+                            lastForecastMs = scanMs
+                            crossingPending = false
                             predictions.submit(ForecastRequest(t,tick.utc,tick.utc+ahead,tick.epoch,native))
                         } else predictions.invalidate()
                     }

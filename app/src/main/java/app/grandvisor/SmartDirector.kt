@@ -82,7 +82,7 @@ internal class SmartDirector {
             if (moment.driver !in eligibleDrivers || moment.utc !in 1..utc || utc - moment.utc > MAX_AGE_MS) continue
             val key = moment.driver to moment.reason
             val previous = candidates[key]
-            if (previous == null || moment.reason != DirectorReason.BATTLE && previous.utc < moment.utc) {
+            if (previous == null || previous.utc < moment.utc) {
                 candidates[key] = moment
             }
         }
@@ -90,7 +90,7 @@ internal class SmartDirector {
             compareByDescending<DirectorMoment> { it.reason.score }.thenByDescending { it.driver in installed }
                 .thenByDescending { it.utc }.thenBy { it.driver },
         )
-        if (next?.driver != winner?.driver || next?.reason != winner?.reason) winnerSince = utc
+        if (next != winner) winnerSince = utc
         winner = next
         return next
     }

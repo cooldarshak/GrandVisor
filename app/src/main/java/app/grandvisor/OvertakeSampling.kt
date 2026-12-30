@@ -38,6 +38,9 @@ internal class OvertakeDistance {
  * samples, including a short live publication catch-up. No permanent event
  * thread, independent timer, or extrapolation beyond received positions. */
 internal class OvertakeFrameSampler {
+    enum class Progress { SAMPLING, AT_FRONTIER, NO_POSITION, STALE_POSITION, DISCONTINUITY }
+    var progress = Progress.SAMPLING
+        private set
     private val hintWindow = OvertakeEventWindow<OvertakeHint> { it.utc }
     private val restrictionWindow = OvertakeEventWindow<OvertakeRestriction> { it.utc }
     private var geometry:TrackGeometry?=null
@@ -81,11 +84,22 @@ internal class OvertakeFrameSampler {
             engine.reset()
             separateDirector?.reset()
         }
-        val target=if(t.live)minOf(mediaUtc,t.lastTrackUtc?:return null)else mediaUtc
-        if(target<=0||mediaUtc-target>2500L){resetSignals();return null}
+        val frontier = t.lastTrackUtc
+        if (t.live && frontier == null) {
+            progress = Progress.NO_POSITION
+            return null
+        }
+        val target = if (t.live) minOf(mediaUtc, requireNotNull(frontier)) else mediaUtc
+        if(target<=0||mediaUtc-target>2500L){
+            progress = Progress.STALE_POSITION
+            resetSignals()
+            return null
+        }
+        progress = if (t.live && target == frontier) Progress.AT_FRONTIER else Progress.SAMPLING
         if(geometry!=null&&(geometry!==t.geometry||native!=nativeRequested))resetSignals()
         val prior=sampledUtc
         if(prior==null||target<prior||target-prior>2500L){
+            if (prior != null) progress = Progress.DISCONTINUITY
             resetSignals()
             val frame=sample(t,target,nativeRequested)?:return null
             sampledUtc=target;last=frame;engine.advance(frame)
@@ -157,7 +171,7 @@ internal class OvertakeFrameSampler {
                 h?.let{recentlyInPit(it,idx,utc)}!=true&&
                 restrictions.none{it.driver==null||it.driver==id}
             Row(Car(id,point.first,point.second,LapState.UNKNOWN),rank,lap,gap,
-                maxOf(raw?.utc?:0L,at?:0L),active,gapUtc)
+                if (raw?.rank != null) raw.rankUtc ?: raw.utc else at ?: 0L,active,gapUtc)
         }
         val projector=projection
         val nativeProjected=projector?.project(rows.map{it.car})==true

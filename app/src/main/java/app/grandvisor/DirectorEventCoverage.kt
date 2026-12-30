@@ -10,8 +10,12 @@ internal data class CameraOutput(val route: Route, val protected: Boolean, val l
 internal class DirectorEventCoverage {
     data class Key(val view: DirectorView, val utc: Long, val drivers: List<String>)
     data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
-                      val togetherMs: Long, val unobservedMs: Long, val reason: String)
-    private class Visit(val detected: Long, val receiptNs: Long) {
+                      val togetherMs: Long, val unobservedMs: Long, val reason: String,
+                      val owner: CameraOutput, val epoch: Long, val observedDrivers: Set<String>)
+    private class Visit(val detected: Long, val receiptNs: Long, val owner: CameraOutput, val epoch: Long) {
+        val observed = linkedSetOf<String>()
+        fun result(key: Key, end: Long, reason: String) =
+            Result(key, detected, end, first, together, missing, reason, owner, epoch, observed.toSet())
         var first: Long? = null
         var last = detected
         var complete = false
@@ -38,7 +42,7 @@ internal class DirectorEventCoverage {
     // Snapshot without resetting the live event or its first detection time.
     fun cutoff(report: (Result) -> Unit) {
         active.forEach { (key, v) ->
-            report(Result(key, v.detected, v.last, v.first, v.together, v.missing, "TRUNCATED"))
+            report(v.result(key, v.last, "TRUNCATED"))
         }
     }
 
@@ -51,14 +55,15 @@ internal class DirectorEventCoverage {
         while (entries.hasNext()) {
             val (key,visit) = entries.next()
             if (reset || key !in keys) {
-                report(Result(key,visit.detected,if (reset) visit.last else utc,visit.first,
-                    visit.together,visit.missing,if (reset) "DISCONTINUITY" else "ENDED"))
+                report(visit.result(key, if (reset) visit.last else utc,
+                    if (reset) "DISCONTINUITY" else "ENDED"))
                 entries.remove()
             }
         }
         for (key in keys) {
             if (key.drivers.isEmpty()) continue
-            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime()) }
+            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime(),route,clock) }
+            for (driver in key.drivers) if (driver in submitted) visit.observed.add(driver)
             val complete = submitted.containsAll(key.drivers)
             val delta = utc-visit.last
             if (complete && visit.first == null) visit.first = utc

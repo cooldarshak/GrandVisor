@@ -5,6 +5,9 @@ internal data class DirectorPitVisit(val driver: String, val enteredUtc: Long)
 internal data class DirectorPitFrame(
     val visits: List<DirectorPitVisit>,
     val observedOutsidePit: Map<String, Long>,
+    // Both boundaries were crossed by one detector step. Report them
+    // separately so a completed stop can never request a late camera.
+    val crossed: Map<DirectorPitVisit, Long> = emptyMap(),
 ) {
     fun hasExited(visit: DirectorPitVisit): Boolean =
         observedOutsidePit[visit.driver]?.let { it > visit.enteredUtc } == true ||
@@ -12,10 +15,18 @@ internal data class DirectorPitFrame(
 }
 
 /** Today's race clock can be behind live, paused or seeking. Missing data is not a pit exit. */
-internal fun directorPitFrame(laps: Map<String, DriverLaps>, utc: Long): DirectorPitFrame {
+internal fun directorPitFrame(laps: Map<String, DriverLaps>, utc: Long,
+                              afterUtc: Long? = null, prior: DirectorPitFrame? = null): DirectorPitFrame {
+    val consecutive = afterUtc != null && utc - afterUtc in 0..2_500L
+    val crossed = mutableMapOf<DirectorPitVisit, Long>()
     val visits = mutableListOf<DirectorPitVisit>()
     val outside = mutableMapOf<String, Long>()
     for ((driver, history) in laps) {
+        if (consecutive && afterUtc != null) for ((entry, exit) in history.pitStops) {
+            if (entry > utc) break
+            if (entry > afterUtc && exit <= utc && exit > entry)
+                crossed[DirectorPitVisit(driver,entry)] = exit
+        }
         val index = history.snapshotTimeline.floorIndex(utc)
         val snapshot = history.states.getOrNull(index) ?: continue
         if (!snapshot.inPit || snapshot.retired) {
@@ -24,8 +35,12 @@ internal fun directorPitFrame(laps: Map<String, DriverLaps>, utc: Long): Directo
             history.inPitSince(utc)?.let { visits += DirectorPitVisit(driver, it) }
         }
     }
+    // Absence in a partial publication is not evidence of an exit.
+    if (consecutive) for (visit in prior?.visits.orEmpty()) {
+        if (visit.driver !in outside && visits.none { it.driver == visit.driver }) visits += visit
+    }
     visits.sortWith(compareBy(DirectorPitVisit::enteredUtc, DirectorPitVisit::driver))
-    return DirectorPitFrame(visits, outside)
+    return DirectorPitFrame(visits, outside, crossed)
 }
 
 /** Serialize camera changes and distinguish pending visits from shown or taken over visits. */
