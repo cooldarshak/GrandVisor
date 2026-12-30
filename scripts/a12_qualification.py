@@ -174,6 +174,23 @@ def video_stages(row, reads, start, end):
                 dispatchToBodyNs=body-sent, bodyToMotionNs=end-body)
 
 
+def removed_windows_match(row, report):
+    """Only credit an exact contraction on the observed output revision."""
+    item = report.get("removal")
+    if not isinstance(item, dict) or not exact(item.get("intent"), row.get("intent")):
+        return False
+    groups = [item.get(field) for field in ("before", "removed", "visible")] + [row.get("expectedRemovedIds")]
+    if any(not isinstance(g, list) or not 1 <= len(g) <= 10 or
+           not all(map(ns, g)) or len(set(g)) != len(g) for g in groups):
+        return False
+    before, removed, visible, expected = map(set, groups)
+    return (removed == expected and not removed.intersection(visible) and before == removed | visible
+            and exact(row.get("feedCount"), len(visible))
+            and exact(item.get("atlasGeneration"), report.get("firstMovingAtlasGeneration"))
+            and exact(item.get("firstNs"), report.get("firstMovingNs"))
+            and exact(item.get("secondNs"), report.get("confirmedMovingNs")))
+
+
 def complete_feeds(row, report, start, end):
     feeds = report.get("feeds")
     count = row.get("feedCount")
@@ -293,7 +310,8 @@ def assess(row, remote=False):
     # is a distinct assertion and is not established by incumbent motion.
     if row.get("operation") == "REMOVE":
         history = "REMOVAL"
-        gaps.append("REMOVAL_VISIBILITY")
+        if not proof or partial or not removed_windows_match(row, report):
+            gaps.append("REMOVAL_VISIBILITY")
     elif history in ("COLD", "UNSEEN_IN_EPOCH") or row.get("arm") == "COLD":
         if (history != "COLD" or category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or not exact(prep, 0) or
                 a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):

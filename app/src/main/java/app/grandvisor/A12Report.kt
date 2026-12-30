@@ -131,6 +131,7 @@ internal object A12Report {
         val same = id > 0 && report.optLong("intent",-1) == id && report.optLong("id",-1) == id &&
             timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
+            .put("removal",report.optJSONObject("removal")?.select("intent before removed visible firstNs secondNs atlasGeneration"))
             .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("evicted",trace?.optBoolean("evicted") == true)

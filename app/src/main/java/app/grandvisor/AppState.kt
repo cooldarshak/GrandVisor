@@ -11461,6 +11461,10 @@ class AppState(
             val additions=target.filterNot { it in current }
             val removals=current.filterNot { it in target }
             if (additions.isEmpty() && removals.isEmpty()) return "NO_CHANGE"
+            if (c.operation == "REMOVE") {
+                if (additions.isNotEmpty() || removals.isEmpty()) return "REMOVAL_SETUP_MISSING"
+                row.put("expectedRemovedIds",org.json.JSONArray(tiles.filter { it.channel in removals }.map { it.id }.sorted()))
+            }
             row.put("driver",(additions.ifEmpty { removals }).joinToString(","){ it.racingNumber.toString() })
             if (c.experiment=="E6" && !phase(c,row)) return "INDEX_OR_PHASE_UNAVAILABLE"
             if (additions.isNotEmpty() && c.arm in setOf("METADATA","RESIDENT")) {
@@ -13162,7 +13166,9 @@ class AppState(
             owner?.planSPresentation(),android.os.SystemClock.elapsedRealtime(),planA31SelectionEndpoints(),
             tiles.filter { it.contentId == contentId && it.channel in channels }
                 .associate { it.id to it.feed.sourceStream.profileLabel }, input, castFramePositionMs,
-            owner?.sceneCodecCorrelation?.latestTextureSubmission())
+            owner?.sceneCodecCorrelation?.latestTextureSubmission(),
+            windowsBefore = tiles.filter { it.contentId == contentId }
+                .associate { it.id to it.feed.sourceStream.profileLabel })
         avcHandoff.installedLabels()?.let { installed ->
             trace.switchTiming.installed(labels, tiles.map { it.feed.sourceStream.profileLabel }.toSet(), installed)
         }

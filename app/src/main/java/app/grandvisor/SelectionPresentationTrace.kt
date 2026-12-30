@@ -19,6 +19,7 @@ internal class SelectionPresentationTrace(
     private val inputReceipt:PlanA31InputReceipt? = null,
     private val selectionPositionMs:Long? = null,
     outgoingTextureSwapNs:Long? = null,
+    private val windowsBefore: Map<Int,String> = emptyMap(),
 ) {
     var submittedStageId:Long? = null
     var submittedCutUs: Long? = null
@@ -199,6 +200,7 @@ internal class SelectionPresentationTrace(
     private var viewCallbackNs: Long? = null
     private var observed = 0L
     private var expectedWindows: Map<Int, String>? = null
+    private var removedWindowIds: Set<Int>? = null
     @Volatile var needsWindowIdentities = true
         private set
 
@@ -359,6 +361,13 @@ internal class SelectionPresentationTrace(
             firstMovingEpoch = candidateEpoch
             firstMovingPtsUs = candidatePtsUs
             firstMovingAtlasGeneration = atlas.generation
+            // Both increasing PTS were observed with the exact requested
+            // mapping. Hidden crops may still exist in the coded atlas.
+            if (expected != null && windowsBefore.size > expected.size &&
+                windowsBefore.values.toSet().size == windowsBefore.size &&
+                expected.all { (id, label) -> windowsBefore[id] == label }) {
+                removedWindowIds = windowsBefore.keys - expected.keys
+            }
             clippedGapNs = candidateGapNs
         }
         candidatePtsUs = identity.ptsUs
@@ -421,6 +430,16 @@ internal class SelectionPresentationTrace(
             .put("intent",id).put("clock","MONOTONIC").put("trace",A12Trace.snapshot(id))
             .put("firstMovingNs",firstMovingNs).put("confirmedMovingNs",confirmedMovingNs)
             .put("confirmedMovingCodecPtsUs",confirmedMovingPtsUs)
+            .apply {
+                removedWindowIds?.let { removed ->
+                    put("removal",JSONObject().put("intent",id)
+                        .put("before",org.json.JSONArray(windowsBefore.keys.sorted()))
+                        .put("removed",org.json.JSONArray(removed.sorted()))
+                        .put("visible",org.json.JSONArray(requireNotNull(expectedWindows).keys.sorted()))
+                        .put("firstNs",firstMovingNs).put("secondNs",confirmedMovingNs)
+                        .put("atlasGeneration",firstMovingAtlasGeneration))
+                }
+            }
             .put("requestedSources", org.json.JSONArray(requested.toList())).put("outcome", outcome)
             .put("selectionPositionMs",selectionPositionMs ?: JSONObject.NULL)
             .put("input",inputReceipt?.json("ACCEPTED") ?: JSONObject.NULL)
