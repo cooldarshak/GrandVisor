@@ -175,6 +175,9 @@ internal object CameraDemand {
     // The auto baseline may itself be 270p for a wide atlas. Select an
     // actual higher HEVC rung before opening a candidate. A second attempt
     // can use a smaller increase, never a change to the main rendition.
+    fun recoverablePromotion(staged:Int, actual:Int?, ceiling:Int, pinned:Boolean):Boolean =
+        !pinned && staged == actual && (staged == 270 || staged == 360) && staged < minOf(540,ceiling)
+
     fun upgradeHeight(current: Int, offers: List<Pair<Int, Int>>, ceiling: Int,
                       feeds: Int, attempt: Int): Int? {
         if (current !in setOf(270,360) || feeds < 2 || attempt !in 0..1) return null

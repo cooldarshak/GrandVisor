@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplayAdditionsTest {
+    @Test fun retainedDirectorPromotionUsesVerifiedHeightAndRespectsPins() {
+        assertTrue(CameraDemand.recoverablePromotion(360,360,540,false))
+        assertTrue(CameraDemand.recoverablePromotion(270,270,360,false))
+        assertFalse(CameraDemand.recoverablePromotion(360,null,540,false))
+        assertFalse(CameraDemand.recoverablePromotion(360,270,540,false))
+        assertFalse(CameraDemand.recoverablePromotion(360,360,540,true))
+        assertFalse(CameraDemand.recoverablePromotion(360,360,360,false))
+        assertFalse(CameraDemand.recoverablePromotion(540,540,1080,false))
+    }
+
     @Test fun build178BudgetsTimingAndTrackerAsWellAsDriversBeforeFetchingSixSevenAndEight() {
         // IDs are from the replay. Neither 1003 nor 1004 has a driver number.
         val five = linkedMapOf("1033" to 1080, "1006" to 540, "1040" to 540, "1024" to 540, "1003" to 1080)

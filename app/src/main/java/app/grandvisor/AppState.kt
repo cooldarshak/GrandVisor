@@ -13322,9 +13322,18 @@ class AppState(
             val outputOwner = if (allowRemoteProjection)
                 CameraOutputOwner(externalDisplayGeneration, bakedCastSession?.diagnosticRelayId) else null
             val promoted = restored.mapNotNull { item -> item.previewHeight?.let { item.offer.profileLabel to it } }.toMap()
+            // A layout-only restore never reaches the capture's belowTarget
+            // check. Keep ownership for retirement, but allow a verified low
+            // onboard to participate in the same measured upgrade as a new add.
+            val recoverable = if (!directorPromotion) promoted else promoted.filter { (label, height) ->
+                val source = restored.singleOrNull { it.offer.profileLabel == label }
+                source?.channel?.racingNumber != null && CameraDemand.recoverablePromotion(
+                    height,archive.actualSourceDimensions[label]?.second,previewCeiling(label),
+                    settings.hasQualityOverride(label))
+            }
             val visiblePreviews=priorProjection?.visiblePreviewHeights.orEmpty().filterKeys { label ->
                 retained.any { it.feed.sourceStream.profileLabel==label }
-            } + if (directorPromotion) emptyMap() else promoted
+            } + recoverable
             val projection = ClearProjection(binding.atlas.generation, tiles.map { it.id }.toSet(),
                 System.nanoTime(), hidden, undoDeadlineMs = deadline?.takeIf { hidden.isNotEmpty() },
                 outputOwner = outputOwner, visiblePreviewHeights = visiblePreviews,
