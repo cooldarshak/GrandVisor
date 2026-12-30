@@ -157,3 +157,40 @@ This updates the checklist above. Each count covers code and excludes device qua
 Current counts are **12/13** A11 follow-ups and **3/9** A12 section 07 mechanisms (d, g, h). These counts do not certify the entire A11 plan. A12.5 stage 01 still needs matched controls and the subsequent stages have dependencies on that evidence. Mechanisms already integrated include transactional decision replacement, validated metadata and prefix reuse, non-tail vacancy preparation, versioned protected publication, receiver receipt fences and coalesced HUD work. None of these establish the latency of a genuinely cold add.
 
 Regression entry points include A11DeliveryTest, ArchiveFragmentFlightsTest, RollingFeedPreparationTest, CameraRecoveryTest, CameraDecisionTest, ArchiveFetchOrderTest and PrebuiltCameraCutTest. Keep the original body timestamp and two advancing presentation observations for every requested lane. Report unknown audio or display continuity separately from proved successes.
+
+### Coding and qualification are separate measures
+
+Snapshot at 091d074 on rustnativev3. The earlier all-or-nothing counts obscure partial integration. The following is a new, fixed breakdown for progress updates. Count each named coding checkpoint once. No fractional credit. Do not compare the new percentages with the old counts as a speedup. These are counts of engineering deliverables, not estimates of hours remaining or physical acceptance. A checkpoint covering a particular owner does not certify any other owner.
+
+**A11 build 193 follow-ups** remain 12/13. Item 12 now includes retained clear Director promotions, compatible rolling ladder selection, idle HLS discovery under the same authority, and repeated direct quality selection. A lower-than-requested representation must remain visible in evidence. Background quality recovery that would replace a healthy protected or composed Cast source remains open. The application must not force a reload to meet this item.
+
+**A12 section 07** has three whole mechanisms complete for their scoped investigations. For finer reporting, count two coding checkpoints per mechanism. The first column identifies an implemented component. The second names its remaining integration or completed companion. This gives 12/18 checkpoints, with 6 larger mechanisms still partial.
+
+| Mechanism | Implemented component | Companion |
+|---|---|---|
+| a | CameraDecision priority before invalidation, deadline and plan-version checks | Open. Bind all layout and remote publication callbacks to the same decision lifecycle. |
+| b | Input broker retains interests and dispatches authorized work independently of publication | Open. Retire every shared read on last subscriber across platform owner transitions. |
+| c | Reuse retained programme and unchanged input on compatible projection and receiver redraw | Open. Incrementally rebase all mixed changes, including protected and receiver edits. |
+| d | Bound master, initialization and index reuse by bytes and authority | Implemented. Adopt compatible in-flight transfers without extending freshness. |
+| e | Evaluate eligible cuts using the measured archive read and renderer frontier | Open. Keep one entry version from dispatch through claim on every capable owner. |
+| f | Parse verified progressive units on the clear finite path with whole-parent fallback | Open. Record delivery before EOF at each capable receiver, and explicit unavailability elsewhere. |
+| g | Bound replacement to unread or unclaimed output | Implemented. Check renderer and codec ownership again at handoff. No mutation of hardware-owned pictures. |
+| h | Compare reserve thresholds, read predictions, workers and fallback in shadow | Implemented. Log refusal, unknown inputs and admission without promoting shadow output. |
+| i | Bound picker joins and receiver readiness, coalesce UI work | Open. Remove remaining duplicated scheduling and readiness polling where supported. |
+
+**A12.5 section 11** has 27/40 coding checkpoints. Each row has four independent checks. The six linked chapters remain the detailed acceptance specification. A broad checkpoint stays open if implementation is missing on an applicable owner. Record device qualification separately even if all four checks pass.
+
+| Stage | Implemented code | Open code | Count |
+|---|---|---|---|
+| 01 Baseline | A12Coverage identity checks, A12Report lane history, journal recovery preserving failed outcomes | Complete matched main-only and HUD control automation across owners | 3/4 |
+| 02 Main safety | Catalogue generation ownership, protected transactional publication, candidate retirement with incumbent retained | Generalize uninterrupted recovery when changing an installed protected source | 3/4 |
+| 03 Decision owner | Comparator before supersession in CameraDecision, exact transfer version at submission | One binding across every route. First-divergence comparison for all reducer events | 2/4 |
+| 04 Race and interface | Director participant coverage, forecast isolation, retained map and tower visual updates | Complete cross-receiver event accounting through dwell and retirement | 3/4 |
+| 05 Acquisition | Transfer subscriber retention, immutable original initialization on alternate failure, bounded independent metadata reads | Remove remaining serial waits behind account and media ownership where safely separable | 3/4 |
+| 06 Receiver control | Prioritized commands, revision-specific layout receipts, bounded paired startup adoption | Match full source and motion evidence across all supported receiver paths | 3/4 |
+| 07 Entry | Earlier predecessor checks, incremental finite vacancy, progressive verification off reader lock | Carry identical entry version through protected and receiver publication | 3/4 |
+| 08 Resources | Explicit quality caps and intentional AVC policy, native capacity notifications, measured admission comparison | Automatic promotion on compatible remote and protected outputs without restart | 3/4 |
+| 09 Measured hotspots | Native/JNI transport comparison and cancellation harness | Isolated matched target-device workload runner. Resource and frame-tail comparison. Per-candidate rollback selection from measured wins | 1/4 |
+| 10 Evidence | Single A12 and A–F entry, owner-specific restoration checks, automatic export with strict cold classification | Complete historical probe isolation and integrated per-owner evidence manifest | 3/4 |
+
+For a combined run use Layout → Diagnostics → Camera timing → **Run all camera tests**. The separate **Run all A12 experiments** remains available for a focused run. The combined task must record missing or unsupported phases explicitly. An emulator pass does not count as authorized F1 playback. No physical cell is closed by this snapshot. In particular, client logic cannot create an unavailable rendition, change upstream GOP spacing, or infer receiver audio continuity from a sender acknowledgement.
