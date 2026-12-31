@@ -67,7 +67,8 @@ class ParallelCameraPreparationTest {
         val started = CompletableDeferred<Unit>()
         val failed = CompletableDeferred<Unit>()
         val completed = mutableListOf<String>()
-        fun schedule(key: String, work: suspend () -> Unit) = pool.submit(this,key,100L,2,{ failed.complete(Unit) },work)
+        fun schedule(key: String, work: suspend () -> Unit) =
+            pool.submit(this,key,100L,2,{ failed.complete(Unit) },run=work)
         try {
             assertTrue(schedule("first") { started.complete(Unit); slow.await(); completed.add("first") })
             assertFalse(schedule("first") { fail() })

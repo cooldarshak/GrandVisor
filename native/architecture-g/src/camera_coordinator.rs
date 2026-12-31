@@ -879,6 +879,9 @@ pub fn policy(op: i32, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
             1 if b >= 12_000 && d == 0 && (0..=2).contains(&e) => a.min(1),
             _ => 0,
         },
+        // Rank queued optional reads on one owner's clock. Active reads
+        // keep their permit. Lower keys win; equal keys keep arrival order.
+        20 if (1..=3).contains(&a) && (0..(1_i64 << 61)).contains(&b) => ((3 - a) << 61) | b,
         // Published HLS/DASH probes use the actual media owner's reserve.
         // Only the explicit comparison arm can spend a third slot.
         18 if (0..=1).contains(&b) && (0..=1).contains(&c) && d >= 0 => {
@@ -922,6 +925,16 @@ pub fn policy(op: i32, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
 #[cfg(test)]
 mod policy_tests {
     use super::policy;
+    #[test]
+    fn read_order_prefers_manual_then_director_then_speculation() {
+        let rank = |priority, deadline| policy(20, priority, deadline, 0, 0, 0);
+        assert!(rank(3, 3000) < rank(2, 0));
+        assert!(rank(2, 3000) < rank(1, 0));
+        assert!(rank(2, 1000) < rank(2, 2000));
+        assert_eq!(rank(3, -1), -1);
+        assert_eq!(rank(0, 0), -1);
+        assert_eq!(rank(1, 1_i64 << 61), -1);
+    }
     #[test]
     fn receiver_pcm_and_local_deadline() {
         assert_eq!(policy(14, 500, 1199, 80, 0, 0), 1);

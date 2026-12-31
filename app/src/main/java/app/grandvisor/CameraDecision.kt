@@ -306,6 +306,8 @@ internal class CameraDecision(
             return Result(out[5],out[6],out[7])
         }
     }
+    enum class ReadPriority(val code: Long) { SPECULATIVE(1), DIRECTOR(2), MANUAL(3) }
+
     companion object {
         private val serial=AtomicLong()
         private fun policy(op:Int,a:Long,b:Long=0,c:Long=0,d:Long=0,e:Long=0):Long? = try {
@@ -336,6 +338,12 @@ internal class CameraDecision(
         fun receiverReady(buffer:Long,cut:Long,dispatch:Long)=
             policy(16,buffer,cut,dispatch,PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS.toLong())?.let { it==1L }
         fun batch(count:Int)=policy(1,count.toLong())
+        fun readOrder(priority: ReadPriority, startedMs: Long, budgetMs: Long): Long {
+            val maxDeadline = (1L shl 61) - 1
+            val start = startedMs.coerceIn(0L, maxDeadline)
+            val deadline = start + budgetMs.coerceIn(0L, maxDeadline - start)
+            return policy(20,priority.code,deadline) ?: (((3L - priority.code) shl 61) or deadline)
+        }
         fun acquisition(hit:Boolean,joined:Boolean,room:Int,automatic:Boolean,manualPending:Boolean):Int {
             val mode=policy(2,if(hit) 1 else 0,if(joined) 1 else 0,room.toLong(),
                 if(automatic) 2 else 3,if(manualPending) 3 else 0)

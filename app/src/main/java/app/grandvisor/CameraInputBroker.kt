@@ -72,6 +72,7 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
         // cancellation must not erase a new same-key generation after clear.
         val subscribers=mutableSetOf(key)
         interests[resource]=subscribers
+        val priority = if (key.director) CameraDecision.ReadPriority.DIRECTOR else CameraDecision.ReadPriority.MANUAL
         var accepted=false
         try {
             accepted=workers.submit(scope,resource,now,limit,{ error ->
@@ -79,7 +80,7 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
                     "A11_READ_FAILURE source=DISPATCH driver=${key.channel.racingNumber} parentUs=${key.parentUs} " +
                         CameraFailureEvidence.describe(error))
                 failed(error)
-            },run)
+            },priority,run)
             return accepted
         } finally {
             if (!accepted && interests[resource] === subscribers) interests.remove(resource)

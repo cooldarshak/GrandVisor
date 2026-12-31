@@ -2,6 +2,7 @@ package app.grandvisor.tiled
 
 import app.grandvisor.DefaultNetworkEpoch
 import app.grandvisor.DefaultNetworkEpochReducer
+import app.grandvisor.CameraDecision
 import app.grandvisor.PickerWarmSelectionPolicy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
@@ -106,10 +107,11 @@ internal object PublishedProbeReuse {
 /**
  * Confined to the same main looper as the pool. Decreasing the limit lets
  * existing owners drain and stops further admissions until they fit. Raising
- * it admits queued calls in order without restarting their deadlines.
+ * it admits queued calls by priority and original deadline.
  */
 internal class PublishedReadPermits(limit: Int, private val maximum: Int = 3) {
-    private val waiting = ArrayDeque<CompletableDeferred<Unit>>()
+    private class Waiter(val order: () -> Long, val ready: CompletableDeferred<Unit> = CompletableDeferred())
+    private val waiting = ArrayDeque<Waiter>()
     private var held = 0
     var limit = limit.also { require(it in 1..maximum) }
         private set
@@ -123,22 +125,24 @@ internal class PublishedReadPermits(limit: Int, private val maximum: Int = 3) {
 
     private fun admit() {
         while (held < limit && waiting.isNotEmpty()) {
-            val next = waiting.removeFirst()
+            val next = waiting.minByOrNull { it.order() } ?: break
+            waiting.remove(next)
             held++
-            next.complete(Unit)
+            next.ready.complete(Unit)
         }
     }
 
-    suspend fun acquire() {
+    suspend fun acquire(order: () -> Long = { Long.MAX_VALUE }) {
         currentCoroutineContext().ensureActive()
-        if (held < limit) {
+        if (held < limit && waiting.isEmpty()) {
             held++
             return
         }
-        val turn = CompletableDeferred<Unit>()
+        val turn = Waiter(order)
         waiting.addLast(turn)
         try {
-            turn.await()
+            admit()
+            turn.ready.await()
         } catch (failure: Throwable) {
             // Cancellation can win after the slot is granted but before
             // await resumes. Return only a slot we actually received.
@@ -164,10 +168,11 @@ internal class PublishedReadPool(limit: Int,
     val limit get() = permits.limit
     fun resize(value: Int) = permits.resize(value)
 
-    private class Flight(var target: F1DashFeedCapture.Feed) {
+    private class Flight(var target: F1DashFeedCapture.Feed, private val originalOrder: Long) {
         lateinit var job: Job
         var completed: RollingFeedPreparation? = null
-        var waiters = 0
+        val waiters = mutableListOf<Long>()
+        fun order(): Long = minOf(originalOrder,waiters.minOrNull() ?: originalOrder)
     }
     // Labels can change across edits. Keep the same identity contract as
     // RollingFeedHandoff.take, within this authorized transport and epoch.
@@ -227,7 +232,8 @@ internal class PublishedReadPool(limit: Int,
     }
 
     suspend fun acquire(owner: CoroutineScope, feed: F1DashFeedCapture.Feed,
-                        budgetMs: Long, beforeOpen: (suspend () -> Boolean)? = null,
+                        budgetMs: Long, priority: CameraDecision.ReadPriority = CameraDecision.ReadPriority.SPECULATIVE,
+                        beforeOpen: (suspend () -> Boolean)? = null,
                         load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
         if (closed || budgetMs <= 0 || owner.coroutineContext[Job]?.isActive == false) return null
         currentCoroutineContext().ensureActive()
@@ -241,7 +247,8 @@ internal class PublishedReadPool(limit: Int,
         }
         val waiterBudget = remaining(registered, budgetMs, nowMs())
         if (waiterBudget == 0L) return null
-        val flight = pending[key]?.takeUnless { it.job.isCompleted } ?: Flight(target).also { fresh ->
+        val order = CameraDecision.readOrder(priority,registered,budgetMs)
+        val flight = pending[key]?.takeUnless { it.job.isCompleted } ?: Flight(target,order).also { fresh ->
             fresh.job = owner.launch(start = CoroutineStart.LAZY) {
                 var result: RollingFeedPreparation? = null
                 try {
@@ -250,7 +257,7 @@ internal class PublishedReadPool(limit: Int,
                         // offers do not spend a worker or wait for the programme.
                         // Waiting for a programme read also takes no permit.
                         if (beforeOpen?.invoke() == false) return@withTimeoutOrNull false
-                        permits.acquire()
+                        permits.acquire(fresh::order)
                         try {
                             if (!closed && pending[key] === fresh &&
                                 remaining(registered, budgetMs, nowMs()) > 0L) result = load()
@@ -279,7 +286,7 @@ internal class PublishedReadPool(limit: Int,
         }
         // A short subscriber deadline cannot cancel another owner's longer
         // read. A late subscriber cannot extend the producer's original TTL.
-        flight.waiters++
+        flight.waiters.add(order)
         try {
             return withTimeoutOrNull(waiterBudget) {
                 flight.job.join()
@@ -291,9 +298,9 @@ internal class PublishedReadPool(limit: Int,
                 }?.window
             }
         } finally {
-            flight.waiters--
+            flight.waiters.remove(order)
             if (pending[key] === flight && (flight.job.isCompleted ||
-                    flight.waiters == 0 && retained?.containsKey(key) != true)) {
+                    flight.waiters.isEmpty() && retained?.containsKey(key) != true)) {
                 pending.remove(key)
                 flight.job.cancel()
             }

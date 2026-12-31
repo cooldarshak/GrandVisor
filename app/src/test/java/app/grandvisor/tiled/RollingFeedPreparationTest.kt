@@ -1,6 +1,7 @@
 package app.grandvisor.tiled
 
 import app.grandvisor.DefaultNetworkEpochReducer
+import app.grandvisor.CameraDecision
 import org.junit.Assert.*
 import org.junit.Test
 import kotlinx.coroutines.*
@@ -280,6 +281,68 @@ class RollingFeedPreparationTest {
         }) { error("expired probe reached the network") }
         assertNull(expired)
         assertEquals(1,pool.permits.availablePermits)
+        pool.close()
+    }
+
+    @Test fun waitingReadsUsePriorityThenDeadlineThenArrivalOrder() = runBlocking<Unit> {
+        val permits = PublishedReadPermits(1)
+        val opened = mutableListOf<String>()
+        permits.acquire()
+        fun request(label: String, priority: CameraDecision.ReadPriority, deadlineMs: Long) =
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                val order = CameraDecision.readOrder(priority,0L,deadlineMs)
+                permits.acquire { order }
+                opened.add(label)
+                permits.release()
+            }
+        val speculation = request("speculation",CameraDecision.ReadPriority.SPECULATIVE,500L)
+        val director = request("director",CameraDecision.ReadPriority.DIRECTOR,700L)
+        val later = request("later manual",CameraDecision.ReadPriority.MANUAL,1_200L)
+        val first = request("first manual",CameraDecision.ReadPriority.MANUAL,1_000L)
+        val tied = request("second manual",CameraDecision.ReadPriority.MANUAL,1_000L)
+        assertTrue(opened.isEmpty())
+        permits.release()
+        joinAll(speculation,director,later,first,tied)
+        assertEquals(listOf("first manual","second manual","later manual","director","speculation"),opened)
+        assertEquals(1,permits.availablePermits)
+    }
+
+    @Test fun manualJoinPromotesAnExactPendingManifestWithoutAnotherRead() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val owner = this
+        val director = programme.copy(label="other", manifestUrl="https://example.test/other.mpd")
+        val opened = mutableListOf<String>()
+        fun offer(label: String) = object : RollingFeedPreparation {
+            override val window = this@RollingFeedPreparationTest.window
+            override fun reusable(nowMs: Long) = true
+            override fun close() = Unit
+            init { opened.add(label) }
+        }
+        pool.permits.acquire()
+        val waitingDirector = CompletableDeferred<Unit>()
+        val waitingMatch = CompletableDeferred<Unit>()
+        val automatic = async {
+            pool.acquire(owner,director,2_000L,CameraDecision.ReadPriority.DIRECTOR,beforeOpen={
+                waitingDirector.complete(Unit)
+                true
+            }) { offer("director") }
+        }
+        val speculative = async {
+            pool.acquire(owner,programme,2_500L,beforeOpen={
+                waitingMatch.complete(Unit)
+                true
+            }) { offer("matched") }
+        }
+        withTimeout(1_000L) { waitingDirector.await(); waitingMatch.await() }
+        val manual = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,700L,CameraDecision.ReadPriority.MANUAL) { error("duplicate request") }
+        }
+        assertTrue(opened.isEmpty())
+        pool.permits.release()
+        assertSame(window,manual.await())
+        assertSame(window,speculative.await())
+        assertSame(window,automatic.await())
+        assertEquals(listOf("matched","director"),opened)
         pool.close()
     }
 

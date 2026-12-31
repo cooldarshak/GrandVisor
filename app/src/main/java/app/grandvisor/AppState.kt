@@ -24163,6 +24163,11 @@ class AppState(
                 !pairedAdvancing(android.os.SystemClock.elapsedRealtime())) ||
             castingActive && !castPlaybackHandedOff && !canDirectBakedOutput()) return
         val now = android.os.SystemClock.elapsedRealtime()
+        val readPriority = when {
+            !urgent -> CameraDecision.ReadPriority.SPECULATIVE
+            eventDemand -> CameraDecision.ReadPriority.DIRECTOR
+            else -> CameraDecision.ReadPriority.MANUAL
+        }
         val fast=CameraCoordinator.acquisition(programme.contentId)
         val jitterMs=if (fast && a12Running) a12ReadJitterMs.coerceIn(0L,80L) else 0L
         if (!urgent && sheet == null && livePreparation?.isActive == true && livePreparedCurrent?.invoke() == true) return
@@ -24254,7 +24259,7 @@ class AppState(
                     val left = deadline - android.os.SystemClock.elapsedRealtime()
                     if (publishedFeedHandoff !== previous || !previous.authorized() ||
                         !current() || channel !in priorCameraDemand || left <= 0L) return@probe
-                    pool.acquire(scope,feed,left,beforeOpen={ awaitProbeAdmission() && current() }) {
+                    pool.acquire(scope,feed,left,readPriority,beforeOpen={ awaitProbeAdmission() && current() }) {
                         if (publishedFeedHandoff !== previous || !previous.authorized() ||
                             !current() || channel !in priorCameraDemand || !probeAllowed())
                             return@acquire null
@@ -24340,7 +24345,7 @@ class AppState(
                     }
                     val feed=feeds[index]
                     val left=PickerWarmSelectionPolicy.PICKER_BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-now)
-                    return pool.acquire(scope,feed,left,beforeOpen={
+                    return pool.acquire(scope,feed,left,readPriority,beforeOpen={
                         awaitProbeAdmission() && publishedFeedHandoff?.pool===pool
                     }) {
                         if (index>=owners.size && jitterMs>0) {
@@ -24521,6 +24526,11 @@ class AppState(
         if (!cache.snapshotsEnabled()) return false
         val now = android.os.SystemClock.elapsedRealtime()
         val priority = urgent || director && eventUtc.isEmpty() && !headersOnly
+        val readPriority = when {
+            !priority -> CameraDecision.ReadPriority.SPECULATIVE
+            director -> CameraDecision.ReadPriority.DIRECTOR
+            else -> CameraDecision.ReadPriority.MANUAL
+        }
         if (priority) {
             val wanted=channels.mapNotNull { runCatching { session.channelStream(it,content).profileLabel }.getOrNull() }.toSet()
             idleHeaderWorkers.retain { it in wanted }
@@ -24637,7 +24647,7 @@ class AppState(
             val launched = parallelCameras.submit(scope,key,now,limit,{ error ->
                 if (DiagnosticLogs.recording) android.util.Log.d("GrandVisorDirector",
                     "CAMERA_PARALLEL driver=$driver result=DECLINED type=${error.javaClass.simpleName}")
-            }) {
+            },readPriority) {
                 if (!current()) {
                     result?.complete(false)
                     return@submit
