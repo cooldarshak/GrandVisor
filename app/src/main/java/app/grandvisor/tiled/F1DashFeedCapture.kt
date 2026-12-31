@@ -201,6 +201,8 @@ internal class F1DashFeedCapture(
     private val initializationByLabel = java.util.concurrent.ConcurrentHashMap<String, InitState>()
     @Volatile private var latestWidevinePssh: ByteArray? = null
     private var lastCapturedSegmentStartUs: Long? = null
+    internal var finiteReplaySuccessorReady = false
+        private set
 
     init {
         require(userAgent.isNotBlank()) { "F1 media User-Agent is required" }
@@ -297,6 +299,16 @@ internal class F1DashFeedCapture(
         feeds: List<Feed>,
         playbackPositionMs: Long,
         published: List<RollingFeedPreparation> = emptyList(),
+    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, published)
+
+    internal suspend fun captureFiniteSuccessor(
+        group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?,
+    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, emptyList(),
+        finiteSuccessor = true, exactStartUs = exactStartUs)
+
+    private suspend fun captureArchive(
+        group: String, feeds: List<Feed>, playbackPositionMs: Long, published: List<RollingFeedPreparation>,
+        finiteSuccessor: Boolean = false, exactStartUs: Long? = null,
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
@@ -309,17 +321,18 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            withSelected(group, feeds, playbackPositionMs, published) { selectedWithIndexes, awaitInitialization ->
+            withSelected(group, feeds, playbackPositionMs, published, finiteSuccessor) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item ->
-                    publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs))
+                    val candidates = publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs))
+                    if (exactStartUs == null) candidates else candidates.filter { it.absoluteStartUs == exactStartUs }
                 }
                 val previous = lastCapturedSegmentStartUs
                 val aligned = ArchiveDashSegmentSelector.selectAligned(
                     candidateWindows = candidateWindows.map { window ->
                         window.map { ArchiveDashSegmentSelector.Candidate(it.number, it.absoluteStartUs) }
                     },
-                    targetTimeUs = Math.multiplyExact(playbackPositionMs, 1_000L),
+                    targetTimeUs = exactStartUs ?: Math.multiplyExact(playbackPositionMs, 1_000L),
                     previousStartUs = previous,
                     toleranceUs = segmentTimeToleranceUs,
                 )?.map { SegmentCandidate(it.number, it.absoluteStartUs) }
@@ -339,6 +352,7 @@ internal class F1DashFeedCapture(
 
                 val publishedAlignment = isPublishedAlignment(selectedWithIndexes, aligned)
                 val finiteAlignment = isFiniteReplayAlignment(selectedWithIndexes, aligned)
+                if (finiteSuccessor && !finiteAlignment) throw PermanentCaptureException("DASH successor lost its finite archive index")
                 if (!publishedAlignment && !finiteAlignment && selectedWithIndexes.any { it.prepared })
                     throw PreparedWindowUnavailable()
                 val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = true,
@@ -349,6 +363,7 @@ internal class F1DashFeedCapture(
                     throw PermanentCaptureException("HEVC/CMAF composition rejected: $it")
                 }
                 lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
+                finiteReplaySuccessorReady = finiteAlignment && selectedWithIndexes.all { it.index.isExplicit }
 
                 Snapshot(
                     selectedWidth = chosenSize.first,
@@ -361,7 +376,7 @@ internal class F1DashFeedCapture(
                 )
             }
         } catch (_: PreparedWindowUnavailable) {
-            captureAtPosition(group, feeds, playbackPositionMs)
+            captureArchive(group, feeds, playbackPositionMs, emptyList(), finiteSuccessor, exactStartUs)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -631,6 +646,7 @@ internal class F1DashFeedCapture(
         actualProtocols.clear()
         advertised.clear()
         lastCapturedSegmentStartUs = null
+        finiteReplaySuccessorReady = false
         latestWidevinePssh?.fill(0)
         latestWidevinePssh = null
         compositionDispatcher.close()
@@ -781,14 +797,24 @@ internal class F1DashFeedCapture(
      * Install validated init results in order and wait for all before media validation. */
     private suspend fun <Result> withSelected(
         group: String, feeds: List<Feed>, positionMs: Long?, published: List<RollingFeedPreparation>,
+        finiteSuccessor: Boolean = false,
         capture: suspend (List<LoadedFeed>, suspend () -> Unit) -> Result,
     ): Result = coroutineScope {
         val caps = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
         if (caps.any { it != null && it > maximumVideoHeight })
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
         val priority = app.grandvisor.CameraDemand.rollingBatch(feeds.size)
-        suspend fun source(feed: Feed): LoadedFeed =
-            takePublished(feed, positionMs, published) ?: loadFeed(feed, positionMs)
+        suspend fun source(feed: Feed): LoadedFeed {
+            val item = takePublished(feed, positionMs, published) ?: loadFeed(feed, positionMs)
+            if (!finiteSuccessor) return item
+            if (finiteReplayWindow(item) == null) throw PermanentCaptureException("DASH successor requires a finite archive")
+            val installed = initializationByLabel[feed.label]?.key
+            val indexed = item.usable.filter { candidate ->
+                candidate.index?.isExplicit == true && (installed == null || installed == initializationKey(group, item, candidate))
+            }
+            if (indexed.isEmpty()) throw PermanentCaptureException("DASH successor requires its explicit rendition index")
+            return item.copy(usable = indexed)
+        }
         val common = if (caps.distinct().size == 1) {
             val loaded = mapArchiveFeedsBounded(feeds, priority=priority) { source(it) }
             val size = chooseCommonHevcSize(loaded, caps.first())

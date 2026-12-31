@@ -62,6 +62,7 @@ internal class F1ArchiveFeedCapture(
     private var usingHls = false
     private var finiteOffers: Map<String, List<Pair<Int, Int>>> = emptyMap()
     internal val recoveredOfferRevision get() = if (usingHls) hls.recoveredOfferRevision else 0L
+    internal val finiteDashSuccessorReady get() = !usingHls && dashCapture?.finiteReplaySuccessorReady == true
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>>
         get() = if (usingHls) hls.offeredSourceDimensions
             else dashCapture?.offeredSourceDimensions.orEmpty().ifEmpty { finiteOffers }
@@ -98,11 +99,24 @@ internal class F1ArchiveFeedCapture(
 
     /** Call after reserving a fresh local production group with requireFreeSlot,
      * before its first capture. This never imports media or a presentation clock. */
-    @Synchronized internal fun seedIsolatedSuccessor(group: String, nextSequence: Long): Boolean {
-        if (rollingGroup != null || isolatedGroup != null ||
-            hlsCapture?.seedIsolatedSuccessor(group, nextSequence) != true) return false
+    @Synchronized internal fun seedIsolatedSuccessor(group: String, nextSequence: Long, protocol: ManifestProtocol): Boolean {
+        if (rollingGroup != null || isolatedGroup != null) return false
+        val seeded = when (protocol) {
+            ManifestProtocol.HLS -> hlsCapture?.seedIsolatedSuccessor(group, nextSequence) == true
+            ManifestProtocol.DASH -> dashCapture != null && ProtectedHevcLiveComposition.seedIsolatedSuccessor(group, nextSequence)
+            else -> false
+        }
+        if (!seeded) return false
         isolatedGroup = group
         return true
+    }
+
+    internal suspend fun captureFiniteDashSuccessor(group: String, feeds: List<F1DashFeedCapture.Feed>,
+                                                   positionMs: Long, exactStartUs: Long?): F1DashFeedCapture.Snapshot {
+        check(isolatedGroup == group && !usingHls)
+        beginRollingCapture(group)
+        val snapshot = dash.captureFiniteSuccessor(group, feeds, positionMs, exactStartUs)
+        return dashOutputTiming(group, snapshot)?.let { snapshot.copy(outputTiming = it) } ?: snapshot
     }
 
     @Synchronized private fun beginRollingCapture(group: String) {

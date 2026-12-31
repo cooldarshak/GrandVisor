@@ -264,7 +264,57 @@ class F1DashFeedCaptureTest {
         assertMediaOverlapsInit(replay = true)
     }
 
-    private suspend fun assertMediaOverlapsInit(replay: Boolean) {
+    @Test fun finiteSuccessorOpensTheExactPublishedSegmentBeforeInitValidation() = runBlocking {
+        assertMediaOverlapsInit(replay = true, successor = true)
+    }
+
+    @Test fun finiteSuccessorRejectsMissingExactBoundaryAndNonExplicitIndexBeforeMedia() = runBlocking {
+        fun manifest(explicit: Boolean, peerStart: Int) = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+            mediaPresentationDuration="PT12S" minBufferTime="PT1S">
+            <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+            <Representation id="hevc" width="960" height="540" bandwidth="1000000">
+            <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s"${if (explicit) "" else " duration=\"2\""}>
+            ${if (explicit) "<SegmentTimeline><S t=\"$peerStart\" d=\"2\" r=\"4\"/></SegmentTimeline>" else ""}
+            </SegmentTemplate></Representation></AdaptationSet></Period></MPD>""".toByteArray()
+        val invalid = java.nio.ByteBuffer.allocate(16).putInt(8).put("moof".toByteArray())
+            .putInt(8).put("mdat".toByteArray()).array()
+        for ((explicit, peerStart, boundaryUs) in listOf(
+            Triple(true, 0, 4_000_001L), Triple(true, 1, 4_000_000L), Triple(false, 0, 4_000_000L),
+        )) {
+            val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val factory = DataSource.Factory {
+                object : DataSource by ByteArrayDataSource(invalid) {
+                    private lateinit var active: ByteArrayDataSource
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        val path = requireNotNull(spec.uri.lastPathSegment)
+                        requests.add(path)
+                        val response = when (path) {
+                            "channel-1004.mpd" -> manifest(explicit, 0)
+                            "channel-1033.mpd" -> manifest(explicit, peerStart)
+                            else -> invalid
+                        }
+                        active = ByteArrayDataSource(response)
+                        return active.open(spec)
+                    }
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                        active.read(buffer, offset, length)
+                    override fun getUri() = active.uri
+                    override fun close() { if (::active.isInitialized) active.close() }
+                }
+            }
+            val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            try {
+                val snapshot = capture.captureFiniteSuccessor("finite-boundary", feeds(".mpd"), 4_000, boundaryUs)
+                assertEquals(0, snapshot.capturedFeeds)
+                assertNotNull(snapshot.failure)
+                assertTrue(requests.count { it.endsWith(".mpd") } in (if (explicit) 2..2 else 1..2))
+                assertFalse(requests.any { it.endsWith(".m4s") })
+                assertFalse(capture.finiteReplaySuccessorReady)
+            } finally { capture.reset() }
+        }
+    }
+
+    private suspend fun assertMediaOverlapsInit(replay: Boolean, successor: Boolean = false) {
         val start = java.time.Instant.now().minusSeconds(60)
         val presentation = if (replay) "type=\"static\" mediaPresentationDuration=\"PT12S\""
             else "type=\"dynamic\" availabilityStartTime=\"$start\" minimumUpdatePeriod=\"PT1S\""
@@ -320,9 +370,13 @@ class F1DashFeedCaptureTest {
             // More lanes than init workers. Media must not need an init
             // worker to finish before every rendition can align.
             val selected = (1..5).map { F1DashFeedCapture.Feed("channel-$it", "https://example.test/f$it.mpd") }
-            if (replay) selected.forEach { published += requireNotNull(capture.preparePublishedFeed(it, replay = true)) }
-            val snapshot = if (replay) capture.captureAtPosition(group, selected, 10_000, published)
-                else capture.captureNext(group, selected)
+            if (replay && !successor)
+                selected.forEach { published += requireNotNull(capture.preparePublishedFeed(it, replay = true)) }
+            val snapshot = when {
+                successor -> capture.captureFiniteSuccessor(group, selected, 10_000, 10_000_000L)
+                replay -> capture.captureAtPosition(group, selected, 10_000, published)
+                else -> capture.captureNext(group, selected)
+            }
             assertEquals(selected.size, manifestReads.get())
             assertEquals(0L, mediaOpened.count)
             assertNotNull(snapshot.detail, snapshot.failure)

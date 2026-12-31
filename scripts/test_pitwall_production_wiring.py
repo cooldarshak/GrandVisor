@@ -3786,7 +3786,7 @@ class ProductionWiringTests(unittest.TestCase):
     def test_a11_rolling_hls_recovery_uses_known_rungs_and_gates_the_retained_crop(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
         self.assertIn("var triedOfferRevision = -1L", state)
-        recovery = state.split("suspend fun recoverHlsOffer(", 1)[1].split("var waitingSince: Long?", 1)[0]
+        recovery = state.split("suspend fun recoverRollingOffer(", 1)[1].split("var waitingSince: Long?", 1)[0]
         self.assertIn("revision <= triedOfferRevision || cropProducer != null", recovery)
         self.assertIn("val eligible = passiveQualityOnboards(selectedTiles)", recovery)
         self.assertIn("protectedActualRenditions == sizes && passiveQualityOnboards(selectedTiles) == eligible", recovery)
@@ -3796,6 +3796,21 @@ class ProductionWiringTests(unittest.TestCase):
                         recovery.index("tryRollingCropChange("))
         self.assertIn("if (cropProducer !== draft)", recovery)
         self.assertNotIn("replaceRollingAtlas(", recovery)
+
+    def test_a11_finite_dash_recovery_uses_the_existing_timestamp_and_owned_crop(self):
+        base = "app/src/main/java/app/grandvisor/"
+        state = contents(base + "AppState.kt")
+        recovery = state.split("suspend fun recoverRollingOffer(", 1)[1].split("var waitingSince: Long?", 1)[0]
+        successor = contents(base + "tiled/RollingQualitySuccessor.kt")
+        capture = contents(base + "tiled/F1DashFeedCapture.kt")
+        self.assertIn("fixedDash && liveProgrammeClock == null && !isLive", recovery)
+        self.assertIn("capture.finiteDashSuccessorReady -> ManifestProtocol.DASH", recovery)
+        self.assertIn("!cameraProgrammeBusy(audioMaster.feed,host.feed)", recovery)
+        self.assertIn("val exactStartUs = end.takeIf { protocol == ManifestProtocol.DASH }", recovery)
+        self.assertIn("capture.captureFiniteDashSuccessor(group, feeds, positionMs, exactStartUs)", successor)
+        self.assertIn("it.absoluteStartUs == exactStartUs", capture)
+        self.assertIn("candidate.index?.isExplicit == true", capture)
+        self.assertIn("installed == initializationKey(group, item, candidate)", capture)
 
     def test_post835_timing_capture_and_tls_regressions(self):
         base = "app/src/main/java/app/grandvisor/"

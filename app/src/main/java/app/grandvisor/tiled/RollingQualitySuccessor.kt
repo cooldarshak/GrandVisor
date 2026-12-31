@@ -1,6 +1,7 @@
 package app.grandvisor.tiled
 
 import android.content.Context
+import app.grandvisor.ManifestProtocol
 import app.grandvisor.cast.CastLiveProgrammeClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withContext
 internal class RollingQualitySuccessor(
     val group: String,
     val capture: F1ArchiveFeedCapture,
+    private val protocol: ManifestProtocol,
 ) : AutoCloseable {
     private var registered = false
     private var lanes: List<String>? = null
@@ -37,7 +39,7 @@ internal class RollingQualitySuccessor(
                 // Record ownership inside the dispatcher block. Cancellation
                 // may discard its result after registration has succeeded.
                 registered = true
-                capture.seedIsolatedSuccessor(group, nextSequence)
+                capture.seedIsolatedSuccessor(group, nextSequence, protocol)
             }
             if (seeded) lanes = selected
         } catch (cancelled: CancellationException) {
@@ -55,6 +57,7 @@ internal class RollingQualitySuccessor(
         positionMs: Long,
         growingReference: GrowingHlsClock.Reference?,
         liveClock: CastLiveProgrammeClock?,
+        exactStartUs: Long? = null,
     ): F1DashFeedCapture.Snapshot {
         synchronized(this) {
             check(!closed && !busy && lanes == feeds.map { it.label }) { "Inactive or mismatched rolling successor" }
@@ -62,7 +65,10 @@ internal class RollingQualitySuccessor(
         }
         var completed = false
         try {
-            val snapshot = if (liveClock == null)
+            val snapshot = if (protocol == ManifestProtocol.DASH) {
+                check(liveClock == null)
+                capture.captureFiniteDashSuccessor(group, feeds, positionMs, exactStartUs)
+            } else if (liveClock == null)
                 capture.captureAtPosition(group, feeds, positionMs, growingReference = growingReference, allowGrowing = true)
             else capture.captureLiveProgramme(group, feeds, liveClock, positionMs)
             currentCoroutineContext().ensureActive()

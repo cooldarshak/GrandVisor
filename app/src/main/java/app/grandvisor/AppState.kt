@@ -18762,15 +18762,20 @@ class AppState(
                     // The rolling publisher must keep feeding the main player.
                     if (draining.await()) playbackWork.allowRollingRefresh(captureTicket)
                 }
-                // One private candidate for the initial authorized HLS ladder
-                // and each discovered revision. Keep
-                // both the incumbent writer and main audio untouched until a
-                // continuous, compatible suffix actually enters the store.
-                suspend fun recoverHlsOffer(position: Long): Boolean {
+                // Consider the initial authorized ladder and later HLS discoveries.
+                // Keep the incumbent writer and main audio while validating the suffix.
+                suspend fun recoverRollingOffer(position: Long): Boolean {
+                    val protocol = when {
+                        growingHlsCandidate -> ManifestProtocol.HLS
+                        fixedDash && liveProgrammeClock == null && !isLive &&
+                            capture.finiteDashSuccessorReady -> ManifestProtocol.DASH
+                        else -> return false
+                    }
                     val revision = capture.recoveredOfferRevision
                     fun foregroundIdle() = !busy && !qualityRestartPending && picker == null && cameraPublication == null &&
-                        directorPendingShot == null && selectionTransitions.pending == null && !benchmarkSeekPending && !inPip
-                    if (revision <= triedOfferRevision || cropProducer != null || !growingHlsCandidate ||
+                        directorPendingShot == null && selectionTransitions.pending == null && !benchmarkSeekPending && !inPip &&
+                        !cameraProgrammeBusy(audioMaster.feed,host.feed)
+                    if (revision <= triedOfferRevision || cropProducer != null ||
                         playbackWork.capture !== capture || playbackWork.refreshing(capture) ||
                         !installedAudio.isPlaying || !installedVideo.isPlaying || !playing || browsing ||
                         pendingRemoval || castBusy || castingActive || pressurePausedFeed != null ||
@@ -18800,7 +18805,8 @@ class AppState(
                     val token = account.ascendon ?: return false
                     val entitlement = account.entitlement ?: return false
                     val ticket = playOfferEpoch.ticket()
-                    val origin = growingReference()
+                    val origin = if (protocol == ManifestProtocol.HLS) growingReference() else null
+                    val exactStartUs = end.takeIf { protocol == ManifestProtocol.DASH }
                     val streams = selectedTiles.map { it.feed.sourceStream }
                     fun currentOffer() = playbackWork.capture === capture && !playbackWork.refreshing(capture) &&
                         protectedRollingScene === current && current.crop == null && foregroundIdle() &&
@@ -18818,14 +18824,14 @@ class AppState(
                             nativeRequested = { settings.nativeRustStitching && !castingActive && !castPlaybackHandedOff },
                             autoPreferredHeight = autoPreferredHeight,
                             autoBandwidthBps = compositionBandwidthBudget(selectedQualities),
-                            recoveryPriority = OriginRecoveryPriority.PREPARATION))
+                            recoveryPriority = OriginRecoveryPriority.PREPARATION), protocol)
                     var window: ProtectedHevcLiveComposition.OutputWindow? = null
                     var pssh: ByteArray? = null
                     try {
                         val ready = kotlinx.coroutines.withTimeoutOrNull(spare) {
                             if (!draft.prepare(context, labels, mixedRequested, sequence) || !currentOffer())
                                 return@withTimeoutOrNull null
-                            val result = draft.read(feeds, end / 1000L, origin, liveProgrammeClock)
+                            val result = draft.read(feeds, end / 1000L, origin, liveProgrammeClock, exactStartUs)
                             if (result.failure != null || result.capturedFeeds != feeds.size ||
                                 draft.capture.clearOutput != capture.clearOutput) return@withTimeoutOrNull null
                             window = acquireLocalCompositionWindow { draft.capture.outputWindow(draft.group, shareNative = true) }
@@ -18852,7 +18858,7 @@ class AppState(
                         recordQualityOffers(selectedTiles, draft.capture.offeredSourceDimensions)
                         if (DiagnosticLogs.recording) {
                             val changes = after.filter { (label, size) -> sizes[label] != size }
-                            android.util.Log.i("PitwallPlayback", "A11_HLS_RECOVERY retained=true " +
+                            android.util.Log.i("PitwallPlayback", "A11_${protocol}_RECOVERY retained=true " +
                                 "before=${sizes.filterKeys { it in changes }} after=$changes scope=VALIDATED_SOURCE")
                         }
                         return true
@@ -18861,7 +18867,7 @@ class AppState(
                     } catch (failure: Exception) {
                         if (cropProducer === draft) throw failure
                         if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
-                            "A11_HLS_RECOVERY retained=true reason=${failure.javaClass.simpleName}")
+                            "A11_${protocol}_RECOVERY retained=true reason=${failure.javaClass.simpleName}")
                         return false
                     } finally {
                         window?.zero()
@@ -18938,7 +18944,7 @@ class AppState(
                             throw kotlinx.coroutines.CancellationException("Rolling refresh under memory pressure")
                     }
                     val captureStarted=android.os.SystemClock.elapsedRealtime()
-                    if (recoverHlsOffer(programmePosition)) continue
+                    if (recoverRollingOffer(programmePosition)) continue
                     val alternate = cropProducer
                     val writer = alternate?.capture ?: capture
                     val writerGroup = alternate?.group ?: group
