@@ -290,6 +290,44 @@ class DirectorCoverageTest {
         }
     }
 
+    @Test fun pairedReceiverShowsTheReadyMemberThenKeepsItInThePartnerReplacement() {
+        val shot = DirectorShot(DirectorView.OVERTAKES, listOf("23", "16"), 1_000L)
+        val cold = DirectorShot(DirectorView.INCIDENT, listOf("44"), 700L)
+        val ready = requireNotNull(pairedDirectorCut(listOf(cold, shot), emptySet(), mapOf("16" to 2),
+            null, emptySet(), setOf("81"), room = 3))
+        assertEquals(shot, ready.shot)
+        assertEquals(mapOf("16" to 2), ready.ready)
+        assertTrue(ready.replacement.isEmpty())
+
+        val later = requireNotNull(pairedDirectorCut(listOf(shot), emptySet(), mapOf("16" to 2),
+            shot, setOf("16"), setOf("81"), room = 3))
+        assertTrue(later.ready.isEmpty())
+        assertEquals(listOf("23", "16"), later.replacement)
+        assertEquals(null, pairedDirectorCut(listOf(shot), emptySet(), mapOf("16" to 2),
+            shot, setOf("16"), setOf("81"), room = 2))
+
+        val competing = DirectorShot(DirectorView.OVERTAKES, listOf("55", "10"), 1_100L)
+        val uninterrupted = requireNotNull(pairedDirectorCut(listOf(competing, shot), emptySet(),
+            mapOf("16" to 2, "55" to 3), shot, setOf("16"), emptySet(), room = 2))
+        assertEquals(shot, uninterrupted.shot)
+        assertEquals(listOf("23", "16"), uninterrupted.replacement)
+        val urgent = requireNotNull(pairedDirectorCut(listOf(shot, cold), emptySet(),
+            mapOf("16" to 2, "44" to 3), shot, setOf("16"), emptySet(), room = 2))
+        assertEquals(cold, urgent.shot)
+        assertEquals(mapOf("44" to 3), urgent.ready)
+
+        val joined = requireNotNull(pairedDirectorCut(listOf(shot), emptySet(), mapOf("23" to 1, "16" to 2),
+            shot, setOf("16"), setOf("16"), room = 2))
+        assertEquals(mapOf("16" to 2, "23" to 1), joined.ready)
+        assertTrue(joined.replacement.isEmpty())
+
+        val viewerOwned = requireNotNull(pairedDirectorCut(listOf(shot), setOf("23"), mapOf("16" to 2),
+            null, emptySet(), emptySet(), room = 1))
+        assertEquals(mapOf("16" to 2), viewerOwned.ready)
+        assertEquals(null, pairedDirectorCut(emptyList(), emptySet(), mapOf("16" to 2),
+            shot, setOf("16"), emptySet(), room = 2))
+    }
+
     @Test fun recoveryKeepsTheFirstPairWholeAndLeavesTheThirdColdLaneForTheNextCut() {
         val first = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
         val second = DirectorShot(DirectorView.OVERTAKES, listOf("44","16"), 1_500L)

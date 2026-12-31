@@ -3805,6 +3805,11 @@ class ProductionWiringTests(unittest.TestCase):
         receipt = sender.split('action == "retainedLayoutSubmitted"', 1)[1].split('action == "nativeAudioResult"', 1)[0]
         self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("directed.presented = true"))
         self.assertIn("nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)", receipt)
+        coverage = sender.split("private fun nativeDirectorCoverageTick(", 1)[1].split(
+            "internal fun hasConfirmedClearPresentation(", 1)[0]
+        self.assertIn("pairedDirectorCut(ordered, visibleDrivers, available", coverage)
+        self.assertIn("visible?.takeIf { it.completeShot }?.shot", coverage)
+        self.assertIn("if (completeShot) presentation?.submitted(now)", sender)
         publisher = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
         self.assertIn("val model = directed?.scene ?: base", publisher)
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")

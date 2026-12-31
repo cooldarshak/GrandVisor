@@ -511,6 +511,38 @@ internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, insta
     }
 }
 
+internal class PairedDirectorCut(val shot: DirectorShot, val ready: Map<String, Int>, val replacement: List<String>)
+
+/** Prefer a receiver layout change that needs no new stream. If only part
+ * of a shot is encoded, keep the same event pending. A later replacement
+ * carries the entire requested shot, including the drivers already visible. */
+internal fun pairedDirectorCut(
+    ordered: List<DirectorShot>, manual: Set<String>, retained: Map<String, Int>,
+    visibleShot: DirectorShot?, visible: Set<String>, pits: Set<String>, room: Int,
+): PairedDirectorCut? {
+    var deferred: PairedDirectorCut? = null
+    val continuing = visibleShot?.takeIf { shown ->
+        shown.drivers.any(visible::contains) && ordered.any(shown::sameEvent)
+    }
+    for (shot in ordered) {
+        // Alternating partial scenes would hide the camera that is waiting
+        // for its partner. Allow a higher-priority event to take over.
+        if (continuing != null && !continuing.sameEvent(shot) && shot.priority <= continuing.priority) continue
+        val drivers = shot.drivers.distinct().filterNot(manual::contains)
+        val slots = room - pits.count { it !in drivers }
+        if (drivers.isEmpty() || slots <= 0) continue
+        val shown = if (visibleShot?.sameEvent(shot) == true) drivers.filter(visible::contains) else emptyList()
+        val readyDrivers = drivers.filter(retained::containsKey)
+        val selected = (shown + readyDrivers).distinct().take(slots)
+        if (selected.all(retained::containsKey) && selected.any { it !in shown }) {
+            return PairedDirectorCut(shot, selected.associateWith(retained::getValue), emptyList())
+        }
+        if (deferred == null && drivers.size <= slots && drivers.any { it !in retained && it !in shown })
+            deferred = PairedDirectorCut(shot, emptyMap(), drivers)
+    }
+    return deferred
+}
+
 /** Choose every compatible camera from the most advanced readiness class.
  * A ready camera never waits for a cold sibling. Cold pairs and simultaneous
  * shots share one cut, within the active route's measured capacity. */

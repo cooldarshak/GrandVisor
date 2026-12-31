@@ -21782,6 +21782,7 @@ class AppState(
         val shot: DirectorShot? = null,
         val visits: List<DirectorPitVisit> = emptyList(),
         val presentation: DirectorShotPresentation? = null,
+        val completeShot: Boolean,
         val isAuthorized: () -> Boolean,
     ) {
         val exposure=DirectorReceiverClock(deadlineMs)
@@ -21791,7 +21792,7 @@ class AppState(
             DirectorShotPresentation().also { it.installed(android.os.SystemClock.elapsedRealtime()) }
         }.toMutableMap()
         fun startViewingInterval(now: Long) {
-            presentation?.submitted(now)
+            if (completeShot) presentation?.submitted(now)
             pitTimes.values.forEach { it.submitted(now) }
         }
     }
@@ -22506,6 +22507,11 @@ class AppState(
         return nativeDirectorProjection(base, additions)
     }
 
+    private fun nativeDirectorShotComplete(shot: DirectorShot?, sources: Map<String, Int>): Boolean =
+        shot?.drivers?.all { driver ->
+            driver in sources || tiles.any { it.channel.racingNumber?.toString() == driver }
+        } == true
+
     private fun prepareColdNativeDirector(epoch: Long, view: DirectorView, drivers: List<String>,
                                           shot: DirectorShot? = null, visits: List<DirectorPitVisit> = emptyList()): Boolean {
         val incumbent = nativeComposedCast ?: return false
@@ -22573,7 +22579,7 @@ class AppState(
             edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
             edit.priorPresentation ?: edit.shot?.takeIf { it.view.allowsDirectorViewingHold }?.let {
                 DirectorShotPresentation().also { it.installed(now) }
-            }, edit.isAuthorized)
+            }, nativeDirectorShotComplete(edit.shot, sources), edit.isAuthorized)
         for (visit in directed.visits) edit.priorPitTimes[visit]?.let { directed.pitTimes[visit] = it }
         nativeDirectorScene = directed
         retainedCastUndo = RetainedCastUndo(session, localLoadId, edit.deadlineMs, base)
@@ -22623,7 +22629,7 @@ class AppState(
             shot?.takeIf { view.allowsDirectorViewingHold }?.let {
                 current?.takeIf { old -> old.epoch == epoch && old.shot?.sameEvent(it) == true }?.presentation
                     ?: DirectorShotPresentation().also { stamp -> stamp.installed(now) }
-            }) {
+            }, nativeDirectorShotComplete(shot, sources)) {
                 auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&
                     account.entitlement == entitlement && sessions[session.contentId] === authorization &&
                     DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission) &&
@@ -22644,9 +22650,10 @@ class AppState(
             directorCoverageShots.any(it::sameEvent) || current.presentation?.keepAfterEvent(now, it.view) == true
         }
         val manual = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
-        // A retained battle and pits can share a receiver layout. Never split
-        // a pair, count a shared car twice, or displace a viewer's own tile.
-        val primary = shot?.drivers.orEmpty().filterNot(manual::contains).distinct()
+        // Preserve the visible part of the current event while its other
+        // lanes prepare. A pit entrant cannot displace a viewer's tile.
+        val primary = shot?.drivers.orEmpty()
+            .filter { it !in manual && it in current?.sources.orEmpty() }.distinct()
         val room = minOf(directorVisibleRoom(), (minOf(localNativeAtlasLimit,feedSelectionLimit) - tiles.size).coerceAtLeast(0))
         if (primary.size > room) return
         val held = current?.visits.orEmpty().filter { visit ->
@@ -22700,7 +22707,7 @@ class AppState(
         }
         // A prepared load is not coverage. Only the receiver's submission
         // receipt suppresses further attempts for this event.
-        visible?.shot?.let { shot ->
+        visible?.takeIf { it.completeShot }?.shot?.let { shot ->
             if (directorAttempts.none(shot::sameEvent)) {
                 if (directorAttempts.size == 32) directorAttempts.removeFirst()
                 directorAttempts.addLast(shot)
@@ -22718,30 +22725,26 @@ class AppState(
         val available = session?.let { nativeDirectorSources(it, candidatesDrivers) }.orEmpty()
         val visibleDrivers = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
         // A pit and an overtake may name the same driver. Keep installed
-        // visits, but never split a pass to make it fit or take a manual slot.
+        // visits and count each visible camera once.
         val visits = visible?.visits.orEmpty().filter { it.driver !in visibleDrivers && directorPitEnabled() }
         val pitSources = visible?.sources.orEmpty().filterKeys { driver -> visits.any { it.driver == driver } }
-        val ordered = eligible.directorAdmissionOrder(visibleDrivers).filter { event ->
-            (pitSources.keys + event.drivers).count { it !in visibleDrivers } <= directorVisibleRoom()
-        }
-        val candidate = directorCameraCandidates(ordered,
-            visibleDrivers, minOf(available.size, directorVisibleRoom()), offer = available::get).firstOrNull()
-        if (candidate == null) {
-            val cold = ordered.firstOrNull { shot -> shot.drivers.count { it !in visibleDrivers } <= directorVisibleRoom() &&
-                shot.drivers.any { it !in visibleDrivers && it !in available } }
-            if (cold == null) { directorPendingShot = null; return }
-            directorPendingShot = cold
-            if (cold.needsObservation(utc, directorDetectedAt[cold.identity()] ?: utc,
-                    standardDirectorPolicy.dwellMs, prepared = false)) return
-            if (prepareColdNativeDirector(epoch, cold.view, (pitSources.keys + cold.drivers).toList(), shot = cold, visits = visits)) {
-                directorPendingShot = null
-            } else logDirectorWait(cold, "PAIRED_REPLACEMENT_NOT_READY")
-            return
-        }
-        val (shot, sources) = candidate
+        val shown = visible?.sources.orEmpty().keys
+        val room = minOf(directorVisibleRoom(), (minOf(localNativeAtlasLimit,feedSelectionLimit) - tiles.size).coerceAtLeast(0))
+        val ordered = eligible.directorAdmissionOrder(visibleDrivers + shown)
+        val candidate = pairedDirectorCut(ordered, visibleDrivers, available, visible?.shot, shown, pitSources.keys, room)
+        if (candidate == null) { directorPendingShot = null; return }
+        val shot = candidate.shot
         directorPendingShot = shot
-        val chosen = shot.drivers.filterNot(visibleDrivers::contains).zip(sources).toMap()
-        if (selectNativeDirectorScene(epoch, shot.view, pitSources + chosen, shot = shot, visits = visits)) directorPendingShot = null
+        if (candidate.ready.isNotEmpty()) {
+            if (selectNativeDirectorScene(epoch, shot.view, pitSources + candidate.ready, shot = shot, visits = visits))
+                directorPendingShot = null
+        } else {
+            if (shot.needsObservation(utc, directorDetectedAt[shot.identity()] ?: utc,
+                    standardDirectorPolicy.dwellMs, prepared = shown.any(shot.drivers::contains))) return
+            if (prepareColdNativeDirector(epoch, shot.view, (pitSources.keys + candidate.replacement).toList(), shot = shot, visits = visits))
+                directorPendingShot = null
+            else logDirectorWait(shot, "PAIRED_REPLACEMENT_NOT_READY")
+        }
     }
 
     internal fun hasConfirmedClearPresentation(programme: Tile): Boolean =
