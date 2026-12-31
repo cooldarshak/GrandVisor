@@ -167,11 +167,15 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         pendingSubmission = null
         signal.complete(Unit)
     }
-    suspend fun awaitSubmissionAfter(latchNs:Long, generation:Long):FrameIdentity? {
+    suspend fun awaitSubmissionAfter(latchNs:Long, generation:Long):FrameIdentity? =
+        awaitTimedSubmissionAfter(latchNs,generation)?.identity
+
+    data class SubmittedFrame(val identity:FrameIdentity,val swapNs:Long)
+    suspend fun awaitTimedSubmissionAfter(latchNs:Long, generation:Long):SubmittedFrame? {
         while (true) {
             val signal = synchronized(this) {
                 if (!active || presentationGeneration != generation) return null
-                latestSubmittedFrame()?.takeIf { it.latchNs > latchNs }?.let { return it }
+                latestSubmittedFrame()?.takeIf { it.latchNs > latchNs }?.let { return SubmittedFrame(it,swapNs) }
                 pendingSubmission ?: kotlinx.coroutines.CompletableDeferred<Unit>().also { pendingSubmission = it }
             }
             signal.await()

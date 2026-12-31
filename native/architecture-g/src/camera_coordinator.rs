@@ -415,12 +415,15 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
         // into a local hardware presentation or invent an archive group.
         9 if s[PHASE] == REQUESTED || s[PHASE] == STAGED => {
             let [route, revision, session, required] = <[i64; 4]>::try_from(&e[5..9]).unwrap();
+            let staged = if e[9] == 0 { now } else { e[9] };
             if !(1..=GOOGLE_CAST).contains(&route) || route != s[ROUTE] || session != s[SESSION]
                 || required != s[REQUIRED] || revision <= s[PLAN] || s[GROUP] != -1
+                || staged < s[START] || staged < s[FIRST] || staged > now
             {
                 return 2;
             }
             s[PLAN] = revision;
+            s[FIRST] = staged;
             s[PHASE] = STAGED;
         }
         10 | 11 if s[PHASE] == STAGED => {
@@ -431,7 +434,17 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             }
             // Submission and expiry use the same revision fence. Neither
             // a receipt nor abandonment certifies physical presentation.
-            s[VERDICT] = if now >= s[DEADLINE] {
+            // Older ABI callers use zero and retain the conservative
+            // reducer time. A new caller supplies the observed sender time
+            // or local swap time, which may precede a delayed callback.
+            let observed = if op == 10 && e[9] != 0 { e[9] } else { now };
+            if observed < s[FIRST] || observed > now {
+                return 2;
+            }
+            if op == 10 {
+                s[SECOND] = observed;
+            }
+            s[VERDICT] = if observed >= s[DEADLINE] {
                 -1
             } else if op == 11 {
                 -2
@@ -606,6 +619,34 @@ mod tests {
             assert_eq!(apply(&mut state, &finish), 0);
             assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, 0, -1));
             assert_ne!(apply(&mut state, &finish), 0);
+        }
+    }
+
+    #[test]
+    fn revision_observation_keeps_its_timestamp_across_delayed_processing() {
+        for route in 1..=GOOGLE_CAST {
+            let mut state = [0; WORDS];
+            assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 1, 6, route, 40])), 0);
+            let staged = NS + 100 * NS;
+            let mut stage = event(9, &[route, 8, 40, 6, staged]);
+            stage[4] = staged + NS;
+            assert_eq!(apply(&mut state, &stage), 0);
+            let pending = state;
+            let processed = NS + LIMIT + 30 * NS;
+            let mut finish = event(10, &[route, 8, 40, 6, staged - 1]);
+            finish[4] = processed;
+            assert_eq!(apply(&mut state, &finish), 2);
+            assert_eq!(state, pending);
+            finish[9] = processed + 1;
+            assert_eq!(apply(&mut state, &finish), 2);
+            assert_eq!(state, pending);
+            for (evidence, verdict) in [(NS + LIMIT - 1, 0), (NS + LIMIT, -1)] {
+                finish[9] = evidence;
+                state = pending;
+                assert_eq!(apply(&mut state, &finish), 0);
+                assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, verdict, -1));
+                assert_eq!(state[SECOND], evidence);
+            }
         }
     }
 

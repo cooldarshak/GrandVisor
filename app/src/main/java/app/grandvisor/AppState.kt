@@ -275,7 +275,7 @@ class AppState(
         if (route.remote) {
             cameraBinding = binding
             expirePublication(binding,15_001L)
-        } else if (request.observeRevision(revision,remote=false,finished=false)) {
+        } else if (request.stageRevision(revision,remote=false)) {
             solvedLayout = revision to binding
             expirePublication(binding,1_440L,revision)
         } else request.retireLayout()
@@ -318,13 +318,15 @@ class AppState(
                 var after = maxOf(request.signal,correlation.latestSubmittedFrame()?.latchNs ?: 0L)
                 var prior: Long? = null
                 while (owns()) {
-                    val frame = correlation.awaitSubmissionAfter(after,generation) ?: break
+                    val submitted = correlation.awaitTimedSubmissionAfter(after,generation) ?: break
+                    val frame = submitted.identity
                     if (!owns() || frame.formatId != atlas.codecFormatId ||
                         correlation.atlasFence.submittedDescriptor() !== atlas) break
                     after = frame.latchNs
                     val pts = prior
                     if (pts != null && frame.ptsUs > pts) {
-                        request.observeRevision(revision,remote=false,finished=true)
+                        if (request.finishRevision(revision,remote=false,observedNs=submitted.swapNs) &&
+                            cameraBinding === binding) cameraBinding = null
                         break
                     }
                     prior = frame.ptsUs
@@ -787,7 +789,7 @@ class AppState(
             rolling.publication = cameraBinding?.takeIf { edit ->
                 selected.isNotEmpty() && selected.all { it.contentId == edit.request.content } &&
                     edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null) &&
-                    edit.request.observeRevision(descriptor.sourceRevision, remote=false, finished=false)
+                    edit.request.stageRevision(descriptor.sourceRevision, remote=false)
             }?.also { expirePublication(it, 1_440L, descriptor.sourceRevision) }
         }
         selectionTransitions.publishInstalled(binding)
@@ -3166,6 +3168,7 @@ class AppState(
                         return
                     }
                     if (action == "retainedLayoutMoving") {
+                        val receivedNs = System.nanoTime()
                         val current = localConnection ?: return
                         if (castSceneConfirmed && current.secureSession != null && castCoordinator.accepts(localLoadId))
                             pairedMotionReceipt.receive(current, localLoadId, body, android.os.SystemClock.elapsedRealtime())?.let {
@@ -3176,7 +3179,7 @@ class AppState(
                                     directed.presented=true
                                     directed.startViewingInterval(now)
                                 }
-                                recordReceiverMotion(it,body,pairedMotionReceipt)
+                                recordReceiverMotion(it,body,pairedMotionReceipt,receivedNs)
                                 android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
                             }
                         return
@@ -4214,6 +4217,7 @@ class AppState(
     private fun registerGoogleReceiverMessages(session: com.google.android.gms.cast.framework.CastSession): Boolean =
         runCatching {
             session.setMessageReceivedCallbacks(app.grandvisor.cast.CastSceneProtocol.NAMESPACE) { _, _, text ->
+                val receivedNs = System.nanoTime()
                 val transfer = pairedToGoogleTransfer?.takeIf { it.session === session }
                 val bakedTarget = bakedGoogleTarget?.takeIf { it.session === session }
                 if (transfer == null && bakedTarget == null && (googleCastSession !== session || localChosen))
@@ -4232,7 +4236,7 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
-                            recordReceiverMotion(it,event,googleMotionReceipt)
+                            recordReceiverMotion(it,event,googleMotionReceipt,receivedNs)
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
                     }
@@ -12609,13 +12613,15 @@ class AppState(
         }
     }
 
-    private fun recordReceiverMotion(ms:Long, packet: org.json.JSONObject, gate: app.grandvisor.cast.CastMotionReceipt) {
+    private fun recordReceiverMotion(ms:Long, packet: org.json.JSONObject,
+                                     gate: app.grandvisor.cast.CastMotionReceipt, receivedNs:Long) {
         // Receiver intervals never share the sender's time origin. Keep
         // the residual (transport and callback scheduling) separate.
-        val receivedNs = System.nanoTime()
         val span = app.grandvisor.cast.ReceiverSpan.parse(packet,ms)
         val revision = packet.optLong("layoutRevision",-1L)
-        val boundNs = matchingReceiverPublication()?.receive(packet.optString("playbackId"),revision,receivedNs)
+        val binding = matchingReceiverPublication()
+        val boundNs = binding?.receive(packet.optString("playbackId"),revision,receivedNs)
+        if (boundNs != null && cameraBinding === binding) cameraBinding = null
         receiverObservation?.let { pending ->
             if (selectionTrace === pending.trace && pending.revision > 0 && pending.receipt == null &&
                 pending.revision == packet.optLong("layoutRevision",-1L) && receiverMatches(pending)) {

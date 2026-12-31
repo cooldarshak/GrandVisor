@@ -70,9 +70,9 @@ internal class CameraDecision(
                         val publishedUs:Long,val verdict:Long,val submitted:Boolean)
     @Volatile var lastTerminal:Terminal?=null
         private set
-    private fun freeze(request:Request) {
+    private fun freeze(request:Request, revisionSubmitted:Boolean = false) {
         lastTerminal=Terminal(request.id,request.epoch,state[6],state[14],state[30],state[11],
-            request.awaitingMotion())
+            revisionSubmitted || request.awaitingMotion())
     }
     private val event=LongArray(48)
     private fun transition(op:Long,id:Long,epoch:Long,signal:Long=0,priority:Int=0,
@@ -99,6 +99,7 @@ internal class CameraDecision(
                         val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
         @Volatile private var committed=false
         private var observedRevision = -1L
+        private var stagedNs = 0L
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
         // The renderer callback carries a submission, not proof of continuous
@@ -110,26 +111,34 @@ internal class CameraDecision(
             if (result==0) { freeze(this@Request); active=null }
             result==0
         }
-        // Remote PTS and local elapsed time have different origins. End the
-        // request without supplying fabricated local frame or hardware evidence.
-        fun observeRevision(revision:Long, remote:Boolean, finished:Boolean):Boolean =
+        fun stageRevision(revision:Long, remote:Boolean, stagedAt:Long = System.nanoTime()):Boolean =
             synchronized(this@CameraDecision) {
-                if (!current() || revision<=0L || route == CameraPlaybackOwner.OTHER || remote != route.remote)
+                if (!current() || revision <= 0L || revision <= observedRevision ||
+                    route == CameraPlaybackOwner.OTHER || remote != route.remote ||
+                    stagedAt < stagedNs || stagedAt !in signal..System.nanoTime()) return@synchronized false
+                if (nativeActive && transition(9L,id,epoch,
+                        body=longArrayOf(route.wire,revision,content,requiredMask,stagedAt)) != 0) {
                     return@synchronized false
-                if (finished && revision != observedRevision || !finished && revision <= observedRevision)
-                    return@synchronized false
-                if (nativeActive) {
-                    if (transition(if (finished) 10L else 9L, id, epoch,
-                            body = longArrayOf(route.wire, revision, content, requiredMask)) != 0) return@synchronized false
                 }
-                if (!finished) observedRevision = revision
-                if (finished) {
-                    freeze(this@Request)
-                    armed=null
-                    active=null
-                }
+                observedRevision = revision
+                stagedNs = stagedAt
                 true
             }
+
+        // An exact local swap or sender-side receipt carries the caller's
+        // monotonic timestamp. Receiver timestamps belong to a different clock.
+        fun finishRevision(revision: Long, remote: Boolean, observedNs: Long): Boolean = synchronized(this@CameraDecision) {
+            if (!current() || revision <= 0L || revision != observedRevision || remote != route.remote ||
+                observedNs !in stagedNs..System.nanoTime()) return@synchronized false
+            if (nativeActive && transition(10L,id,epoch,
+                    body=longArrayOf(route.wire,revision,content,requiredMask,observedNs)) != 0) {
+                return@synchronized false
+            }
+            freeze(this@Request,revisionSubmitted=true)
+            armed = null
+            active = null
+            true
+        }
         // A timed-out picture receipt revokes attribution only. It cannot
         // release a decoder, cancel a transfer or retire a subsequent edit.
         fun retireRevision(revision: Long, remote: Boolean): Boolean = synchronized(this@CameraDecision) {

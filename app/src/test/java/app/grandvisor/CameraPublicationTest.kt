@@ -13,7 +13,7 @@ class CameraPublicationTest {
             val d = CameraDecision { _,_ -> -1 }
             val channels = listOf(Channel("Main",1), Channel("Car",2))
             val receiver = Any()
-            val now = System.nanoTime()
+            val now = System.nanoTime() - 1_000_000L
             assertTrue(d.begin(11,7,now,priority,route=CameraPlaybackOwner.GRANDVISOR_CAST))
             val pub = CameraPublication(requireNotNull(d.current(11,7)),channels,receiver)
             assertTrue(pub.matches(11,7,channels,receiver))
@@ -33,19 +33,20 @@ class CameraPublicationTest {
 
     @Test fun originalSignalSurvivesRetryAndOnlyOneReceiverReceiptCounts() {
         val d = CameraDecision { _,_ -> -1 }
-        val now = System.nanoTime()
+        val now = System.nanoTime() - 1_000_000L
         assertTrue(d.begin(11,7,now,2,route=CameraPlaybackOwner.GOOGLE_CAST))
         val pub = CameraPublication(requireNotNull(d.current(11,7)),listOf(Channel("Car",2)),Any())
         assertTrue(pub.dispatch("load",1,now+10))
         assertTrue(pub.dispatch("load",2,now+25))
         assertEquals(60L,pub.receive("load",2,now+60))
+        assertEquals(true,d.lastTerminal?.submitted)
         assertNull(pub.receive("load",2,now+61))
         assertFalse(pub.dispatch("load",3,now+70))
     }
 
     @Test fun expiredLayoutCannotExtendItsWaitOrRetireANewerDispatch() {
         val d = CameraDecision { _,_ -> -1 }
-        val now = System.nanoTime()
+        val now = System.nanoTime() - 1_000_000L
         assertTrue(d.begin(11,7,now,3,route=CameraPlaybackOwner.GRANDVISOR_CAST))
         val pub = CameraPublication(requireNotNull(d.current(11,7)),listOf(Channel("Car",2)),Any())
         assertTrue(pub.dispatch("load",1,now+10))

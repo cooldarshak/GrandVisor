@@ -12,7 +12,7 @@ class SceneCodecTimestampCorrelationTest {
         val generation = c.presentationGeneration
         coroutineScope {
             fun waiter(last:Long) = async(start=CoroutineStart.UNDISPATCHED) {
-                c.awaitSubmissionAfter(last,generation)
+                c.awaitTimedSubmissionAfter(last,generation)
             }
             val cancelled = waiter(0)
             val active = waiter(0)
@@ -25,10 +25,12 @@ class SceneCodecTimestampCorrelationTest {
             c.onSwapSubmitted(owner,2_100_000)
             yield()
             assertTrue(active.isCompleted)
-            assertEquals(1000L,active.await()?.ptsUs)
+            assertEquals(1000L,active.await()?.identity?.ptsUs)
+            assertEquals(2_100_000L,active.await()?.swapNs)
             val cached = waiter(0)
             assertTrue(cached.isCompleted)
-            assertEquals(1000L,cached.await()?.ptsUs)
+            assertEquals(1000L,cached.await()?.identity?.ptsUs)
+            assertEquals(2_100_000L,cached.await()?.swapNs)
             val next = waiter(2_000_000)
             c.onSampledSwapSubmitted(owner,2_500_000,2_000_000)
             assertTrue(next.isActive)
@@ -37,7 +39,8 @@ class SceneCodecTimestampCorrelationTest {
             c.onSampledSwapSubmitted(owner,3_100_000,3_000_000)
             yield()
             assertTrue(next.isCompleted)
-            assertEquals(2000L,next.await()?.ptsUs)
+            assertEquals(2000L,next.await()?.identity?.ptsUs)
+            assertEquals(3_100_000L,next.await()?.swapNs)
             val stale = waiter(3_000_000)
             c.reset(owner)
             yield()

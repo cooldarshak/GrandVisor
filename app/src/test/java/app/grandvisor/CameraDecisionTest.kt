@@ -24,8 +24,8 @@ class CameraDecisionTest {
             assertNull(decision.current(77,8))
             assertTrue(layout())
             val completed = requireNotNull(decision.current(77,8))
-            assertTrue(completed.observeRevision(3,route.remote,false))
-            assertTrue(completed.observeRevision(3,route.remote,true))
+            assertTrue(completed.stageRevision(3,route.remote))
+            assertTrue(completed.finishRevision(3,route.remote, System.nanoTime()))
             assertNull(decision.current(77,8))
             for (priority in 2..3) {
                 assertTrue(layout())
@@ -47,13 +47,13 @@ class CameraDecisionTest {
             val remote = route.remote
             assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 2L, route))
             val edit = requireNotNull(decision.current(77, 8))
-            assertFalse(edit.observeRevision(1, !remote, finished = false))
-            assertTrue(edit.observeRevision(1, remote, finished = false))
-            assertFalse(edit.observeRevision(1, remote, finished = false))
-            assertTrue(edit.observeRevision(2, remote, finished = false))
+            assertFalse(edit.stageRevision(1, !remote))
+            assertTrue(edit.stageRevision(1, remote))
+            assertFalse(edit.stageRevision(1, remote))
+            assertTrue(edit.stageRevision(2, remote))
             assertFalse(edit.retireRevision(1, remote))
             assertFalse(edit.retireRevision(2, !remote))
-            assertFalse(edit.observeRevision(1, remote, finished = true))
+            assertFalse(edit.finishRevision(1, remote, System.nanoTime()))
             assertTrue(edit.current())
             assertTrue(edit.retireRevision(2, remote))
             assertNull(decision.current(77, 8))
@@ -71,8 +71,8 @@ class CameraDecisionTest {
         assertEquals(OTHER, CameraPlaybackOwner.resolve(true, false, false, false, true))
     }
 
-    @Test fun protectedAndCastPublicationsSendTheirExactOwnershipToRust() {
-        for (route in listOf(PROTECTED_ATLAS, GRANDVISOR_CAST, GOOGLE_CAST)) {
+    @Test fun revisionPublicationSendsExactOwnershipAndObservationTimesToRust() {
+        for (route in listOf(CLEAR_ATLAS, PROTECTED_ATLAS, GRANDVISOR_CAST, GOOGLE_CAST)) {
             val revisions = mutableListOf<List<Long>>()
             val d = CameraDecision { state, event ->
                 when (event[0]) {
@@ -83,17 +83,22 @@ class CameraDecisionTest {
                         state[3] = event[5]
                         state[4] = event[5] + 700_000_000L
                     }
-                    9L, 10L -> revisions += event.slice(5..8)
+                    9L, 10L -> revisions += event.slice(5..9)
                 }
                 0
             }
             assertTrue(d.begin(77, 8, System.nanoTime(), 3, 2, route))
             val edit = requireNotNull(d.current(77, 8))
-            assertFalse(edit.observeRevision(6, !route.remote, finished = false))
-            assertTrue(edit.observeRevision(6, route.remote, finished = false))
-            assertFalse(edit.observeRevision(6, !route.remote, finished = true))
-            assertTrue(edit.observeRevision(6, route.remote, finished = true))
-            assertEquals(List(2) { listOf(route.wire, 6L, 77L, 2L) }, revisions)
+            assertFalse(edit.stageRevision(6, !route.remote))
+            val staged = System.nanoTime()
+            assertTrue(edit.stageRevision(6, route.remote, staged))
+            assertFalse(edit.finishRevision(6, route.remote, staged - 1L))
+            assertFalse(edit.finishRevision(6, route.remote, System.nanoTime() + 1_000_000_000L))
+            val observed = System.nanoTime()
+            assertFalse(edit.finishRevision(6, !route.remote, observed))
+            assertTrue(edit.finishRevision(6, route.remote, observed))
+            assertEquals(listOf(staged,observed).map { listOf(route.wire, 6L, 77L, 2L, it) }, revisions)
+            assertEquals(true,d.lastTerminal?.submitted)
         }
     }
 
