@@ -714,24 +714,27 @@ internal class DirectorReceiverClock(private val setupDeadline:Long) {
     private var revision:Long?=null
     private var submitted:Long?=null
     private var moving:Long?=null
+    private var senderMotionNs:Long?=null
     val visible get()=submitted!=null && moving!=null
+    fun motionReceiptNs(layout: Long): Long? = senderMotionNs.takeIf { layout == revision && visible }
     fun current(now:Long):Boolean {
         val at=submitted ?: return now<setupDeadline
         return now>=at && (visible || now-at<5_000L)
     }
     fun expect(value:Long) {
-        if (submitted==null && value>0) { revision=value; moving=null }
+        if (submitted==null && value>0) { revision=value; moving=null; senderMotionNs=null }
     }
     fun accept(now:Long,layout:Long?):Boolean {
         if (layout!=revision || submitted!=null || !current(now)) return false
         submitted=now
         return visible
     }
-    fun motion(now:Long,layout:Long?,priorSampleMs:Long=-1L):Boolean {
+    fun motion(now:Long,layout:Long?,priorSampleMs:Long=-1L,receivedNs:Long?=null):Boolean {
         if (!current(now) || layout!=revision || moving!=null) return false
         if (layout==null && (submitted==null || priorSampleMs<requireNotNull(submitted) || priorSampleMs>=now))
             return false
         moving=now
+        senderMotionNs=receivedNs
         return visible
     }
 }

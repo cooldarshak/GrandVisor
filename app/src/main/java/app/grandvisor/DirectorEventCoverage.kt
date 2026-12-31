@@ -28,16 +28,18 @@ internal class DirectorEventCoverage {
 
     // Wall time and replay time have different rates. Use only a matched
     // active event and include the wait for all requested participants.
-    fun waitMillis(clock: Long, route: CameraOutput, view: String, drivers: Set<String>, nowNs: Long): Double? {
+    fun signalNs(clock: Long, route: CameraOutput, view: String, drivers: Set<String>): Long? {
         if (epoch != clock || route != output || drivers.isEmpty()) return null
-        val first = drivers.minOf { driver ->
+        return drivers.minOf { driver ->
             // Do not allocate a filtered map on every driver admission.
             // Two matching events have ambiguous ownership.
             active.entries.singleOrNull { (key, _) -> key.view.name == view && driver in key.drivers }
                 ?.value?.receiptNs ?: return null
         }
-        return (nowNs-first).takeIf { it >= 0L }?.div(1e6)
     }
+
+    fun waitMillis(clock: Long, route: CameraOutput, view: String, drivers: Set<String>, nowNs: Long): Double? =
+        signalNs(clock,route,view,drivers)?.let { nowNs-it }?.takeIf { it >= 0L }?.div(1e6)
 
     // Snapshot without resetting the live event or its first detection time.
     fun cutoff(report: (Result) -> Unit) {

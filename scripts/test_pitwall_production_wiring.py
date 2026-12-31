@@ -3808,8 +3808,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tiles.all { session.ownsInstalledOffer(it.feed.sourceStream) }", scene)
         self.assertNotIn("prepareNativeComposedCast(", scene)
         receipt = sender.split('action == "retainedLayoutSubmitted"', 1)[1].split('action == "nativeAudioResult"', 1)[0]
-        self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("directed.presented = true"))
+        self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("recordRetainedDirectorMotion("))
+        self.assertLess(receipt.index("directed.exposure.accept(now,receipt.revision)"), receipt.index("recordRetainedDirectorMotion("))
         self.assertIn("nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)", receipt)
+        motion = sender.split('action == "retainedLayoutMoving"', 1)[1].split('action == "retainedLayoutSubmitted"', 1)[0]
+        self.assertLess(motion.index("pairedMotionReceipt.receive("), motion.index("recordRetainedDirectorMotion("))
+        proof = sender.split("private fun recordRetainedDirectorMotion(", 1)[1].split("private fun prepareColdNativeDirector(", 1)[0]
+        self.assertIn("directed.presented = true", proof)
+        self.assertLess(proof.index("directed.exposure.motionReceiptNs(revision)"), proof.index("publication.receive("))
         coverage = sender.split("private fun nativeDirectorCoverageTick(", 1)[1].split(
             "internal fun hasConfirmedClearPresentation(", 1)[0]
         self.assertIn("pairedDirectorCut(ordered, visibleDrivers, available", coverage)
@@ -3817,6 +3823,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (completeShot) presentation?.submitted(now)", sender)
         publisher = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
         self.assertIn("val model = directed?.scene ?: base", publisher)
+        self.assertLess(publisher.index("if (sendLocalCastScene("), publisher.index("bindRetainedDirectorPublication("))
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
         self.assertIn("installedScene = continuation.model", receiver)
         self.assertIn('put("programmeSample",JSONObject()', receiver)

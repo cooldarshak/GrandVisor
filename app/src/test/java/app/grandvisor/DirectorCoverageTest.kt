@@ -30,6 +30,31 @@ class DirectorCoverageTest {
         assertFalse(missing.current(13000))
     }
 
+    @Test fun pairedDirectorUsesExactMovingReceiptTimeEvenWhenSubmissionArrivesLater() {
+        val decisions = CameraDecision { _, _ -> -1 }
+        val selected = System.nanoTime() - 2_000_000L
+        assertTrue(decisions.begin(41,5,selected,2,2,CameraPlaybackOwner.GRANDVISOR_CAST))
+        val request = requireNotNull(decisions.current(41,5))
+        val publication = CameraPublication(request,listOf(Channel("Main",1)),Any())
+        val clock = DirectorReceiverClock(2_000L)
+        assertTrue(publication.dispatch("load",1,selected+100))
+        clock.expect(1)
+        assertFalse(clock.motion(100,1,receivedNs=selected+700))
+        assertNull(clock.motionReceiptNs(1))
+        assertTrue(publication.dispatch("load",2,selected+800))
+        clock.expect(2)
+        assertFalse(clock.accept(150,1))
+        assertFalse(clock.motion(200,1,receivedNs=selected+900))
+        assertFalse(clock.motion(300,2,receivedNs=selected+1_000))
+        assertNull(clock.motionReceiptNs(2))
+        assertTrue(clock.accept(600,2))
+        assertNull(clock.motionReceiptNs(1))
+        val received = requireNotNull(clock.motionReceiptNs(2))
+        assertEquals(1_000L,publication.receive("load",2,received))
+        assertEquals(selected+700_000_000L,request.deadline)
+        assertNull(publication.receive("load",2,received))
+    }
+
     @Test fun replayContinuesOnlyAfterAnOwnedPartialSubmissionWithinTheOriginalWindow() {
         val receipt=org.json.JSONObject().put("a6",org.json.JSONObject().put("controller","DIRECTOR"))
             .put("outcome","MOVING_REQUESTED_ATLAS").put("requestedSources",org.json.JSONArray().put("main").put("1"))

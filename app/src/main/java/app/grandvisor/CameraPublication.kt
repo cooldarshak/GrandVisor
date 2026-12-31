@@ -42,7 +42,11 @@ internal class CameraPublication(
      * this intent must not start another wait for the same layout. */
     fun expireDispatch(load: String, version: Long) {
         if (complete || revision != version || load != loadId) return
-        if (request.retireRevision(version, remote = true)) complete = true
+        retire()
+    }
+
+    fun retire() {
+        if (!complete && request.retireRevision(revision, remote = true)) complete = true
     }
 
     fun dispatch(load: String, version: Long, nowNs: Long): Boolean {

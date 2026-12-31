@@ -1398,10 +1398,13 @@ class AppState(
     private fun retireRetainedLayout(pending: PendingRetainedLayout, wait: RetainedLayoutSubmission.Wait, now: Long) {
         if (pendingRetainedLayout !== pending || wait == RetainedLayoutSubmission.Wait.CURRENT) return
         if (pairedMotionReceipt.cancelPending(pending.submission.revision)) {
-            if (wait == RetainedLayoutSubmission.Wait.EXPIRED)
-                cameraBinding?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
-            else cameraBinding?.cancelDispatch(pending.submission.playbackId, pending.submission.revision)
+            if (pending.directorScene == null) {
+                if (wait == RetainedLayoutSubmission.Wait.EXPIRED)
+                    cameraBinding?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
+                else cameraBinding?.cancelDispatch(pending.submission.playbackId, pending.submission.revision)
+            }
         }
+        pending.directorScene?.publication?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
         pendingRetainedLayout = null
         if (pending.directorScene != null && nativeDirectorScene === pending.directorScene) {
             nativeDirectorScene = null
@@ -3212,10 +3215,10 @@ class AppState(
                             pairedMotionReceipt.receive(current, localLoadId, body, android.os.SystemClock.elapsedRealtime())?.let {
                                 val now=android.os.SystemClock.elapsedRealtime()
                                 val directed=nativeDirectorScene
+                                val revision=body.optLong("layoutRevision")
                                 if (directed!=null && nativeDirectorSceneCurrent(directed,now) &&
-                                    directed.exposure.motion(now,body.optLong("layoutRevision"))) {
-                                    directed.presented=true
-                                    directed.startViewingInterval(now)
+                                    directed.exposure.motion(now,revision,receivedNs=receivedNs)) {
+                                    recordRetainedDirectorMotion(directed,revision,now)
                                 }
                                 recordReceiverMotion(it,body,pairedMotionReceipt,receivedNs)
                                 android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
@@ -3239,8 +3242,7 @@ class AppState(
                         pending.directorScene?.let { directed ->
                             if (nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now) &&
                                 directed.exposure.accept(now,receipt.revision)) {
-                                directed.presented = true
-                                directed.startViewingInterval(now)
+                                recordRetainedDirectorMotion(directed,receipt.revision,now)
                                 android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_ATLAS_SUBMITTED " +
                                     "view=${directed.view} cameras=${directed.sources.size} elapsedMs=$elapsed")
                             }
@@ -6288,8 +6290,11 @@ class AppState(
                                 RetainedLayoutSubmission(localLoadId, ++retainedLayoutSerial, model.windows.size) else null
                             if (sendLocalCastScene(model, changesVisibility || directed != null || awaitingDecision, receipt?.revision)) {
                                 if (receipt != null && connection != null) {
-                                    observeReceiverRevision(receipt.revision,receipt.visibleWindows,model,session.sourceLabels,directed != null)
-                                    directed?.exposure?.expect(receipt.revision)
+                                    if (directed == null) observeReceiverRevision(receipt.revision,receipt.visibleWindows,model,session.sourceLabels)
+                                    else {
+                                        directed.exposure.expect(receipt.revision)
+                                        if (directed.retained) bindRetainedDirectorPublication(directed, connection, receipt)
+                                    }
                                     pairedMotionReceipt.request(connection,localLoadId,receipt.revision,receipt.visibleWindows,
                                         android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(model), sourceScene = model)
                                 } else pairedMotionReceipt.cancel()
@@ -12657,12 +12662,10 @@ class AppState(
         }
 
     private fun observeReceiverRevision(revision:Long, windows:Int, scene: VideoScene? = null,
-                                        labels: List<String>? = null, directed: Boolean = false) {
+                                        labels: List<String>? = null) {
         trialRevision = revision
         dispatchedTrial = cameraObservation?.let { java.lang.ref.WeakReference(it) }
-        // A hidden Director projection cannot prove the simultaneous manual
-        // selection. A baked image has no individually attributable lanes.
-        if (directed) return
+        // A baked image has no individually attributable lanes.
         if (scene != null && labels != null) {
             if (tiles.size != windows || !matchesPublishedLanes(scene, labels)) return
             matchingReceiverPublication()?.let { binding ->
@@ -21877,9 +21880,12 @@ class AppState(
         val visits: List<DirectorPitVisit> = emptyList(),
         val presentation: DirectorShotPresentation? = null,
         val completeShot: Boolean,
+        val retained: Boolean,
         val isAuthorized: () -> Boolean,
     ) {
+        val selectedNs = System.nanoTime()
         val exposure=DirectorReceiverClock(deadlineMs)
+        var publication: CameraPublication? = null
         val motionLanes = app.grandvisor.cast.motionLanes(scene)
         var presented by mutableStateOf(false)
         val pitTimes = visits.associateWith {
@@ -21895,6 +21901,7 @@ class AppState(
         get() = directedCastLayout
         set(value) {
             if (directedCastLayout === value) return
+            directedCastLayout?.publication?.retire()
             directedCastLayout = value
             advanceCastLayout()
         }
@@ -22606,6 +22613,44 @@ class AppState(
             driver in sources || tiles.any { it.channel.racingNumber?.toString() == driver }
         } == true
 
+    private fun bindRetainedDirectorPublication(directed: NativeDirectorScene,
+                                                connection: app.grandvisor.cast.local.FcastConnection,
+                                                receipt: RetainedLayoutSubmission) {
+        val content = directed.session.contentId
+        val channels = tiles.map { it.channel }
+        directed.publication?.let { previous ->
+            if (previous.matches(content,directed.epoch,channels,connection))
+                previous.dispatch(receipt.playbackId,receipt.revision,System.nanoTime())
+            return
+        }
+        // A Director projection owns its own evidence. Keep any pending
+        // manual proof even after its performance deadline has elapsed.
+        if (cameraDecisions.current(content,directed.epoch)?.priority == 3 || directed.scene.windows.size !in 1..10) return
+        val drivers = directed.shot?.drivers?.filterTo(mutableSetOf()) { it in directed.sources } ?: directed.sources.keys
+        val start = directorEventCoverage.signalNs(directed.epoch,cameraOutput(),directed.view.name,drivers)
+            ?.takeIf { it in 1..directed.selectedNs } ?: directed.selectedNs
+        val required = directed.scene.windows.foldIndexed(0L) { index,mask,window ->
+            if (window.source in directed.sources.values) mask or (1L shl index) else mask
+        }
+        if (required == 0L || !cameraDecisions.begin(content,directed.epoch,start,2,required,
+                CameraPlaybackOwner.GRANDVISOR_CAST)) return
+        val request = cameraDecisions.current(content,directed.epoch) ?: return
+        val publication = CameraPublication(request,channels,connection)
+        if (publication.dispatch(receipt.playbackId,receipt.revision,System.nanoTime())) directed.publication = publication
+        else if (request.current()) cameraDecisions.invalidate()
+    }
+
+    private fun recordRetainedDirectorMotion(directed: NativeDirectorScene, revision: Long, now: Long) {
+        directed.presented = true
+        directed.startViewingInterval(now)
+        val receivedNs = directed.exposure.motionReceiptNs(revision) ?: return
+        val publication = directed.publication ?: return
+        if (!publication.matches(directed.session.contentId,directed.epoch,tiles.map { it.channel },localConnection)) return
+        val elapsed = publication.receive(directed.loadId,revision,receivedNs) ?: return
+        if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
+            "DIRECTOR_PAIRED_COORDINATED kind=RETAINED revision=$revision elapsedMs=${elapsed / 1_000_000.0}")
+    }
+
     private fun prepareColdNativeDirector(epoch: Long, view: DirectorView, drivers: List<String>,
                                           shot: DirectorShot? = null, visits: List<DirectorPitVisit> = emptyList()): Boolean {
         val incumbent = nativeComposedCast ?: return false
@@ -22673,7 +22718,7 @@ class AppState(
             edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
             edit.priorPresentation ?: edit.shot?.takeIf { it.view.allowsDirectorViewingHold }?.let {
                 DirectorShotPresentation().also { it.installed(now) }
-            }, nativeDirectorShotComplete(edit.shot, sources), edit.isAuthorized)
+            }, nativeDirectorShotComplete(edit.shot, sources), retained = false, isAuthorized = edit.isAuthorized)
         for (visit in directed.visits) edit.priorPitTimes[visit]?.let { directed.pitTimes[visit] = it }
         nativeDirectorScene = directed
         retainedCastUndo = RetainedCastUndo(session, localLoadId, edit.deadlineMs, base)
@@ -22723,7 +22768,7 @@ class AppState(
             shot?.takeIf { view.allowsDirectorViewingHold }?.let {
                 current?.takeIf { old -> old.epoch == epoch && old.shot?.sameEvent(it) == true }?.presentation
                     ?: DirectorShotPresentation().also { stamp -> stamp.installed(now) }
-            }, nativeDirectorShotComplete(shot, sources)) {
+            }, nativeDirectorShotComplete(shot, sources), retained = true) {
                 auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&
                     account.entitlement == entitlement && sessions[session.contentId] === authorization &&
                     DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission) &&
