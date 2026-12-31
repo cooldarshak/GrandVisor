@@ -203,6 +203,9 @@ internal class F1DashFeedCapture(
     private var lastCapturedSegmentStartUs: Long? = null
     internal var finiteReplaySuccessorReady = false
         private set
+    internal var publishedLiveSuccessorOriginMs: Long? = null
+        private set
+    private class SuccessorIndex(val publicationOriginMs: Long? = null)
 
     init {
         require(userAgent.isNotBlank()) { "F1 media User-Agent is required" }
@@ -304,11 +307,16 @@ internal class F1DashFeedCapture(
     internal suspend fun captureFiniteSuccessor(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?,
     ): Snapshot = captureArchive(group, feeds, playbackPositionMs, emptyList(),
-        finiteSuccessor = true, exactStartUs = exactStartUs)
+        successor = SuccessorIndex(), exactStartUs = exactStartUs)
+
+    internal suspend fun capturePublishedSuccessor(
+        group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?, publicationOriginMs: Long,
+    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, emptyList(),
+        successor = SuccessorIndex(publicationOriginMs), exactStartUs = exactStartUs)
 
     private suspend fun captureArchive(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, published: List<RollingFeedPreparation>,
-        finiteSuccessor: Boolean = false, exactStartUs: Long? = null,
+        successor: SuccessorIndex? = null, exactStartUs: Long? = null,
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
@@ -321,10 +329,11 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            withSelected(group, feeds, playbackPositionMs, published, finiteSuccessor) { selectedWithIndexes, awaitInitialization ->
+            withSelected(group, feeds, playbackPositionMs, published, successor) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item ->
-                    val candidates = publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs))
+                    val candidates = publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs),
+                        requirePublished = successor?.publicationOriginMs != null)
                     if (exactStartUs == null) candidates else candidates.filter { it.absoluteStartUs == exactStartUs }
                 }
                 val previous = lastCapturedSegmentStartUs
@@ -345,14 +354,21 @@ internal class F1DashFeedCapture(
                         capturedFeeds = 0,
                         compositionStatus = ProtectedHevcLiveComposition.status(group),
                         actualManifests = actualProtocols.toMap(),
-                        detail = if (previous == null) "Fragment alignment failure at the current archive position"
+                        detail = if (successor?.publicationOriginMs != null) "Waiting for the exact published DASH fragment"
+                            else if (previous == null) "Fragment alignment failure at the current archive position"
                             else "Waiting for the next contiguous archive segment",
-                        failure = if (previous == null) CaptureFailure("Fragment alignment failure at the current archive position", false) else null,
+                        failure = if (previous == null && successor?.publicationOriginMs == null)
+                            CaptureFailure("Fragment alignment failure at the current archive position", false) else null,
                     )
 
                 val publishedAlignment = isPublishedAlignment(selectedWithIndexes, aligned)
                 val finiteAlignment = isFiniteReplayAlignment(selectedWithIndexes, aligned)
-                if (finiteSuccessor && !finiteAlignment) throw PermanentCaptureException("DASH successor lost its finite archive index")
+                if (successor != null) {
+                    if (successor.publicationOriginMs != null && !publishedAlignment)
+                        throw IOException("Waiting for the exact published DASH fragment")
+                    if (successor.publicationOriginMs == null && !finiteAlignment)
+                        throw PermanentCaptureException("DASH successor lost its finite archive index")
+                }
                 if (!publishedAlignment && !finiteAlignment && selectedWithIndexes.any { it.prepared })
                     throw PreparedWindowUnavailable()
                 val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = true,
@@ -363,7 +379,12 @@ internal class F1DashFeedCapture(
                     throw PermanentCaptureException("HEVC/CMAF composition rejected: $it")
                 }
                 lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
-                finiteReplaySuccessorReady = finiteAlignment && selectedWithIndexes.all { it.index.isExplicit }
+                val explicit = selectedWithIndexes.all { it.index.isExplicit }
+                finiteReplaySuccessorReady = finiteAlignment && explicit
+                publishedLiveSuccessorOriginMs = if (publishedAlignment && explicit)
+                    selectedWithIndexes.first().manifest.availabilityStartTimeMs.takeIf { origin ->
+                        selectedWithIndexes.all { sameLiveOrigin(it, origin) }
+                    } else null
 
                 Snapshot(
                     selectedWidth = chosenSize.first,
@@ -376,7 +397,7 @@ internal class F1DashFeedCapture(
                 )
             }
         } catch (_: PreparedWindowUnavailable) {
-            captureArchive(group, feeds, playbackPositionMs, emptyList(), finiteSuccessor, exactStartUs)
+            captureArchive(group, feeds, playbackPositionMs, emptyList(), successor, exactStartUs)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -647,6 +668,7 @@ internal class F1DashFeedCapture(
         advertised.clear()
         lastCapturedSegmentStartUs = null
         finiteReplaySuccessorReady = false
+        publishedLiveSuccessorOriginMs = null
         latestWidevinePssh?.fill(0)
         latestWidevinePssh = null
         compositionDispatcher.close()
@@ -797,7 +819,7 @@ internal class F1DashFeedCapture(
      * Install validated init results in order and wait for all before media validation. */
     private suspend fun <Result> withSelected(
         group: String, feeds: List<Feed>, positionMs: Long?, published: List<RollingFeedPreparation>,
-        finiteSuccessor: Boolean = false,
+        successor: SuccessorIndex? = null,
         capture: suspend (List<LoadedFeed>, suspend () -> Unit) -> Result,
     ): Result = coroutineScope {
         val caps = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
@@ -806,8 +828,13 @@ internal class F1DashFeedCapture(
         val priority = app.grandvisor.CameraDemand.rollingBatch(feeds.size)
         suspend fun source(feed: Feed): LoadedFeed {
             val item = takePublished(feed, positionMs, published) ?: loadFeed(feed, positionMs)
-            if (!finiteSuccessor) return item
-            if (finiteReplayWindow(item) == null) throw PermanentCaptureException("DASH successor requires a finite archive")
+            if (successor == null) return item
+            val origin = successor.publicationOriginMs
+            if (origin != null) {
+                if (!sameLiveOrigin(item, origin)) throw PermanentCaptureException("DASH successor lost its live origin")
+            } else if (finiteReplayWindow(item) == null) {
+                throw PermanentCaptureException("DASH successor requires a finite archive")
+            }
             val installed = initializationByLabel[feed.label]?.key
             val indexed = item.usable.filter { candidate ->
                 candidate.index?.isExplicit == true && (installed == null || installed == initializationKey(group, item, candidate))
@@ -984,11 +1011,16 @@ internal class F1DashFeedCapture(
         }
     }
 
-    private fun publishedCandidates(feed: LoadedFeed, candidates: List<SegmentCandidate>): List<SegmentCandidate> {
+    private fun publishedCandidates(feed: LoadedFeed, candidates: List<SegmentCandidate>,
+                                    requirePublished: Boolean = false): List<SegmentCandidate> {
         val window = PublishedMediaWindow.dash(feed.manifest, feed.periodIndex, feed.index, System.currentTimeMillis())
-            ?: return candidates
+            ?: return if (requirePublished) emptyList() else candidates
         return candidates.filter { isPublished(feed, it, window) }
     }
+
+    private fun sameLiveOrigin(feed: LoadedFeed, originMs: Long): Boolean =
+        originMs > 0L && feed.manifest.dynamic && feed.manifest.availabilityStartTimeMs == originMs &&
+            feed.manifest.periodCount == 1 && feed.period.startMs == 0L
 
     private fun finiteReplayWindow(feed: LoadedFeed): PublishedMediaWindow? {
         if (feed.manifest.dynamic || feed.manifest.periodCount != 1 || feed.period.startMs != 0L ||

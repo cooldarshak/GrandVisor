@@ -27,4 +27,14 @@ class CastLiveProgrammeClockTest {
         assertEquals(programme, clock.windowOnProgrammeClock(hls, ManifestProtocol.HLS))
         assertNull(clock.windowOnProgrammeClock(dash, ManifestProtocol.UNKNOWN))
     }
+
+    @Test fun exactDashBoundaryKeepsSubMillisecondTimingAndThePublicationOrigin() {
+        val programmeUs = 7_000_125L
+        val sourceUs = clock.dashSourceTimeUs(programmeUs)
+        assertEquals(5_000_125L, sourceUs)
+        assertEquals(utcBaseMs + 2_000L, clock.dashPublicationOriginMs)
+        assertEquals(utcBaseMs * 1_000L + programmeUs, clock.dashPublicationOriginMs * 1_000L + sourceUs)
+        val source = CmafWindowTiming(sourceUs, sourceUs + 2_000_000L)
+        assertEquals(programmeUs, clock.windowOnProgrammeClock(source, ManifestProtocol.DASH)?.startUs)
+    }
 }

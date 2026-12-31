@@ -18769,6 +18769,9 @@ class AppState(
                         growingHlsCandidate -> ManifestProtocol.HLS
                         fixedDash && liveProgrammeClock == null && !isLive &&
                             capture.finiteDashSuccessorReady -> ManifestProtocol.DASH
+                        fixedDash && liveProgrammeClock != null && isLive &&
+                            composedLiveProgrammeClock == liveProgrammeClock &&
+                            capture.admitsPublishedDashSuccessor(liveProgrammeClock) -> ManifestProtocol.DASH
                         else -> return false
                     }
                     val revision = capture.recoveredOfferRevision
@@ -18810,6 +18813,8 @@ class AppState(
                     val streams = selectedTiles.map { it.feed.sourceStream }
                     fun currentOffer() = playbackWork.capture === capture && !playbackWork.refreshing(capture) &&
                         protectedRollingScene === current && current.crop == null && foregroundIdle() &&
+                        (liveProgrammeClock == null || composedLiveProgrammeClock == liveProgrammeClock &&
+                            clockPositionOrNull(installedAudio) != null) &&
                         protectedActualRenditions == sizes && passiveQualityOnboards(selectedTiles) == eligible &&
                         playing && installedAudio.isPlaying &&
                         installedVideo.isPlaying && !castBusy && !castingActive && !browsing && api === account &&

@@ -3807,10 +3807,23 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("capture.finiteDashSuccessorReady -> ManifestProtocol.DASH", recovery)
         self.assertIn("!cameraProgrammeBusy(audioMaster.feed,host.feed)", recovery)
         self.assertIn("val exactStartUs = end.takeIf { protocol == ManifestProtocol.DASH }", recovery)
-        self.assertIn("capture.captureFiniteDashSuccessor(group, feeds, positionMs, exactStartUs)", successor)
+        self.assertIn("capture.captureDashSuccessor(group, feeds, positionMs, exactStartUs, liveClock)", successor)
         self.assertIn("it.absoluteStartUs == exactStartUs", capture)
         self.assertIn("candidate.index?.isExplicit == true", capture)
         self.assertIn("installed == initializationKey(group, item, candidate)", capture)
+
+    def test_a11_positioned_live_dash_checks_the_incumbent_clock_and_published_window(self):
+        base = "app/src/main/java/app/grandvisor/"
+        state = contents(base + "AppState.kt")
+        recovery = state.split("suspend fun recoverRollingOffer(", 1)[1].split("var waitingSince: Long?", 1)[0]
+        archive = contents(base + "tiled/F1ArchiveFeedCapture.kt")
+        capture = contents(base + "tiled/F1DashFeedCapture.kt")
+        self.assertIn("composedLiveProgrammeClock == liveProgrammeClock", recovery)
+        self.assertIn("capture.admitsPublishedDashSuccessor(liveProgrammeClock)", recovery)
+        self.assertIn("publishedLiveSuccessorOriginMs == clock.dashPublicationOriginMs", archive)
+        self.assertIn("exactStartUs?.let(clock::dashSourceTimeUs)", archive)
+        self.assertIn("return if (requirePublished) emptyList() else candidates", capture)
+        self.assertIn("successor.publicationOriginMs != null && !publishedAlignment", capture)
 
     def test_post835_timing_capture_and_tls_regressions(self):
         base = "app/src/main/java/app/grandvisor/"

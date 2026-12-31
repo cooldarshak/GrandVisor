@@ -13,6 +13,11 @@ internal data class CastLiveProgrammeClock(
 
     fun dashPosition(positionMs: Long) = Math.subtractExact(positionMs, dashOffsetMs).coerceAtLeast(0L)
 
+    internal val dashPublicationOriginMs get() = Math.addExact(utcBaseMs, dashOffsetMs)
+
+    internal fun dashSourceTimeUs(programmeUs: Long): Long =
+        Math.subtractExact(programmeUs, Math.multiplyExact(dashOffsetMs, 1_000L))
+
     fun hlsPosition(positionMs: Long) = Math.subtractExact(positionMs, hlsOffsetMs).coerceAtLeast(0L)
 
     fun windowOnProgrammeClock(sourceWindow: CmafWindowTiming, protocol: ManifestProtocol): CmafWindowTiming? {

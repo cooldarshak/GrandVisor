@@ -63,6 +63,8 @@ internal class F1ArchiveFeedCapture(
     private var finiteOffers: Map<String, List<Pair<Int, Int>>> = emptyMap()
     internal val recoveredOfferRevision get() = if (usingHls) hls.recoveredOfferRevision else 0L
     internal val finiteDashSuccessorReady get() = !usingHls && dashCapture?.finiteReplaySuccessorReady == true
+    internal fun admitsPublishedDashSuccessor(clock: app.grandvisor.cast.CastLiveProgrammeClock): Boolean =
+        !usingHls && dashCapture?.publishedLiveSuccessorOriginMs == clock.dashPublicationOriginMs
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>>
         get() = if (usingHls) hls.offeredSourceDimensions
             else dashCapture?.offeredSourceDimensions.orEmpty().ifEmpty { finiteOffers }
@@ -111,12 +113,17 @@ internal class F1ArchiveFeedCapture(
         return true
     }
 
-    internal suspend fun captureFiniteDashSuccessor(group: String, feeds: List<F1DashFeedCapture.Feed>,
-                                                   positionMs: Long, exactStartUs: Long?): F1DashFeedCapture.Snapshot {
+    internal suspend fun captureDashSuccessor(group: String, feeds: List<F1DashFeedCapture.Feed>,
+                                              positionMs: Long, exactStartUs: Long?,
+                                              clock: app.grandvisor.cast.CastLiveProgrammeClock?): F1DashFeedCapture.Snapshot {
         check(isolatedGroup == group && !usingHls)
         beginRollingCapture(group)
-        val snapshot = dash.captureFiniteSuccessor(group, feeds, positionMs, exactStartUs)
-        return dashOutputTiming(group, snapshot)?.let { snapshot.copy(outputTiming = it) } ?: snapshot
+        val snapshot = if (clock == null) dash.captureFiniteSuccessor(group, feeds, positionMs, exactStartUs)
+            else dash.capturePublishedSuccessor(group, feeds, clock.dashPosition(positionMs),
+                exactStartUs?.let(clock::dashSourceTimeUs), clock.dashPublicationOriginMs)
+        val source = dashOutputTiming(group, snapshot) ?: return snapshot
+        return snapshot.copy(outputTiming = if (clock == null) source
+            else clock.windowOnProgrammeClock(source, ManifestProtocol.DASH))
     }
 
     @Synchronized private fun beginRollingCapture(group: String) {

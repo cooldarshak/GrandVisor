@@ -268,6 +268,42 @@ class F1DashFeedCaptureTest {
         assertMediaOverlapsInit(replay = true, successor = true)
     }
 
+    @Test fun liveSuccessorOpensTheExactPublishedSegmentBeforeInitValidation() = runBlocking {
+        assertMediaOverlapsInit(replay = false, successor = true)
+    }
+
+    @Test fun liveSuccessorLeavesMediaUnreadWhenTheOriginShiftsOrTheTailIsUnpublished() = runBlocking {
+        for ((ageSeconds, originShiftMs) in listOf(60L to 1L, 3L to 0L, -30L to 0L)) {
+            val start = java.time.Instant.now().minusSeconds(ageSeconds)
+            val manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+                availabilityStartTime="$start" minimumUpdatePeriod="PT1S" minBufferTime="PT1S">
+                <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+                <Representation id="hevc" width="960" height="540" bandwidth="1000000">
+                <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s">
+                <SegmentTimeline><S t="0" d="2" r="5"/></SegmentTimeline>
+                </SegmentTemplate></Representation></AdaptationSet></Period></MPD>""".toByteArray()
+            val media = java.util.concurrent.atomic.AtomicInteger()
+            val factory = DataSource.Factory {
+                val source = ByteArrayDataSource(manifest)
+                object : DataSource by source {
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        if (spec.uri.lastPathSegment.orEmpty().endsWith(".m4s")) media.incrementAndGet()
+                        return source.open(spec)
+                    }
+                }
+            }
+            val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            try {
+                val snapshot = capture.capturePublishedSuccessor("live-boundary", feeds(".mpd"), 10_000,
+                    10_000_000L, start.toEpochMilli() + originShiftMs)
+                if (originShiftMs != 0L) assertTrue(snapshot.detail.orEmpty().contains("lost its live origin"))
+                assertEquals(0, snapshot.capturedFeeds)
+                assertEquals(0, media.get())
+                assertNull(capture.publishedLiveSuccessorOriginMs)
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun finiteSuccessorRejectsMissingExactBoundaryAndNonExplicitIndexBeforeMedia() = runBlocking {
         fun manifest(explicit: Boolean, peerStart: Int) = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
             mediaPresentationDuration="PT12S" minBufferTime="PT1S">
@@ -373,7 +409,8 @@ class F1DashFeedCaptureTest {
             if (replay && !successor)
                 selected.forEach { published += requireNotNull(capture.preparePublishedFeed(it, replay = true)) }
             val snapshot = when {
-                successor -> capture.captureFiniteSuccessor(group, selected, 10_000, 10_000_000L)
+                successor && replay -> capture.captureFiniteSuccessor(group, selected, 10_000, 10_000_000L)
+                successor -> capture.capturePublishedSuccessor(group, selected, 10_000, 10_000_000L, start.toEpochMilli())
                 replay -> capture.captureAtPosition(group, selected, 10_000, published)
                 else -> capture.captureNext(group, selected)
             }
