@@ -2825,7 +2825,7 @@ class AppState(
                                     app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
                                     peer = link.socket.inetAddress, tls = secured.session, programmeLabel = incumbent.programmeLabel)
                                 pendingRelay = relay
-                                kotlinx.coroutines.runInterruptible { relay.validateAudio() }
+                                relay.validateAudio()
                             }
                         }
                         val relay = requireNotNull(pendingRelay)
@@ -4245,7 +4245,7 @@ class AppState(
                             app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)),
                             address, peer = peer, programmeLabel = incumbent.programmeLabel)
                         candidate = relay
-                        kotlinx.coroutines.runInterruptible { relay.validateAudio() }
+                        relay.validateAudio()
                     }
                 }
                 if (!current()) return@launch
@@ -4966,8 +4966,8 @@ class AppState(
                                 peer = if (usingLocalReceiver) originalConnection?.socket?.inetAddress else null,
                                 tls = if (usingLocalReceiver) requireNotNull(originalConnection?.secureSession) else null,
                                 programmeLabel = programme, installedQuality = qualityProof)
-                            requireNotNull(relay).validateAudio()
                         }
+                        requireNotNull(relay).validateAudio()
                         val finishedNs = System.nanoTime()
                         timelineReady.await()
                         if (originalConnection?.canPrepareReplay == true && previousPairedArchive != null &&

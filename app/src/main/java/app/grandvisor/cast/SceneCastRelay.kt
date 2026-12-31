@@ -4,9 +4,13 @@ import android.net.Uri
 import app.grandvisor.tiled.ArchiveFragmentLease
 import app.grandvisor.tiled.CmafHttpReader
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import app.grandvisor.tiled.HevcArchiveVodSession
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -366,16 +370,28 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     }
 
     /** Validate protection before exposing a link. No key URI or F1 credential is ever relayed. */
-    fun validateAudio() {
+    suspend fun validateAudio() = withContext(Dispatchers.IO) {
         synchronized(publicationLock) {
             check(!stopped.get())
-            if (metadataReady) return
+            if (metadataReady) return@withContext
         }
-        val (audio, preparedResources) = prepareAudioManifest()
-        val prepared = linkedMapOf("audio.m3u8" to audio)
+        var audioBytes: ByteArray? = null
+        val prepared = linkedMapOf<String, ByteArray>()
         var transferred = false
         try {
-            val verified = prepareCaptions(prepared)
+            // Keep programme validation and the single caption worker independent.
+            // The scope joins both workers before unpublished buffers are cleared.
+            val (preparedResources, verified) = coroutineScope {
+                val audio = async {
+                    runInterruptible {
+                        val (bytes, resources) = prepareAudioManifest()
+                        audioBytes = bytes
+                        resources
+                    }
+                }
+                val captions = async { runInterruptible { prepareCaptions(prepared) } }
+                audio.await() to captions.await()
+            }
             // Exact finite archive with immutable session configuration.
             // Publish alongside the validated commentary/caption resources,
             // keeping socket leases and zeroization identical to audio.
@@ -384,18 +400,22 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                 verified.joinToString("") { it.masterTag } +
                 "#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS=\"${session.codecString()},mp4a.40.2\",RESOLUTION=${session.width}x${session.height},AUDIO=\"audio\"" +
                 (if (verified.isEmpty()) "" else ",SUBTITLES=\"pitwall-cc\"") + "\nvideo.m3u8\n").toByteArray()
-            prepared["video.m3u8"] = session.hlsPlaylist().toByteArray()
+            prepared["video.m3u8"] = runInterruptible { session.hlsPlaylist().toByteArray() }
             synchronized(publicationLock) {
+                ensureActive()
                 check(!stopped.get())
-                if (metadataReady) return
-                playlists.publish(prepared)
+                if (metadataReady) return@withContext
+                playlists.publish(prepared + ("audio.m3u8" to checkNotNull(audioBytes)))
                 transferred = true
                 resources = preparedResources
                 captions = verified
                 metadataReady = true
             }
         } finally {
-            if (!transferred) prepared.values.forEach { it.fill(0) }
+            if (!transferred) {
+                audioBytes?.fill(0)
+                prepared.values.forEach { it.fill(0) }
+            }
         }
     }
 

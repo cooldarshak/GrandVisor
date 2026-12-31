@@ -3426,9 +3426,13 @@ unsupported-video.m3u8
         val files = network(2).files.toMutableMap()
         val primary = "https://media.test/f0/master.m3u8"
         files[primary] = files.getValue(primary).toString(Charsets.UTF_8).replace("#EXTM3U\n", "#EXTM3U\n" +
-            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n")
-            .replace("BANDWIDTH=1000000,", "BANDWIDTH=1000000,AUDIO=\"audio\",").toByteArray()
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n" +
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"English\",LANGUAGE=\"en\",URI=\"cc.m3u8\"\n")
+            .replace("BANDWIDTH=1000000,", "BANDWIDTH=1000000,AUDIO=\"audio\",SUBTITLES=\"cc\",").toByteArray()
         files["https://media.test/f0/en.m3u8"] = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na0.aac\n#EXTINF:1,\na1.aac\n#EXT-X-ENDLIST\n".toByteArray()
+        files["https://media.test/f0/cc.m3u8"] = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\ncc0.vtt\n#EXTINF:1,\ncc0.vtt\n#EXT-X-ENDLIST\n".toByteArray()
+        val caption = "WEBVTT\n\n00:00.000 --> 00:01.000\nCommentary\n".toByteArray()
+        files["https://media.test/f0/cc0.vtt"] = caption
         val audio = app.grandvisor.cast.BakedAacAdts.wrap(byteArrayOf(1, 2, 3), 48_000, 2)
         files["https://media.test/f0/a0.aac"] = audio
         files["https://media.test/f0/a1.aac"] = audio
@@ -3445,8 +3449,25 @@ unsupported-video.m3u8
             assertEquals(404, relayRequest(base + "init.mp4").first)
             assertEquals(404, relayRequest(relay.googleCastMediaUrl).first)
             session.awaitProgramme("channel-0")
+            val audioOpened = java.util.concurrent.CountDownLatch(1)
+            val captionOpened = java.util.concurrent.CountDownLatch(1)
+            network.beforeOpen = { spec ->
+                if (spec.uri.lastPathSegment == "en.m3u8") {
+                    audioOpened.countDown()
+                    check(captionOpened.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Captions waited for audio" }
+                }
+                if (spec.uri.lastPathSegment == "cc0.vtt") {
+                    check(audioOpened.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Audio waited for captions" }
+                    assertEquals(404, relayRequest(relay.googleCastMediaUrl).first)
+                    captionOpened.countDown()
+                }
+            }
             relay.validateAudio()
-            assertEquals(200, relayRequest(relay.googleCastMediaUrl).first)
+            network.beforeOpen = null
+            val master = relayRequest(relay.googleCastMediaUrl)
+            assertEquals(200, master.first)
+            assertTrue(master.second.decodeToString().contains("cc-0.m3u8"))
+            assertArrayEquals(caption, relayRequest(base + "cc-0-0.vtt").second)
             val manifest = relayRequest(base + "video.m3u8")
             assertEquals(200, manifest.first)
             assertFalse(manifest.second.toString(Charsets.UTF_8).contains("media.test"))
