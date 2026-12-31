@@ -9,6 +9,19 @@ import org.junit.Test
 private val journalIds = java.util.concurrent.atomic.AtomicLong(998877L)
 
 class A12ReportTest {
+    @Test fun progressiveSummarySeparatesMissingStagesFromDeclinedAdoptions() {
+        val events = JSONArray()
+        for (step in listOf("prefixStageWindowMiss", "prefixStageWindowMiss", "prefixStageAdoptionDeclined",
+            "prefixStageFallback", "prefixStageBound")) {
+            events.put(JSONObject().put("step", step))
+        }
+        val row = attempt().put("experiment", "E2")
+            .put("report", JSONObject().put("events", events))
+        val run = JSONObject().put("attempts", JSONArray().put(row))
+        val summary = A12Report.summary(run)
+        assertTrue(summary.contains("bound 1 · no matching stage 2 · adoption declined 1 · unclassified legacy fallbacks 1"))
+    }
+
     @Test fun retainedAtlasExportKeepsOnlyValidatedNumericCrops() {
         val rect = JSONArray(listOf(0,0,960,540))
         val packet = JSONObject().put("lanes","10:0").put("atlasWidth",960).put("atlasHeight",540)

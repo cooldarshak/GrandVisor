@@ -7,6 +7,21 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+/** A staged parent can still be useful at an inner entry after its start
+ * has passed. Discard only windows with no reachable entry in the current
+ * owner's queue or at their own published start. This grants no cut rights. */
+internal fun prebuiltWindowHasUnreadEntry(
+    startUs: Long, endUs: Long, positionUs: Long, readUs: Long,
+    reservedThroughUs: Long, queuedCutsUs: List<Long>,
+): Boolean {
+    if (startUs < 0L || endUs <= startUs || positionUs < 0L) return false
+    val leadUs = ArchiveCameraChange.indexedLeadUs(1f, pinned = true)
+    val fence = maxOf(reservedThroughUs, positionUs.coerceAtMost(Long.MAX_VALUE - leadUs) + leadUs)
+    if (endUs <= fence || !ArchiveCameraChange.unread(endUs, readUs)) return false
+    if (startUs > fence && ArchiveCameraChange.unread(startUs, readUs)) return true
+    return queuedCutsUs.any { it > maxOf(startUs, fence) && it < endUs && ArchiveCameraChange.unread(it, readUs) }
+}
+
 /** A single runner and one replaceable wakeup. Busy work may finish, but
  * queued snapshots cannot accumulate. The winner rechecks its own authority. */
 internal class LatestCutWorker(private val execute: (Runnable) -> Unit) {

@@ -957,11 +957,17 @@ internal class HevcArchiveVodSession(
             reserveMs < 6_000L -> return stageBlock("PROGRAMME_RESERVE")
             committedSeek.get() != null -> return stageBlock("SEEK_PENDING")
         }
-        val currentWindow = catchUpMediaWindow(positionMs)
-        val next = nextPickerMediaWindow(positionMs,1f)
-        val preferred = app.grandvisor.CameraDemand.deliveryParent(positionMs,currentWindow,next,recentCameraReadMs(),sourceInputs.size)
         val busy = PrebuiltCameraCut.submit {
             if (closed || !current() || epoch != productionEpoch) return@submit
+            val currentWindow = catchUpMediaWindow(positionMs)
+            val next = nextPickerMediaWindow(positionMs,1f)
+            val preferred = app.grandvisor.CameraDemand.deliveryParent(positionMs,currentWindow,next,recentCameraReadMs(),sourceInputs.size)
+            val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
+            fun reachable(number: Int): Boolean {
+                val group = groups[number]
+                return prebuiltWindowHasUnreadEntry(group.startUs, group.startUs + group.durationUs,
+                    positionUs, rendererReadUs, localVideoSplice.reservedThroughUs, currentQueue().cuts)
+            }
             // Prefer the first reachable window, not a missing early body.
             // Digest lookup and resident metadata scans stay off the UI thread.
             val candidates = listOfNotNull(preferred, next, currentWindow)
@@ -969,6 +975,7 @@ internal class HevcArchiveVodSession(
             var blocked = "NO_WINDOW"
             var partial: Triple<Int, PrebuiltCameraCut.Window, List<FiniteArchiveMetadataReuse.FragmentUsage?>>? = null
             val (number, target, owners) = candidates.firstNotNullOfOrNull { n ->
+                if (!reachable(n)) { blocked = "NO_UNREAD_ENTRY"; return@firstNotNullOfOrNull null }
                 val key = prebuiltWindow(n,sourceInputs.size)
                 if (key == null) { blocked = "NO_BINDING"; return@firstNotNullOfOrNull null }
                 if (store.contains(key)) { blocked = "ALREADY_STAGED"; return@firstNotNullOfOrNull null }
@@ -1014,7 +1021,7 @@ internal class HevcArchiveVodSession(
             var parked = false
             var resumed = 0
             val ready = store.prepare(target) {
-                if (!valid()) return@prepare null
+                if (!valid() || !reachable(number)) return@prepare null
                 val memory = NativeStitchingDeviceBudget.sample(context) ?: return@prepare null
                 if (memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory)) return@prepare null
                 val cap = minOf(PrebuiltCameraCut.SOURCE_LIMIT.toLong() - 1L,
@@ -1037,7 +1044,7 @@ internal class HevcArchiveVodSession(
                         }
                         val deadline = android.os.SystemClock.elapsedRealtime() + PrebuiltCameraCut.HOLD_MS
                         try {
-                            if (!valid() || !store.makeRoom(target)) return null
+                            if (!valid() || !reachable(number) || !store.makeRoom(target)) return null
                             handle = NativeProgressiveDownload.openStaged(packet, NativeClearArchiveJob.MAX_PACKET,
                                 NativeClearArchiveJob.MAX_PACKET, store.owner, target.startUs, target.durationUs)
                         } finally { packet.fill(0) }
@@ -1077,7 +1084,7 @@ internal class HevcArchiveVodSession(
                     }
                     reusableBytes = draft.bytes
                     val latest = reuse.prebuiltLanes(keys,target) ?: return@prepare null
-                    if (!valid() || spareFormat !== donor || !draft.matches(target,prebuildSession,epoch,
+                    if (!valid() || !reachable(number) || spareFormat !== donor || !draft.matches(target,prebuildSession,epoch,
                             donor,latest,android.os.SystemClock.elapsedRealtime())) return@prepare null
                     if (draft.lanes.any { it == null }) {
                         parked = store.park(draft)

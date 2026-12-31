@@ -370,7 +370,9 @@ internal object A12Report {
             val events = reports.flatMap { it.rows("events") }
             appendLine("Stages created during attempts (process-wide) ${reports.sumOf { it.optLong("stagesCreatedProcessWide").coerceAtLeast(0L) }} · " +
                 "bound ${events.count { it.optString("step") == "prefixStageBound" }} · " +
-                "bind fallbacks ${events.count { it.optString("step") == "prefixStageFallback" }} · " +
+                "no matching stage ${events.count { it.optString("step") == "prefixStageWindowMiss" }} · " +
+                "adoption declined ${events.count { it.optString("step") == "prefixStageAdoptionDeclined" }} · " +
+                "unclassified legacy fallbacks ${events.count { it.optString("step") == "prefixStageFallback" }} · " +
                 "submitted ${reports.count { it.optBoolean("submittedStage") }} · " +
                 "first units published ${events.count { it.optString("step") == "prefixUnitPublished" }} · " +
                 "whole-parent readers ${readers.count { it.optString("status") == "WHOLE_PARENT" }}")

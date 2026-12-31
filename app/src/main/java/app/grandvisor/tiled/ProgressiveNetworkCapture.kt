@@ -509,7 +509,9 @@ internal class ProgressiveNetworkCapture(
                         completedSources++
                     }
                 } else {
-                    if (attempt != null) traceStage?.invoke("prefixStageFallback")
+                    if (attempt != null) {
+                        traceStage?.invoke(if (binding == null) "prefixStageWindowMiss" else "prefixStageAdoptionDeclined")
+                    }
                     handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)
                 }
             } finally { packet.fill(0) }

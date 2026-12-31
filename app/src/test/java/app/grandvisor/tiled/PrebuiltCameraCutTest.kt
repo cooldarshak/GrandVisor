@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrebuiltCameraCutTest {
+    @Test fun prebuildChecksTheActualReadFrontierAndKeepsReachableInnerEntries() {
+        val start = 1_998_720_000L
+        val end = start + 5_760_000L
+        val position = 1_998_497_000L
+        val renderer = 1_998_960_000L
+        val inner = start + 1_920_000L
+        assertFalse(prebuiltWindowHasUnreadEntry(start, end, position, renderer, -1, emptyList()))
+        assertTrue(prebuiltWindowHasUnreadEntry(start, end, position, renderer, -1, listOf(inner)))
+        assertFalse(prebuiltWindowHasUnreadEntry(start, end, position, renderer, inner, listOf(inner)))
+        assertFalse(prebuiltWindowHasUnreadEntry(start, end, position, inner, -1, listOf(inner, end)))
+        assertTrue(prebuiltWindowHasUnreadEntry(end, end + 5_760_000L, position, inner, -1, emptyList()))
+    }
+
     @Test fun parkedDraftOnlyReusesPreviouslyParsedLanesUnderExactAuthority() {
         val graph = Any()
         val donor = Any()
