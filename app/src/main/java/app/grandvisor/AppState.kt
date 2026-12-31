@@ -11848,14 +11848,14 @@ class AppState(
             val secondId=if (latestSelectionId==firstId) submit(second,row) else null
             if (secondId==null) {
                 prior.put("state","OPEN").put("reason","RAPID_OWNER_FENCE")
-                completedSelection(firstId)?.let { A12Report.observe(prior,it) }
+                completedSelection(firstId)?.let { A12Report.observeWhilePlaying(prior,it) }
                 return "SECOND_REJECTED"
             }
             val result=observe(row,secondId,title,listOf(second))
             val receipt=completedSelection(firstId)
             if (receipt==null) prior.put("state","OPEN").put("reason","MISSING_FIRST_RECEIPT")
             else {
-                A12Report.observe(prior,receipt)
+                A12Report.observeWhilePlaying(prior,receipt)
                 if (prior.optString("state")!="FAIL" && receipt.optString("outcome").contains("SUPERSED"))
                     prior.put("state","OPEN").put("reason","SUPERSEDED")
             }
@@ -12137,6 +12137,7 @@ class AppState(
             row.put("intent",id)
             val start=row.optLong("intentNs",-1)
             val report=kotlinx.coroutines.withTimeoutOrNull(30000L) {
+                var displayedWaitMs = -1L
                 while (safe() && completedSelection(id)==null) {
                     if (alarm && row.optString("continuity")!="Fail") {
                         A12StableWindow.fail(row)
@@ -12149,13 +12150,18 @@ class AppState(
                         row.put("pendingDeadline",true)
                         persist()
                     }
-                    cameraSuiteStatus=title+" · "+row.optString("driver")+" · waiting "+(latency/100*100)+
-                        " ms · worst "+worstMs+" ms · "+firstMiss
+                    val waitMs = latency / 100 * 100
+                    if (waitMs != displayedWaitMs) {
+                        displayedWaitMs = waitMs
+                        cameraSuiteStatus = title+" · "+row.optString("driver")+" · waiting "+waitMs+
+                            " ms · worst "+worstMs+" ms · "+firstMiss
+                    }
                     kotlinx.coroutines.delay(25)
                 }
                 completedSelection(id)
             } ?: return "MOTION_TIMEOUT"
             val chosen=tiles.filter { it!==main }
+            val targetMatches = target == null || chosen.map { it.channel }.toSet() == target.toSet()
             row.put("actualDriver",chosen.joinToString(",") { it.channel.racingNumber.toString() })
             val channel=chosen.firstOrNull { it.channel.racingNumber.toString() in row.optString("driver").split(',') }
             channel?.let {
@@ -12170,7 +12176,7 @@ class AppState(
                     if (detected>0) row.put("initiated",true).put("intentNs",if (start>0) minOf(start,detected) else detected)
                 }
             }
-            A12Report.observe(row,report)
+            A12Report.observeWhilePlaying(row,report)
             if (alarm) A12StableWindow.fail(row)
             if (row.optString("state")=="FAIL" && row.optString("reason")=="DEADLINE") row.put("missed",true)
             if (row.optString("state")=="OBSERVED") {
@@ -12195,7 +12201,7 @@ class AppState(
                     A12Campaign.naturalGap(row.optString("driver"),row.optString("actualDriver")) else null
                 val gap=when {
                     report.optJSONObject("a6")?.optString("controller")!=row.optString("controller") -> "CONTROLLER_MISMATCH"
-                    target!=null && chosen.map { it.channel }.toSet()!=target.toSet() -> "CAMERA_MISMATCH"
+                    !targetMatches -> "CAMERA_MISMATCH"
                     natural!=null -> natural
                     proof!=null && proof.qualifiedCount!=1 -> row.optString("arm")+"_UNVERIFIED"
                     pairable && (pairKey==null || run.optString("pairedProof")!=pairKey) -> "UNMATCHED_ENTRY_OR_QUALITY"

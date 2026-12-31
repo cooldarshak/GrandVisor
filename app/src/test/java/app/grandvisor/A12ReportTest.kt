@@ -3,6 +3,7 @@ package app.grandvisor
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -235,6 +236,23 @@ class A12ReportTest {
             assertEquals("OPEN",a.getString("state"))
             assertTrue(!a.has("elapsedNs"))
         }
+    }
+
+    @Test fun backgroundAssessmentKeepsTheOriginalDeadlineAndOnlyInstallsEvidence() = kotlinx.coroutines.runBlocking {
+        val original = receipt(150_000_000L)
+        val localContext = JSONObject().put("owner", "current")
+        val row = attempt().put("prepNs", 550_000_000L).put("ownerContext", localContext)
+        val expected = attempt().put("prepNs", 550_000_000L)
+        A12Report.observe(expected, original)
+        A12Report.observeWhilePlaying(row, original)
+
+        assertSame(localContext, row.getJSONObject("ownerContext"))
+        for (key in listOf("state", "reason", "timing", "origin", "elapsedNs", "intentNs"))
+            assertEquals(expected.get(key), row.get(key))
+        val firstEvidence = row.getJSONObject("report")
+        A12Report.observeWhilePlaying(row, receipt(100_000_000L))
+        assertSame(firstEvidence, row.getJSONObject("report"))
+        assertEquals("FAIL", row.getString("state"))
     }
 
     @Test fun textureSubmissionIsOnlyALowerBoundAndNeverPassesDisplay() {

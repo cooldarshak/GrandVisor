@@ -3,6 +3,8 @@ package app.grandvisor
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.zip.ZipEntry
@@ -13,6 +15,8 @@ import java.util.zip.ZipOutputStream
 internal object A12Report {
     private const val CEILING = 700_000_000L
     private val token = Regex("[a-zA-Z0-9_. +,-]{1,80}")
+    private val observationInputs = arrayOf("intent", "intentNs", "prepNs", "feedCount", "arm", "missed",
+        "continuity", "state", "reason", "requestedHeight", "actualHeight")
     private fun String.safe() = takeIf { matches(token) } ?: "REDACTED"
     private fun JSONObject.rows(key: String): List<JSONObject> {
         val array = optJSONArray(key) ?: return emptyList()
@@ -119,7 +123,28 @@ internal object A12Report {
     }
 
     fun observe(row: JSONObject, report: JSONObject) {
+        if (!row.has("report")) installObservation(row, assess(row, report))
+    }
+
+    /** Completed selection snapshots are immutable. Keep the live campaign
+     * row on its owner and inspect only detached scalar inputs on the worker. */
+    suspend fun observeWhilePlaying(row: JSONObject, report: JSONObject) {
+        if (row.has("report")) return
+        val inputs = JSONObject()
+        for (key in observationInputs) row.opt(key)?.let { inputs.put(key, it) }
+        val observation = withContext(Dispatchers.Default) { assess(inputs, report) }
+        installObservation(row, observation)
+    }
+
+    private fun installObservation(row: JSONObject, observation: JSONObject) {
         if (row.has("report")) return // Duplicate terminal callbacks cannot rewrite evidence.
+        val interrupted = row.optString("continuity") == "Fail"
+        for (key in observation.keys()) row.put(key, observation.get(key))
+        if (interrupted) A12StableWindow.fail(row)
+    }
+
+    private fun assess(row: JSONObject, report: JSONObject): JSONObject {
+        val observation = JSONObject()
         val start = row.optLong("intentNs",-1)
         val first = report.optLong("firstMovingNs",-1)
         val end = report.optLong("confirmedMovingNs",-1)
@@ -201,13 +226,13 @@ internal object A12Report {
             evidence.put("firstIncomingMotionNs",movingTimes.minOrNull())
             if (movingTimes.size==mask.countOneBits()) evidence.put("lastIncomingMotionNs",movingTimes.maxOrNull())
         }
-        row.put("report",evidence.put("feeds",feeds))
+        observation.put("report",evidence.put("feeds",feeds))
         val receiver = report.optJSONObject("receiver")?.select(
             "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs decisionReceiptNs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
         receiver?.put("matchedAtlas",matchedAtlas(report.optJSONObject("receiver")?.optJSONObject("matchedAtlas")))
         evidence.put("receiver",receiver)
         val upper = if (same) receiverBound(receiver,id,start) else null
-        row.put("upperBoundNs",upper)
+        observation.put("upperBoundNs",upper)
         val pair = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
             report.optLong("tapMonotonicNs") in start..first && end > first && pts >= 0 &&
@@ -227,7 +252,7 @@ internal object A12Report {
         }
         val prep = row.optLong("prepNs",-1)
         val origin = origin(evidence,prep,same)
-        row.put("origin",origin)
+        observation.put("origin",origin)
         val elapsed = end - start
         val late = (displayed || submitted) && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
             upper != null && receiver != null && receiver.optLong("receiverMotionNs",-1) >= limit
@@ -262,15 +287,15 @@ internal object A12Report {
             else -> null
         }
         if (moving) {
-            row.put("elapsedNs",elapsed)
+            observation.put("elapsedNs",elapsed)
             evidence.put("timeline",timeline(start,end,evidence.rows("reads")))
         }
-        row.put("timing",when {
+        observation.put("timing",when {
             row.optBoolean("missed") || late -> "Fail"
             !moving || prep < 0 -> "Open"
             else -> "Pass"
         }).put("evidence",gap ?: "DISPLAY_OBSERVED")
-        row.put("limitNs",limit).put("continuity",when {
+        return observation.put("limitNs",limit).put("continuity",when {
             interrupted -> "Fail"
             moving && a7.optBoolean("continuityObserved") -> "Observed"
             else -> "Open"
