@@ -419,6 +419,20 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
         }
     }
 
+    private inline fun <T> readSourcePlaylist(uri: Uri, kind: String, parse: (Uri, ByteArray) -> T): T {
+        val cached = session.preparedProgrammePlaylist(uri)
+        if (cached != null) {
+            try {
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
+                    "CAST_ARCHIVE_PLAYLIST_REUSE kind=$kind bytes=${cached.size}")
+                return parse(uri, cached)
+            } finally { cached.fill(0) }
+        }
+        val response = reader.read(uri, 2 * 1024 * 1024)
+        try { return parse(response.uri, response.bytes) }
+        finally { response.bytes.fill(0) }
+    }
+
     private fun prepareCaptions(prepared: MutableMap<String, ByteArray>): List<CaptionTrack> {
         val offers = session.captionSources[programmeLabel]?.renditions.orEmpty().take(16)
         val verified = mutableListOf<CaptionTrack>()
@@ -426,12 +440,11 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
         for ((index, offer) in offers.withIndex()) {
             if (stopped.get() || Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Caption preparation cancelled")
             try {
-                val response = reader.read(offer.uri, 2 * 1024 * 1024)
-                try {
-                    val playlist = ClearCaptionPlaylist.rewrite(response.bytes.toString(Charsets.UTF_8), index)
+                readSourcePlaylist(offer.uri, "CAPTION") { base, bytes ->
+                    val playlist = ClearCaptionPlaylist.rewrite(bytes.toString(Charsets.UTF_8), index)
                     require(playlist.sourceUris.size <= remainingSegments)
                     val segments = playlist.sourceUris.map { raw ->
-                        androidx.media3.common.util.UriUtil.resolveToUri(response.uri.toString(), raw).also {
+                        androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), raw).also {
                             require((it.scheme == "https" || it.scheme == "http") &&
                                 !it.host.isNullOrBlank() && it.userInfo == null && it.fragment == null)
                         }
@@ -446,7 +459,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                     prepared["cc-$index.m3u8"] = playlist.text.toByteArray(Charsets.UTF_8)
                     verified += CaptionTrack(index, tag, segments)
                     remainingSegments -= segments.size
-                } finally { response.bytes.fill(0) }
+                }
             } catch (cancelled: java.io.InterruptedIOException) { throw cancelled }
             catch (error: Exception) {
                 if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Caption preparation cancelled")
@@ -459,36 +472,33 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     private fun prepareAudioManifest(): Pair<ByteArray, Map<String, Uri>> {
         val uri = requireNotNull(selectedAudio) { "No native audio rendition" }
         val preparedResources = linkedMapOf<String, Uri>()
-        val prepared = run {
-            val response = reader.read(uri, 2 * 1024 * 1024)
-            try {
-                val text = response.bytes.toString(Charsets.UTF_8)
-                require(text.startsWith("#EXTM3U") && text.contains("#EXT-X-ENDLIST"))
-                require(text.lineSequence().none { it.startsWith("#EXT-X-KEY:") && it.trim() != "#EXT-X-KEY:METHOD=NONE" } &&
-                    !text.contains("#EXT-X-SESSION-KEY")) { "Protected audio needs a protected receiver" }
-                Regex("#EXT-X-MAP:[^\n]*URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)?.let { value ->
-                    val init = reader.read(androidx.media3.common.util.UriUtil.resolveToUri(response.uri.toString(), value), 2 * 1024 * 1024).bytes
-                    try {
-                        val report = app.grandvisor.tiled.CmafBoxInspector.inspect(init)
-                        require(report.initializationSegmentPresent && report.errors.isEmpty() && report.tracks.isNotEmpty() && report.tracks.none { it.encrypted }) {
-                            "Audio initialization is incompatible with the clear receiver"
-                        }
-                    } finally { init.fill(0) }
-                }
-                fun local(value: String): String {
-                    val resolved = androidx.media3.common.util.UriUtil.resolveToUri(response.uri.toString(), value)
-                    val id = "a-" + MessageDigest.getInstance("SHA-256").digest(resolved.toString().toByteArray()).take(12).joinToString("") { "%02x".format(it) }
-                    preparedResources[id] = resolved
-                    return id
-                }
-                val safeTags = listOf("#EXTM3U", "#EXT-X-VERSION:", "#EXT-X-TARGETDURATION:", "#EXT-X-MEDIA-SEQUENCE:",
-                    "#EXT-X-DISCONTINUITY-SEQUENCE:", "#EXT-X-PLAYLIST-TYPE:", "#EXT-X-PROGRAM-DATE-TIME:",
-                    "#EXT-X-BYTERANGE:", "#EXT-X-MAP:", "#EXTINF:", "#EXT-X-ENDLIST", "#EXT-X-DISCONTINUITY")
-                text.lineSequence().filter { !it.startsWith('#') || safeTags.any(it::startsWith) }.joinToString("\n") { line ->
-                    if (line.isNotBlank() && !line.startsWith('#')) local(line.trim())
-                    else Regex("URI=\"([^\"]+)\"").replace(line) { "URI=\"${local(it.groupValues[1])}\"" }
-                }.toByteArray()
-            } finally { response.bytes.fill(0) }
+        val prepared = readSourcePlaylist(uri, "AUDIO") { base, bytes ->
+            val text = bytes.toString(Charsets.UTF_8)
+            require(text.startsWith("#EXTM3U") && text.contains("#EXT-X-ENDLIST"))
+            require(text.lineSequence().none { it.startsWith("#EXT-X-KEY:") && it.trim() != "#EXT-X-KEY:METHOD=NONE" } &&
+                !text.contains("#EXT-X-SESSION-KEY")) { "Protected audio needs a protected receiver" }
+            Regex("#EXT-X-MAP:[^\n]*URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)?.let { value ->
+                val init = reader.read(androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), value), 2 * 1024 * 1024).bytes
+                try {
+                    val report = app.grandvisor.tiled.CmafBoxInspector.inspect(init)
+                    require(report.initializationSegmentPresent && report.errors.isEmpty() && report.tracks.isNotEmpty() && report.tracks.none { it.encrypted }) {
+                        "Audio initialization is incompatible with the clear receiver"
+                    }
+                } finally { init.fill(0) }
+            }
+            fun local(value: String): String {
+                val resolved = androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), value)
+                val id = "a-" + MessageDigest.getInstance("SHA-256").digest(resolved.toString().toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+                preparedResources[id] = resolved
+                return id
+            }
+            val safeTags = listOf("#EXTM3U", "#EXT-X-VERSION:", "#EXT-X-TARGETDURATION:", "#EXT-X-MEDIA-SEQUENCE:",
+                "#EXT-X-DISCONTINUITY-SEQUENCE:", "#EXT-X-PLAYLIST-TYPE:", "#EXT-X-PROGRAM-DATE-TIME:",
+                "#EXT-X-BYTERANGE:", "#EXT-X-MAP:", "#EXTINF:", "#EXT-X-ENDLIST", "#EXT-X-DISCONTINUITY")
+            text.lineSequence().filter { !it.startsWith('#') || safeTags.any(it::startsWith) }.joinToString("\n") { line ->
+                if (line.isNotBlank() && !line.startsWith('#')) local(line.trim())
+                else Regex("URI=\"([^\"]+)\"").replace(line) { "URI=\"${local(it.groupValues[1])}\"" }
+            }.toByteArray()
         }
         return prepared to preparedResources.toMap()
     }

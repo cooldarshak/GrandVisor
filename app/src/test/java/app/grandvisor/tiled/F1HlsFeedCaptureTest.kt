@@ -3422,7 +3422,7 @@ unsupported-video.m3u8
         assertEquals(2_000_000L, result.verifiedEndUs)
     }
 
-    @Test fun castRelayServesOnlyCapabilityScopedVideoResources() = runBlocking {
+    private fun castArchiveNetwork(headers: Map<String, List<String>> = emptyMap()): Network {
         val files = network(2).files.toMutableMap()
         val primary = "https://media.test/f0/master.m3u8"
         files[primary] = files.getValue(primary).toString(Charsets.UTF_8).replace("#EXTM3U\n", "#EXTM3U\n" +
@@ -3436,7 +3436,13 @@ unsupported-video.m3u8
         val audio = app.grandvisor.cast.BakedAacAdts.wrap(byteArrayOf(1, 2, 3), 48_000, 2)
         files["https://media.test/f0/a0.aac"] = audio
         files["https://media.test/f0/a1.aac"] = audio
-        val network = Network(files)
+        return Network(files, headers)
+    }
+
+    @Test fun castRelayServesOnlyCapabilityScopedVideoResources() = runBlocking {
+        val network = castArchiveNetwork()
+        val caption = network.files.getValue("https://media.test/f0/cc0.vtt")
+        val audio = network.files.getValue("https://media.test/f0/a0.aac")
         val capture = F1HlsFeedCapture(network.factory)
         val session = capture.prepareVod(feeds(2), 0, "channel-0", commentary = "en")
         val relay = app.grandvisor.cast.SceneCastRelay(session, CmafHttpReader(network.factory), "127.0.0.1")
@@ -3515,6 +3521,36 @@ unsupported-video.m3u8
             assertEquals(1, fence.snapshot().servedGroup)
             assertEquals(2_000_000L, fence.snapshot().servedEndUs)
         } finally { relay.close(); session.close(); capture.reset() }
+    }
+
+    @Test fun castRelayReusesFreshProgrammePlaylistsOnlyWithinTheirScope() = runBlocking {
+        val network = castArchiveNetwork(mapOf("Cache-Control" to listOf("max-age=30")))
+        var scope = Any()
+        val capture = F1HlsFeedCapture(network.factory, metadataScope = { scope },
+            programmeStoreFactory = { PreparedArchivePlaylistStore(currentScope = { scope }) })
+        val audio = "https://media.test/f0/en.m3u8"
+        val captions = "https://media.test/f0/cc.m3u8"
+        val sample = "https://media.test/f0/cc0.vtt"
+        fun requests() = listOf(audio, captions, sample).map { uri -> network.requested.count { it == uri } }
+        try {
+            capture.prepareVod(feeds(2), 0, "channel-0", commentary = "en").use { session ->
+                session.awaitProgramme("channel-0")
+                assertEquals(listOf(1, 1, 0), requests())
+                app.grandvisor.cast.SceneCastRelay(session, CmafHttpReader(network.factory), "127.0.0.1").use {
+                    it.validateAudio()
+                    assertEquals(listOf(1, 1, 1), requests())
+                    val master = relayRequest(it.googleCastMediaUrl)
+                    assertEquals(200, master.first)
+                    assertTrue(master.second.decodeToString().contains("cc-0.m3u8"))
+                }
+                scope = Any()
+                app.grandvisor.cast.SceneCastRelay(session, CmafHttpReader(network.factory), "127.0.0.1").use {
+                    it.validateAudio()
+                    assertEquals(listOf(2, 2, 2), requests())
+                    assertEquals(200, relayRequest(it.googleCastMediaUrl).first)
+                }
+            }
+        } finally { capture.reset() }
     }
 
     @Test fun castLeaseKeepsTheEncodedSourceAliveUntilTheLastConsumerStops() = runBlocking {

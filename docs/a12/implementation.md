@@ -254,6 +254,8 @@ Paired native Cast preparation can stage the four media resources of an unread j
 
 The clear archive relay checks programme audio and captions concurrently for both Cast routes, including receiver handoff. It uses one caption worker and publishes the playlists together after validation. The sender still checks receiver ownership before LOAD. The host fixture holds the programme playlist request until caption media opens and checks that the relay serves no playlist during that interval. This removes a serial relay preparation dependency. Google Cast video delivery remains on the canonical HLS segment path. Receiver motion, programme continuity and the change in user-visible latency still require device evidence.
 
+For those clear archive loads, the relay can reuse the exact commentary and caption playlists already staged by archive preparation. The session store checks explicit freshness and the current network and authorization scope. A miss uses the ordinary origin reader. The relay still rewrites and validates the playlist, checks the audio initialization when present and inspects the WebVTT sample before publishing it. `CAST_ARCHIVE_PLAYLIST_REUSE` records cache consumption without recording the origin URL. This extends A12.4 metadata reuse to both clear archive Cast routes. It does not qualify a cold camera body or a protected or live route.
+
 | A12.5 stage | Code to exercise | Required evidence |
 |---|---|---|
 | 01 | 32e2341, 841dc15 and fc31bbc | Reordered exports, loss counters and independent HUD controls per owner |

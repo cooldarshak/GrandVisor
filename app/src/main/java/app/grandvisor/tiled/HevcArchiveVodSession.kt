@@ -3468,6 +3468,9 @@ internal class HevcArchiveVodSession(
     internal fun preparedProgrammeDataSourceFactory(fallback: DataSource.Factory): DataSource.Factory =
         preparedProgrammePlaylists?.factory(fallback) ?: fallback
 
+    internal fun preparedProgrammePlaylist(uri: Uri): ByteArray? =
+        preparedProgrammePlaylists?.lookup(DataSpec(uri))?.bytes
+
     fun segmentAt(positionUs: Long): Int = ArchiveTimelineSearch.floorIndex(groups.size, positionUs) { groups[it].startUs }
 
     internal fun hasPreparedSeek(positionMs:Long):Boolean=synchronized(cacheLock){
