@@ -5,14 +5,30 @@ import org.json.JSONObject
 
 /** Diagnostic events only. Numeric counters and static labels, never media, URIs or request headers. */
 internal object A12Trace {
-    private val label = Regex("[A-Za-z0-9_]{1,48}")
+    // These checks run on the playback looper as well as on workers.
+    // Keep the export's ASCII allowlist without creating a regex matcher per field.
+    private fun validLabel(value: String): Boolean {
+        if (value.length !in 1..48) return false
+        for (char in value) {
+            if (char !in 'a'..'z' && char !in 'A'..'Z' && char !in '0'..'9' && char != '_') return false
+        }
+        return true
+    }
+
+    private class Event(val step: String, val atNs: Long, val fields: Array<out Pair<String, Long>>) {
+        fun json(): JSONObject {
+            val counters = JSONObject()
+            for ((key, value) in fields) counters.put(key, value)
+            return JSONObject().put("step", step).put("atNs", atNs).put("counters", counters)
+        }
+    }
     private val stageCount = java.util.concurrent.atomic.AtomicLong()
     fun stageCreated() { stageCount.incrementAndGet() }
 
     private class Journal {
         val stagesAtOpen = stageCount.get()
         var stagesAtClose: Long? = null
-        val events = ArrayList<JSONObject>()
+        val events = ArrayList<Event>()
         var dropped = 0
         val readers = ArrayList<A12ProgressiveDelivery>()
         var truncated = false
@@ -74,15 +90,13 @@ internal object A12Trace {
             journal.finalized = true
             journal.stagesAtClose = stageCount.get()
         }
-        if (journal.events.size >= 128 || !step.matches(label) || fields.size > 16 ||
-            fields.any { !it.first.matches(label) }) {
+        if (journal.events.size >= 128 || !validLabel(step) || fields.size > 16 ||
+            fields.any { !validLabel(it.first) }) {
             journal.dropped++
             droppedEvents++
             return
         }
-        val counters = JSONObject()
-        for ((key, value) in fields) counters.put(key, value)
-        journal.events.add(JSONObject().put("step",step).put("atNs",atNs).put("counters",counters))
+        journal.events.add(Event(step, atNs, fields.copyOf()))
     }
 
     @Synchronized fun acceptingDelivery(intent: Long): Boolean = journals[intent]?.finalized == false
@@ -104,7 +118,7 @@ internal object A12Trace {
         }
 
     @Synchronized fun snapshot(intent: Long): JSONObject? = journals[intent]?.let {
-        JSONObject().put("events",JSONArray(it.events)).put("dropped",it.dropped)
+        JSONObject().put("events",JSONArray(it.events.map(Event::json))).put("dropped",it.dropped)
             .put("progressiveReaders",JSONArray(it.readers.map { reader -> reader.snapshot() }))
             .put("progressiveTruncated",it.truncated)
             .put("stagesCreatedProcessWide",(it.stagesAtClose ?: stageCount.get()) - it.stagesAtOpen)

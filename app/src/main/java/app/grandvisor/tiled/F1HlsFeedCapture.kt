@@ -903,13 +903,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // shared initialization is in flight. Publish only after the
                 // exact init, protection state and network scope are verified.
                 if (exact != null && !editingReplay && feeds.size == 1 && incumbentLabels.isEmpty() &&
-                    productionContext != null && !speculativeMetadata && positionMs == 0L &&
+                    productionContext != null && !speculativeMetadata && positionMs >= 0L &&
                     finiteReuse?.snapshotsEnabled() == true && competing == 0 && initialThermalStatus in 0..2 &&
                     exact.offer.feed.label == clockLabel && earlyReads.isEmpty()) {
-                    val first = exact.playlist.segments.firstOrNull() ?: return null
+                    val media = exact.playlist
+                    if (!media.hasProgramDateTime || media.durationUs <= 0L ||
+                        positionMs > (media.durationUs - 1) / 1_000L) return null
                     val network = metadataScope() ?: return null
-                    if (!exact.playlist.hasProgramDateTime || first.relativeStartTimeUs != 0L) return null
-                    val target = PickerMediaWindow(0L,exact.playlist.startTimeUs,first.durationUs)
+                    // Use the same index as the required video probe. A resume
+                    // must never spend its startup budget fetching parent zero.
+                    val probe = probeSegmentIndexes(listOf(exact.offer), listOf(media), positionMs, clockLabel).single()
+                    val segment = media.segments.getOrNull(probe) ?: return null
+                    val target = PickerMediaWindow(segment.relativeStartTimeUs / 1_000L,
+                        media.startTimeUs + segment.relativeStartTimeUs, segment.durationUs)
                     val binding = ArchiveCameraInit<CameraMap>()
                     earlyReads.add(overlapOwner.launch(Dispatchers.IO) {
                         val task = coroutineContext[kotlinx.coroutines.Job]

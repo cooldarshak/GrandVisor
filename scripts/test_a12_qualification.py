@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from a12_qualification import assess, load, summarize, timeline
+from a12_qualification import LOSS_COUNTERS, assess, load, summarize, timeline
 
 
 class RemovalIdentityTests(unittest.TestCase):
@@ -364,6 +364,15 @@ class Qualification(unittest.TestCase):
                 return path
             prefix = export("prefix.zip", [700000000])
             final = export("final.zip", [700000000, 500000000], True)
+            def loss(count):
+                counters = dict.fromkeys(LOSS_COUNTERS, count)
+                counters.update(scope="PROCESS_CUMULATIVE", process="test-process")
+                return [counters]
+            advancing_prefix = export("advancing-prefix.zip", [700000000], traceLoss=loss(1))
+            advancing_final = export("advancing-final.zip", [700000000, 500000000], True, traceLoss=loss(2))
+            self.assertFalse(summarize([advancing_prefix, advancing_final])["incompleteOrInvalid"])
+            regressing = export("regressing-final.zip", [700000000, 500000000], True, traceLoss=loss(0))
+            self.assertTrue(summarize([advancing_prefix, regressing])["incompleteOrInvalid"])
             good = summarize([prefix, final])
             self.assertEqual(good, summarize([final, prefix]))
             self.assertFalse(good["incompleteOrInvalid"])

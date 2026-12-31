@@ -9527,10 +9527,21 @@ class AppState(
             return
         }
         if (!pressed) {
+            if (channel !in sheet.selected) {
+                selectedInputs.retain { !it.draft || it.content != sheet.contentId || it.channel != channel }
+            }
             retireSharedPress(sheet,channel)
             if (pickerWarmupCandidate == channel && channel !in sheet.selected) cancelPickerWarmup()
             return
         }
+        // An explicit press can acquire the same owned request as the
+        // selection handler. Focus hints keep their existing policy.
+        if (!hintOnly && settings.cameraLevel >= CameraLevel.COMPRESSED &&
+            cameraRecovery.level >= CameraLevel.METADATA &&
+            channel in sheet.channels.orEmpty() && channel !in sheet.selected &&
+            !isPlaying(sheet.contentId, channel) && sheet.removing.isEmpty() &&
+            pickedCount(sheet) < (if (layoutMode == LayoutMode.TILE_TEST) 2 else feedSelectionLimit) &&
+            channel in requestCameraInputs(sheet.contentId, listOf(channel), null, false, "CHOICE")) return
         // A second press must not cancel the primary lane. Baked output
         // can also reuse compressed media on its confirmed local owner.
         if (sheet.selected.isNotEmpty() || castingActive) {
@@ -12626,6 +12637,34 @@ class AppState(
         layoutSheetOpen=false
     }
 
+    private fun recordDirectorLaneMotion(report: JSONObject) {
+        if (report.optJSONObject("a6")?.optString("controller") != "DIRECTOR" ||
+            report.optJSONObject("a7")?.optBoolean("senderOnly") == true ||
+            report.optString("frameEvidenceScope") != "TEXTURE_VIEW_SWAP_SUBMISSION") return
+        val output = cameraOutput()
+        if (output.remote || (output.route != CameraOutput.Route.PHONE && output.route != CameraOutput.Route.TV)) return
+        val added = report.optJSONArray("addedSources") ?: return
+        val windows = report.optJSONObject("firstMovingFrameByFeed") ?: return
+        val trace = report.optLong("id", -1L)
+        val tap = report.optLong("tapMonotonicNs", -1L)
+        val now = System.nanoTime()
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        if (trace <= 0 || tap <= 0 || tap > now) return
+        for (index in 0 until added.length().coerceAtMost(9)) {
+            val label = added.optString(index)
+            val window = windows.optJSONObject(label) ?: continue
+            val first = window.optLong("firstNs", -1L)
+            val second = window.optLong("secondNs", -1L)
+            if (first < tap || second <= first || second > now) continue
+            val driver = tiles.singleOrNull { it.feed.sourceStream.profileLabel == label }
+                ?.channel?.racingNumber?.toString() ?: continue
+            // Attribute the actual second submission, even when no benchmark
+            // observer was open. The ledger also checks the bound edit and owner.
+            directorCoverageRequests.motion(hudClockEpoch, output, trace, driver,
+                elapsed - (now - second) / 1_000_000L)
+        }
+    }
+
     private fun recordProductionCamera(report: JSONObject) {
         val run=cameraObservation ?: return
         if (!observingCameraChanges || run.owner!=cameraOutput()) {
@@ -12641,13 +12680,6 @@ class AppState(
         val drivers=(0 until added.length().coerceAtMost(9)).joinToString(",") { index ->
             tiles.singleOrNull { it.feed.sourceStream.profileLabel==added.optString(index) }
                 ?.channel?.racingNumber?.toString() ?: "?"
-        }
-        if (report.optJSONObject("a6")?.optString("controller") == "DIRECTOR") {
-            val labels = drivers.split(',')
-            run.laneMotion(report).forEachIndexed { index, elapsed ->
-                if (elapsed != null) directorCoverageRequests.motion(hudClockEpoch,run.owner,
-                    report.optLong("id"),labels[index],android.os.SystemClock.elapsedRealtime())
-            }
         }
         run.record(report,drivers,0,report.optJSONObject("a7")?.optBoolean("continuityObserved")==true,null)
         publishTrial(run)
@@ -13198,6 +13230,7 @@ class AppState(
             summary.put("a6",a6)
             selectionReports.record(it)
             CameraCoordinator.end(trace,hudClockEpoch,it)
+            recordDirectorLaneMotion(it)
             recordProductionCamera(it)
             DiagnosticLogs.appendSelection(it)
             android.util.Log.i("PitwallPlanT", "SELECTION_RESULT_SUMMARY $summary")
@@ -13413,12 +13446,16 @@ class AppState(
         // cold benchmark's start or treat a press/focus as an actual choice.
         selectedInputs.retain { !it.draft || it.content == sheet.contentId && it.channel in sheet.selected }
         if (adopted != null) return
-        if (channel in sheet.selected && !sheet.live && !allowDiagnosticWarm && a7Job?.isActive != true &&
-            settings.cameraLevel >= CameraLevel.COMPRESSED && cameraRecovery.level >= CameraLevel.METADATA) {
-            requestCameraInputs(sheet.contentId, listOf(channel), null, false, "CHOICE")
-        }
+        val selectedInput = channel in sheet.selected && !sheet.live && !allowDiagnosticWarm &&
+            a7Job?.isActive != true && settings.cameraLevel >= CameraLevel.COMPRESSED &&
+            cameraRecovery.level >= CameraLevel.METADATA &&
+            channel in requestCameraInputs(sheet.contentId, listOf(channel), null, false, "CHOICE")
         sheet.undoReservation=reservePickerUndo(sheet)
-        warmPickedMetadata(sheet, allowDiagnosticWarm)
+        // Preserve an existing picker reservation. With one selected camera
+        // and no such reservation, the broker already owns its preparation.
+        if (!selectedInput || sheet.selected.size != 1 || pickerMetadataWarm != null) {
+            warmPickedMetadata(sheet, allowDiagnosticWarm)
+        }
         if (sheet.selected.size > 1) prepareParallelCameras(sheet.contentId,sheet.selected.toList(),sheet)
         prepareSelectedOnboard(sheet)
     }

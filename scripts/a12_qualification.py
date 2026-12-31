@@ -445,7 +445,7 @@ def legacy_snapshot(run, entries):
     # after resuming. Never infer continuation across numbered checkpoints.
     if "part" in run or not run.get("session") or not entries:
         return None
-    fixed = {k: v for k, v in run.items() if k not in {"logs", "attemptCount", "state", "restored"}}
+    fixed = {k: v for k, v in run.items() if k not in {"logs", "attemptCount", "state", "restored", "traceLoss"}}
     return run.get("state"), fingerprint(fixed), tuple(entry[3] for entry in entries)
 
 
@@ -456,10 +456,20 @@ def collapse_prefixes(copies):
     if not finished or len({c[0] for c in finished}) != 1:
         return copies
     _, meta, full = finished[0][4]
+    # The exporter refreshes cumulative process loss at each checkpoint.
+    # Permit the counters to advance, but do not hide a conflicting history.
+    last_counters = finished[0][5]["traceLoss"]
+    final_loss = {c["process"]: c for c in last_counters}
+    if len(final_loss) != len(last_counters):
+        return copies
     for copy in copies:
         state, fixed, rows = copy[4]
+        earlier_loss = copy[5]["traceLoss"]
+        loss_advanced = len({c["process"] for c in earlier_loss}) == len(earlier_loss) and all(
+            c["process"] in final_loss and all(c[k] <= final_loss[c["process"]][k] for k in LOSS_COUNTERS)
+            for c in earlier_loss)
         if copy[0] != finished[0][0] and (
-                state != "INTERRUPTED" or copy[1] or fixed != meta
+                state != "INTERRUPTED" or copy[1] or fixed != meta or not loss_advanced
                 or len(rows) >= len(full) or full[:len(rows)] != rows):
             return copies
     # All attempts still enter deduplication, including early failures.
