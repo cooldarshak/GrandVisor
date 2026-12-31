@@ -887,6 +887,41 @@ class FiniteArchiveMetadataReuseTest{
         assertArrayEquals(bytes,scope.fragment(main,8,"wifi"))
     }
 
+    @Test fun selectedEarlyBodyCanUseFundedHeadroomWithoutEvictingProgramme() {
+        val mib = 1024L * 1024
+        val budget = 32 * mib
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val main = FiniteArchiveMetadataReuse.FragmentKey("main",0,-1,"init",0,5_760_000,0)
+        val camera = main.copy(uri="camera")
+        val programme = List(8) { main.copy(uri="main-$it") }
+        val recordedResident = 32_446_734
+        val body = ByteArray(1_198_036) { 9 }
+        for ((i,key) in programme.withIndex()) {
+            val bytes = ByteArray(recordedResident / 8 + if (i == 7) recordedResident % 8 else 0)
+            assertTrue(scope.rememberReplayFragment(key,bytes,1_000,budget,ticket,"wifi",false,programme=true))
+        }
+        scope.playbackPosition(980_000)
+        scope.noteCameraEdit()
+        assertNull(scope.fragment(camera,budget,"wifi")) // Record the programme's current tier.
+        val healthy = NativeStitchingDeviceBudget.Headroom(false,false,4_096 * mib,512 * mib,400 * mib)
+        assertNull(scope.selectedEarlyCameraBudget(camera,body.size,budget,ticket,healthy))
+        checkNotNull(scope.reserveEarly(camera,ticket,"wifi",1_100_000)).use {
+            val early = FiniteArchiveMetadataReuse.EarlyInput(ticket,body.size)
+            assertFalse(scope.rememberReplayFragment(camera,body,1_000,budget,ticket,"wifi",true,early=early))
+            assertNull(scope.selectedEarlyCameraBudget(camera,body.size,budget,ticket,healthy.copy(lowMemory=true)))
+            assertNull(scope.selectedEarlyCameraBudget(camera,body.size,budget,ticket,healthy.copy(lowRam=true)))
+            assertNull(scope.selectedEarlyCameraBudget(camera,body.size,budget,ticket,healthy.copy(jvmHeadroom=100*mib)))
+            assertNull(scope.selectedEarlyCameraBudget(camera,body.size,budget,ticket-1,healthy))
+            assertNull(scope.selectedEarlyCameraBudget(camera.copy(uri="other"),body.size,budget,ticket,healthy))
+            val expanded = checkNotNull(scope.selectedEarlyCameraBudget(camera,body.size,budget,ticket,healthy))
+            assertEquals(64*mib,expanded)
+            assertTrue(scope.rememberReplayFragment(camera,body,1_000,expanded,ticket,"wifi",true,early=early))
+            assertTrue(scope.hasCameraFragments(programme+camera,expanded,"wifi"))
+            assertArrayEquals(body,scope.fragment(camera,expanded,"wifi"))
+        }
+    }
+
     @Test fun pickerAndEarlyDownloadCompeteForOneReservationAndReleaseOnCancellation() {
         val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
         val ticket = scope.fragmentTicket()!!

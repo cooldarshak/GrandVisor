@@ -459,6 +459,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         var demandLane:Int?=null
         internal var spareVideoRead: () -> Boolean = { false }
         internal var bodyAdmission: (() -> Boolean)? = null
+        internal var selectedRetentionContext: android.content.Context? = null
         var rangeCheck=false
         internal var spareCut: ((ByteArray, CmafBoxInspector.Report, Float) -> Unit)? = null
         var ordinaryControl=false
@@ -559,7 +560,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     try {
                         PickerReadCancellation.read {
                             readEarlyCamera(LoadedVod(offer,playlist,null),upcoming,requestedLane,null,replay,pending,
-                                bodyAdmission=progress?.bodyAdmission, spareRead=progress?.spareVideoRead ?: { false }) {
+                                bodyAdmission=progress?.bodyAdmission, spareRead=progress?.spareVideoRead ?: { false },
+                                selectedRetentionContext=progress?.selectedRetentionContext) {
                                 admitted()
                             }
                         }
@@ -649,7 +651,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             PickerReadCancellation.read {
                 readEarlyCamera(LoadedVod(offer, playlist, init), target, progress?.demandLane ?: -1,
                     ClearCompositionCertificates.digest(init.bytes), replay,
-                    bodyAdmission=progress?.bodyAdmission, spareRead=progress?.spareVideoRead ?: { false }) {
+                    bodyAdmission=progress?.bodyAdmission, spareRead=progress?.spareVideoRead ?: { false },
+                    selectedRetentionContext=progress?.selectedRetentionContext) {
                     admitted() && network == metadataScope()
                 }
             }
@@ -1097,7 +1100,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     }
                                     readEarlyCamera(lane, target, index, null, pending = pending,
                                         afterReservation = { pairTarget?.complete(target) },
-                                        spareRead = { !limited && slots == 1 && spare() }) {
+                                        spareRead = { !limited && slots == 1 && spare() },
+                                        selectedRetentionContext = productionContext.takeUnless { speculativeMetadata }) {
                                         task?.isActive == true && editNetwork == metadataScope()
                                     }
                                 }
@@ -1411,7 +1415,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 try {
                                     val task = coroutineContext[kotlinx.coroutines.Job]
                                     runInterruptible(Dispatchers.IO) {
-                                        readEarlyCamera(exact, target, lane, digest, admitted = {
+                                        readEarlyCamera(exact, target, lane, digest,
+                                            selectedRetentionContext = productionContext.takeUnless { speculativeMetadata }, admitted = {
                                             task?.isActive == true && preparedSession.recoveryThermalRoom &&
                                                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
                                         })
@@ -1502,6 +1507,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 afterReservation: (() -> Unit)? = null,
                                 spareRead: () -> Boolean = { false },
                                 bodyAdmission: (() -> Boolean)? = null,
+                                selectedRetentionContext: android.content.Context? = null,
                                 admitted: () -> Boolean = { true }) {
         val reuse = replay ?: finiteReuse ?: return
         val playlist = lane.playlist
@@ -1576,8 +1582,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val stored = publishEarlyCameraBeforeExpiry(expiry, android.os.SystemClock::elapsedRealtime,
                     ::current, store = { remaining ->
                         read?.published(early)
-                        reuse.rememberReplayFragment(key, body, remaining, budget, ticket, network,
-                            optional = true, expiresAtMs = expiry, early = early, programme = programme)
+                        fun store(capacity: Long) = reuse.rememberReplayFragment(key, body, remaining, capacity,
+                            ticket, network, optional = true, expiresAtMs = expiry, early = early, programme = programme)
+                        if (store(budget)) true else {
+                            val headroom = selectedRetentionContext?.takeIf { !programme && current() }
+                                ?.let { runCatching { NativeStitchingDeviceBudget.sample(it) }.getOrNull() }
+                            if (headroom == null || NativeStitchingDeviceBudget.observePressure(headroom) ||
+                                !current() || android.os.SystemClock.elapsedRealtime() >= expiry) false
+                            else reuse.selectedEarlyCameraBudget(key,body.size,budget,ticket,headroom)?.let {
+                                current() && store(it)
+                            } == true
+                        }
                     }, publish = { publisher.finish(body, response.metadataFreshness, network, early, expiry) }) ?: return
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                     "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored parallelInit=${pending != null} programme=$programme")

@@ -1042,6 +1042,26 @@ internal class FiniteArchiveMetadataReuse(
         internal fun replayForCamera(): Scope? =
             if (pickerSnapshotsEnabled() && warmReceipt?.isCurrent() == true) Scope(owner, epoch) else null
         fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
+        /** Retry storage of a paid, exact selected-camera response. The
+         * existing replay tiers still account for native/OS and JVM headroom.
+         * No reservation or platform sample is acquired under this lock. */
+        internal fun selectedEarlyCameraBudget(key: FragmentKey, size: Int, budget: Long, ticket: Long,
+                                               headroom: NativeStitchingDeviceBudget.Headroom): Long? =
+            synchronized(owner) {
+                with(owner) {
+                    if (epoch != generation || ticket != mediaEpoch || !mediaAllowed || !replaySnapshots ||
+                        pickerArchiveAccess?.staging == true || headroom.lowRam || headroom.lowMemory ||
+                        headroom.threshold < 0L || headroom.available <= headroom.threshold ||
+                        size !in 1..8 * 1024 * 1024 || key.body() !in pendingCameraBytes || key in fragments)
+                        return@synchronized null
+                    val resident = fragmentBytes + retiringFragmentBytes
+                    if (resident + size <= budget && fragments.size < entryLimit(budget)) return@synchronized null
+                    val limit = replayBudget(headroom.available - headroom.threshold, headroom.jvmHeadroom,
+                        expansionAllowed = true, wide = true, retained = fragmentBytes, recentlyFull = true)
+                    limit.takeIf { it > budget && resident + size <= it &&
+                        fragments.size < entryLimit(it - retiringFragmentBytes) }
+                }
+            }
         fun retainedBytes() = synchronized(owner) {
             if (epoch==owner.generation && owner.mediaAllowed) owner.fragmentBytes else 0L
         }

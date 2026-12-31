@@ -20000,6 +20000,7 @@ class AppState(
                                 speculativeMetadata=true,actionTrace=trace)
                             val progress=app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress().apply {
                                 demandLane=lane
+                                selectedRetentionContext=context.applicationContext
                                 // Recheck at the body reservation after playlist/init work.
                                 // Do not access the player from this IO worker.
                                 bodyAdmission={
