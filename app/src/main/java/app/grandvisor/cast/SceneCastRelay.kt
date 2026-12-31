@@ -90,7 +90,8 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
      * remain owned by the original session for the lifetime of the relay. */
     internal suspend fun tryImproveBitrate(candidate: HevcArchiveVodSession,
                                             proof: app.grandvisor.CastQualitySnapshot,
-                                            current: () -> Boolean = { true }): Boolean {
+                                            current: () -> Boolean = { true },
+                                            eligibleOnboards: Set<String>? = null): Boolean {
         val authority = installedQuality ?: return false
         val expected = videoFence.snapshot()
         val boundary = expected.verifiedEndUs
@@ -104,7 +105,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
         var pending: Successor? = null
         try {
             runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
-                if (!session.relayBitrateImproves(candidate, programmeLabel, target, boundary) ||
+                if (!session.relayBitrateImproves(candidate, programmeLabel, target, boundary, eligibleOnboards) ||
                     stopped.get() || videoFence.snapshot() !== expected) return@runInterruptible
                 val parent = candidate.segmentLease(target)
                 try {

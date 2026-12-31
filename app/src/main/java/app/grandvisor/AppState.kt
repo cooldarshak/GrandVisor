@@ -1550,7 +1550,7 @@ class AppState(
         nativeDirectorScene = null
         nativeDirectorRetryAtMs = 0L
         localReceiverDecoderReceipt = null
-        pairedProgramme.reset()
+        resetPairedProgrammeEvidence()
         pairedCameraReplacement?.publication?.retire()
         pairedCameraReplacement = null
         watchLocalLoad(id)
@@ -3554,9 +3554,12 @@ class AppState(
                         PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(), sampleWallBase, bufferedMs)
                     else null
                     if (previousClockEpoch != castTimingEpoch) castTimingClockProbe.invalidate()
-                    val programmePeer = localConnection?.takeIf {
+                    val nativeDrawPeer = localConnection?.takeIf {
                         packetId == localLoadId && state == 1 && !body.optBoolean("buffering",true) &&
-                            (bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS && canDirectPairedAtlas()
+                            canDirectPairedAtlas()
+                    }
+                    val programmePeer = nativeDrawPeer?.takeIf {
+                        (bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
                     }
                     val archivePeer = localConnection?.takeIf {
                         it.secureSession != null && localChosen && castPlaybackHandedOff &&
@@ -3568,13 +3571,17 @@ class AppState(
                         app.grandvisor.cast.local.ReceiverDecoderReceipt.decode(body.optJSONObject("decoderReceipt"),
                             localLoadId,castTimingEpoch) else null
                     if (programmePeer == null || decoded == null) pairedProgramme.reset()
+                    if (nativeDrawPeer == null || decoded == null) pairedNativeDraws.reset()
                     if (archivePeer == null || decoded == null) pairedArchiveDraws.reset()
                     decoded?.let { receipt ->
                         val prior = localReceiverDecoderReceipt?.first
                         if (prior == null || receipt.follows(prior)) {
                             val at = android.os.SystemClock.elapsedRealtime()
+                            val nativeSample = body.optJSONObject("programmeSample")
+                            if (nativeDrawPeer != null)
+                                pairedNativeDraws.observe(nativeDrawPeer,receipt,at,nativeSample)
                             val firstAt = programmePeer?.let { peer ->
-                                pairedProgramme.observe(peer,receipt,at,body.optJSONObject("programmeSample"))
+                                pairedProgramme.observe(peer,receipt,at,nativeSample)
                             }
                             if (archivePeer != null)
                                 pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))
@@ -3740,7 +3747,7 @@ class AppState(
         castTimingClockProbe.invalidate()
         googleTimingClockProbe.invalidate()
         localReceiverDecoderReceipt = null
-        pairedProgramme.reset()
+        resetPairedProgrammeEvidence()
         localLoadWatchdog?.cancel()
         localLoadWatchdog = null
         val retainedPosition = load.programmeClock?.positionForPublishing() ?: load.previousPositionMs
@@ -5564,7 +5571,7 @@ class AppState(
         castCoordinator.endLoad()
         pairedCameraReplacement?.publication?.retire()
         pairedCameraReplacement = null
-        pairedProgramme.reset()
+        resetPairedProgrammeEvidence()
         pendingRetainedLayout = null
         retainedCastUndo = null
         directReceiverWallClock = null
@@ -6624,6 +6631,10 @@ class AppState(
         val labels = offers.map { it.profileLabel }
         val graph = relay.session
         val programme = relay.programmeLabel
+        val eligibleOnboards = passiveQualityOnboards(selected) - programme - graph.clockLabel
+        if (eligibleOnboards.isEmpty()) return
+        val authorized = sessions[content] ?: return
+        val permission = playOfferEpoch.ticket()
         fun sameProgramme() = (tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
             ?: graph.clockLabel) == programme
         if (labels != graph.sourceLabels || !sameProgramme()) return
@@ -6637,8 +6648,10 @@ class AppState(
         val token = account.ascendon ?: return
         val entitlement = account.entitlement ?: return
         fun current() = reserveMs() >= floor && network == DefaultNetworkEpoch.snapshot() &&
+            auth == AuthState.SIGNED_IN && sessions[content] === authorized && playOfferEpoch.owns(permission) &&
             api === account && account.ascendon == token && account.entitlement == entitlement &&
             settings.commentary == commentary && sameProgramme() && tiles.size == selected.size &&
+            passiveQualityOnboards(tiles) - programme - graph.clockLabel == eligibleOnboards &&
             selected.indices.all { i -> tiles[i] === selected[i] && tiles[i].feed.sourceStream === offers[i] &&
                 qualityFor(tiles[i]) == choices[i] }
         val headroom = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -6661,7 +6674,7 @@ class AppState(
                             if (!current()) return@withTimeoutOrNull false
                             candidate.configureNativeBudget(context)
                             if (settings.nativeRustStitching) candidate.configureNativeClear(context)
-                            relay.tryImproveBitrate(candidate, proof, ::current)
+                            relay.tryImproveBitrate(candidate, proof, ::current, eligibleOnboards)
                         } finally {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
                                 candidate.close()
@@ -9254,7 +9267,14 @@ class AppState(
     private fun previewCeiling(label: String) = requestedFeedQuality(label).maxHeight
 
     private val pairedProgramme = app.grandvisor.cast.local.ReceiverProgrammeWindow()
+    private val pairedNativeDraws = app.grandvisor.cast.local.ReceiverProgrammeWindow()
     private val pairedArchiveDraws = app.grandvisor.cast.local.ReceiverProgrammeWindow()
+    private fun resetPairedProgrammeEvidence() {
+        pairedProgramme.reset()
+        pairedNativeDraws.reset()
+        pairedArchiveDraws.reset()
+    }
+
     private fun pairedAdvancing(now: Long) =
         pairedProgramme.current(localConnection,localLoadId,castTimingEpoch,now,requireAudio = true)
 
@@ -14596,7 +14616,7 @@ class AppState(
     private var saturatedSamples = 0
 
     internal fun resetCameraWork() {
-        pairedProgramme.reset()
+        resetPairedProgrammeEvidence()
         cameraRecovery.withdraw(android.os.SystemClock.elapsedRealtime(),"RESET")
         idleHeaders.reset()
         withdrawCameraWork()
@@ -23779,18 +23799,18 @@ class AppState(
                 evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
             }
             if (receiver != null && !castRemoteBuffering && playing &&
-                pairedProgramme.current(localConnection,localLoadId,castTimingEpoch,now,requireAudio = false)) {
+                pairedNativeDraws.current(localConnection,localLoadId,castTimingEpoch,now,requireAudio = false)) {
                 val owner = nativeComposedCast
                 if (owner != null) for (tile in tiles) {
                     val number = tile.channel.racingNumber ?: continue
                     if (!owner.ownsInstalledOffer(tile.feed.sourceStream)) continue
                     val index = owner.sourceLabels.indexOf(tile.feed.sourceStream.profileLabel)
                     val window = owner.installedWindowIds[index] ?: continue
-                    if (pairedProgramme.containsLane(window,index)) submitted.add(number.toString())
+                    if (pairedNativeDraws.containsLane(window,index)) submitted.add(number.toString())
                 }
                 nativeDirectorScene?.takeIf { it.presented && it.epoch == epoch &&
                     it.session === nativeComposedCast && it.loadId == localLoadId &&
-                    pairedProgramme.matchesScene(it.motionLanes) }?.let { submitted.addAll(it.sources.keys) }
+                    pairedNativeDraws.matchesScene(it.motionLanes) }?.let { submitted.addAll(it.sources.keys) }
             }
             if (receiver == null && castSceneConfirmed && castPlaybackHandedOff) {
                 val archive = castRelay

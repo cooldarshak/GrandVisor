@@ -2627,7 +2627,8 @@ internal class HevcArchiveVodSession(
      * playlists or initialization. Only a declared bitrate improvement within
      * that exact geometry is eligible. Check all seekable parents on IO. */
     internal fun relayBitrateImproves(next: HevcArchiveVodSession, programme: String,
-                                     target: Int, boundaryUs: Long): Boolean {
+                                     target: Int, boundaryUs: Long,
+                                     eligibleOnboards: Set<String>?): Boolean {
         if (this === next || next.owners.get() != 1 || next.baseReleased.get() ||
             !adaptiveVideoEligible || !next.adaptiveVideoEligible ||
             clockLabel != next.clockLabel || clockLabel !in sourceLabels || programme !in sourceLabels ||
@@ -2636,6 +2637,12 @@ internal class HevcArchiveVodSession(
             !samePeriodAsPrevious(target) || !next.samePeriodAsPrevious(target) ||
             groups[target].startUs != boundaryUs || groups[target-1].let { it.startUs + it.durationUs } != boundaryUs)
             return false
+        // A passive retry can upgrade only an eligible onboard. Preserve the
+        // exact compressed source resources on every other lane.
+        val retainedLanes = if (eligibleOnboards == null) emptyList() else sourceInputs.indices.filter {
+            val label = sourceInputs[it].label
+            label == programme || label == clockLabel || label !in eligibleOnboards
+        }
         var improved = false
         for (lane in sourceInputs.indices) {
             val before = sourceInputs[lane]
@@ -2644,7 +2651,10 @@ internal class HevcArchiveVodSession(
             val b = after.format ?: return false
             if (a.averageBitrate <= 0 || b.averageBitrate < a.averageBitrate ||
                 a.peakBitrate > 0 && b.peakBitrate < a.peakBitrate) return false
-            if (b.averageBitrate > a.averageBitrate) improved = true
+            if (lane in retainedLanes) {
+                if (a != b || !sameRelayResource(before.initializationMap, before.playlist.baseUri,
+                        after.initializationMap, after.playlist.baseUri)) return false
+            } else if (b.averageBitrate > a.averageBitrate) improved = true
             val left = before.playlist
             val right = after.playlist
             if (!left.hasEndTag || !right.hasEndTag || !left.hasProgramDateTime || !right.hasProgramDateTime ||
@@ -2660,11 +2670,25 @@ internal class HevcArchiveVodSession(
                 if (before.hasGapTag || after.hasGapTag || before.relativeStartTimeUs != after.relativeStartTimeUs ||
                     before.durationUs != after.durationUs ||
                     before.relativeDiscontinuitySequence != after.relativeDiscontinuitySequence) return false
+                if (lane in retainedLanes) {
+                    val beforeBase = sourceInputs[lane].playlist.baseUri
+                    val afterBase = next.sourceInputs[lane].playlist.baseUri
+                    val beforeMap = before.initializationSegment ?: return false
+                    val afterMap = after.initializationSegment ?: return false
+                    if (!sameRelayResource(before, beforeBase, after, afterBase) ||
+                        !sameRelayResource(beforeMap, beforeBase, afterMap, afterBase)) return false
+                }
             }
         }
         next.checkRelayTimeline(0L)
         return true
     }
+
+    private fun sameRelayResource(before: HlsMediaPlaylist.SegmentBase, beforeBase: String,
+                                  after: HlsMediaPlaylist.SegmentBase, afterBase: String): Boolean =
+        before.byteRangeOffset == after.byteRangeOffset && before.byteRangeLength == after.byteRangeLength &&
+            (beforeBase == afterBase && before.url == after.url ||
+                UriUtil.resolve(beforeBase, before.url) == UriUtil.resolve(afterBase, after.url))
 
     private fun sameSpliceMedia(next: HevcArchiveVodSession, programme: String): Boolean {
         val primary = audioUris[programme] ?: return false

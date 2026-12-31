@@ -4079,7 +4079,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("director.replacementLoadId = nextLoadId", load)
         self.assertIn("preparedDirector.replacementLoadId == renderedId", sender)
         self.assertIn("preparedDirector.ownsIntent()", sender)
-        proof = sender.split("val programmePeer = localConnection?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
+        proof = sender.split("val nativeDrawPeer = localConnection?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
         self.assertLess(proof.index("pairedProgramme.matchesScene("), proof.index("recordPairedDirectorMotion(directed,null,at)"))
 
     def test_camera_delivery_is_independent_of_transport_and_metering(self):
@@ -4191,9 +4191,45 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("!nativeProgrammeAudio && !secureOutput", receiver)
         self.assertIn('put(if (archiveDraw) "archiveDrawSample" else "programmeSample"', receiver)
         self.assertIn('pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))', sender)
-        self.assertIn('pairedProgramme.observe(peer,receipt,at,body.optJSONObject("programmeSample"))', sender)
+        self.assertIn('val nativeSample = body.optJSONObject("programmeSample")', sender)
+        self.assertIn("pairedProgramme.observe(peer,receipt,at,nativeSample)", sender)
         self.assertIn("pairedArchiveDraws.current(peer,localLoadId,castTimingEpoch,now,requireAudio = false)", sender)
         self.assertIn("pairedArchiveDraws.containsLane(tile.id,index)", sender)
+
+    def test_a11_paired_native_lane_receipts_do_not_authorize_audio_admission(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        receipt = sender.split("val nativeDrawPeer = ", 1)[1].split("if (sampleWallBase", 1)[0]
+        coverage = sender.split("private fun recordEventCoverage(", 1)[1].split("private var priorCameraDemand", 1)[0]
+        self.assertIn("val programmePeer = nativeDrawPeer?.takeIf", receipt)
+        self.assertIn("(bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", receipt)
+        self.assertIn("if (nativeDrawPeer == null || decoded == null) pairedNativeDraws.reset()", receipt)
+        self.assertIn("pairedNativeDraws.observe(nativeDrawPeer,receipt,at,nativeSample)", receipt)
+        self.assertIn("pairedProgramme.observe(peer,receipt,at,nativeSample)", receipt)
+        self.assertIn("pairedNativeDraws.current(localConnection,localLoadId,castTimingEpoch,now,requireAudio = false)", coverage)
+        self.assertIn("pairedNativeDraws.containsLane(window,index)", coverage)
+        self.assertNotIn("pairedNativeDraws", sender.split("private fun pairedAdvancing(", 1)[1].split("\n\n", 1)[0])
+
+    def test_a11_cast_passive_bitrate_retry_preserves_the_installed_programme_and_fixed_lanes(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        retry = sender.split("private suspend fun retryArchiveCastBitrate(", 1)[1].split(
+            "private fun startCastSceneUpdates(", 1)[0]
+        self.assertIn("val eligibleOnboards = passiveQualityOnboards(selected) - programme - graph.clockLabel", retry)
+        self.assertIn("playOfferEpoch.owns(permission)", retry)
+        self.assertIn("passiveQualityOnboards(tiles) - programme - graph.clockLabel == eligibleOnboards", retry)
+        self.assertIn("relay.tryImproveBitrate(candidate, proof, ::current, eligibleOnboards)", retry)
+        self.assertIn("priorQualityRelay.tryImproveBitrate(session, qualityProof, ::sameQualityLoad)", sender)
+        relay = contents(base + "cast/SceneCastRelay.kt")
+        self.assertLess(relay.index("relayBitrateImproves(candidate, programmeLabel, target, boundary, eligibleOnboards)"),
+                        relay.index("videoFence.reserve(expected, boundary, target, 1L)"))
+        archive = contents(base + "tiled/HevcArchiveVodSession.kt")
+        check = archive.split("internal fun relayBitrateImproves(", 1)[1].split("private fun sameSpliceMedia(", 1)[0]
+        self.assertIn("label == programme || label == clockLabel || label !in eligibleOnboards", check)
+        self.assertIn("sameRelayResource(before.initializationMap, before.playlist.baseUri", check)
+        self.assertIn("val beforeMap = before.initializationSegment ?: return false", check)
+        self.assertIn("!sameRelayResource(before, beforeBase, after, afterBase)", check)
+        self.assertIn("!sameRelayResource(beforeMap, beforeBase, afterMap, afterBase)", check)
+        self.assertIn("before.byteRangeOffset == after.byteRangeOffset && before.byteRangeLength == after.byteRangeLength", check)
 
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
