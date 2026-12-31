@@ -16179,6 +16179,8 @@ class AppState(
                                 exactHeights = exactLocalHeights,
                                 initialThermalStatus = archiveWorkThermalStatus,
                                 programmeReserveMs = programmeReserveMs,
+                                programmeRecovery = if (preserveProgramme)
+                                    (retainedRollingAudio?.feed ?: host.feed).programmeTrace.recovery else null,
                                 tvReplaySpeed = tvReplaySpeed,
                                 earlyWindow = if (!preserveProgramme || fixedTclDecoder || previousVideoGraph?.adaptiveVideoEligible != true ||
                                     reserveAtStartup || castingActive && !retainedClearSplice || castPlaybackHandedOff ||
@@ -23362,6 +23364,7 @@ class AppState(
     }
 
     private fun directorCutHasReserve(programme: Tile): Boolean {
+        if (!castPlaybackHandedOff && programme.feed.recoveringProgramme) return false
         val feed = protectedCompositionHost?.feed ?: programme.feed
         if (feed.recoveringProgramme || feed.buffering) return false
         val reserve = if (localChosen && castPlaybackHandedOff)

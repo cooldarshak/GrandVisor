@@ -786,6 +786,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         coldFitOnboards: Set<String> = emptySet(),
         earlyPrior: ((PickerMediaWindow) -> PickerMediaWindow?)? = null,
         relayProbePosition: (suspend () -> Long)? = null,
+        programmeRecovery: app.grandvisor.ProgrammeRecovery? = null,
     ): HevcArchiveVodSession {
         if (actionTrace != null) {
             actionTrace.switchTiming.verifyLaneOrder(feeds.map { it.label })
@@ -1358,6 +1359,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // A seek cancels blocking capture, rather than waiting for
                 // the obsolete probe to fetch and compose an entire group.
                 val preparedSession = requireNotNull(session)
+                programmeRecovery?.let(preparedSession::protectProgramme)
                 // Production preflight uses Rust even with a retained old scene.
                 productionContext?.let(preparedSession::enableColdProbe)
                 productionContext?.let(preparedSession::configureNativeBudget)

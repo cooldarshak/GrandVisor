@@ -603,6 +603,7 @@ internal class HevcArchiveVodSession(
                 android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_COLD_AHEAD_DECLINED group=$number epoch=$epoch reason=$reason")
         }
         if (!app.grandvisor.PlanRProduction.prefetch) return declined("PREFETCH_DISABLED")
+        if (programmeRecovering()) return declined("AUDIO_RECOVERY")
         if((!clock.advancing && !cold)||!clock.speed.isFinite()||clock.speed<=0||closed||warmLimit<=0||
             Thread.currentThread().name=="GrandVisorVodWarm"||ahead.hasWork())return declined("NOT_IDLE_OR_ADMITTED")
         if(segmentAt(ArchiveTimelineSearch.msToUs(clock.positionMs))!=number)return declined("CLOCK_GROUP_CHANGED")
@@ -634,13 +635,15 @@ internal class HevcArchiveVodSession(
         if(headroom.lowRam||NativeStitchingDeviceBudget.observePressure(headroom)||
             !cache.canSpeculate(candidate,output))return declined("MEMORY_PRESSURE")
         synchronized(warmLock){
-            if(closed||epoch!=productionEpoch||warmTask?.isDone==false||ahead.hasWork())return declined("WORKER_OR_EPOCH_CHANGED")
+            if(closed||epoch!=productionEpoch||warmTask?.isDone==false||ahead.hasWork()||programmeRecovering())
+                return declined("WORKER_OR_EPOCH_CHANGED")
             if(ahead.start(candidate,epoch,warmer){ receipt ->
+                if (programmeRecovering()) return@start null
                 val fresh=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()
                     ?:return@start null
                 if(closed||productionEpoch!=epoch||committedSeek.get()!=null||warmLimit<=0||fresh.lowRam||
                     NativeStitchingDeviceBudget.observePressure(fresh)||!cache.canSpeculate(candidate,output)||
-                    !app.grandvisor.PlanRProduction.prefetch) {
+                    !app.grandvisor.PlanRProduction.prefetch || programmeRecovering()) {
                     declined("WORKER_ADMISSION_CHANGED")
                     return@start null
                 }
@@ -678,7 +681,7 @@ internal class HevcArchiveVodSession(
         // or evict the validated future group with a speculative older one.
         if (clock.upcomingCameraChange && adaptiveVideoEligible) return
         if(!app.grandvisor.PlanRProduction.prefetch)return
-        if (!clock.advancing || closed || warmLimit <= 0 || ahead.hasWork()) return
+        if (!clock.advancing || closed || warmLimit <= 0 || ahead.hasWork() || programmeRecovering()) return
         val positionUs = ArchiveTimelineSearch.msToUs(clock.positionMs)
         val current = segmentAt(positionUs)
         val group = groups[current]
@@ -696,13 +699,14 @@ internal class HevcArchiveVodSession(
             !cache.canSpeculate(candidate, sizes.output)) return
         val epoch = productionEpoch
         synchronized(warmLock) {
-            if (closed || epoch != productionEpoch || warmTask?.isDone == false ||
+            if (closed || epoch != productionEpoch || warmTask?.isDone == false || programmeRecovering() ||
                 cache.contains(candidate)) return
             warmer.purge()
             // Reserve inside the worker so cancellation before execution
             // cannot leak a reservation. Re-check all mutable admission facts.
             warmTaskEpoch=epoch
             warmTask = warmer.submit {
+                if (programmeRecovering()) return@submit
                 val fresh = runCatching { NativeStitchingDeviceBudget.sample(context) }.getOrNull()
                     ?: return@submit
                 if (closed || productionEpoch != epoch || warmLimit <= 0 ||
@@ -713,6 +717,7 @@ internal class HevcArchiveVodSession(
                 try {
                     val receipt = app.grandvisor.OptionalGroupReceipt()
                     synchronized(warmLock) {
+                        if (programmeRecovering()) return@submit
                         warmReceipt = receipt
                         warmActiveNumber = candidate
                         warmActiveTid = android.os.Process.myTid()
@@ -758,9 +763,9 @@ internal class HevcArchiveVodSession(
     // Closing an edit reservation must not cancel the owning sink's recovery.
     @Volatile private var programmeRecovery: app.grandvisor.ProgrammeRecovery? = null
     internal fun protectProgramme(recovery: app.grandvisor.ProgrammeRecovery) { programmeRecovery = recovery }
+    private fun programmeRecovering(): Boolean = programmeRecovery?.active(android.os.SystemClock.elapsedRealtime()) == true
 
-    private fun optionalDeferred(): Boolean = videoPrefetchRetired ||
-        programmeRecovery?.active(android.os.SystemClock.elapsedRealtime()) == true ||
+    private fun optionalDeferred(): Boolean = videoPrefetchRetired || programmeRecovering() ||
         optionalPause.get()?.let {
         android.os.SystemClock.elapsedRealtime() < it.untilMs
     } == true

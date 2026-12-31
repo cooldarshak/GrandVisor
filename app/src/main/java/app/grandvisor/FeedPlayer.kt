@@ -672,6 +672,7 @@ class FeedPlayer(
             if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows),
                     spec.startUs, hiddenTileIds, spec.source)) return false
         }
+        spec.source.protectProgramme(programmeRecovery)
         fence.observeSplice({ incumbent.localVideoSplice.invalidateSubmission(spec.source) }) { pts, callback ->
             incumbent.localVideoSplice.submitted(pts, callback).also { accepted ->
                 if(accepted) incumbent.catchUpRequest?.takeIf { it.source===spec.source }?.let { request ->
@@ -3228,6 +3229,7 @@ class FeedPlayer(
                 check(view.player !== player) { "Direct video surface is still attached during archive handoff" }
             }
             archiveVodSession = session
+            session.protectProgramme(programmeRecovery)
             protectedLiveDashSource = null
             archiveAudioChildren = emptyList() // Old-source track events cannot select a new child.
             archiveCaptionChildren = emptyMap()

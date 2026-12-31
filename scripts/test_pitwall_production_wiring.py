@@ -153,6 +153,25 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(splice.index("check(ownsArchiveSeekProgramme"),splice.index("session.primeCommittedSeek"))
         self.assertLess(splice.index("session.primeCommittedSeek"),splice.index("startArchiveVodPlayback("))
 
+    def test_archive_audio_recovery_checks_optional_startup_on_the_worker(self):
+        base = "app/src/main/java/app/grandvisor/"
+        session = contents(base + "tiled/HevcArchiveVodSession.kt")
+        ahead = session.split("private fun startAheadDuringProof(", 1)[1].split("internal fun startStartupWarmup(", 1)[0]
+        queued = ahead.split("ahead.start(candidate,epoch,warmer)", 1)[1]
+        self.assertLess(queued.index("if (programmeRecovering()) return@start null"), queued.index("fetch(candidate,"))
+        startup = session.split("internal fun startStartupWarmup(", 1)[1].split("private class OptionalPause(", 1)[0]
+        worker = startup.split("warmTask = warmer.submit", 1)[1]
+        self.assertLess(worker.index("if (programmeRecovering()) return@submit"), worker.index("warmReceipt = receipt"))
+        capture = contents(base + "tiled/F1HlsFeedCapture.kt")
+        self.assertLess(capture.index("programmeRecovery?.let(preparedSession::protectProgramme)"),
+                        capture.index("preparedSession.prepare(probePosition,observedClock)"))
+        feed = contents(base + "FeedPlayer.kt")
+        self.assertIn("spec.source.protectProgramme(programmeRecovery)", feed)
+        self.assertIn("archiveVodSession = session\n            session.protectProgramme(programmeRecovery)", feed)
+        app = contents(base + "AppState.kt")
+        gate = app.split("private fun directorCutHasReserve(", 1)[1].split("private fun directorLiveProgrammeHasReserve(", 1)[0]
+        self.assertIn("!castPlaybackHandedOff && programme.feed.recoveringProgramme", gate)
+
     def test_camera_claim_retires_only_old_layout_and_refill_precedes_requests(self):
         base = "app/src/main/java/app/grandvisor/"
         chunks = contents(base + "tiled/AdaptiveArchiveChunks.kt")
