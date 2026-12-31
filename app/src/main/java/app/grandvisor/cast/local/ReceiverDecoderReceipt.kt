@@ -39,7 +39,7 @@ internal class ReceiverProgrammeWindow {
             packet.opt("audible") == true, counter("dropsAudio") ?: -1L,
             counter("sinkErrors") ?: -1L, counter("trackEvents") ?: -1L,
             counter("sourceRevision")?.takeIf { it > 0 }, counter("frameGeneration"),
-            (packet.opt("lanes") as? String)?.takeIf { it.length in 1..512 })
+            (packet.opt("lanes") as? String)?.takeIf(::validMotionLanes))
         last = sample
         if (before == null || before.owner !== owner || at-before.at !in 1..1_500L) return null
         val old = before.receipt
@@ -68,6 +68,25 @@ internal class ReceiverProgrammeWindow {
         val lanes = provenLanes ?: return false
         val key = "$window:$source"
         return lanes == key || lanes.startsWith("$key,") || lanes.endsWith(",$key") || lanes.contains(",$key,")
+    }
+
+    /** Every window in a receiver draw must have one unambiguous source.
+     * Ignore malformed lane evidence without discarding the audio counters. */
+    private fun validMotionLanes(serialized: String): Boolean {
+        if (serialized.length !in 1..512) return false
+        val entries = serialized.split(',',limit = 25)
+        if (entries.size > 24) return false
+        var previous: Int? = null
+        for (entry in entries) {
+            val separator = entry.indexOf(':')
+            if (separator < 1) return false
+            val window = entry.substring(0,separator).toIntOrNull() ?: return false
+            val source = entry.substring(separator + 1).toIntOrNull() ?: return false
+            val before = previous
+            if (source !in 0..23 || before != null && window <= before || entry != "$window:$source") return false
+            previous = window
+        }
+        return true
     }
 
     fun current(owner: Any?, load: String, epoch: Long, now: Long, requireAudio: Boolean): Boolean {

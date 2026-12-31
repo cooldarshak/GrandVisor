@@ -86,6 +86,20 @@ class ReceiverProgrammeWindowTest {
         assertFalse(window.matchesScene("1:0,2:1"))
     }
 
+    @Test fun ambiguousWindowReceiptsCannotAttributeCamerasOrEraseProgrammeHealth() {
+        for (lanes in listOf("1:0,1:1", "2:1,1:0", "1:0,2:24", "1:0,2:01", "1:0,",
+            (0..24).joinToString(",") { "$it:0" })) {
+            val window = ReceiverProgrammeWindow()
+            fun draw(pts: Long) = sample(pts).put("sourceRevision",6)
+                .put("frameGeneration",4).put("lanes",lanes)
+            window.observe(owner,start,1000L,draw(200_000L))
+            assertEquals(1000L,window.observe(owner,next,1040L,draw(240_000L)))
+            assertTrue(window.current(owner,"load",5L,1040L,requireAudio = true))
+            assertFalse(window.containsLane(1,0))
+            assertNull(window.sceneStart(owner,"load",5L,1040L,lanes))
+        }
+    }
+
     @Test fun evidenceExpiresOnMissingSamplesSeekOwnerChangeOrStaleness() {
         val window = primed()
         assertEquals(1000L,window.observe(owner,next,1040L,sample(240_000L)))

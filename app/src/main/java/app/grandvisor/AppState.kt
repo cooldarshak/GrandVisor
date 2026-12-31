@@ -3578,12 +3578,12 @@ class AppState(
                         castTimingClockProbe.invalidate()
                         if (bakedCastSession != null) pairedMotionReceipt.cancel()
                     }
-                    val nativeDrawPeer = localConnection?.takeIf {
-                        packetId == localLoadId && state == 1 && !body.optBoolean("buffering",true) &&
-                            canDirectPairedAtlas()
+                    val nativeDrawPeer = pairedNativeDrawReceiver()?.takeIf {
+                        packetId == localLoadId && state == 1 && !body.optBoolean("buffering",true)
                     }
+                    val canContinueNative = nativeDrawPeer != null && canDirectPairedAtlas()
                     val programmePeer = nativeDrawPeer?.takeIf {
-                        (bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+                        canContinueNative && (bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
                     }
                     val archivePeer = localConnection?.takeIf {
                         it.secureSession != null && localChosen && castPlaybackHandedOff &&
@@ -3607,7 +3607,7 @@ class AppState(
                             if (programmePeer != null) pairedProgramme.observe(programmePeer,receipt,at,nativeSample)
                             if (archivePeer != null)
                                 pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))
-                            if (nativeDrawPeer != null) {
+                            if (nativeDrawPeer != null && canContinueNative) {
                                 // Camera attribution has its own draw proof. Programme
                                 // reserve still controls the admission of another edit.
                                 confirmPairedCameraReplacement(nativeDrawPeer, at, receivedNs)
@@ -20456,6 +20456,15 @@ class AppState(
             localConnection?.secureSession != null && castPlaybackHandedOff && castSceneConfirmed
     } == true
 
+    // Measuring the already installed picture does not require the
+    // separate capability to prepare a new load or continue a live clock.
+    private fun pairedNativeDrawReceiver(): app.grandvisor.cast.local.FcastConnection? =
+        localConnection?.takeIf { peer ->
+            peer.secureSession != null && localChosen && localReady && castPlaybackHandedOff &&
+                castSceneConfirmed && nativeComposedCast?.installedLayout != null &&
+                localLoadId.isNotBlank() && castCoordinator.accepts(localLoadId)
+        }
+
     private fun clearProgrammeOutputAllowed(allowDirectorOutput: Boolean): Boolean =
         !castBusy && !castPlaybackHandedOff && when {
             castingActive -> allowDirectorOutput && canDirectBakedOutput()
@@ -24188,7 +24197,7 @@ class AppState(
         val refreshBaked = keys.isNotEmpty() && playing && !castRemoteBuffering
         var samplingGoogleBaked = false
         if (route.route == CameraOutput.Route.GRANDVISOR) {
-            if (canDirectPairedAtlas()) localConnection?.let {
+            pairedNativeDrawReceiver()?.let {
                 receiver = DirectorEventCoverage.ReceiverOwner(it, localLoadId)
                 evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
             }

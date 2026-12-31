@@ -4244,7 +4244,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("director.replacementLoadId = nextLoadId", load)
         self.assertIn("preparedDirector.replacementLoadId == renderedId", sender)
         self.assertIn("preparedDirector.ownsIntent()", sender)
-        proof = sender.split("val nativeDrawPeer = localConnection?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
+        proof = sender.split("val nativeDrawPeer = pairedNativeDrawReceiver()?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
         self.assertLess(proof.index("pairedNativeDraws.sceneStart("), proof.index("recordPairedDirectorMotion(directed,null,at)"))
         self.assertIn("directed.exposure.motion(at,null,firstDraw,receivedNs=receivedNs)", proof)
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
@@ -4392,6 +4392,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("pairedNativeDraws.current(localConnection,localLoadId,castTimingEpoch,now,requireAudio = false)", coverage)
         self.assertIn("pairedNativeDraws.containsLane(window,index)", coverage)
         self.assertNotIn("pairedNativeDraws", sender.split("private fun pairedAdvancing(", 1)[1].split("\n\n", 1)[0])
+        owner = sender.split("private fun pairedNativeDrawReceiver()", 1)[1].split(
+            "private fun clearProgrammeOutputAllowed", 1)[0]
+        self.assertIn("nativeComposedCast?.installedLayout != null", owner)
+        self.assertIn("castCoordinator.accepts(localLoadId)", owner)
+        self.assertIn("peer.secureSession != null", owner)
+        self.assertNotIn("localNativeLiveContinuationSupported", owner)
+        self.assertIn("pairedNativeDrawReceiver()?.let", coverage)
+        self.assertIn("canContinueNative = nativeDrawPeer != null && canDirectPairedAtlas()", receipt)
+        self.assertIn("if (nativeDrawPeer != null && canContinueNative)", receipt)
 
     def test_a11_cast_passive_bitrate_retry_preserves_the_installed_programme_and_fixed_lanes(self):
         base = "app/src/main/java/app/grandvisor/"
