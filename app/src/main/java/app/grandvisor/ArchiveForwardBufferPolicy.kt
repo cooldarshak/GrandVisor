@@ -105,11 +105,17 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
     private var production: ProductionWindow? = null
     private var generation = 0L
     private var editingUntilMs = -1L
+    private var programmeRecovery: ProgrammeRecovery? = null
+
+    @Synchronized fun bindProgrammeRecovery(recovery: ProgrammeRecovery) {
+        programmeRecovery = recovery
+    }
 
     // Media3 may otherwise fetch 50 seconds of the old layout while an edit
     // is preparing. A fresh request can extend the lease, never a loader poll.
     @Synchronized fun beginCameraEdit(nowMs: Long) {
-        if (eligible && nowMs in 0..Long.MAX_VALUE - 2_500L) editingUntilMs = nowMs + 2_500L
+        if (eligible && programmeRecovery?.active(nowMs) != true && nowMs in 0..Long.MAX_VALUE - 2_500L)
+            editingUntilMs = nowMs + 2_500L
     }
 
     @Synchronized fun endCameraEdit() { editingUntilMs = -1L }
@@ -122,7 +128,7 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
         distantLoadHold(nowMs,bufferedUs,speed)!=null
 
     @Synchronized fun distantLoadHold(nowMs: Long, bufferedUs: Long, speed: Float): HoldReason? {
-        if (!eligible || nowMs<0 || speed!=1f || bufferedUs<15_000_000L || audioChild<=0 ||
+        if (!eligible || programmeRecovery?.active(nowMs) == true || nowMs<0 || speed!=1f || bufferedUs<15_000_000L || audioChild<=0 ||
             !pendingInventoryComplete || pending.isNotEmpty()) return null
         val reason = when {
             editingUntilMs-nowMs in 1L..2_500L -> HoldReason.CAMERA_EDIT
@@ -279,7 +285,8 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
         else targetInternal(nowMs, speed, true, false)
 
     private fun targetInternal(nowMs: Long, speed: Float, strict: Boolean, resetOnOverrun: Boolean): Target? {
-        if (!eligible || (strict && (!pendingInventoryComplete || !schedulerAgrees(nowMs))) || !speed.isFinite() || speed !in 0.5f..1.5f ||
+        if (!eligible || programmeRecovery?.active(nowMs) == true ||
+            (strict && (!pendingInventoryComplete || !schedulerAgrees(nowMs))) || !speed.isFinite() || speed !in 0.5f..1.5f ||
             !video.ready(nowMs, true) || !audio.ready(nowMs, true) ||
             !video.sustainable(speed) || !audio.sustainable(speed)) return null
         // The real Media3 scheduler can start an unbounded HTTP request.

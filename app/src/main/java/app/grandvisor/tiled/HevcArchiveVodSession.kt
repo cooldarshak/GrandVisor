@@ -755,12 +755,12 @@ internal class HevcArchiveVodSession(
 
     @Volatile private var videoPrefetchRetired = false
     private fun deferRead(seekTarget:Boolean) = videoPrefetchRetired || (!seekTarget && optionalDeferred())
-    // Closing an edit reservation must not cancel the audio recovery window.
-    @Volatile private var audioQuietUntilMs = 0L
-    internal fun protectProgramme(nowMs:Long) { audioQuietUntilMs = nowMs + 2500L }
+    // Closing an edit reservation must not cancel the owning sink's recovery.
+    @Volatile private var programmeRecovery: app.grandvisor.ProgrammeRecovery? = null
+    internal fun protectProgramme(recovery: app.grandvisor.ProgrammeRecovery) { programmeRecovery = recovery }
 
     private fun optionalDeferred(): Boolean = videoPrefetchRetired ||
-        (audioQuietUntilMs > 0 && android.os.SystemClock.elapsedRealtime() < audioQuietUntilMs) ||
+        programmeRecovery?.active(android.os.SystemClock.elapsedRealtime()) == true ||
         optionalPause.get()?.let {
         android.os.SystemClock.elapsedRealtime() < it.untilMs
     } == true

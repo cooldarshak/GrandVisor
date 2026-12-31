@@ -613,7 +613,7 @@ class FeedPlayer(
 
     internal val archiveVideoGraph: HevcArchiveVodSession? get() = archiveVodSession
 
-    private val programmeRecovery = ProgrammeRecovery()
+    private val programmeRecovery get() = programmeTrace.recovery
     internal val recoveringProgramme get() = programmeRecovery.active(android.os.SystemClock.elapsedRealtime())
 
     internal fun anticipateArchiveEdit(provedCutUs: Long? = null, pendingCamera: Boolean = false) {
@@ -983,7 +983,10 @@ class FeedPlayer(
     private val planA31OwnerId = PlanA31PlaybackEndpoint.nextOwner.incrementAndGet()
     private lateinit var playbackAllocator: DefaultAllocator
     private val sourceAllocations = Media3SourceAllocationLedger()
-    private val archiveForwardBuffers = ArchiveForwardBufferPolicy(initialArchiveInFlightGuardTrial)
+    internal val programmeTrace = ProgrammeSinkTrace()
+    private val archiveForwardBuffers = ArchiveForwardBufferPolicy(initialArchiveInFlightGuardTrial).also {
+        it.bindProgrammeRecovery(programmeTrace.recovery)
+    }
     private val archiveOptionalSoftBudgetBytes = initialArchiveSoftBudgetMiB.toLong() * 1024L * 1024L
 
     /** Same selected-lane qualification as the archive LoadControl. Only
@@ -1023,7 +1026,6 @@ class FeedPlayer(
         private set
     internal var audioSinkErrors=0L
         private set
-    internal val programmeTrace = ProgrammeSinkTrace()
     internal var audioPositionStarts=0L
         private set
     private var advancingProgrammeAudio = false
@@ -2156,18 +2158,18 @@ class FeedPlayer(
                     // programme player. Its sink still governs optional edits.
                     if (!remotePlaybackSuspended && audioTrackEnabled && avcLease == null &&
                         (protectedLiveDashSource != null || videoSuppressedByProtectedComposition)) {
-                        programmeRecovery.underrun(now)
+                        programmeRecovery.underrun(now, bufferSizeMs)
                     }
                     return
                 }
-                programmeRecovery.underrun(now)
+                programmeRecovery.underrun(now, bufferSizeMs)
                 archiveForwardBuffers.endCameraEdit()
                 graph.editReadAheadUntilMs = 0L
                 graph.lateEditUntilMs = 0L
                 // Protect programme demand independently of the picker pause lease.
                 val reserve = playerOrNull?.totalBufferedDuration ?: 0L
-                graph.protectProgramme(now)
-                archiveSceneSession?.takeUnless { it === graph }?.protectProgramme(now)
+                graph.protectProgramme(programmeRecovery)
+                archiveSceneSession?.takeUnless { it === graph }?.protectProgramme(programmeRecovery)
                 if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
                     "CAMERA_AUDIO_UNDERRUN owner=$diagnosticId eventMs=${eventTime.realtimeMs} " +
                         "callbackMs=$now bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs " +

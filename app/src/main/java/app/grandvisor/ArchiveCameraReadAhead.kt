@@ -197,6 +197,67 @@ internal object CameraPacing {
 /** A recent audio starvation event revokes optional editing work, never demand or playback. */
 internal class ProgrammeRecovery {
     @Volatile private var untilMs = 0L
-    fun underrun(nowMs: Long) { untilMs = nowMs + 2500L }
+    @Volatile var observingPcm = false
+        private set
+    private var startedMs = -1L
+    private var bufferMs = 0L
+    private var firstPositionUs = -1L
+    private var lastPositionUs = -1L
+    private var lastPositionMs = -1L
+    private var lastWriteMs = -1L
+    private var lastWritePtsUs = -1L
+    private var wroteDistinctPcm = false
+
+    @Synchronized fun underrun(nowMs: Long, sinkBufferMs: Long = 0L) {
+        if (nowMs < 0L || nowMs > Long.MAX_VALUE - 2_500L || nowMs < startedMs) return
+        startedMs = nowMs
+        bufferMs = sinkBufferMs.takeIf { it in 1L until 2_500L } ?: 0L
+        untilMs = nowMs + 2_500L
+        resetPcmProof()
+        observingPcm = bufferMs > 0L
+    }
+
     fun active(nowMs: Long) = nowMs < untilMs
+
+    @Synchronized fun resetPcmProof() {
+        firstPositionUs = -1L
+        lastPositionUs = -1L
+        lastPositionMs = -1L
+        lastWriteMs = -1L
+        lastWritePtsUs = -1L
+        wroteDistinctPcm = false
+    }
+
+    private fun canObserve(nowMs: Long): Boolean {
+        if (nowMs >= untilMs) observingPcm = false
+        return observingPcm && nowMs >= startedMs
+    }
+
+    @Synchronized fun pcmWritten(ptsUs: Long, nowMs: Long) {
+        if (!canObserve(nowMs) || ptsUs < 0L || nowMs < lastWriteMs) return
+        if (lastWriteMs >= 0L && (nowMs - lastWriteMs > bufferMs || ptsUs < lastWritePtsUs)) resetPcmProof()
+        if (lastWritePtsUs >= 0L && ptsUs > lastWritePtsUs) wroteDistinctPcm = true
+        lastWritePtsUs = ptsUs
+        lastWriteMs = nowMs
+    }
+
+    @Synchronized fun position(positionUs: Long, nowMs: Long) {
+        if (!canObserve(nowMs) || positionUs < 0L || nowMs < lastPositionMs || lastWriteMs < 0L) return
+        val elapsed = nowMs - lastPositionMs
+        if (nowMs - lastWriteMs > bufferMs || positionUs < lastPositionUs ||
+            lastPositionMs >= 0L && (elapsed > bufferMs || positionUs - lastPositionUs > elapsed * 2_000L + 20_000L)) {
+            resetPcmProof()
+            return
+        }
+        if (firstPositionUs < 0L) firstPositionUs = positionUs
+        lastPositionUs = positionUs
+        lastPositionMs = nowMs
+        if (wroteDistinctPcm && positionUs - firstPositionUs >= bufferMs * 1_000L) {
+            // Wait for one configured sink buffer of new media progress,
+            // drawn from actual PCM output. Do not infer recovery from
+            // ExoPlayer's upstream queue or one partial write.
+            untilMs = nowMs
+            observingPcm = false
+        }
+    }
 }

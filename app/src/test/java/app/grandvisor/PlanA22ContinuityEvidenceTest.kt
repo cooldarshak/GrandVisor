@@ -3,6 +3,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA22ContinuityEvidenceTest {
+    @Test fun audioRecoveryNeedsCurrentPcmWritesAndOneSinkBufferOfAdvancingClock() {
+        val trace = ProgrammeSinkTrace()
+        val retired = trace.attach()
+        val owner = trace.attach()
+        trace.configurePcm(owner, 48_000, 4)
+        val recovery = trace.recovery
+        recovery.underrun(1000L, 500L)
+        trace.write(retired, 1024, 90_000L, recoveryMs = 1010L)
+        trace.position(owner, 100_000L, 1, recoveryMs = 1010L)
+        trace.write(owner, 512, 110_000L, recoveryMs = 1020L)
+        trace.position(owner, 110_000L, 2, recoveryMs = 1020L)
+        trace.write(owner, 512, 110_000L, recoveryMs = 1400L)
+        trace.position(owner, 590_000L, 3, recoveryMs = 1500L)
+        assertTrue(recovery.active(1500L))
+        trace.write(owner, 1024, 610_000L, recoveryMs = 1515L)
+        trace.position(owner, 609_999L, 4, recoveryMs = 1519L)
+        assertTrue(recovery.active(1519L))
+        trace.position(owner, 610_000L, 5, recoveryMs = 1520L)
+        assertFalse(recovery.active(1520L))
+        assertFalse(recovery.observingPcm)
+    }
+
+    @Test fun aSecondUnderrunOrSinkResetCannotReusePreviouslyAcceptedPcm() {
+        val trace = ProgrammeSinkTrace()
+        val owner = trace.attach()
+        trace.configurePcm(owner, 48_000, 4)
+        val recovery = trace.recovery
+        recovery.underrun(1000L, 500L)
+        trace.write(owner, 1024, 100_000L, recoveryMs = 1010L)
+        trace.position(owner, 100_000L, 1, recoveryMs = 1010L)
+        trace.write(owner, 1024, 120_000L, recoveryMs = 1020L)
+        recovery.underrun(1260L, 500L)
+        trace.position(owner, 600_000L, 2, recoveryMs = 1510L)
+        trace.write(owner, 1024, 620_000L, recoveryMs = 1520L)
+        trace.position(owner, 620_000L, 3, recoveryMs = 1520L)
+        trace.write(owner, 1024, 640_000L, recoveryMs = 1530L)
+        trace.position(owner, 2_500_000L, 4, recoveryMs = 1530L)
+        assertTrue(recovery.active(1530L))
+        trace.flush(owner)
+        trace.position(owner, 2_600_000L, 5, recoveryMs = 1750L)
+        assertTrue(recovery.active(1750L))
+        assertTrue(recovery.active(3759L))
+        assertFalse(recovery.active(3760L))
+    }
+
     @Test fun sinkSeparatesAnExplicitClockResetFromARegressionWithinTheEpoch() {
         val trace = ProgrammeSinkTrace()
         val owner = trace.attach()

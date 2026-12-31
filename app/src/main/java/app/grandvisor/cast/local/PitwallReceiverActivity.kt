@@ -1031,12 +1031,14 @@ class PitwallReceiverActivity : ComponentActivity() {
         early.owner === connection && early.incumbent === player && early.grant === widevine &&
             approved && !destroyed && early.key.previousId == playbackId() &&
             early.network == DefaultNetworkEpoch.snapshot() && early.clockEpoch == timingState.clockEpoch &&
+            receiverProgrammeTrace?.recovery?.active(SystemClock.elapsedRealtime()) != true &&
             SystemClock.elapsedRealtime() - early.startedMs < ReceiverReplayStartup.MAX_AGE_MS
 
     private fun stageEarlyReplay(body: JSONObject) {
         val owner = connection?.takeIf { it.secureSession != null } ?: return
         val current = player?.takeIf { it.isPlaying && it.playerError == null && it.playbackParameters.speed == 1f } ?: return
         if (!active || !renderingReported || decoderCount != 1 || receiverRetirementUnverified ||
+            receiverProgrammeTrace?.recovery?.active(SystemClock.elapsedRealtime()) == true ||
             pendingAuthorization != null || loadingRequested || queuedReplayCut != null ||
             current.totalBufferedDuration < 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) return
         val key = PairedPreparationKey.parse(body) ?: return
@@ -1359,6 +1361,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 fun automaticProgrammeReady(): Boolean {
                     if (!automaticCamera) return true
                     val incumbent = priorPlayer ?: return false
+                    if (receiverProgrammeTrace?.recovery?.active(SystemClock.elapsedRealtime()) == true) return false
                     val old = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return false
                     val currentProgramme = old.optInt("pitwallProgrammeChannel", -1)
                     if (qualityRecovery && (recoveryNetwork?.known != true || recoveryNetwork != DefaultNetworkEpoch.snapshot() ||
@@ -2705,8 +2708,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player !== next) return
                 programmeUnderruns++
                 val owner = playbackOf(eventTime)
-                if (owner != null && owner == playbackId() && pendingAuthorization != null)
+                if (owner != null && owner == playbackId()) {
+                    receiverProgrammeTrace?.recovery?.underrun(SystemClock.elapsedRealtime(), bufferSizeMs)
                     cancelOptionalReplayWarmup("AUDIO_UNDERRUN")
+                }
                 queuedReplayCut?.takeIf { queued -> owner == queued.rollback.previousLoad &&
                     next.currentMediaItem?.mediaId == owner }?.let {
                     abortQueuedReplay(it, "The current programme needed its buffer for playback")

@@ -3901,8 +3901,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("window.mediaItem.mediaId != playbackId()", receiver)
         self.assertIn("retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial}", receiver)
         self.assertIn("if (retainedPlayerLoad == null) showReceiverControls()", receiver)
-        self.assertIn('if (owner != null && owner == playbackId() && pendingAuthorization != null)\n'
-                      '                    cancelOptionalReplayWarmup("AUDIO_UNDERRUN")', receiver)
+        underrun = receiver.split("override fun onAudioUnderrun(", 1)[1].split("override fun onAudioPositionAdvancing(", 1)[0]
+        self.assertLess(underrun.index("if (owner != null && owner == playbackId())"),
+                        underrun.index('cancelOptionalReplayWarmup("AUDIO_UNDERRUN")'))
+        self.assertIn("receiverProgrammeTrace?.recovery?.underrun(SystemClock.elapsedRealtime(), bufferSizeMs)", underrun)
         self.assertIn('cancelOptionalReplayWarmup("PROGRAMME_RESERVE", bufferedMs)', receiver)
 
     def test_protected_director_keeps_draft_cameras_out_of_the_installed_selection(self):

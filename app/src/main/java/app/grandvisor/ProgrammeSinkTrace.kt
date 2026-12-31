@@ -10,6 +10,7 @@ import org.json.JSONObject
 /** Observe Media3 calls already made by the renderer. Never query the sink
  * from the application thread or call its clock a physical speaker sample. */
 internal class ProgrammeSinkTrace {
+    val recovery = ProgrammeRecovery()
     private var owner = 0L
     private var acceptedBytes = 0L
     private var positionUs = -1L
@@ -53,6 +54,7 @@ internal class ProgrammeSinkTrace {
 
     @Synchronized fun configurePcm(id: Long, sampleRate: Int, bytesPerFrame: Int) {
         if (id != owner) return
+        recovery.resetPcmProof()
         rate = sampleRate
         frameBytes = bytesPerFrame
         pcmPts = -1L
@@ -62,6 +64,7 @@ internal class ProgrammeSinkTrace {
 
     @Synchronized fun attach(): Long {
         owner = serial.incrementAndGet()
+        recovery.resetPcmProof()
         positionUs = -1
         sampledNs = -1
         hasPositionBaseline = false
@@ -76,14 +79,16 @@ internal class ProgrammeSinkTrace {
         acceptedBytes = 0
         return owner
     }
-    @Synchronized fun position(id: Long, us: Long, now: Long) {
+    @Synchronized fun position(id: Long, us: Long, now: Long, recoveryMs: Long = -1L) {
         if (id != owner || us < 0) return
         if ((hasPositionBaseline && us < positionUs) || now <= sampledNs) regressions++
         hasPositionBaseline = true
         positionUs = us
         sampledNs = now
+        if (recoveryMs >= 0L) recovery.position(us, recoveryMs)
     }
-    @Synchronized fun write(id: Long, bytes: Int, pts: Long, nowNs: Long = 0L, bufferLimit: Int = 0) {
+    @Synchronized fun write(id: Long, bytes: Int, pts: Long, nowNs: Long = 0L, bufferLimit: Int = 0,
+                            recoveryMs: Long = -1L) {
         if (id != owner || bytes <= 0) return
         acceptedBytes += bytes
         lastWriteUs = pts
@@ -101,6 +106,7 @@ internal class ProgrammeSinkTrace {
             pcmPts = -1L
             return
         }
+        if (recoveryMs >= 0L) recovery.pcmWritten(pts, recoveryMs)
         // Partial writes of one decoder buffer repeat its timestamp.
         if (pcmPts == pts) {
             pcmBytes += bytes
@@ -118,7 +124,11 @@ internal class ProgrammeSinkTrace {
         pcmPts = pts
         pcmBytes = bytes.toLong()
     }
-    @Synchronized fun pause(id: Long) { if (owner == id) pauses++ }
+    @Synchronized fun pause(id: Long) {
+        if (owner != id) return
+        pauses++
+        recovery.resetPcmProof()
+    }
     @Synchronized fun flush(id: Long) {
         if (owner != id) return
         flushes++
@@ -135,6 +145,7 @@ internal class ProgrammeSinkTrace {
     // diagnostic sample and wall-clock ordering, but compare media positions
     // only once the renderer samples the current sink epoch.
     private fun resetMediaClock() {
+        recovery.resetPcmProof()
         hasPositionBaseline = false
         pcmPts = -1L
         pcmWrittenNs = 0L
@@ -189,7 +200,10 @@ internal class ObservedProgrammeSink(sink: AudioSink, private val trace: Program
     }
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val position = super.getCurrentPositionUs(sourceEnded)
-        if (DiagnosticLogs.recording || trace.checkingCutReadAhead) trace.position(id, position, System.nanoTime())
+        val recovering = trace.recovery.observingPcm
+        if (DiagnosticLogs.recording || trace.checkingCutReadAhead || recovering)
+            trace.position(id, position, System.nanoTime(),
+                if (recovering) android.os.SystemClock.elapsedRealtime() else -1L)
         return position
     }
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
@@ -197,8 +211,10 @@ internal class ObservedProgrammeSink(sink: AudioSink, private val trace: Program
         val start = buffer.position()
         val limit = if (cut) buffer.limit() else 0
         val complete = super.handleBuffer(buffer,presentationTimeUs,encodedAccessUnitCount)
-        if (DiagnosticLogs.recording || cut) trace.write(id,buffer.position()-start,presentationTimeUs,
-            if (cut) System.nanoTime() else 0L, limit)
+        val recovering = trace.recovery.observingPcm
+        if (DiagnosticLogs.recording || cut || recovering) trace.write(id,buffer.position()-start,presentationTimeUs,
+            if (cut) System.nanoTime() else 0L, limit,
+            if (recovering) android.os.SystemClock.elapsedRealtime() else -1L)
         return complete
     }
     override fun pause() { trace.pause(id); super.pause() }

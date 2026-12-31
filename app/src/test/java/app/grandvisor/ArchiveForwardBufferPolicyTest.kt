@@ -95,6 +95,31 @@ class ArchiveForwardBufferPolicyTest {
             policy.complete(id, duration, segment, 1000L + it)
         }
     }
+
+    @Test fun audioUnderrunYieldsBothMeasuredHoldsDespiteHealthyUpstreamReserve() {
+        val policy = policy()
+        val recovery = ProgrammeRecovery()
+        policy.bindProgrammeRecovery(recovery)
+        policy.select(true, 1, -1)
+        observe(policy, ArchiveForwardBufferPolicy.Lane.VIDEO, 10)
+        observe(policy, ArchiveForwardBufferPolicy.Lane.AUDIO, 20)
+        policy.beginCameraEdit(2000L)
+        assertNotNull(policy.target(2000L, 1f))
+        assertEquals(ArchiveForwardBufferPolicy.HoldReason.CAMERA_EDIT, policy.distantLoadHold(2000L, 30_000_000L, 1f))
+        recovery.underrun(2100L, 500L)
+        assertNull(policy.target(2100L, 1f))
+        assertNull(policy.optionalTarget(2100L, 1f))
+        assertNull(policy.distantLoadHold(2100L, 30_000_000L, 1f))
+        policy.endCameraEdit()
+        recovery.pcmWritten(0L, 2120L)
+        recovery.position(0L, 2120L)
+        recovery.pcmWritten(450_000L, 2590L)
+        recovery.position(490_000L, 2610L)
+        assertNull(policy.target(2610L, 1f))
+        recovery.position(500_000L, 2620L)
+        assertNotNull(policy.target(2620L, 1f))
+        assertNull(policy.distantLoadHold(2620L, 30_000_000L, 1f))
+    }
     @Test fun needsBothMeasuredMediaLanesAndPreservesConservativeSpeedMargin() {
         val policy = policy()
         policy.reset(true)
