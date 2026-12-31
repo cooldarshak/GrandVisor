@@ -17,6 +17,45 @@ class ArchiveFragmentFlightsTest {
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
 
+    @Test fun coldStartupJoinsOnlyItsExactAdvancingProgrammeAndReadsValidatedBody() {
+        val now = System.nanoTime()
+        val unrelated = checkNotNull(flights.publish(key(label = "other")))
+        unrelated.declared(bytes.size, now)
+        unrelated.prefix(bytes, 3, now)
+        assertNull(flights.joinColdProgramme(key(label = "other"), 4, now))
+        unrelated.close()
+
+        val publisher = checkNotNull(flights.publish(key(), coldProgramme = true))
+        publisher.declared(bytes.size, now)
+        assertNull(flights.joinColdProgramme(key(), 4, now))
+        publisher.prefix(bytes, 1, now)
+        assertNull(flights.joinColdProgramme(key(), 4, now))
+        publisher.prefix(bytes, 3, now)
+        assertNull(flights.joinColdProgramme(key(), 4, now + 51_000_000L))
+        assertNull(flights.joinColdProgramme(key(network = "mobile"), 4, now))
+        assertNull(flights.joinColdProgramme(key(fragment = media.copy(initDigest = "different")), 4, now))
+        assertNull(flights.joinColdProgramme(key(), 3, now))
+        val receiver = checkNotNull(flights.joinColdProgramme(key(), 4, now))
+        assertNull(flights.joinColdProgramme(key(), 4, now))
+        publisher.finish(bytes, missing, "wifi")
+        val actual = receiver.takeStartup({ true }) { error("Unexpected early receipt") }
+        assertArrayEquals(bytes, actual)
+        assertNotSame(bytes, actual)
+    }
+
+    @Test fun coldStartupCanAbandonStalledOrRetiredProgramme() {
+        for (retired in listOf(false, true)) {
+            val registry = ArchiveFragmentFlights()
+            val publisher = checkNotNull(registry.publish(key(), coldProgramme = true))
+            val now = System.nanoTime() - 251_000_000L
+            publisher.prefix(bytes, 3, now)
+            val receiver = checkNotNull(registry.joinColdProgramme(key(), 4, now))
+            if (retired) registry.clear()
+            assertNull(receiver.takeStartup({ true }) { error("Unvalidated bytes cannot carry an early receipt") })
+            publisher.close()
+        }
+    }
+
     @Test fun priorWakeBelongsToExactPublisherAndSurvivesLateRegistration() = kotlinx.coroutines.runBlocking {
         for (clear in listOf(false,true)) {
             val registry=ArchiveFragmentFlights()

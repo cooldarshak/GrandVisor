@@ -4656,6 +4656,12 @@ internal class HevcArchiveVodSession(
             warmPromoted?.let { it.first==number && it.second==fetchEpoch }==true
         fun speculativeOpen() = lane === prefetchFetchers && !promoted()
         val preparingCamera = cameraGroupBeingPrepared == number
+        val coldStartupProbe = lane === fetchers && sourceInputs.size == 1 && !programmeMediaOpened &&
+            committedSeek.get() == null && !reuseOnly && planRTrial == null &&
+            startupSourceClock?.first?.let {
+                it.coldLocalStart && !it.advancing && !it.upcomingCameraChange &&
+                    segmentAt(ArchiveTimelineSearch.msToUs(it.positionMs)) == number
+            } == true
         if (preparingCamera) actionTrace?.switchTiming?.verifyLaneOrder(sourceInputs.map { it.label })
         val shadowPlan = if (preparingCamera && actionTrace!=null)
             cameraShadowAtArm(number) else null
@@ -4779,7 +4785,7 @@ internal class HevcArchiveVodSession(
             val readStarted = System.nanoTime()
             val network = if (reuseKey != null) fragmentNetworkScope() else null
             val candidate = cameraGroupBeingPrepared == number
-            val scopedRead = residentOnly || candidate || seek?.rewindFromUs != null
+            val scopedRead = residentOnly || candidate || coldStartupProbe || seek?.rewindFromUs != null
             var hit=reuseKey?.let { finiteReuse?.fragmentHit(it,fragmentBudget,network,
                 optional=seek==null && speculativeOpen(),rewindFromUs=seek?.rewindFromUs,
                 requireNetworkScope = scopedRead) }
@@ -4864,7 +4870,17 @@ internal class HevcArchiveVodSession(
                 (joinBudget > 0L || (completion?.invoke() ?: 0L) > 0L))
                 if (candidate) transfers?.successor(key, fragmentBudget) else transfers?.join(key, fragmentBudget)
             else null
-            val joined = pickerDelivery?.bytes ?: receiver?.takeIndexed(joinBudget, runway,
+            val startupReceiver = if (coldStartupProbe && key != null && receiver == null)
+                transfers?.joinColdProgramme(key, fragmentBudget, System.nanoTime()) else null
+            fun startupCurrent() = !closed && !aborted.get() && !Thread.currentThread().isInterrupted &&
+                productionEpoch == fetchEpoch && committedSeek.get() == null && !programmeMediaOpened &&
+                network == fragmentNetworkScope() && transfers === finiteReuse?.activeTransfers() &&
+                cacheTicket == finiteReuse?.fragmentTicket()
+            val startupBytes = startupReceiver?.takeStartup(::startupCurrent) { earlyFlight = it }
+            if (startupReceiver != null && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_COLD_PROGRAMME_JOIN group=$number " +
+                    "result=${if (startupBytes == null) "FALLBACK" else "VALIDATED"}")
+            val joined = pickerDelivery?.bytes ?: startupBytes ?: receiver?.takeIndexed(joinBudget, runway,
                 progressiveFeed.takeIf { networkCapture?.indexed == true }, completion) { earlyFlight = it }
             if (receiver != null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_EXACT_JOIN group=$number lane=$i " +
@@ -4873,7 +4889,7 @@ internal class HevcArchiveVodSession(
             // The producer stores before withdrawing its flight. If it
             // finished between lookup and subscription, recover that exact
             // entry before starting a second transfer for the same segment.
-            if ((candidate || joinBudget > 0L) && key != null && hit == null && joined == null &&
+            if ((candidate || coldStartupProbe || joinBudget > 0L) && key != null && hit == null && joined == null &&
                 finiteReuse?.hasCameraFragments(listOf(key.media), fragmentBudget, key.network) == true) {
                 hit = finiteReuse.fragmentHit(key.media, fragmentBudget, key.network,
                     optional = seek == null && speculativeOpen(), rewindFromUs = seek?.rewindFromUs,
@@ -4885,7 +4901,8 @@ internal class HevcArchiveVodSession(
             }
             if (joined != null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_JOINED_TRANSFER group=$number lane=$i bytes=${joined.size}")
-            if ((residentOnly || reuseOnly || joined != null || (key != null && candidate)) &&
+            if (coldStartupProbe && (hit != null || startupBytes != null) && !startupCurrent() ||
+                (residentOnly || reuseOnly || joined != null || (key != null && candidate)) &&
                 (closed || aborted.get() || Thread.currentThread().isInterrupted ||
                     network != fragmentNetworkScope() || transfers !== finiteReuse?.activeTransfers() ||
                     residentOnly && cacheTicket != finiteReuse?.fragmentTicket() ||

@@ -925,7 +925,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         val task = coroutineContext[kotlinx.coroutines.Job]
                         try {
                             runInterruptible {
-                                readEarlyCamera(exact,target,0,null,pending=binding) {
+                                readEarlyCamera(exact,target,0,null,pending=binding,coldProgramme=true) {
                                     task?.isActive == true && network == metadataScope()
                                 }
                             }
@@ -1505,6 +1505,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 replay: FiniteArchiveMetadataReuse.Scope? = null,
                                 pending: ArchiveCameraInit<CameraMap>? = null,
                                 programme: Boolean = false,
+                                coldProgramme: Boolean = false,
                                 afterReservation: (() -> Unit)? = null,
                                 spareRead: () -> Boolean = { false },
                                 bodyAdmission: (() -> Boolean)? = null,
@@ -1552,7 +1553,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (!current() || (programme && !flights.vacantForTrial(resource)) || !binding.attach { init ->
                     val key = resource.key(init.digest)
                     if (init.network != network || !current() || reuse.hasFragments(listOf(key), budget, network)) null
-                    else flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label, target.programmeStartUs))
+                    else flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label, target.programmeStartUs),
+                        coldProgramme = coldProgramme)
                 }) return
             afterReservation?.invoke()
             // Registration may run while a programme refill takes the last

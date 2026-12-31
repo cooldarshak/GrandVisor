@@ -22,7 +22,7 @@ internal class ArchiveFragmentFlights {
     private val receivers = mutableSetOf<Receiver>()
     private var retired = false
 
-    inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
+    inner class Publisher internal constructor(private val key: Key, internal val coldProgramme: Boolean) : AutoCloseable {
         internal fun matches(body: FiniteArchiveMetadataReuse.CameraBody) = key.media.body() == body
         internal val waiting = mutableSetOf<Receiver>()
         // Notification only. Always revalidate epoch, body and clock after wake.
@@ -362,6 +362,10 @@ internal class ArchiveFragmentFlights {
                       onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? =
             takeIndexed(timeoutMs, runwayMs, null, onEarly = onEarly)
 
+        fun takeStartup(current: () -> Boolean,
+                        onEarly: (FiniteArchiveMetadataReuse.FragmentUsage) -> Unit): ByteArray? =
+            takeUntil(MAX_EXTENSION_MS, { if (current()) source.extension(limit) else 0L }, onEarly)
+
         // Only for private indexed reconstruction. The observer cannot publish
         // media before finish validates the exact entity, network and expiry.
         internal fun takeIndexed(timeoutMs: Long, runwayMs: (() -> Long)?, observer: ProgressiveReadObserver?,
@@ -468,9 +472,9 @@ internal class ArchiveFragmentFlights {
     @Synchronized internal fun vacantForTrial(body: FiniteArchiveMetadataReuse.CameraBody) =
         !retired && active.keys.none { it.media.body() == body } && receivers.none { it.matches(body) }
 
-    @Synchronized fun publish(key: Key): Publisher? {
+    @Synchronized fun publish(key: Key, coldProgramme: Boolean = false): Publisher? {
         if (retired || active.size >= MAX_FLIGHTS || key in active) return null
-        return Publisher(key).also { active[key] = it }
+        return Publisher(key, coldProgramme).also { active[key] = it }
     }
 
     // A duplicate prefetch job can exit before the original publisher.
@@ -482,6 +486,15 @@ internal class ArchiveFragmentFlights {
         !retired && active[key]?.advancingBody(limit, nowNs) == true
 
     fun join(key: Key, limit: Long): Receiver? = subscribe(key,limit,1)
+
+    // Cold startup can use its already progressing programme read. A
+    // header, incomplete media without recent progress, or a speculative
+    // camera publisher never delay normal foreground acquisition.
+    @Synchronized fun joinColdProgramme(key: Key, limit: Long, nowNs: Long): Receiver? {
+        val source = active[key] ?: return null
+        if (!source.coldProgramme || !source.advancingBody(limit, nowNs)) return null
+        return subscribe(key, limit, 1)
+    }
 
     // During consecutive edits the outgoing candidate can still be draining
     // the exact input needed by its successor. Both consumers have their own
