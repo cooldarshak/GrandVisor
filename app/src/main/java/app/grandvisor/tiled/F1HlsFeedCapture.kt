@@ -422,6 +422,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private val clearComposition = ClearCmafArchiveComposition(fullPictures = fullPictures,
         nativeContext = nativeContext?.applicationContext, nativeRequested = nativeRequested)
     fun hasClearLayoutSource() = clearComposition.hasLayoutSource()
+    fun canPrebuildClearSuccessorLayout() = clearComposition.canPrebuildSuccessorLayout()
     fun prebuildClearSuccessorLayout() = clearComposition.prebuildSuccessorLayout()
     fun clearSuccessorLayout() = clearComposition.successorLayout()
     fun offerClearSuccessorLayout(layout: ClearCmafArchiveComposition.SuccessorLayout) =

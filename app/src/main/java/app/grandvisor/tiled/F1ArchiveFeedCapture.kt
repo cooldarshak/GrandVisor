@@ -38,7 +38,6 @@ internal class F1ArchiveFeedCapture(
     }
     @Volatile private var rollingGroup: String? = null
     private var preparedSuccessor: PreparedSuccessor? = null
-    private var lastLayoutAttemptMs = -3_200L
     private data class PreparedSuccessor(
         val protected: ProtectedHevcLiveComposition.SuccessorParameters?,
         val clear: ClearCmafArchiveComposition.SuccessorLayout?,
@@ -83,15 +82,15 @@ internal class F1ArchiveFeedCapture(
 
     fun prebuildRollingSuccessor() {
         val group = rollingGroup ?: return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastLayoutAttemptMs < 3_200L ||
-            !ProtectedHevcLiveComposition.hasOutput(group) && hlsCapture?.hasClearLayoutSource() != true) return
-        lastLayoutAttemptMs = now
+        val clear = hlsCapture?.hasClearLayoutSource() == true
+        val eligible = if (clear) hlsCapture?.canPrebuildClearSuccessorLayout() == true
+            else ProtectedHevcLiveComposition.canPrebuildSuccessorParameters(group)
+        if (!eligible) return
         PrebuiltCameraCut.submit {
-            if (rollingGroup == group) {
-                if (hlsCapture?.hasClearLayoutSource() == true) hls.prebuildClearSuccessorLayout()
-                else ProtectedHevcLiveComposition.prebuildSuccessorParameters(group)
-            }
+            if (rollingGroup != group) return@submit
+            if (clear) hlsCapture?.prebuildClearSuccessorLayout()
+            else if (hlsCapture?.hasClearLayoutSource() != true)
+                ProtectedHevcLiveComposition.prebuildSuccessorParameters(group)
         }
     }
 

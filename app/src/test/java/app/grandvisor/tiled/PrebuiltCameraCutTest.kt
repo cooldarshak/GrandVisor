@@ -76,6 +76,31 @@ class PrebuiltCameraCutTest {
         assertEquals(listOf(1, 3, 4), calls)
     }
 
+    @Test fun replacedRollingPreparationDoesNotChargeTheRetryWindow() {
+        var now = 100L
+        val scheduled = mutableListOf<Runnable>()
+        val worker = LatestCutWorker { scheduled.add(it) }
+        val retry = RollingLayoutRetry { now }
+        worker.submit {}
+        worker.submit { retry.start(1L) }
+        worker.submit {}
+        scheduled.single().run()
+        assertTrue(retry.canStart(1L))
+
+        worker.submit {
+            assertTrue(retry.start(1L))
+            assertFalse(retry.start(1L))
+        }
+        now = 500L
+        scheduled.last().run()
+        now = 3_699L
+        assertFalse(retry.canStart(1L))
+        assertTrue(retry.canStart(2L))
+        assertTrue(retry.start(2L))
+        now = 6_899L
+        assertTrue(retry.canStart(2L))
+    }
+
     @Test fun onlyIdenticalFailedInputsAreThrottled() {
         val retry = CutRetry()
         val owner = Any()

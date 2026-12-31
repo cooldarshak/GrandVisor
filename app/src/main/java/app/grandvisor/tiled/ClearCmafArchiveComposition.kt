@@ -54,16 +54,24 @@ internal class ClearCmafArchiveComposition(
         val rows: Int,
     )
     internal class SuccessorLayout(val key: LayoutKey, val plan: LayoutPlan)
-    private class LayoutSource(val key: LayoutKey, val sets: List<HevcMixedArchiveAtlasPlan.Source>)
+    private class LayoutSource(val key: LayoutKey, val sets: List<HevcMixedArchiveAtlasPlan.Source>) {
+        val retry = RollingLayoutRetry()
+    }
     @Volatile private var layoutSource: LayoutSource? = null
     @Volatile private var nextLayout: Pair<LayoutSource, SuccessorLayout>? = null
     private var offeredLayout: SuccessorLayout? = null
 
     fun hasLayoutSource() = layoutSource != null
 
+    private fun needsSuccessor(source: LayoutSource): Boolean =
+        source.sets.size in 2..7 && nextLayout?.first !== source
+
+    fun canPrebuildSuccessorLayout(): Boolean =
+        layoutSource?.let { needsSuccessor(it) && it.retry.canStart() } == true
+
     fun prebuildSuccessorLayout() {
         val current = layoutSource ?: return
-        if (current.sets.size !in 2..7 || nextLayout?.first === current) return
+        if (!needsSuccessor(current) || !current.retry.start()) return
         val donor = current.sets.indexOfLast { it.sps.displayHeight == 540 }.takeIf { it >= 0 }
             ?: current.sets.lastIndex
         val sets = current.sets + current.sets[donor]

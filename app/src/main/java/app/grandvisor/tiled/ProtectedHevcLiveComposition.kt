@@ -246,6 +246,7 @@ internal object ProtectedHevcLiveComposition {
         var nativeParameterEpoch = -1L
         var progressiveGeometry: ProgressiveGeometry? = null
         @Volatile var successorParameters: SuccessorParameters? = null
+        val successorRetry = RollingLayoutRetry()
         var stagedParameterKey: Pair<List<List<String>>, HevcOutputParameterSetWriter.Request>? = null
         val feeds = labels.associateWith(::FeedState)
         @Volatile var status: String = "WAITING_FOR_ACTIVE_PROTECTED_INIT_SEGMENTS"
@@ -345,15 +346,25 @@ internal object ProtectedHevcLiveComposition {
         val sourceEpoch: Long,
     )
 
+    private fun needsSuccessor(session: Session, epoch: Long): Boolean =
+        !session.retired && session.requireNativeOutput && session.hasPublishedOutput &&
+            session.labels.size in 2..7 && session.successorParameters?.sourceEpoch != epoch
+
+    fun canPrebuildSuccessorParameters(group: String): Boolean = sessionIndex[group]?.let { session ->
+        val epoch = session.nativeEpoch.get()
+        needsSuccessor(session, epoch) && session.successorRetry.canStart(epoch)
+    } == true
+
     fun prebuildSuccessorParameters(group: String) {
         val inputs = synchronized(this) {
-            val session = sessions[group]?.takeIf { !it.retired && it.requireNativeOutput &&
-                it.hasPublishedOutput && it.labels.size in 2..7 &&
-                it.successorParameters?.sourceEpoch != it.nativeEpoch.get() } ?: return
+            val session = sessions[group] ?: return
+            val epoch = session.nativeEpoch.get()
+            if (!needsSuccessor(session, epoch) || !session.successorRetry.canStart(epoch)) return
             val configurations = session.labels.map { label ->
                 session.feeds.getValue(label).track?.hevcConfiguration ?: return
             }
-            Triple(session, configurations, session.nativeEpoch.get())
+            if (!session.successorRetry.start(epoch)) return
+            Triple(session, configurations, epoch)
         }
         val (session, configurations, epoch) = inputs
         val standby = configurations.lastOrNull { it.sps.singleOrNull()?.displayHeight == 540 }
