@@ -3837,6 +3837,7 @@ class ProductionWiringTests(unittest.TestCase):
             ("private fun maintainCameraHeaders(", "internal fun pickerOnboards("),
             ("private fun refreshPickerViewport(", "private fun settlePickerLane("),
             ("internal fun preparePredictedCamera(", "private fun preparePublishedWindows("),
+            ("private fun preparePublishedWindows(", "private fun liveOfferReady("),
             ("private fun prepareParallelCameras(", "private fun takeDirectorCoverageWarm("),
         ]:
             with self.subTest(start=start):
@@ -3858,6 +3859,10 @@ class ProductionWiringTests(unittest.TestCase):
                 for publisher in ["startArchiveSingleDecoderComposition(",
                                   "prepareNativeComposedCast(", "prepareColdNativeDirector(", "addFeeds("]:
                     self.assertNotIn(publisher, work)
+        rolling = state.split("private fun preparePublishedWindows(", 1)[1].split("private fun liveOfferReady(", 1)[0]
+        self.assertIn("previous.incumbentOwners == owners", rolling)
+        self.assertIn("proof.covers(prepared.probes, requested, now, feeds[owners.size + index])", rolling)
+        self.assertIn("publishedFeedHandoff !== prepared", rolling)
         press = state.split("internal fun pickerPressIntent(", 1)[1].split("private fun pickerMetadataHeight(", 1)[0]
         self.assertLess(press.index("if (hintOnly) return"), press.index("prepareSelectedOnboard(sheet, channel)"))
         self.assertIn("pickerPressIntent(sheet, hint, pressed = true, hintOnly = true)", state)

@@ -18,6 +18,31 @@ class RollingFeedPreparationTest {
     private fun staged(responseExpiry: Long = 2_500, snapshot: DefaultNetworkEpochReducer.Snapshot = network) =
         RollingFeedHandoff(programme, authority, snapshot, 1_000, responseExpiry, window, body)
 
+    @Test fun retainedReadinessStaysBoundToTheOriginalProbeAndExpiry() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val second = programme.copy(label = "other", manifestUrl = "https://example.test/other.mpd")
+        val probe = object : RollingFeedPreparation {
+            override val window = this@RollingFeedPreparationTest.window
+            override fun reusable(nowMs: Long) = nowMs < 2_000L
+            override fun close() = Unit
+        }
+        pool.retain(listOf(programme), 1_000)
+        assertSame(window, pool.acquire(this, programme, 2_500) { probe })
+        val proof = PublishedWindowProof(programme, probe, untilUtcMs = 9_000, expiresAtMs = 1_800)
+        pool.retain(listOf(second, programme), 1_100)
+        assertTrue(proof.covers(pool.ready, 9_000, 1_100))
+        assertFalse(proof.covers(pool.ready, 9_001, 1_100))
+        assertFalse(proof.covers(pool.ready, 9_000, 1_800))
+        assertFalse(proof.covers(pool.ready, 9_000, 1_100, programme.copy(preferredHeight = 720)))
+        assertFalse(PublishedWindowProof(programme, probe, 9_000, 3_000).covers(pool.ready, 9_000, 2_000))
+        assertSame(probe, pool.ready.remove(programme))
+        assertFalse(proof.covers(pool.ready, 9_000, 1_100))
+        val replacement = object : RollingFeedPreparation by probe {}
+        assertSame(window, pool.acquire(this, programme, 2_500) { replacement })
+        assertFalse(proof.covers(pool.ready, 9_000, 1_100))
+        pool.close()
+    }
+
     @Test fun directorSharesManualPermitAndCannotRenameOrRetirePickerClaim() = runBlocking<Unit> {
         val pool = PublishedReadPool(1) { 1000L }
         val picker = listOf(programme)

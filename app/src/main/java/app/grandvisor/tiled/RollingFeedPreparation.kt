@@ -20,6 +20,20 @@ internal interface RollingFeedPreparation : AutoCloseable {
     fun reusable(nowMs:Long):Boolean
 }
 
+/** An overlap measured against an incumbent, tied to the original single-use
+ * probe. A new shortlist cannot refresh its time window or substitute a probe. */
+internal class PublishedWindowProof(
+    private val feed: F1DashFeedCapture.Feed,
+    private val probe: RollingFeedPreparation,
+    private val untilUtcMs: Long,
+    private val expiresAtMs: Long,
+) {
+    fun covers(ready: Map<F1DashFeedCapture.Feed, RollingFeedPreparation>, utcMs: Long, nowMs: Long,
+               expected: F1DashFeedCapture.Feed = feed): Boolean =
+        expected == feed && utcMs <= untilUtcMs && nowMs < expiresAtMs &&
+            ready[feed] === probe && probe.reusable(nowMs)
+}
+
 internal class RollingFeedAuthority(
     private val userAgent: String,
     private val ascendon: String,

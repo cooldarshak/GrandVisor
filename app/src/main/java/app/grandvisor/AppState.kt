@@ -24010,13 +24010,14 @@ class AppState(
     private var adoptedLiveSheet: FeedPicker? = null
     private var livePreparedAt = 0L
     private var livePreparedChannels: List<Channel> = emptyList()
-    private val livePreparedUntil = mutableMapOf<Channel,Long>()
+    private val livePreparedWindows = mutableMapOf<Channel,app.grandvisor.tiled.PublishedWindowProof>()
     private var livePreparedCurrent: (() -> Boolean)? = null
     private class PublishedFeedHandoff(
         val content: Long,
         val receiver: Boolean,
         val transport: androidx.media3.datasource.DataSource.Factory?,
         val pool: app.grandvisor.tiled.PublishedReadPool,
+        val incumbentOwners: List<Pair<Int, FeedPlayer>>,
         val primary: List<F1DashFeedCapture.Feed>,
         val resourceCurrent: () -> Boolean,
         val authorized: () -> Boolean,
@@ -24066,7 +24067,7 @@ class AppState(
         livePreparedChannels = emptyList()
         adoptedLiveSheet = null
         livePreparedCurrent = null
-        livePreparedUntil.clear()
+        livePreparedWindows.clear()
     }
 
     internal fun predictionLeadMs(displayed: Long): Long {
@@ -24313,6 +24314,9 @@ class AppState(
             if (app.grandvisor.tiled.PublishedProbeReuse.skipLookup(
                     livePreparation?.isActive==true,now-livePreparedAt,complete)) return
         }
+        val priorWindows = if (!replay && previous != null && livePreparedWindows.isNotEmpty() &&
+            previous.incumbentOwners == owners && previous.primary.take(owners.size) == feeds.take(owners.size) &&
+            livePreparedCurrent?.invoke() == true) livePreparedWindows.toMap() else emptyMap()
         publishedFeedHandoff?.directorWork?.cancel()
         livePreparation?.cancel()
         val transport = if (receiver) {
@@ -24331,7 +24335,7 @@ class AppState(
             ?: app.grandvisor.tiled.PublishedReadPool(concurrency)
         pool.retain(feeds,now)
         pool.resize(concurrency)
-        val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,feeds,::resourceCurrent) {
+        val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,owners,feeds,::resourceCurrent) {
             (cameraRecovery.level>=CameraLevel.METADATA || urgent && cameraRecovery.reason=="INPUT") &&
                 authorized() && android.os.SystemClock.elapsedRealtime() - now in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }
@@ -24345,15 +24349,23 @@ class AppState(
         adoptedLiveSheet = null
         livePreparedAt = now
         livePreparedChannels = channels
-        livePreparedUntil.clear()
+        livePreparedWindows.clear()
         livePreparedCurrent = ::current
+        if (priorWindows.isNotEmpty()) mapTimeMs()?.let { displayed ->
+            channels.forEachIndexed { index, channel ->
+                val proof = priorWindows[channel] ?: return@forEachIndexed
+                val requested = maxOf(displayed, due[channel] ?: shot?.preparationUtc ?: displayed)
+                if (proof.covers(prepared.probes, requested, now, feeds[owners.size + index]))
+                    livePreparedWindows[channel] = proof
+            }
+        }
         livePreparation = scope.launch {
             if (fast && DiagnosticLogs.recording) logCameraSpan(
                 "A12_ACQUISITION stage=MANIFEST reserveMs=$allowance limit=$concurrency replay=$replay receiver=$receiver")
             var reused = 0
             suspend fun window(index: Int): app.grandvisor.tiled.PublishedMediaWindow? {
                 try {
-                    if (!current() || livePreparedAt != now || !directorLiveProgrammeHasReserve()) return null
+                    if (!current() || publishedFeedHandoff !== prepared || !directorLiveProgrammeHasReserve()) return null
                     prepared.probes[feeds[index]]?.takeIf { it.reusable(android.os.SystemClock.elapsedRealtime()) }
                         ?.let { return it.window }
                     val player = owners.getOrNull(index)?.second?.playerOrNull
@@ -24367,7 +24379,7 @@ class AppState(
                             app.grandvisor.tiled.PublishedMediaWindow.playing(
                                 manifest,format.id,format.height,System.currentTimeMillis())
                         }
-                        if (!current() || livePreparedAt != now) return null
+                        if (!current() || publishedFeedHandoff !== prepared) return null
                         if (active != null) {
                             reused++
                             return active
@@ -24418,7 +24430,7 @@ class AppState(
                 channels.forEachIndexed { index, channel ->
                     launch candidate@{
                         val incoming = candidates[index].await() ?: return@candidate
-                        if (!current() || livePreparedAt != now) return@candidate
+                        if (!current() || publishedFeedHandoff !== prepared) return@candidate
                         val displayed = mapTimeMs() ?: return@candidate
                         val programmeUtc = if (receiver) {
                             val sampled = pairedPlaybackClock(localCast) ?: return@candidate
@@ -24427,22 +24439,31 @@ class AppState(
                         val lead = app.grandvisor.tiled.PublishedMediaWindow.lead(programmeUtc,baseline + incoming,
                             reserveMs = 500L)
                         val requestedUtc = due[channel] ?: shot?.preparationUtc ?: displayed
-                        if (lead > 0 && requestedUtc <= displayed + lead)
-                            livePreparedUntil[channel] = displayed + lead
+                        val feed = feeds[owners.size + index]
+                        val probe = prepared.probes[feed]?.takeIf { it.window === incoming }
+                        if (probe != null && lead > 0 && requestedUtc <= displayed + lead)
+                            livePreparedWindows[channel] =
+                                app.grandvisor.tiled.PublishedWindowProof(feed, probe, displayed + lead,
+                                    now + PickerWarmSelectionPolicy.PICKER_BUDGET_MS)
                         if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                            "A6_PUBLISHED tracks=${baseline.size+1} leadMs=$lead usable=${channel in livePreparedUntil} " +
+                            "A6_PUBLISHED tracks=${baseline.size+1} leadMs=$lead usable=${liveOfferReady(channel, requestedUtc)} " +
                                 "driver=${channel.racingNumber} receiver=$receiver")
                     }
                 }
             }
-            if (DiagnosticLogs.recording && livePreparedAt == now) android.util.Log.i("PitwallPlanT",
-                "A6_LIVE_WINDOWS active=$reused inherited=$inherited requested=${feeds.size} ready=${livePreparedUntil.size}")
+            if (DiagnosticLogs.recording && publishedFeedHandoff === prepared) android.util.Log.i("PitwallPlanT",
+                "A6_LIVE_WINDOWS active=$reused inherited=$inherited requested=${feeds.size} ready=${livePreparedWindows.size}")
         }
     }
 
-    private fun liveOfferReady(channel: Channel, utc: Long) = isLive && channel in livePreparedChannels &&
-        utc <= (livePreparedUntil[channel] ?: Long.MIN_VALUE) && android.os.SystemClock.elapsedRealtime()-livePreparedAt in
-            0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS && livePreparedCurrent?.invoke() == true
+    private fun liveOfferReady(channel: Channel, utc: Long): Boolean {
+        if (!isLive || channel !in livePreparedChannels) return false
+        val proof = livePreparedWindows[channel] ?: return false
+        val prepared = publishedFeedHandoff ?: return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        return now - livePreparedAt in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS &&
+            proof.covers(prepared.probes, utc, now) && livePreparedCurrent?.invoke() == true
+    }
 
     private val parallelCameras = ParallelCameraPreparation<CameraParent>(workers = 4)
 
