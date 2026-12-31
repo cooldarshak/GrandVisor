@@ -785,6 +785,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         runningFrameRate: Double? = null,
         coldFitOnboards: Set<String> = emptySet(),
         earlyPrior: ((PickerMediaWindow) -> PickerMediaWindow?)? = null,
+        relayProbePosition: (suspend () -> Long)? = null,
     ): HevcArchiveVodSession {
         if (actionTrace != null) {
             actionTrace.switchTiming.verifyLaneOrder(feeds.map { it.label })
@@ -1219,11 +1220,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val earlyAudio = ladders.singleOrNull()?.audio
                 ?: commonLadders.singleOrNull()?.let(::startProgrammeAudio)
             var usedStartAudio = false
-            val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
+            val (selected, playlists, inits, probeIndexes, fittedWidth, fittedPositionMs) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.video },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
                 wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate,
-                coldFitOnboards - exactHeights.keys - clockLabel)
+                coldFitOnboards - exactHeights.keys - clockLabel, relayProbePosition)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -1415,7 +1416,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     // seconds. Read the still-playing owner's clock only now, before
                     // selecting the first media group, not at the UI request.
                     val observedClock=startupClock?.invoke()
-                    val probePosition=observedClock?.positionMs?:positionMs
+                    val probePosition=observedClock?.positionMs?:fittedPositionMs
                     val probeStartedMs = android.os.SystemClock.elapsedRealtime()
                     if (observedClock?.upcomingCameraChange == true && preparedSession.adaptiveVideoEligible) {
                         preparedSession.prepareMovingCamera(observedClock, startupClock) { lane, target ->
@@ -1461,7 +1462,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_STARTUP_PHASES feeds=${feeds.size} " +
                         "offersMs=${offersReadyMs - prepareStartedMs} videoInitMs=${videoReadyMs - offersReadyMs} " +
                         "audioMs=${audioReadyMs - sidecarsStartedMs} captionsMs=${captionReadyMs - sidecarsStartedMs} " +
-                        "probeMs=${probeReadyMs - probeStartedMs} totalMs=${preparedMs - prepareStartedMs} overlap=true startupWorkers=$startupWorkers optionalPending=${optionalOffers.keys.count(preparedSession::programmePending)} earlyAudio=$usedStartAudio")
+                        "probeMs=${probeReadyMs - probeStartedMs} relayProbeAdvanceMs=${if (relayProbePosition != null) fittedPositionMs - positionMs else 0L} " +
+                        "totalMs=${preparedMs - prepareStartedMs} overlap=true startupWorkers=$startupWorkers optionalPending=${optionalOffers.keys.count(preparedSession::programmePending)} earlyAudio=$usedStartAudio")
                 }
                 coroutineContext.ensureActive()
                 // Commit remaining entries only after full composition proof.
@@ -1698,11 +1700,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private data class FittedVod(
         val offers: List<Offer>, val playlists: List<HlsMediaPlaylist>,
         val initializations: List<Init>, val probes: List<Int>, val fittedWidth: Int,
+        val positionMs: Long,
     )
 
     private suspend fun loadFittingVod(
         perFeed: List<List<Offer>>, preferredHeight: Int, minimumHeight: Int,
-        positionMs: Long, clockLabel: String,
+        initialPositionMs: Long, clockLabel: String,
         preferredHeights: Map<String, Int> = emptyMap(),
         mediaWorkers: suspend () -> Int,
         preparedIndividual: List<LoadedVod>,
@@ -1717,6 +1720,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         quickOnboards: Set<String>,
         runningFrameRate: Double?,
         coldFitOnboards: Set<String>,
+        relayProbePosition: (suspend () -> Long)?,
     ): FittedVod {
         var offers = perFeed
         var firstFit = true
@@ -1766,6 +1770,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     "HLS AES-128 full-segment encryption is unsupported; no key is requested"
                 }
             }
+            // The active receiver can advance across a group while its successor
+            // loads playlists. Use one position for both map and sample validation.
+            val positionMs = relayProbePosition?.invoke() ?: initialPositionMs
             val probes = probeSegmentIndexes(selected, playlists, positionMs, clockLabel)
             // Shared was proven against every segment of this exact playlist.
             // Rotating maps still resolve at the selected probe as before.
@@ -1882,7 +1889,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // A discontinuity probe is optional. It must never replace the
                 // incumbent map (or wipe the LoadedVod bytes) while evaluating
                 // an unrelated rendition of the same driver.
-                val original = FittedVod(selected, playlists, inits, probes, requireNotNull(fittedWidth))
+                val original = FittedVod(selected, playlists, inits, probes, requireNotNull(fittedWidth), positionMs)
                 val scope = metadataScope()
                 val ticket = finiteReuse?.fragmentTicket()
                 if (finiteReuse != null && (scope == null || ticket == null)) return original
@@ -1992,14 +1999,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     replacements.keys.forEach { inits[it].bytes.fill(0) }
                     android.util.Log.i("GrandVisorSingleDecoder",
                         "CAMERA_PERIOD_ALTERNATE count=${replacements.size} inspected=${alternate.size}")
-                    return FittedVod(offersNext,listsNext,initsNext,probesNext,fittedWidth)
+                    return FittedVod(offersNext,listsNext,initsNext,probesNext,fittedWidth,positionMs)
                 } finally {
                     candidates.forEach { it?.bytes?.fill(0) }
                     held.forEach { it?.close() }
                 }
             }
             if (fits && withinLocalCap && fittedWidth != null && conflicting.isEmpty())
-                return FittedVod(selected, playlists, inits, probes, fittedWidth)
+                return FittedVod(selected, playlists, inits, probes, fittedWidth, positionMs)
             if (independent && quickOnboards.isNotEmpty() && !retriedInitialOffer) {
                 retriedInitialOffer = true
                 val retry = selected.mapIndexedNotNull { index, offer ->

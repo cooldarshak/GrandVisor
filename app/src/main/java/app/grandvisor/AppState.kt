@@ -4630,6 +4630,8 @@ class AppState(
         val previousPairedArchive = localLoadId.takeIf {
             usingLocalReceiver && castPlaybackHandedOff && castSceneConfirmed && castRelay != null && it.isNotBlank()
         }
+        val incumbentArchiveRelay = castRelay?.takeIf { previousPairedArchive != null || previousGoogleLoad != null }
+        val incumbentArchiveEpoch = hudClockEpoch
         val archiveContent = castTiles.first().contentId
         val priorQualityRelay = castRelay?.takeIf { qualityReplacement && (previousPairedArchive != null || previousGoogleLoad != null) }
         val archiveOffers = castTiles.map { it.feed.sourceStream }
@@ -4668,6 +4670,19 @@ class AppState(
                     throw IOException("The installed replay changed. The wireless picture is still playing. Retry Cast.")
                 }
                 val session = activeComposition ?: run {
+                    val relayProbePosition: (suspend () -> Long)? = incumbentArchiveRelay?.let { incumbent ->
+                        {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                val matchingLoad = if (usingLocalReceiver) localLoadId == previousPairedArchive
+                                    else googleLoadId == previousGoogleLoad && googleCastSession === originalGoogleSession &&
+                                        ownedGoogleRemoteClient() === originalGoogleReceiver
+                                if (!matchingLoad || !ownsPreparation() || castRelay !== incumbent ||
+                                    hudClockEpoch != incumbentArchiveEpoch || !castPlaybackHandedOff || !castSceneConfirmed)
+                                    throw kotlinx.coroutines.CancellationException("Cast probe owner changed")
+                                castFramePositionMs.coerceAtLeast(0L)
+                            }
+                        }
+                    }
                     val capture = F1ArchiveFeedCapture(userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty(),
                             finiteMetadataReuse = finiteArchiveMetadataReuse)
                     try {
@@ -4682,6 +4697,7 @@ class AppState(
                             autoBandwidthBps = compositionBandwidthBudget(selectedQualities),
                             primaryProgramme = requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
                             startupContext = context,
+                            relayProbePosition = relayProbePosition,
                         ).also {
                             ownedSession = it
                             it.configureNativeBudget(context)

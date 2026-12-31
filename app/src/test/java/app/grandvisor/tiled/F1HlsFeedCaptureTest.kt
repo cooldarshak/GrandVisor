@@ -802,6 +802,31 @@ class F1HlsFeedCaptureTest {
         } finally { session.close(); capture.reset() }
     }
 
+    @Test fun relayProbeUsesCurrentPositionForBothTheMapAndFirstMediaGroup() = runBlocking {
+        val files = network(2).files.toMutableMap()
+        for (index in 0 until 2) {
+            val prefix = "https://media.test/f$index/"
+            files[prefix + "later.mp4"] = files.getValue(prefix + "init.mp4")
+            files[prefix + "video.m3u8"] = files.getValue(prefix + "video.m3u8").decodeToString()
+                .replace("#EXTINF:1.0,\ns1.m4s", "#EXT-X-MAP:URI=\"later.mp4\"\n#EXTINF:1.0,\ns1.m4s")
+                .encodeToByteArray()
+        }
+        val network = Network(files)
+        val capture = F1HlsFeedCapture(network.factory)
+        try {
+            capture.prepareVod(feeds(2), 100, "channel-0", relayProbePosition = {
+                assertEquals(2, network.requested.count { it.endsWith("/video.m3u8") })
+                assertTrue(network.requested.none { it.endsWith(".m4s") })
+                1_100L
+            }).use { session ->
+                assertEquals(2, network.requested.count { it.endsWith("/later.mp4") })
+                assertEquals(2, network.requested.count { it.endsWith("/s1.m4s") })
+                assertTrue(network.requested.none { it.endsWith("/init.mp4") || it.endsWith("/s0.m4s") })
+                session.checkRelayTimeline(1_100L)
+            }
+        } finally { capture.reset() }
+    }
+
     @Test fun mismatchedFuturePeriodBlocksMovingHandoffBeforeTheNextRead() = runBlocking {
         val original = network(2)
         val files = original.files.mapValues { (uri, data) ->
