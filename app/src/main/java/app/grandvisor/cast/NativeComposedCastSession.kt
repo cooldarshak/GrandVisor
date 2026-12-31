@@ -23,6 +23,26 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runInterruptible
 import kotlin.coroutines.coroutineContext
 
+/** Video packaging consumes the verified video window. Sidecar discovery
+ * uses the same timestamp but must wait for the programme audio only. */
+internal suspend fun <V> prepareNativeCastPackage(
+    overlapVideo: Boolean, prepareVideo: suspend () -> V,
+    capturePrimary: suspend () -> Unit, captureSidecars: suspend () -> Unit,
+): V {
+    if (!overlapVideo) {
+        capturePrimary()
+        captureSidecars()
+        return prepareVideo()
+    }
+    return coroutineScope {
+        val programmeAudio = async { capturePrimary() }
+        val video = async { prepareVideo() }
+        programmeAudio.await()
+        captureSidecars()
+        video.await()
+    }
+}
+
 /** Decoder-free protected/live producer. The TV independently obtains its Widevine licence. */
 internal class NativeComposedCastSession(
     val feeds: List<F1DashFeedCapture.Feed>,
@@ -317,76 +337,89 @@ internal class NativeComposedCastSession(
                 window.fragments.forEach { it.closeRetained() }
                 return video
             }
-            // Both jobs use the same verified source timestamp. Keep primary audio
-            // ahead of alternate network work and join before publishing the package.
-            val initialVideo = if (parallelism > 1) coroutineScope {
-                val overlapStartNs = System.nanoTime()
-                val programmeAudio = async {
-                    val startedNs = System.nanoTime()
-                    runInterruptible { capturePrimary() }
-                    (System.nanoTime() - startedNs) / 1_000_000L
+            suspend fun captureSidecars() {
+                if(!captured){
+                    // Construct all owner records on the coordinator before
+                    // launching any work. Session retirement still waits for gate.
+                    val alternates=feeds.indices.filter{it!=initialAudioIndex}.map{index->
+                        index to (audioTracks[index]?:CmafCastAudio(audioReader,language,index,sidecars,{nativeRequested},sidecarMetadata)
+                            .also{audioTracks[index]=it})
+                    }
+                    val accepted = mapArchiveFeedsBounded(alternates, concurrency = parallelism) { (index, alternate) ->
+                        try {
+                            runInterruptible { alternate.capture(feeds[index].manifestUrl, sourceUs, live, programmes[feeds[index].label]) }
+                            alternate.compatibleWith(primary)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            coroutineContext.ensureActive()
+                            android.util.Log.i("PitwallCast", "NATIVE_AUDIO_ALTERNATE_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
+                            false
+                        }
+                    }
+                    alternates.forEachIndexed{i,(index,alternate)->
+                        if(!accepted[i]){audioTracks.remove(index);alternate.close()}
+                    }
+                }else{
+                    for ((index,alternate) in audioTracks){
+                        if(index==initialAudioIndex)continue
+                        coroutineContext.ensureActive()
+                        try{alternate.capture(feeds[index].manifestUrl,sourceUs,live,programmes[feeds[index].label])}
+                        catch(failure:Exception){
+                            coroutineContext.ensureActive()
+                            if(index==selectedAudioIndex)throw failure
+                            android.util.Log.w("PitwallCast","NATIVE_AUDIO_ALTERNATE_STALE index=$index type=${failure.javaClass.simpleName}")
+                        }
+                    }
                 }
-                val packageStartNs = System.nanoTime()
-                val video = prepareVideo()
-                val packageMs = (System.nanoTime() - packageStartNs) / 1_000_000L
-                val audioMs = programmeAudio.await()
-                val joinedMs = (System.nanoTime() - overlapStartNs) / 1_000_000L
-                android.util.Log.i("PitwallCast", "NATIVE_CAST_STARTUP_PACKAGE audioMs=$audioMs videoMs=$packageMs joinedMs=$joinedMs")
-                video
-            } else {
-                capturePrimary()
-                null
-            }
-            if(!captured){
-                // Construct all owner records on the coordinator before
-                // launching any work. Session retirement still waits for gate.
-                val alternates=feeds.indices.filter{it!=initialAudioIndex}.map{index->
-                    index to (audioTracks[index]?:CmafCastAudio(audioReader,language,index,sidecars,{nativeRequested},sidecarMetadata)
-                        .also{audioTracks[index]=it})
+                val captionWork=audioTracks.keys.mapNotNull{index->
+                    val feed=feeds[index]
+                    if(snapshot.actualManifests[feed.label]==ManifestProtocol.HLS&&feed.label !in programmes)null
+                    else index to textTracks.getOrPut(index) { CmafCastText(audioReader, sidecars, index, captionsPerFeed, sidecarMetadata) }
                 }
-                val accepted = mapArchiveFeedsBounded(alternates, concurrency = parallelism) { (index, alternate) ->
+                val videoStart=requireNotNull(sourceStartUs)
+                mapArchiveFeedsBounded(captionWork, concurrency = parallelism) { (index, captions) ->
                     try {
-                        runInterruptible { alternate.capture(feeds[index].manifestUrl, sourceUs, live, programmes[feeds[index].label]) }
-                        alternate.compatibleWith(primary)
+                        val feed = feeds[index]
+                        runInterruptible { captions.capture(feed.manifestUrl, sourceUs, videoStart, programmes[feed.label]) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
                         coroutineContext.ensureActive()
-                        android.util.Log.i("PitwallCast", "NATIVE_AUDIO_ALTERNATE_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
-                        false
-                    }
-                }
-                alternates.forEachIndexed{i,(index,alternate)->
-                    if(!accepted[i]){audioTracks.remove(index);alternate.close()}
-                }
-            }else{
-                for ((index,alternate) in audioTracks){
-                    if(index==initialAudioIndex)continue
-                    coroutineContext.ensureActive()
-                    try{alternate.capture(feeds[index].manifestUrl,sourceUs,live,programmes[feeds[index].label])}
-                    catch(failure:Exception){
-                        coroutineContext.ensureActive()
-                        if(index==selectedAudioIndex)throw failure
-                        android.util.Log.w("PitwallCast","NATIVE_AUDIO_ALTERNATE_STALE index=$index type=${failure.javaClass.simpleName}")
+                        android.util.Log.w("PitwallCast", "NATIVE_TEXT_MANIFEST_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
                     }
                 }
             }
-            val captionWork=audioTracks.keys.mapNotNull{index->
-                val feed=feeds[index]
-                if(snapshot.actualManifests[feed.label]==ManifestProtocol.HLS&&feed.label !in programmes)null
-                else index to textTracks.getOrPut(index) { CmafCastText(audioReader, sidecars, index, captionsPerFeed, sidecarMetadata) }
-            }
-            val videoStart=requireNotNull(sourceStartUs)
-            mapArchiveFeedsBounded(captionWork, concurrency = parallelism) { (index, captions) ->
-                try {
-                    val feed = feeds[index]
-                    runInterruptible { captions.capture(feed.manifestUrl, sourceUs, videoStart, programmes[feed.label]) }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    coroutineContext.ensureActive()
-                    android.util.Log.w("PitwallCast", "NATIVE_TEXT_MANIFEST_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
+            // Allow independent packaging to finish alongside optional
+            // sidecars, with audio and caption admission in their existing order.
+            val overlapVideo = parallelism > 1
+            val startedNs = System.nanoTime()
+            var audioMs = 0L
+            var videoMs = 0L
+            var sidecarsMs = 0L
+            var audioDoneNs = startedNs
+            var videoDoneNs = startedNs
+            val video = prepareNativeCastPackage(overlapVideo, prepareVideo = {
+                val packageStartNs = System.nanoTime()
+                prepareVideo().also {
+                    videoDoneNs = System.nanoTime()
+                    videoMs = (videoDoneNs - packageStartNs) / 1_000_000L
                 }
+            }, capturePrimary = {
+                val audioStartNs = System.nanoTime()
+                if (overlapVideo) runInterruptible { capturePrimary() } else capturePrimary()
+                audioDoneNs = System.nanoTime()
+                audioMs = (audioDoneNs - audioStartNs) / 1_000_000L
+            }, captureSidecars = {
+                val sidecarStartNs = System.nanoTime()
+                captureSidecars()
+                sidecarsMs = (System.nanoTime() - sidecarStartNs) / 1_000_000L
+            })
+            if (overlapVideo) {
+                val joinedMs = (maxOf(audioDoneNs, videoDoneNs) - startedNs) / 1_000_000L
+                val readyMs = (System.nanoTime() - startedNs) / 1_000_000L
+                android.util.Log.i("PitwallCast", "NATIVE_CAST_STARTUP_PACKAGE audioMs=$audioMs videoMs=$videoMs joinedMs=$joinedMs " +
+                    "sidecarsMs=$sidecarsMs readyMs=$readyMs")
             }
             val nextCoverage = if (!live || trackLiveHandoffCoverage) {
                 val timing=requireNotNull(CmafWindowTiming.from(window.fragments))
@@ -394,7 +427,6 @@ internal class NativeComposedCastSession(
                 val shift=Math.subtractExact(originUs,CmafWindowTiming.ticksToUs(pto,first.timescale))
                 timing.shifted(shift)
             }else null
-            val video = initialVideo ?: prepareVideo()
             val publication = CastDashPublication(video)
             for (track in audioTracks.values) track.appendTo(publication, requireNotNull(sourceStartUs))
             textTracks.values.forEach { it.appendTo(publication) }

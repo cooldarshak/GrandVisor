@@ -1542,6 +1542,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(cast.index("if (!incumbentClockReady() || !liveEdge && !next.coversHandoffClock(admittedTarget))"),
                         cast.index("loadNativeComposedCast(next"))
         self.assertLess(cast.index("next.selectAudio(latestAudio.feed.sourceStream.profileLabel)"), cast.index("loadNativeComposedCast(next"))
+        rebase = cast.split("// Keep pacing a capture that has produced no usable", 1)[1]
+        self.assertIn("if (!next.ready) kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)", rebase)
+        self.assertIn("pairedClockRevision.first { it != observedClock }", rebase)
         self.assertIn("(nativeComposedCast ?: preparingNativeCast)?.let", state)
         self.assertIn("nativeComposedCast != null || preparingNativeCast != null", state)
         benchmark = contents(prefix + "PlanRProductionBenchmark.kt")
@@ -3748,10 +3751,13 @@ class ProductionWiringTests(unittest.TestCase):
         audio = contents(base + "cast/CmafCastAudio.kt")
         text = contents(base + "cast/CmafCastText.kt")
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
-        overlap = native[native.index("val initialVideo = if (parallelism > 1) coroutineScope"):]
-        self.assertLess(overlap.index("runInterruptible { capturePrimary() }"), overlap.index("val video = prepareVideo()"))
-        self.assertLess(overlap.index("val video = prepareVideo()"), overlap.index("programmeAudio.await()"))
-        self.assertLess(overlap.index("programmeAudio.await()"), overlap.index("publication.publish(relay)"))
+        scheduling = native.split("internal suspend fun <V> prepareNativeCastPackage(", 1)[1].split("internal class NativeComposedCastSession(", 1)[0]
+        overlap = scheduling.split("return coroutineScope", 1)[1]
+        self.assertLess(overlap.index("val programmeAudio = async { capturePrimary() }"),
+                        overlap.index("val video = async { prepareVideo() }"))
+        self.assertLess(overlap.index("programmeAudio.await()"), overlap.index("captureSidecars()"))
+        self.assertLess(overlap.index("captureSidecars()"), overlap.index("video.await()"))
+        self.assertLess(native.index("val video = prepareNativeCastPackage("), native.index("publication.publish(relay)"))
         self.assertIn("alternate.compatibleWith(primary)", native)
         self.assertIn("track.appendTo(publication", native)
         self.assertIn("textTracks.values.forEach { it.appendTo(publication) }", native)

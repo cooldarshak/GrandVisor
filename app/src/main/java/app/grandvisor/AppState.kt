@@ -5920,10 +5920,15 @@ class AppState(
                             admittedTarget = if (liveEdge) initialTarget else requestedClock()
                             if (incumbentClockReady() && (liveEdge || next.coversHandoffClock(admittedTarget))) accepted = candidate
                         }
-                        // Pace repeated network misses. If the clock moved during
-                        // layout, allow one immediate rebase per new clock sample.
-                        if (accepted == null && (!next.ready || pairedClockRevision.value == observedClock))
-                            kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                        if (accepted == null) {
+                            // Keep pacing a capture that has produced no usable
+                            // media. Rebasing an existing window can wake on the
+                            // receiver clock, including a sample already delivered.
+                            if (!next.ready) kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                            else kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
+                                pairedClockRevision.first { it != observedClock }
+                            }
+                        }
                     }
                     requireNotNull(accepted)
                 }
