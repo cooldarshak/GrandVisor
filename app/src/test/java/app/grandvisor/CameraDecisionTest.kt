@@ -36,6 +36,26 @@ class CameraDecisionTest {
         }
     }
 
+    @Test fun revisionTimeoutReleasesOnlyTheBoundLocalOrReceiverPublication() {
+        for (route in 1L..3L) {
+            val decision = CameraDecision { _, _ -> -1 }
+            val remote = route == 3L
+            assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 2L, route))
+            val edit = requireNotNull(decision.current(77, 8))
+            assertTrue(edit.observeRevision(1, remote, finished = false))
+            assertTrue(edit.observeRevision(2, remote, finished = false))
+            assertFalse(edit.retireRevision(1, remote))
+            assertFalse(edit.retireRevision(2, !remote))
+            assertFalse(edit.observeRevision(1, remote, finished = true))
+            assertTrue(edit.current())
+            assertTrue(edit.retireRevision(2, remote))
+            assertNull(decision.current(77, 8))
+            assertTrue(decision.begin(77, 8, System.nanoTime(), 2, 0L, route, layoutOnly = true))
+            assertFalse(edit.retireRevision(2, remote))
+            assertNotNull(decision.current(77, 8))
+        }
+    }
+
     @Test fun verifiedHandoffReplansEarlierParentWithoutLosingLaneOriginsOrRenewingIntent() {
         for (priority in 2..3) {
             val receipts=mutableListOf<List<Long>>()

@@ -382,6 +382,7 @@ class ArchiveCompositionStartupTest {
         assertEquals("PROGRAMME_RESERVE", reason(clock.copy(programmeBufferMs = 5_999L)))
         assertFalse(progressiveMovingParentEligible(clock, 7_000_000L, 12_000_000L))
         assertFalse(progressiveMovingParentEligible(clock.copy(rendererReadUs = 6_000_000L), 6_000_000L, 12_000_000L))
+        assertEquals("PARENT_RESERVED", reason(clock.copy(reservedThroughUs = 6_000_000L)))
         assertFalse(progressiveMovingParentEligible(clock.copy(programmeBufferMs = 5_999L), 6_000_000L, 12_000_000L))
         assertFalse(progressiveMovingParentEligible(clock.copy(positionMs = 5_900L), 6_000_000L, 12_000_000L))
     }

@@ -34,6 +34,7 @@ internal fun progressiveMovingParentBlock(clock: ArchiveStartupClock, startUs: L
     val floor = app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
     return when {
         !ArchiveCameraChange.unread(startUs, clock.rendererReadUs) -> "RENDERER_READ"
+        startUs <= clock.reservedThroughUs -> "PARENT_RESERVED"
         startUs !in clock.queuedParentsUs -> "PARENT_NOT_QUEUED"
         remainingUs <= ArchiveCameraChange.indexedLeadUs(clock.speed, preparedLate) -> "PARENT_TOO_CLOSE"
         (clock.programmeBufferMs ?: 0L) < (endUs - startUs) / 1_000L + 2 * floor -> "PROGRAMME_RESERVE"

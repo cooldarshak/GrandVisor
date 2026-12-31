@@ -2149,8 +2149,17 @@ class FeedPlayer(
                         "CAMERA_AUDIO_UNDERRUN_PREVIOUS_PERIOD owner=$diagnosticId eventMs=${eventTime.realtimeMs}")
                     return
                 }
-                val graph = archiveVideoGraph ?: return
+                val graph = archiveVideoGraph
                 val now = android.os.SystemClock.elapsedRealtime()
+                if (graph == null) {
+                    // Rolling composition can use a separate audio-only
+                    // programme player. Its sink still governs optional edits.
+                    if (!remotePlaybackSuspended && audioTrackEnabled && avcLease == null &&
+                        (protectedLiveDashSource != null || videoSuppressedByProtectedComposition)) {
+                        programmeRecovery.underrun(now)
+                    }
+                    return
+                }
                 programmeRecovery.underrun(now)
                 archiveForwardBuffers.endCameraEdit()
                 graph.editReadAheadUntilMs = 0L

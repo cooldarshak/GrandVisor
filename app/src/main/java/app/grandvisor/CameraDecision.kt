@@ -80,6 +80,8 @@ internal class CameraDecision(
 
     inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long, val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
         @Volatile private var committed=false
+        private var observedRevision = -1L
+        private var observedRemote = false
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
         // The renderer callback carries a submission, not proof of continuous
@@ -96,14 +98,18 @@ internal class CameraDecision(
         fun observeRevision(revision:Long, remote:Boolean, finished:Boolean):Boolean =
             synchronized(this@CameraDecision) {
                 if (!current() || revision<=0L) return@synchronized false
-                if (!nativeActive) {
-                    if (finished) active = null
-                    return@synchronized true
+                if (finished && (revision != observedRevision || remote != observedRemote) ||
+                    !finished && revision < observedRevision) return@synchronized false
+                if (nativeActive) {
+                    val route = state[46]
+                    if (if (remote) route != 3L else route !in 1L..2L) return@synchronized false
+                    if (transition(if (finished) 10L else 9L, id, epoch,
+                            body = longArrayOf(route, revision, content, requiredMask)) != 0) return@synchronized false
                 }
-                val route=state[46]
-                if (if (remote) route!=3L else route !in 1L..2L) return@synchronized false
-                if (transition(if (finished) 10L else 9L,id,epoch,
-                        body=longArrayOf(route,revision,content,requiredMask))!=0) return@synchronized false
+                if (!finished) {
+                    observedRevision = revision
+                    observedRemote = remote
+                }
                 if (finished) {
                     freeze(this@Request)
                     armed=null
@@ -111,6 +117,21 @@ internal class CameraDecision(
                 }
                 true
             }
+        // A timed-out picture receipt revokes attribution only. It cannot
+        // release a decoder, cancel a transfer or retire a subsequent edit.
+        fun retireRevision(revision: Long, remote: Boolean): Boolean = synchronized(this@CameraDecision) {
+            if (!current() || revision <= 0L || revision != observedRevision || remote != observedRemote)
+                return@synchronized false
+            if (nativeActive) {
+                val route = state[46]
+                if (transition(11L, id, epoch, body = longArrayOf(route, revision, content, requiredMask)) != 0)
+                    return@synchronized false
+                freeze(this@Request)
+                armed = null
+                active = null
+            } else invalidate()
+            true
+        }
         // Layout observers can finish after an unrelated camera edit has begun.
         // A zero lane mask alone is insufficient: removals can also have one.
         fun retireLayout() = synchronized(this@CameraDecision) {

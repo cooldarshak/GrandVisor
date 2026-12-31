@@ -2280,7 +2280,19 @@ internal class HevcArchiveVodSession(
                 val network = fragmentNetworkScope()
                 val load=openLocalProgressive(probe,epoch,0L,C.LENGTH_UNSET.toLong(),preflight=true,dispatch=dispatch)
                 try {
-                    prefixPrepared = load.openLength(if (progressiveMoving) 2 else 1) == C.LENGTH_UNSET.toLong()
+                    prefixPrepared = if (progressiveMoving) {
+                        val parent = groups[probe]
+                        val endUs = parent.startUs + parent.durationUs
+                        load.awaitMovingPrefix(frameRate, { android.os.SystemClock.elapsedRealtime() }) {
+                            val (sample, observedNs) = cameraDemand.get() ?: return@awaitMovingPrefix null
+                            val now = System.nanoTime()
+                            val position = sample.positionMs + (now - observedNs).coerceAtLeast(0L) / 1_000_000L
+                            val fresh = sample.copy(positionMs = position)
+                            val late = lateEditUntilMs > android.os.SystemClock.elapsedRealtime()
+                            if (!progressiveMovingParentEligible(fresh, parent.startUs, endUs, late)) null
+                            else parent.startUs / 1_000L - position
+                        }
+                    } else load.openLength() == C.LENGTH_UNSET.toLong()
                 } catch (failure: IOException) {
                     closeLocalProgressive(load)
                     if (!progressiveAdaptiveDelivery || Thread.currentThread().isInterrupted ||

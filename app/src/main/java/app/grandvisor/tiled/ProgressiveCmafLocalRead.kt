@@ -159,28 +159,47 @@ internal class ProgressiveCmafLocalRead(
     private var cursor=position
     private var remaining=length
     private data class TailEstimate(val remainingMs: Long, val observedMs: Long)
-    @Volatile private var tailEstimate: TailEstimate? = null
+    private var tailEstimate: TailEstimate? = null
     @Volatile var ready=false
         private set
     init{require(position>=0L && (length>=0L || length==-1L))}
     internal enum class PreparedTransfer { QUEUED_NATIVE_UNIT, VALIDATED_PARENT }
 
-    fun observeTail(remainingMs: Long?, observedMs: Long) {
+    fun observeTail(remainingMs: Long?, observedMs: Long) = synchronized(lock) {
         tailEstimate = remainingMs?.let { TailEstimate(it, observedMs) }
+        lock.notifyAll()
+    }
+
+    private fun queuedTailFits(timeToCutMs: Long, frameRate: Double, nowMs: Long): Boolean {
+        if (pending.size < 2 || !frameRate.isFinite() || frameRate <= 0.0) return false
+        val estimate = tailEstimate ?: return false
+        val age = nowMs - estimate.observedMs
+        if (age !in 0L..ArchiveCameraChange.QUEUE_LEAD_MS) return false
+        if (estimate.remainingMs == 0L) return true
+        val pictures = 1 + (pending.size - 1) * 8
+        val bufferedMs = (pictures * 1000.0 / frameRate).toLong()
+        return estimate.remainingMs + age <= timeToCutMs + bufferedMs - ArchiveCameraChange.QUEUE_LEAD_MS
     }
 
     fun tailFits(timeToCutMs: Long, frameRate: Double, nowMs: Long): Boolean = synchronized(lock) {
-        if (closed || failure != null || !current()) return@synchronized false
-        if (complete != null) return@synchronized true
-        if (pending.size < 2 || !frameRate.isFinite() || frameRate <= 0.0) return@synchronized false
-        val estimate = tailEstimate ?: return@synchronized false
-        if (estimate.remainingMs == 0L) return@synchronized true
-        val age = nowMs - estimate.observedMs
-        if (age !in 0L..ArchiveCameraChange.QUEUE_LEAD_MS) return@synchronized false
-        val pictures = 1 + (pending.size - 1) * 8
-        val bufferedMs = (pictures * 1000.0 / frameRate).toLong()
-        estimate.remainingMs + age <= timeToCutMs + bufferedMs - ArchiveCameraChange.QUEUE_LEAD_MS
+        !closed && failure == null && current() &&
+            (complete != null || queuedTailFits(timeToCutMs, frameRate, nowMs))
     }
+
+    /** Keep the same producer when its first units beat its tail estimate.
+     * The enclosing probe owns cancellation and the original time budget.
+     * A consumed boundary can still fall back to the same indexed parent. */
+    fun awaitMovingPrefix(frameRate: Double, nowMs: () -> Long, runwayMs: () -> Long?): Boolean =
+        synchronized(lock) {
+            while (true) {
+                checkCurrent()
+                if (complete != null) return@synchronized false
+                val runway = runwayMs()
+                if (runway != null && queuedTailFits(runway, frameRate, nowMs())) return@synchronized true
+                await()
+            }
+            @Suppress("UNREACHABLE_CODE") false
+        }
 
     /** Snapshot the resource available at handoff. A queued unit does not
      * establish that Media3 read it before the network finished. */

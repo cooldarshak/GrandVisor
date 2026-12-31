@@ -110,6 +110,39 @@ class ProgressiveCmafLocalReadTest {
         }
     }
 
+    @Test fun movingPreflightWaitsForTailOfTheSameProducer() {
+        val parent = parent()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            ProgressiveCmafLocalRead(1, 1, 0, -1, { true }, {}).use { reader ->
+                assertTrue(reader.offer(0, unit(parent, 0)))
+                assertTrue(reader.offer(1, unit(parent, 1)))
+                val waiting = java.util.concurrent.CountDownLatch(1)
+                val result = executor.submit<Boolean> {
+                    reader.awaitMovingPrefix(50.0, { 5_000L }) {
+                        waiting.countDown()
+                        400L
+                    }
+                }
+                assertTrue(waiting.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                assertFalse(result.isDone)
+                reader.observeTail(170L, 5_000L)
+                assertTrue(result.get(2, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            ProgressiveCmafLocalRead(1, 1, 0, -1, { true }, {}).use { reader ->
+                assertTrue(reader.offer(0, unit(parent, 0)))
+                val result = executor.submit<Boolean> {
+                    reader.awaitMovingPrefix(50.0, { 5_000L }) { null }
+                }
+                assertTrue(reader.finish(view(parent)))
+                assertFalse(result.get(2, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals(ProgressiveCmafLocalRead.PreparedTransfer.VALIDATED_PARENT, reader.preparedTransfer())
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun retryRangeUsesSameByteRepresentation(){
         val parent=parent()
         val read=ProgressiveCmafLocalRead(1,1,119,-1,{true},{fail("Unexpected poison")})

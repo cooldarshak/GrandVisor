@@ -246,16 +246,18 @@ class AppState(
     private var pendingLayoutSignal: Long? = null
     private var solvedLayout: Pair<Long,CameraPublication>? = null
     private var localRevisionObserver: Job? = null
-    private var layoutExpiry: Job? = null
+    private var publicationExpiry: Job? = null
 
     // Evidence watchdog only. It must never cancel a feed or block a new edit.
-    private fun expireLayout(binding: CameraPublication, afterMs: Long) {
-        layoutExpiry?.cancel()
-        layoutExpiry = scope.launch {
+    private fun expirePublication(binding: CameraPublication, afterMs: Long,
+                                  revision: Long? = null, remote: Boolean = false) {
+        publicationExpiry?.cancel()
+        publicationExpiry = scope.launch {
             kotlinx.coroutines.delay(afterMs)
+            if (revision == null) binding.request.retireLayout()
+            else if (!binding.request.retireRevision(revision, remote)) return@launch
             if (solvedLayout?.second === binding) solvedLayout = null
             if (cameraBinding === binding) cameraBinding = null
-            binding.request.retireLayout()
         }
     }
 
@@ -275,10 +277,10 @@ class AppState(
         solvedLayout = null
         if (remote) {
             cameraBinding = binding
-            expireLayout(binding,15_001L)
+            expirePublication(binding,15_001L)
         } else if (request.observeRevision(revision,remote=false,finished=false)) {
             solvedLayout = revision to binding
-            expireLayout(binding,1_440L)
+            expirePublication(binding,1_440L,revision)
         } else request.retireLayout()
     }
 
@@ -309,10 +311,10 @@ class AppState(
             binding.matches(request.content,hudClockEpoch,tiles.map { it.channel },null) &&
             matchesPublishedLanes(scene,atlas.sourceLabels)
         if (!owns()) {
-            request.retireLayout()
+            request.retireRevision(revision, remote = false)
             return
         }
-        if (request.layoutOnly) layoutExpiry?.cancel()
+        publicationExpiry?.cancel()
         localRevisionObserver?.cancel()
         localRevisionObserver = scope.launch {
             kotlinx.coroutines.withTimeoutOrNull(1_440L) {
@@ -331,7 +333,7 @@ class AppState(
                     prior = frame.ptsUs
                 }
             }
-        }.also { job -> job.invokeOnCompletion { request.retireLayout() } }
+        }.also { job -> job.invokeOnCompletion { request.retireRevision(revision, remote = false) } }
     }
 
     internal fun onClearSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene) {
@@ -789,7 +791,7 @@ class AppState(
                 selected.isNotEmpty() && selected.all { it.contentId == edit.request.content } &&
                     edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null) &&
                     edit.request.observeRevision(descriptor.sourceRevision, remote=false, finished=false)
-            }
+            }?.also { expirePublication(it, 1_440L, descriptor.sourceRevision) }
         }
         selectionTransitions.publishInstalled(binding)
         return descriptor
@@ -7589,8 +7591,8 @@ class AppState(
         cameraBinding = null
         localRevisionObserver?.cancel()
         localRevisionObserver = null
-        layoutExpiry?.cancel()
-        layoutExpiry = null
+        publicationExpiry?.cancel()
+        publicationExpiry = null
         pendingLayoutSignal = null
         solvedLayout = null
         cameraDecisions.invalidate()
@@ -12569,8 +12571,8 @@ class AppState(
         if (scene != null && labels != null) {
             if (tiles.size != windows || !matchesPublishedLanes(scene, labels)) return
             matchingReceiverPublication()?.let { binding ->
-                if (binding.dispatch(if (localChosen) localLoadId else googleLoadId,revision,System.nanoTime()) &&
-                    binding.request.layoutOnly) expireLayout(binding,15_001L)
+                if (binding.dispatch(if (localChosen) localLoadId else googleLoadId, revision, System.nanoTime()))
+                    expirePublication(binding, 15_001L, revision, remote = true)
             }
         }
         val pending = receiverObservation ?: return
@@ -23113,7 +23115,12 @@ class AppState(
             return sample.wallBaseMs?.let { abs(it - clock.utcBaseMs) <= 1L } == true &&
                 (sample.bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
         }
-        return !isLive || (tiles.singleOrNull { it.audible }?.feed?.playerOrNull?.totalBufferedDuration ?: 0L) >=
+        val programme = tiles.singleOrNull { it.audible }?.feed
+        // An audio sink underrun is possible with seconds of encoded media
+        // buffered. Pause optional camera admission during local recovery.
+        if (!castPlaybackHandedOff && (singleDecoderSceneActive || protectedRollingSceneActive) &&
+            programme?.recoveringProgramme == true) return false
+        return !isLive || (programme?.playerOrNull?.totalBufferedDuration ?: 0L) >=
             PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
     }
 

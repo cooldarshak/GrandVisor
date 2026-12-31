@@ -420,15 +420,21 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             s[PLAN] = revision;
             s[PHASE] = STAGED;
         }
-        10 if s[PHASE] == STAGED => {
+        10 | 11 if s[PHASE] == STAGED => {
             if e[5] != s[ROUTE] || e[6] != s[PLAN] || e[7] != s[SESSION]
                 || e[8] != s[REQUIRED] || s[GROUP] != -1 || s[PLAN] <= 0
             {
                 return 2;
             }
-            // These observations can establish submission only. The return
-            // transport is included in lateness, never in presentation time.
-            s[VERDICT] = if now >= s[DEADLINE] { -1 } else { 0 };
+            // Submission and expiry use the same revision fence. Neither
+            // a receipt nor abandonment certifies physical presentation.
+            s[VERDICT] = if now >= s[DEADLINE] {
+                -1
+            } else if op == 11 {
+                -2
+            } else {
+                0
+            };
             s[PHASE] = FINISHED;
         }
         _ => return 3,
@@ -583,6 +589,12 @@ mod tests {
                 assert_ne!(apply(&mut state, &event(10, &invalid)), 0);
                 assert_eq!(state, pending);
             }
+            let mut expired = pending;
+            assert_eq!(apply(&mut expired, &event(11, &[route, 7, 40, 6])), 2);
+            assert_eq!(expired, pending);
+            assert_eq!(apply(&mut expired, &event(11, &[route, 8, 40, 6])), 0);
+            assert_eq!((expired[PHASE], expired[VERDICT], expired[PUBLISHED]), (FINISHED, -2, -1));
+            assert_eq!(apply(&mut expired, &event(10, &[route, 8, 40, 6])), 2);
             let finish = event(10, &[route, 8, 40, 6]);
             assert_eq!(apply(&mut state, &finish), 0);
             assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, 0, -1));
