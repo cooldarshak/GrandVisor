@@ -41,6 +41,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let archiveOnboards=new Set();
   let retainedRequired=null;
   let preparedLayout=null;
+  let renderedLoadId=null, replacementReceivedAt=null, previousPicture=null;
   let revision=0, pendingMotion=null, loadMotion=null;
   // The receiver budget starts at message ingress. Sender intent time
   // stays on the sender's clock and includes transit in both directions.
@@ -76,10 +77,11 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   };
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
   let clockProbeEpoch=-1,clockProbeSequence=0;
-  const adopted=()=>{
+  const adopted=(expectedContent=contentId,expectedPlayback=playbackId)=>{
     let current;
     try{current=manager.getMediaInformation();}catch{return false;}
-    return (!contentId||current?.contentId===contentId)&&(!playbackId||current?.customData?.playbackId===playbackId);
+    return (!expectedContent||current?.contentId===expectedContent)&&
+      (!expectedPlayback||current?.customData?.playbackId===expectedPlayback);
   };
   const report=(message,senderId,id=playbackId,keepPicture=false)=>{
     const safe=String(message).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,180);
@@ -174,7 +176,19 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         sceneSender&&request.senderId===sceneSender&&adopted()&&
         Number.isSafeInteger(firstRevision)&&firstRevision>0?
         {id:firstRevision,accepted:received,count:next.windows.length,lanes:laneNames(next)}:null;
-      onScene(next,true,geometry);
+      // Keep the old canvas only when an authorized preparation changed
+      // encoded dimensions. That lets the first new frame be distinguished
+      // from a delayed callback for the previous load on the same element.
+      const preparedResize=staged&&renderedLoadId===playbackId&&
+        (atlas.atlasWidth!==next.atlasWidth||atlas.atlasHeight!==next.atlasHeight);
+      const sameHeldLoad=retry&&replacementReceivedAt!==null&&sameSourceAtlas(atlas,next);
+      const holdPicture=(preparedResize||sameHeldLoad)&&!handoff&&!video.ended&&!video.seeking&&
+        typeof video.requestVideoFrameCallback==='function';
+      onScene(next,true,geometry,holdPicture);
+      if(!holdPicture)previousPicture=null;
+      else if(preparedResize)previousPicture={contentId,playbackId,width:atlas.atlasWidth,height:atlas.atlasHeight};
+      replacementReceivedAt=holdPicture?received:null;
+      renderedLoadId=null;
       atlas=next;
       archiveOnboards=onboards;
       retainedRequired=required;
@@ -183,7 +197,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       bakedClockId=clockId??'';
       if(!retry)revision=0;
       pendingMotion=null;
-      loadMotion=nextMotion;
+      if(!sameHeldLoad||!holdPicture)loadMotion=nextMotion;
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing=nextTiming;timingAck='';lastResync=-1;lastGoodTiming=-1;
@@ -301,9 +315,18 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   });
   context.start({mediaElement:video,customNamespaces:{[NAMESPACE]:framework.system.MessageType.JSON}});
   const acceptsPicture=()=>!!atlas&&(baked||video.videoWidth===atlas.atlasWidth&&video.videoHeight===atlas.atlasHeight);
+  const acceptsReplacementFrame=frame=>replacementReceivedAt===null||
+    Number.isFinite(frame?.presentationTime)&&frame.presentationTime>=replacementReceivedAt&&
+    frame.presentationTime<=performance.now()&&frame.width===atlas.atlasWidth&&frame.height===atlas.atlasHeight&&
+    !video.seeking;
   return {
-    isAdopted:adopted,
+    isAdopted:()=>adopted(),
     acceptsPicture,
+    acceptsReplacementFrame,
+    acceptsIncumbentFrame:frame=>previousPicture!==null&&!video.seeking&&!video.ended&&
+      frame?.width===previousPicture.width&&frame.height===previousPicture.height&&
+      video.videoWidth===previousPicture.width&&video.videoHeight===previousPicture.height&&
+      adopted(previousPicture.contentId,previousPicture.playbackId),
     hasOutputHandoff:()=>outputHandoff,
     hasTiming:()=>!!timing.id,
     timingSnapshot:now=>{
@@ -401,10 +424,10 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(pendingMotion===proof)pendingMotion=null;
       }else proof.receipt=receipt;
     },
-    rendered:(sources,frameMediaTime,onValidated)=>{
+    rendered:(sources,frameMediaTime,onValidated,frame)=>{
       // The CAF player must have adopted this exact media, not the previous
       // load whose final frame can remain visible during preparation.
-      if(!acceptsPicture()||sources!==atlas.sources||!adopted())return false;
+      if(!acceptsPicture()||!acceptsReplacementFrame(frame)||sources!==atlas.sources||!adopted())return false;
       const positionMs=Math.round(frameMediaTime*1000);
       if((outputHandoff||bakedClockId)&&(video.seeking||!Number.isFinite(frameMediaTime)||
         !Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
@@ -432,6 +455,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       });
       // Delivery of an observation can fail independently of the draw.
       // Only a fully validated, adopted picture can uncover the canvas.
+      renderedLoadId=playbackId;
+      replacementReceivedAt=null;
+      previousPicture=null;
       onValidated?.();
       return sendObservation(bakedClock?sceneSender:undefined,{type:'rendering',sources,playbackId,
         ...(sourceCrops?{sourceCrops}:{}),

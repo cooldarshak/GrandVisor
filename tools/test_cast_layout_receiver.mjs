@@ -33,7 +33,7 @@ scheduler.request();oldLayout();assert.equal(rendered,4);assert.equal(scheduled.
 dispatch();assert.equal(rendered,5);
 scheduler.videoFrame();assert.equal(rendered,6);assert.equal(scheduled.size,0);
 assert.equal(videoTicks,2); // Layout and HUD wakes cannot claim a media frame.
-let load,custom,options,accepted,preparedGeometry,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
+let load,custom,options,accepted,preparedGeometry,heldPicture,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
 let bakedAbsoluteTime=null,bakedSeekableRange=null;
 const videoEvents=new Map();
 const video={videoWidth:2560,videoHeight:1472,addEventListener:(type,listener)=>videoEvents.set(type,listener)};
@@ -43,7 +43,7 @@ const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;
     getAbsoluteTimeForMediaTime:()=>bakedAbsoluteTime,getLiveSeekableRange:()=>bakedSeekableRange}),
   addCustomMessageListener:(ns,cb)=>{assert.equal(ns,NAMESPACE);custom=cb;},
   sendCustomMessage:(ns,sender,message)=>messages.push(message),start:o=>{options=o;}};
-const channel=attachCastScene(context,framework,video,(s,newLoad,geometry)=>{accepted=s;preparedGeometry=geometry;if(newLoad)loads++;},(e,keepPicture)=>{
+const channel=attachCastScene(context,framework,video,(s,newLoad,geometry,hold)=>{accepted=s;preparedGeometry=geometry;if(newLoad){loads++;heldPicture=hold;}},(e,keepPicture)=>{
   errors.push(e);preservedPictures.push(keepPicture);
 });
 const drawnFrame=time=>channel.drawnFrame(time,performance.now());
@@ -448,6 +448,54 @@ const geometryChanged={...clearReplacement,media:{...clearReplacement.media,cust
 assert.equal(load(geometryChanged),geometryChanged);
 assert.equal(accepted,scene);
 assert.equal(preparedCount(),beforePrepare+1);
+// A prepared change in encoded dimensions can keep the last atlas visible.
+// Neither stale CAF ownership nor a callback for the previous picture can
+// release it. The receiver makes no playback calls to acquire the new frame.
+{
+  video.requestVideoFrameCallback=()=>1;
+  video.videoWidth=scene.atlasWidth;
+  video.videoHeight=scene.atlasHeight;
+  const incumbent={...clearIncumbent,media:{...clearIncumbent.media,customData:{
+    ...clearIncumbent.media.customData,playbackId:'held-incumbent'}}};
+  const enlarged={...scene,atlasWidth:3840,atlasHeight:2176,sourceCodedWidth:1920,sourceCodedHeight:1088,
+    sourceDisplayWidth:1920,sourceDisplayHeight:1080};
+  const replacement={...clearReplacement,media:{...clearReplacement.media,customData:{
+    ...clearReplacement.media.customData,playbackId:'held-successor',pitwallScene:enlarged}}};
+  const prepare={...clearPreparation,previousId:'held-incumbent',playbackId:'held-successor',scene:enlarged};
+  assert.equal(load(incumbent),incumbent);
+  assert.equal(heldPicture,false);
+  mediaInfo=incumbent.media;
+  assert.equal(channel.rendered(4,10),true);
+  custom({senderId:'controller',data:prepare});
+  assert.equal(load(replacement),replacement);
+  assert.equal(heldPicture,true);
+  let draws=0;
+  const validated=()=>draws++;
+  const frame=(geometry=enlarged,time=performance.now())=>({
+    presentationTime:time,width:geometry.atlasWidth,height:geometry.atlasHeight});
+  assert.equal(channel.acceptsIncumbentFrame(frame(scene)),true);
+  assert.equal(channel.acceptsIncumbentFrame(frame(enlarged)),false);
+  assert.equal(channel.rendered(4,10,validated,frame()),false);
+  mediaInfo=replacement.media;
+  assert.equal(channel.acceptsIncumbentFrame(frame(scene)),false);
+  assert.equal(channel.rendered(4,10,validated,frame()),false);
+  assert.equal(load(replacement),replacement);
+  assert.equal(heldPicture,true);
+  video.videoWidth=enlarged.atlasWidth;
+  video.videoHeight=enlarged.atlasHeight;
+  assert.equal(channel.acceptsReplacementFrame(frame(enlarged,-1)),false);
+  assert.equal(channel.rendered(4,10,validated,frame(enlarged,-1)),false);
+  assert.equal(channel.rendered(4,10,validated,frame(scene)),false);
+  assert.equal(draws,0);
+  assert.equal(channel.rendered(4,10,validated,frame()),true);
+  assert.equal(draws,1);
+  assert.equal(messages.at(-1).playbackId,'held-successor');
+  assert.equal(channel.acceptsIncumbentFrame(frame(scene)),false);
+  assert.equal(channel.acceptsReplacementFrame(undefined),true);
+  delete video.requestVideoFrameCallback;
+  video.videoWidth=scene.atlasWidth;
+  video.videoHeight=scene.atlasHeight;
+}
 const varied={...scene,sourceRects:[0,1,2,3].map(i=>({x:(i%2)*1280,y:Math.floor(i/2)*736,width:1280-i*8,height:720+i*2}))};
 const mixedRequest={senderId:'controller',media:{contentId:'mixed',customData:{playbackId:'mixed-load',pitwallScene:varied}}};
 assert.equal(load(mixedRequest),mixedRequest);
@@ -584,6 +632,83 @@ assert.equal(layoutReceipts().at(-1).layoutRevision,24);
   assert.equal(loads,loadCount);
 }
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, negotiated onboard quality, decoded geometry, baked picture and load identity');
+
+// Exercise the actual receiver view with a mock CAF player and GL surface.
+// A geometry-changing LOAD must not blank or retile the incumbent picture.
+{
+  let loadScene,receive,adoptedMedia,draws=0,nextFrame=0,nextRaf=0;
+  const decoded=new Map(),raf=new Map(),listeners=new Map(),receipts=[];
+  const receiverVideo={videoWidth:scene.atlasWidth,videoHeight:scene.atlasHeight,readyState:3,
+    paused:false,seeking:false,ended:false,currentTime:20,
+    addEventListener:(type,callback)=>listeners.set(type,callback),
+    requestVideoFrameCallback:callback=>{decoded.set(++nextFrame,callback);return nextFrame;},
+    cancelVideoFrameCallback:id=>decoded.delete(id)};
+  const gl=new Proxy({
+    NO_ERROR:0,getError:()=>0,getShaderParameter:()=>true,getProgramParameter:()=>true,
+    getShaderPrecisionFormat:()=>({precision:1}),drawArrays:()=>{draws++;},
+  },{get:(value,key)=>key in value?value[key]:()=>({})});
+  const view={hidden:true,width:0,height:0,style:{},getContext:()=>gl,addEventListener(){}};
+  const status={hidden:true,textContent:''};
+  const manager={getMediaInformation:()=>adoptedMedia,setMessageInterceptor:(_,callback)=>{loadScene=callback;},
+    addEventListener(){}};
+  const receiverContext={getPlayerManager:()=>manager,addCustomMessageListener:(_,callback)=>{receive=callback;},
+    sendCustomMessage:(_,sender,message)=>receipts.push(message),start(){}};
+  const globals={
+    document:{querySelector:id=>({'#video':receiverVideo,'#scene':view,'#status':status})[id]??null},
+    window:{addEventListener(){}},innerWidth:1920,innerHeight:1080,
+    cast:{framework:{...framework,CastReceiverContext:{getInstance:()=>receiverContext}}},
+    requestAnimationFrame:callback=>{raf.set(++nextRaf,callback);return nextRaf;},
+    cancelAnimationFrame:id=>raf.delete(id),setInterval:()=>0,
+  };
+  const saved=Object.fromEntries(Object.keys(globals).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
+  for(const [key,value] of Object.entries(globals))
+    Object.defineProperty(globalThis,key,{value,configurable:true,writable:true});
+  try{
+    await import('../web/cast/receiver.mjs');
+    const nextScene={...scene,atlasWidth:3840,atlasHeight:2176,sourceCodedWidth:1920,sourceCodedHeight:1088,
+      sourceDisplayWidth:1920,sourceDisplayHeight:1080};
+    const request=(id,model)=>({senderId:'view-sender',media:{contentId:'path-'+id,
+      customData:{playbackId:id,pitwallScene:model}}});
+    const incumbent=request('view-old',scene),successor=request('view-new',nextScene);
+    const frame=(model,time=performance.now())=>{
+      assert.equal(decoded.size,1);
+      const [id,callback]=decoded.entries().next().value;
+      decoded.delete(id);
+      callback(time,{width:model.atlasWidth,height:model.atlasHeight,presentationTime:time,mediaTime:20+id/50});
+    };
+    assert.equal(loadScene(incumbent),incumbent);
+    adoptedMedia=incumbent.media;
+    listeners.get('loadeddata')();
+    frame(scene);
+    assert.equal(draws,1);
+    assert.equal(view.hidden,false);
+    receive({senderId:'view-sender',data:{type:'prepareArchiveLayout',previousId:'view-old',
+      playbackId:'view-new',scene:nextScene}});
+    assert.equal(loadScene(successor),successor);
+    assert.equal(view.hidden,false);
+    frame(scene);
+    assert.equal(draws,2);
+    adoptedMedia=successor.media;
+    frame(scene);
+    assert.equal(draws,2);
+    assert.equal(view.hidden,false);
+    receiverVideo.videoWidth=nextScene.atlasWidth;
+    receiverVideo.videoHeight=nextScene.atlasHeight;
+    frame(scene);
+    frame(nextScene,-1);
+    assert.equal(draws,2);
+    frame(nextScene);
+    assert.equal(draws,3);
+    assert.equal(view.hidden,false);
+    assert.deepEqual(receipts.filter(packet=>packet.type==='rendering').map(packet=>packet.playbackId),
+      ['view-old','view-new']);
+  }finally{
+    for(const [key,descriptor] of Object.entries(saved)){
+      if(descriptor)Object.defineProperty(globalThis,key,descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
 
 // Classification packets may arrive in prior driver order. The validated
 // receiver table is rank ordered and the actual Canvas painter starts at P1.

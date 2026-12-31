@@ -105,7 +105,7 @@ function renderTiming(fit){
   }
   if(complete)channel?.timingDrawn({version:1,epoch:f.clockEpoch,sequence:f.sequence,geometry:f.geometry,tableId:f.tableId,rows,cars,towerDrawn,mapDrawn});
 }
-let scene=null,mesh=null,reported=false,failed=false,channel=null,loadReady=false;
+let scene=null,mesh=null,reported=false,failed=false,channel=null,loadReady=false,pendingReplacement=null;
 let nextReportAt=0;
 let loadEpoch=0, frameSerial=0, uploadedFrame=null, videoCallback=null;
 let layoutRevision=0, uploadedLayout=-1,triangleCount=0,textureWidth=0,textureHeight=0,subImageEnabled=true;
@@ -114,19 +114,19 @@ const drawGate=new ReceiverDrawGate();
 const hasVideoCallback=typeof video.requestVideoFrameCallback==='function';
 const scheduler=new ReceiverFrameScheduler(cb=>requestAnimationFrame(cb),id=>cancelAnimationFrame(id),render);
 function requestDraw(){if(!failed)scheduler.request();}
-let frameMediaTime=null,frameSubmittedAt=null;
+let frameMediaTime=null,frameSubmittedAt=null,frameMetadata=null;
 function watchVideoFrame(epoch){
   if(!hasVideoCallback)return;
   videoCallback=video.requestVideoFrameCallback((_,metadata)=>{
     if(epoch!==loadEpoch||failed)return;
-    frameMediaTime=metadata.mediaTime;frameSubmittedAt=metadata.presentationTime;
+    frameMediaTime=metadata.mediaTime;frameSubmittedAt=metadata.presentationTime;frameMetadata=metadata;
     frameSerial++;
     scheduler.videoFrame();
     if(epoch===loadEpoch&&!failed)watchVideoFrame(epoch);
   });
 }
 function resetFrameOwner(waitForData=true){
-  loadEpoch++;nextReportAt=0;frameSerial=0;frameMediaTime=null;frameSubmittedAt=null;uploadedFrame=null;drawGate.invalidate();
+  loadEpoch++;nextReportAt=0;frameSerial=0;frameMediaTime=null;frameSubmittedAt=null;frameMetadata=null;uploadedFrame=null;drawGate.invalidate();
   if(waitForData)loadReady=false;
   if(videoCallback!==null&&typeof video.cancelVideoFrameCallback==='function')
     video.cancelVideoFrameCallback(videoCallback);
@@ -163,8 +163,18 @@ function initialize(){
 let resources;
 try{resources=initialize();}catch(error){failed=true;message(error.message);}
 function render(videoTick=false){
-  if(!failed&&scene&&loadReady&&video.readyState>=2&&(!channel?.hasOutputHandoff()||!video.seeking)&&
-      channel?.acceptsPicture()&&(reported||channel?.isAdopted())){
+  if(!failed&&pendingReplacement&&video.readyState>=2&&channel?.acceptsPicture()&&
+      channel.acceptsReplacementFrame(frameMetadata)&&channel.isAdopted()){
+    // Draw the actual first new frame with its mesh on this callback.
+    // Keep the original rVFC running across the CAF cut.
+    ({scene,mesh}=pendingReplacement);
+    pendingReplacement=null;
+    reported=false;loadReady=true;nextReportAt=0;layoutRevision++;uploadedFrame=null;drawGate.invalidate();
+  }
+  const drawingIncumbent=pendingReplacement!==null;
+  const matchingPicture=drawingIncumbent?channel?.acceptsIncumbentFrame(frameMetadata):
+    channel?.acceptsReplacementFrame(frameMetadata)&&channel.acceptsPicture()&&(reported||channel.isAdopted());
+  if(!failed&&scene&&loadReady&&video.readyState>=2&&matchingPicture&&(!channel.hasOutputHandoff()||!video.seeking)){
     try{
       // Logical phone coordinates stay unchanged; the TV's graphics plane sets raster size.
       if(!fitKey||fitKey[0]!==scene.width||fitKey[1]!==scene.height||
@@ -207,35 +217,46 @@ function render(videoTick=false){
         gl.drawArrays(gl.TRIANGLES,0,triangleCount);
         if(gl.getError()!==gl.NO_ERROR)throw Error('The TV could not render this HEVC video texture.');
         drawGate.presented(frame,layoutRevision,w,h);
-        if(videoTick&&hasVideoCallback&&frameSerial>0)channel?.drawnFrame(frameMediaTime,frameSubmittedAt);
+        if(!drawingIncumbent&&videoTick&&hasVideoCallback&&frameSerial>0)
+          channel.drawnFrame(frameMediaTime,frameSubmittedAt);
       }
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.
-      if(!reported&&performance.now()>=nextReportAt){
+      if(!drawingIncumbent&&!reported&&performance.now()>=nextReportAt){
         const epoch=loadEpoch;
         const delivered=channel?.rendered(scene.sources,frameMediaTime,()=>{
           if(epoch!==loadEpoch)return;
           canvas.hidden=false;message('');
           // A disconnected sender must not cause a message on every frame.
           nextReportAt=performance.now()+250;
-        });
+        },frameMetadata);
         if(epoch===loadEpoch&&delivered)reported=true;
       }
       // A missing optional timing surface cannot retire a working video owner.
-      try{renderTiming(fit);}catch{hudPanels.forEach(hideHud);hideOvertakes();}
+      if(!drawingIncumbent)
+        try{renderTiming(fit);}catch{hudPanels.forEach(hideHud);hideOvertakes();}
     }catch(error){failed=true;scheduler.cancel();canvas.hidden=true;hudPanels.forEach(hideHud);hideOvertakes();message(error.message);channel?.failed(error.message);}
   }else{hudPanels.forEach(hideHud);hideOvertakes();}
   // Older receivers without a video frame callback poll only while moving.
   if(!hasVideoCallback&&scene&&loadReady&&video.readyState>=2&&!video.paused&&!video.ended)requestDraw();
 }
 const context=cast.framework.CastReceiverContext.getInstance();
-channel=attachCastScene(context,cast.framework,video,(next,newLoad,geometry)=>{
+channel=attachCastScene(context,cast.framework,video,(next,newLoad,geometry,holdPicture)=>{
+  if((newLoad&&holdPicture&&!canvas.hidden)||(!newLoad&&pendingReplacement)){
+    pendingReplacement={scene:next,mesh:packTriangles(geometry)};
+    if(newLoad){hudPanels.forEach(hideHud);hideOvertakes(true);}
+    requestDraw();
+    return;
+  }
   if(newLoad||!sameSceneGeometry(scene,next)){
     // Pack while the previous picture is still presented. The first
     // available video callback only uploads the final mesh for this load.
     mesh=packTriangles(geometry);layoutRevision++;
   }
-  if(newLoad){reported=false;canvas.hidden=true;resetFrameOwner();hudPanels.forEach(hideHud);hideOvertakes(true);}
+  if(newLoad){
+    pendingReplacement=null;reported=false;canvas.hidden=true;
+    resetFrameOwner();hudPanels.forEach(hideHud);hideOvertakes(true);
+  }
   scene=next;
   if(!reported&&canvas.hidden)message('Loading video with the phone layout…');
   requestDraw();
@@ -245,7 +266,8 @@ channel=attachCastScene(context,cast.framework,video,(next,newLoad,geometry)=>{
 setInterval(()=>{
   if(failed)return;
   channel?.sampleStats(performance.now());
-  if(scene&&loadReady&&(!reported||channel?.hasTiming()&&(video.paused||video.readyState<3)))requestDraw();
+  if(scene&&(pendingReplacement||loadReady&&(!reported||channel?.hasTiming()&&(video.paused||video.readyState<3))))
+    requestDraw();
 },250);
 canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();failed=true;scheduler.cancel();canvas.hidden=true;hudPanels.forEach(hideHud);hideOvertakes();message('TV graphics context was lost. Reconnect Cast.');channel.failed('TV graphics context was lost.');});
 requestDraw();
