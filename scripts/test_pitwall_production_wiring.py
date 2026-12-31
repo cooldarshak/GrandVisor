@@ -3771,17 +3771,31 @@ class ProductionWiringTests(unittest.TestCase):
         base = "app/src/main/java/app/grandvisor/"
         state = contents(base + "AppState.kt")
         session = contents(base + "cast/NativeComposedCastSession.kt")
-        selector = state.split("private fun nativePassiveQualityOnboards(", 1)[1].split("private fun startNativeCastPump(", 1)[0]
+        selector = state.split("private fun passiveQualityOnboards(", 1)[1].split("private fun startNativeCastPump(", 1)[0]
         for guard in ("!tile.channel.hasBroadcastGraphics", "!tile.audible", "!tile.pinned", "!isMainTile(tile)",
                       "!settings.hasQualityOverride(label)"):
             self.assertIn(guard, selector)
         self.assertIn("incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards)", state)
-        self.assertGreaterEqual(state.count("nativePassiveQualityOnboards(selected) != eligiblePassiveOnboards"), 2)
-        self.assertIn("NativeCastQualityRecovery.improvesOnly(measuredSizes,next.measuredSizes,targets)", session)
-        self.assertIn("NativeCastQualityRecovery.hasAdvertisedUpgrade(current,target", session)
+        self.assertGreaterEqual(state.count("passiveQualityOnboards(selected) != eligiblePassiveOnboards"), 2)
+        self.assertIn("CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)", session)
+        self.assertIn("CameraReadPolicy.hasMeasuredUpgrade(current,target", session)
         preparation = state.split("private fun preparePublishedWindows(", 1)[1]
         self.assertIn("CameraReadPolicy.quality(settings.videoQualityForFeed(label)", preparation)
         self.assertIn("incoming.racingNumber != null && !incoming.isDefault,settings.hasQualityOverride(label)", preparation)
+
+    def test_a11_rolling_hls_recovery_uses_known_rungs_and_gates_the_retained_crop(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        self.assertIn("var triedOfferRevision = -1L", state)
+        recovery = state.split("suspend fun recoverHlsOffer(", 1)[1].split("var waitingSince: Long?", 1)[0]
+        self.assertIn("revision <= triedOfferRevision || cropProducer != null", recovery)
+        self.assertIn("val eligible = passiveQualityOnboards(selectedTiles)", recovery)
+        self.assertIn("protectedActualRenditions == sizes && passiveQualityOnboards(selectedTiles) == eligible", recovery)
+        self.assertIn("host.feed.nextRollingSequence(installedRepresentationId) == sequence", recovery)
+        self.assertLess(recovery.index("CameraReadPolicy.hasMeasuredUpgrade("), recovery.index("draft.read(feeds,"))
+        self.assertLess(recovery.index("CameraReadPolicy.measuredUpgradesOnly(sizes,after,targets)"),
+                        recovery.index("tryRollingCropChange("))
+        self.assertIn("if (cropProducer !== draft)", recovery)
+        self.assertNotIn("replaceRollingAtlas(", recovery)
 
     def test_post835_timing_capture_and_tls_regressions(self):
         base = "app/src/main/java/app/grandvisor/"

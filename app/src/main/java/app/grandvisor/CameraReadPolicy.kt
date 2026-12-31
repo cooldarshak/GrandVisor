@@ -33,4 +33,25 @@ internal object CameraReadPolicy {
     // global data ceiling. Neither driver role nor defaults are persisted.
     fun quality(request: VideoQuality, driver: Boolean, explicit: Boolean): VideoQuality =
         if (driver && !explicit && request.maxHeight > 540) VideoQuality.P540 else request
+
+    fun hasMeasuredUpgrade(current: Pair<Int, Int>, targetHeight: Int, offers: List<Pair<Int, Int>>): Boolean =
+        offers.any { higher(current,it,targetHeight) }
+
+    private fun higher(current: Pair<Int, Int>, candidate: Pair<Int, Int>, targetHeight: Int): Boolean =
+        candidate.first >= current.first && candidate.second > current.second && candidate.second <= targetHeight
+
+    /** A background quality cut preserves every other measured lane. */
+    fun measuredUpgradesOnly(before: Map<String, Pair<Int, Int>>, after: Map<String, Pair<Int, Int>>,
+                             targets: Map<String, Int>): Boolean {
+        if (before.isEmpty() || before.keys != after.keys) return false
+        var improved = false
+        for ((label, old) in before) {
+            val next = after.getValue(label)
+            if (next == old) continue
+            val target = targets[label] ?: return false
+            if (!higher(old,next,target)) return false
+            improved = true
+        }
+        return improved
+    }
 }

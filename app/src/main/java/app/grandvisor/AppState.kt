@@ -5734,7 +5734,7 @@ class AppState(
         val passive = passiveOwner != null
         val displacedRecovery = if (passive) null else passiveNativeQualityJob?.also { it.cancel() }
         val layoutRevision = castLayoutRevision.value
-        val eligiblePassiveOnboards = if (passive) nativePassiveQualityOnboards(selected) else null
+        val eligiblePassiveOnboards = if (passive) passiveQualityOnboards(selected) else null
         if (passive && (!qualityRetry || director != null || targetMs != null || liveEdge ||
                 nativeComposedCast !== passiveOwner || !nativeQualityWindowOpen() || eligiblePassiveOnboards.isNullOrEmpty())) return
         if (selected.any { it.feed.isDescriptorOnly }) {
@@ -5864,7 +5864,7 @@ class AppState(
                         cameraEdit != null && matchingReceiverSelection(CameraPlaybackOwner.GRANDVISOR_CAST) !== cameraEdit ||
                         passive && (castBusy || !nativeQualityWindowOpen() || layoutRevision != castLayoutRevision.value ||
                             incumbent?.audioLabel != audio.feed.sourceStream.profileLabel ||
-                            nativePassiveQualityOnboards(selected) != eligiblePassiveOnboards) ||
+                            passiveQualityOnboards(selected) != eligiblePassiveOnboards) ||
                         auth != AuthState.SIGNED_IN || api !== account || account.ascendon != token || account.entitlement != entitlement ||
                         sessions[contentId] !== sessionAuthorization || !playOfferEpoch.owns(offerEpoch) || DefaultNetworkEpoch.snapshot() != network ||
                         incumbent != null && (nativeComposedCast !== incumbent || !castSceneConfirmed || localLoadId != incumbentLoad ||
@@ -5998,7 +5998,7 @@ class AppState(
                             nativeComposedCast === next && localLoadId == nextLoadId) {
                             val stale = selection != tiles.map { it.id to it.feed } ||
                                 selected.indices.any { selected[it].feed.sourceStream !== streams[it] } ||
-                                passive && nativePassiveQualityOnboards(selected) != eligiblePassiveOnboards ||
+                                passive && passiveQualityOnboards(selected) != eligiblePassiveOnboards ||
                                 localCastSelection() != pending.requested || sourceQualities() != selectedQualities ||
                                 settings.commentary != qualityCommentary || castQualityRestartPending ||
                                 pendingNativeCastControl != null || !playing || playbackSpeed != 1f ||
@@ -6059,7 +6059,7 @@ class AppState(
         pairedProgramme.current(localConnection,localLoadId,castTimingEpoch,
             android.os.SystemClock.elapsedRealtime(),requireAudio = true)
 
-    private fun nativePassiveQualityOnboards(selected: List<Tile>): Set<String> =
+    private fun passiveQualityOnboards(selected: List<Tile>): Set<String> =
         selected.mapNotNullTo(mutableSetOf()) { tile ->
             val label = tile.feed.sourceStream.profileLabel
             label.takeIf { tile.channel.racingNumber != null && !tile.channel.isDefault &&
@@ -6102,7 +6102,7 @@ class AppState(
                                 selected.none { it.feed.isDescriptorOnly || it.channel.channelId == null } &&
                                 session.claimQualityRecovery(selected.map { it.feed.sourceStream },
                                     selected.map { qualityFor(it).targetHeight }, settings.commentary,
-                                    nativePassiveQualityOnboards(selected))) {
+                                    passiveQualityOnboards(selected))) {
                                 // Optional preparation must never reach the programme pump's STOP handler.
                                 try {
                                     prepareNativeComposedCast(selected.toList(), qualityRetry = true, passiveOwner = session)
@@ -18048,7 +18048,7 @@ class AppState(
         // Each capture remembers only the representation it actually installed.
         // A later capture may keep the same FeedPlayer and replace its MPD.
         var publishedOfferRevision = 0L
-        var triedOfferRevision = 0L
+        var triedOfferRevision = -1L
         var cropProducer: app.grandvisor.tiled.RollingQualitySuccessor? = null
         var installedRepresentationId: String? = null
         val previousRollingAtlas = if (retainedRolling) protectedRollingScene?.descriptor else null
@@ -18762,16 +18762,19 @@ class AppState(
                     // The rolling publisher must keep feeding the main player.
                     if (draining.await()) playbackWork.allowRollingRefresh(captureTicket)
                 }
-                // One private candidate per new authorized HLS ladder. Keep
+                // One private candidate for the initial authorized HLS ladder
+                // and each discovered revision. Keep
                 // both the incumbent writer and main audio untouched until a
                 // continuous, compatible suffix actually enters the store.
                 suspend fun recoverHlsOffer(position: Long): Boolean {
                     val revision = capture.recoveredOfferRevision
+                    fun foregroundIdle() = !busy && !qualityRestartPending && picker == null && cameraPublication == null &&
+                        directorPendingShot == null && selectionTransitions.pending == null && !benchmarkSeekPending && !inPip
                     if (revision <= triedOfferRevision || cropProducer != null || !growingHlsCandidate ||
                         playbackWork.capture !== capture || playbackWork.refreshing(capture) ||
                         !installedAudio.isPlaying || !installedVideo.isPlaying || !playing || browsing ||
                         pendingRemoval || castBusy || castingActive || pressurePausedFeed != null ||
-                        archiveWorkThermalStatus !in 0..2 || compositionLowMemory()) return false
+                        archiveWorkThermalStatus !in 0..2 || !foregroundIdle()) return false
                     val current = protectedRollingScene ?: return false
                     if (current.crop != null || current.submitted == null || current.descriptor.owner !== host.feed ||
                         current.sourceLabels != labels || current.installedQualities != selectedQualities) return false
@@ -18781,12 +18784,16 @@ class AppState(
                     if (spare < 500L || installedVideo.totalBufferedDuration < spare + 500L ||
                         installedAudio.totalBufferedDuration < spare + 500L) return false
                     val sizes = protectedActualRenditions
+                    if (sizes.keys != labels.toSet()) return false
                     val offers = capture.offeredSourceDimensions
-                    if (feeds.none { item ->
-                        val target = item.preferredHeight ?: return@none false
-                        val actual = sizes[item.label] ?: return@none false
-                        actual.second < target && offers[item.label].orEmpty().any { it.second == target }
-                    }) return false
+                    val eligible = passiveQualityOnboards(selectedTiles)
+                    val targets = feeds.mapNotNull { item ->
+                        val target = item.preferredHeight ?: return@mapNotNull null
+                        if (item.label !in eligible || !CameraReadPolicy.hasMeasuredUpgrade(
+                                sizes.getValue(item.label),target,offers[item.label].orEmpty())) return@mapNotNull null
+                        item.label to target
+                    }.toMap()
+                    if (targets.isEmpty() || compositionLowMemory()) return false
                     val sequence = host.feed.nextRollingSequence(installedRepresentationId) ?: return false
                     val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
                     val account = api
@@ -18796,7 +18803,9 @@ class AppState(
                     val origin = growingReference()
                     val streams = selectedTiles.map { it.feed.sourceStream }
                     fun currentOffer() = playbackWork.capture === capture && !playbackWork.refreshing(capture) &&
-                        protectedRollingScene === current && current.crop == null && playing && installedAudio.isPlaying &&
+                        protectedRollingScene === current && current.crop == null && foregroundIdle() &&
+                        protectedActualRenditions == sizes && passiveQualityOnboards(selectedTiles) == eligible &&
+                        playing && installedAudio.isPlaying &&
                         installedVideo.isPlaying && !castBusy && !castingActive && !browsing && api === account &&
                         token == account.ascendon && entitlement == account.entitlement && playOfferEpoch.owns(ticket) &&
                         capture.recoveredOfferRevision == revision && network == DefaultNetworkEpoch.snapshot() &&
@@ -18825,6 +18834,8 @@ class AppState(
                         val output = window ?: return false
                         val timing = ready.outputTiming ?: return false
                         if (timing.startUs != end || timing.endUs <= end || !currentOffer()) return false
+                        val after = output.fragments.firstOrNull()?.sourceSizes ?: return false
+                        if (!CameraReadPolicy.measuredUpgradesOnly(sizes,after,targets)) return false
                         val version = draft.capture.latestOutputVersion(draft.group) ?: return false
                         val layout = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(output, labels.size,
                             clearOutput = capture.clearOutput)
@@ -18839,6 +18850,11 @@ class AppState(
                         lastSnapshot = ready
                         recordProtectedRenditions(labels, output)
                         recordQualityOffers(selectedTiles, draft.capture.offeredSourceDimensions)
+                        if (DiagnosticLogs.recording) {
+                            val changes = after.filter { (label, size) -> sizes[label] != size }
+                            android.util.Log.i("PitwallPlayback", "A11_HLS_RECOVERY retained=true " +
+                                "before=${sizes.filterKeys { it in changes }} after=$changes scope=VALIDATED_SOURCE")
+                        }
                         return true
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled

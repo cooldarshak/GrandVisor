@@ -2,6 +2,7 @@ package app.grandvisor.cast
 
 import app.grandvisor.ManifestProtocol
 import app.grandvisor.CameraLaneRebase
+import app.grandvisor.CameraReadPolicy
 import app.grandvisor.PlayInfo
 import app.grandvisor.scene.VideoScene
 import app.grandvisor.tiled.*
@@ -130,7 +131,7 @@ internal class NativeComposedCastSession(
                 val target = feed.preferredHeight ?: return@none false
                 val current = actual[feed.label] ?: return@none false
                 feed.label in eligibleOnboards && feed.label != audioLabel &&
-                    NativeCastQualityRecovery.hasAdvertisedUpgrade(current,target,available[feed.label].orEmpty())
+                    CameraReadPolicy.hasMeasuredUpgrade(current,target,available[feed.label].orEmpty())
             }) return false
         attemptedRecovery = true
         return true
@@ -155,7 +156,7 @@ internal class NativeComposedCastSession(
             feed.preferredHeight?.takeIf { feed.label != audioLabel &&
                 (eligibleOnboards == null || feed.label in eligibleOnboards) }?.let { feed.label to it }
         }.toMap()
-        return NativeCastQualityRecovery.improvesOnly(measuredSizes,next.measuredSizes,targets)
+        return CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)
     }
 
     fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =
