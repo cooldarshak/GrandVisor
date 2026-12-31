@@ -44,13 +44,17 @@ class FcastProtocolTest {
 
     @Test fun rejectedOrClosedPlaybackLoadCannotBeReportedAsAdmitted() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val link = FcastConnection(scope, Socket(), {}, {})
+        val socket = Socket()
+        val link = FcastConnection(scope, socket, {}, {})
         try {
             // An unstarted writer is intentionally not draining the bounded queue.
             repeat(32) { assertTrue(link.sendPlaybackLoad(JSONObject().put("time", it), playing = false)) }
             assertFalse(link.tryPlaybackSample { error("A full control queue must skip optional sample creation") })
+            assertFalse(link.sendPlaybackLoad(JSONObject(),playing = true,preserveOnBackpressure = true))
+            assertFalse(socket.isClosed)
             assertTrue(link.send(FcastProtocol.TIMING,JSONObject().put("kind","health")))
             assertFalse(link.sendPlaybackLoad(JSONObject(), playing = true))
+            assertTrue(socket.isClosed)
             assertFalse(link.sendPlaybackLoad(JSONObject(), playing = false))
         } finally { link.close(); scope.cancel() }
     }

@@ -62,6 +62,19 @@ internal class CameraPublication(
         return true
     }
 
+    /** Register the revision before it can become visible to the receiver.
+     * A refused send leaves the same request eligible for a newer revision. */
+    fun dispatchTo(load: String, version: Long, nowNs: Long, send: () -> Boolean): Boolean {
+        if (!dispatch(load,version,nowNs)) return false
+        var sent = false
+        try {
+            sent = send()
+            return sent
+        } finally {
+            if (!sent) cancelDispatch(load,version)
+        }
+    }
+
     /** Only call after the receiver gate verified the load, source rectangles
      * and both advancing media timestamps. Elapsed time includes retries and
      * return transport. Never treat it as a local presentation clock. */

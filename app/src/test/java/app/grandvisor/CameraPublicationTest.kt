@@ -12,6 +12,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraPublicationTest {
+    @Test fun pairedWireSendRequiresItsStagedRevisionAndCanRetryARefusedSend() {
+        val decisions = CameraDecision { _, _ -> -1 }
+        val signal = System.nanoTime() - 1_000_000L
+        assertTrue(decisions.begin(11,7,signal,2,2,CameraPlaybackOwner.GRANDVISOR_CAST))
+        val request = requireNotNull(decisions.current(11,7))
+        val publication = CameraPublication(request,listOf(Channel("Main",1),Channel("Car",2)),Any())
+        assertFalse(publication.dispatchTo("candidate",0,signal+1) { error("Invalid revision reached the link") })
+        assertFalse(publication.dispatchTo("candidate",1,signal+2) {
+            assertFalse(publication.needsDispatch())
+            false
+        })
+        assertTrue(publication.needsDispatch())
+        assertNull(publication.receive("candidate",1,signal+3))
+        assertTrue(publication.dispatchTo("candidate",2,signal+4) { true })
+        assertTrue(decisions.begin(11,7,System.nanoTime(),3,2,CameraPlaybackOwner.GRANDVISOR_CAST))
+        assertFalse(publication.dispatchTo("candidate",3,System.nanoTime()) { error("Retired request reached the link") })
+        assertNull(publication.receive("candidate",2,System.nanoTime()))
+    }
+
     @Test fun pairedReplacementFinishesOnlyFromMovingLanesOnItsOwnLoad() {
         val decisions = CameraDecision { _, _ -> -1 }
         val signal = System.nanoTime() - 1_000_000L

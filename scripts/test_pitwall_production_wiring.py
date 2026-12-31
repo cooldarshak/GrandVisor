@@ -3137,7 +3137,9 @@ class ProductionWiringTests(unittest.TestCase):
         load = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
         self.assertIn("matchesPublishedLanes(layout, session.sourceLabels)", load)
         self.assertLess(load.index('put("pitwallCameraMotion"'), load.index("link.sendPlaybackLoad("))
-        self.assertIn("cameraEdit.dispatch(nextLoadId, revision, System.nanoTime())", load)
+        self.assertIn("else cameraEdit.takeIf { measureCamera }", load)
+        self.assertIn("publication.dispatchTo(nextLoadId,revision,System.nanoTime(),::send)", load)
+        self.assertIn("link.sendPlaybackLoad(body,playing,preserveOnBackpressure = continuationEdit)", load)
         receipt = sender.split("val nativeDrawPeer = ", 1)[1].split("if (sampleWallBase", 1)[0]
         self.assertLess(receipt.index("pairedNativeDraws.observe("),
                         receipt.index("confirmPairedCameraReplacement(nativeDrawPeer, at, receivedNs)"))
@@ -4213,7 +4215,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (completeShot) presentation?.submitted(now)", sender)
         publisher = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
         self.assertIn("val model = directed?.scene ?: base", publisher)
-        self.assertLess(publisher.index("if (sendLocalCastScene("), publisher.index("bindRetainedDirectorPublication("))
+        self.assertIn("sendRetainedDirectorLayout(directed,connection,receipt,::send)", publisher)
+        stage = sender.split("private fun sendRetainedDirectorLayout(", 1)[1].split("private fun recordPairedDirectorMotion(", 1)[0]
+        self.assertLess(stage.index("beginPairedDirectorPublication("), stage.index("publication.dispatchTo("))
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
         self.assertIn("installedScene = continuation.model", receiver)
         self.assertIn('put(if (archiveDraw) "archiveDrawSample" else "programmeSample",JSONObject()', receiver)
@@ -4228,8 +4232,11 @@ class ProductionWiringTests(unittest.TestCase):
         intent = sender.split("private fun prepareColdNativeDirector(", 1)[1].split("private fun adoptPreparedDirectorLayout(", 1)[0]
         self.assertLess(intent.index("directorEventCoverage.signalNs("), intent.index("beginPairedDirectorPublication("))
         self.assertLess(intent.index("beginPairedDirectorPublication("), intent.index("prepareNativeComposedCast("))
+        self.assertIn("beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner) ?: return false", intent)
         load = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
-        self.assertLess(load.index("link.sendPlaybackLoad("), load.index("publication.dispatch(nextLoadId,"))
+        self.assertLess(load.index("publication.dispatchTo(nextLoadId,"), load.index("if (!sent) throw"))
+        self.assertLess(load.index("if (!sent) throw"), load.index("retainedLocalLoad = retained"))
+        self.assertIn("edit.awaitIntentRetirement()", sender)
         self.assertIn("director.replacementLoadId = nextLoadId", load)
         self.assertIn("preparedDirector.replacementLoadId == renderedId", sender)
         self.assertIn("preparedDirector.ownsIntent()", sender)

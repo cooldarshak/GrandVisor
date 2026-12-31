@@ -6434,32 +6434,31 @@ class AppState(
         if (measureCamera) custom.put("pitwallCameraMotion", true)
         session.bindInstalledSources(layout, selected.map { it.feed.sourceStream } + director?.cameras.orEmpty().map { it.offer })
         val retained = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
-        if (session.qualityRecovery && (retained?.incumbent as? LocalCastMedia.Native)?.session !== nativeComposedCast)
-            throw IOException("The TV programme changed before quality recovery")
-        if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
+        val continuationEdit = session.qualityRecovery || director != null || measureCamera
+        if (continuationEdit && (nativeComposedCast == null ||
+                (retained?.incumbent as? LocalCastMedia.Native)?.session !== nativeComposedCast))
+            throw IOException("The TV programme changed before the replacement")
+        val publication = if (director != null) {
+            director.publication?.takeIf {
+                it.matches(session.contentId,director.epoch,selected.map { tile -> tile.channel },link)
+            } ?: throw kotlinx.coroutines.CancellationException("The Director request no longer owns the TV edit")
+        } else cameraEdit.takeIf { measureCamera }
+        val revision = publication?.let { ++retainedLayoutSerial }
+        fun send() = link.sendPlaybackLoad(body,playing,preserveOnBackpressure = continuationEdit)
+        val sent = if (publication != null && revision != null)
+            publication.dispatchTo(nextLoadId,revision,System.nanoTime(),::send)
+        else send()
+        if (!sent) throw IOException("TV playback load was not accepted")
         retainedLocalLoad = retained
         beginLocalCastLoad(nextLoadId, holdAudio)
-        if (measureCamera && cameraEdit != null) {
-            val revision = ++retainedLayoutSerial
-            if (cameraEdit.dispatch(nextLoadId, revision, System.nanoTime())) {
-                pairedCameraReplacement = PairedCameraReplacement(cameraEdit,nextLoadId,revision,
-                    app.grandvisor.cast.motionLanes(layout))
-                expirePublication(cameraEdit, 15_001L, revision, remote = true)
-            }
+        if (measureCamera && cameraEdit != null && revision != null) {
+            pairedCameraReplacement = PairedCameraReplacement(cameraEdit,nextLoadId,revision,
+                app.grandvisor.cast.motionLanes(layout))
+            expirePublication(cameraEdit, 15_001L, revision, remote = true)
         }
         if (director != null) {
             director.replacementLoadId = nextLoadId
-            director.publication?.let { publication ->
-                // Local coordinator revision. The paired protocol continues to
-                // identify replacement playback by the exact load ID.
-                val revision = ++retainedLayoutSerial
-                if (publication.dispatch(nextLoadId,revision,System.nanoTime())) director.replacementRevision = revision
-                else {
-                    publication.retire()
-                    director.publication = null
-                    director.cameraRequest = null
-                }
-            }
+            director.replacementRevision = revision
         }
         castSceneConfirmed = false
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_COMPOSED")
@@ -6647,13 +6646,14 @@ class AppState(
                             val receipt = if ((changesVisibility || directed != null || awaitingDecision) && localRetainedLayoutReceiptSupported &&
                                 localLoadId.isNotBlank() && connection?.secureSession != null)
                                 RetainedLayoutSubmission(localLoadId, ++retainedLayoutSerial, model.windows.size) else null
-                            if (sendLocalCastScene(model, changesVisibility || directed != null || awaitingDecision, receipt?.revision)) {
+                            fun send() = sendLocalCastScene(model, changesVisibility || directed != null || awaitingDecision, receipt?.revision)
+                            val sent = if (directed != null && directed.retained && !directed.presented)
+                                receipt != null && connection != null && sendRetainedDirectorLayout(directed,connection,receipt,::send)
+                            else send()
+                            if (sent) {
                                 if (receipt != null && connection != null) {
                                     if (directed == null) observeReceiverRevision(receipt.revision,receipt.visibleWindows,model,session.sourceLabels)
-                                    else {
-                                        directed.exposure.expect(receipt.revision)
-                                        if (directed.retained) bindRetainedDirectorPublication(directed, connection, receipt)
-                                    }
+                                    else directed.exposure.expect(receipt.revision)
                                     pairedMotionReceipt.request(connection,localLoadId,receipt.revision,receipt.visibleWindows,
                                         android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(model), sourceScene = model)
                                 } else pairedMotionReceipt.cancel()
@@ -22482,17 +22482,19 @@ class AppState(
     private class NativeDirectorPreparation(
         val view: DirectorView, val epoch: Long, val cameras: List<NativeDirectorCamera>,
         val deadlineMs: Long, val shot: DirectorShot?, val visits: List<DirectorPitVisit>,
+        initialPublication: CameraPublication,
         val isAuthorized: () -> Boolean, private val ownsIncumbent: () -> Boolean,
     ) {
         var priorPitTimes: Map<DirectorPitVisit,DirectorShotPresentation> = emptyMap()
         var priorPresentation: DirectorShotPresentation? = null
         var incomingPit: DirectorPitVisit? = null
         var eventCurrent = true
-        var cameraRequest: CameraDecision.Request? = null
-        var publication: CameraPublication? = null
+        private val cameraRequest = initialPublication.request
+        var publication: CameraPublication? = initialPublication
         var replacementLoadId: String? = null
         var replacementRevision: Long? = null
-        fun ownsIntent() = cameraRequest?.current() != false
+        fun ownsIntent() = cameraRequest.current()
+        suspend fun awaitIntentRetirement() = cameraRequest.awaitRetirement()
         fun isCurrent() = eventCurrent && android.os.SystemClock.elapsedRealtime() < deadlineMs &&
             ownsIntent() && isAuthorized() && ownsIncumbent()
     }
@@ -23260,26 +23262,24 @@ class AppState(
         return CameraPublication(request,tiles.map { it.channel },connection)
     }
 
-    private fun bindRetainedDirectorPublication(directed: NativeDirectorScene,
-                                                connection: app.grandvisor.cast.local.FcastConnection,
-                                                receipt: RetainedLayoutSubmission) {
+    private fun sendRetainedDirectorLayout(directed: NativeDirectorScene,
+                                           connection: app.grandvisor.cast.local.FcastConnection,
+                                           receipt: RetainedLayoutSubmission, send: () -> Boolean): Boolean {
         val content = directed.session.contentId
         val channels = tiles.map { it.channel }
-        directed.publication?.let { previous ->
-            if (previous.matches(content,directed.epoch,channels,connection))
-                previous.dispatch(receipt.playbackId,receipt.revision,System.nanoTime())
-            return
+        val publication = directed.publication ?: run {
+            if (directed.scene.windows.size !in 1..10) return false
+            val drivers = directed.shot?.drivers?.filterTo(mutableSetOf()) { it in directed.sources } ?: directed.sources.keys
+            val start = directorEventCoverage.signalNs(directed.epoch,cameraOutput(),directed.view.name,drivers)
+                ?.takeIf { it in 1..directed.selectedNs } ?: directed.selectedNs
+            val required = directed.scene.windows.foldIndexed(0L) { index,mask,window ->
+                if (window.source in directed.sources.values) mask or (1L shl index) else mask
+            }
+            beginPairedDirectorPublication(content,directed.epoch,start,required,connection)
+                ?.also { directed.publication = it } ?: return false
         }
-        if (directed.scene.windows.size !in 1..10) return
-        val drivers = directed.shot?.drivers?.filterTo(mutableSetOf()) { it in directed.sources } ?: directed.sources.keys
-        val start = directorEventCoverage.signalNs(directed.epoch,cameraOutput(),directed.view.name,drivers)
-            ?.takeIf { it in 1..directed.selectedNs } ?: directed.selectedNs
-        val required = directed.scene.windows.foldIndexed(0L) { index,mask,window ->
-            if (window.source in directed.sources.values) mask or (1L shl index) else mask
-        }
-        val publication = beginPairedDirectorPublication(content,directed.epoch,start,required,connection) ?: return
-        if (publication.dispatch(receipt.playbackId,receipt.revision,System.nanoTime())) directed.publication = publication
-        else publication.retire()
+        return publication.matches(content,directed.epoch,channels,connection) &&
+            publication.dispatchTo(receipt.playbackId,receipt.revision,System.nanoTime(),send)
     }
 
     private fun recordPairedDirectorMotion(directed: NativeDirectorScene, revision: Long?, now: Long) {
@@ -23334,8 +23334,13 @@ class AppState(
         val selection = localCastSelection()
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < retentionPressureUntilMs || now < nativeDirectorRetryAtMs || !ProtectedHevcLiveComposition.hasSpareSession()) return false
+        val eventDrivers = shot?.drivers?.filterTo(mutableSetOf()) { it in wanted } ?: wanted.toSet()
+        val signal = directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,eventDrivers)
+            ?.takeIf { it in 1..selectedNs } ?: selectedNs
+        val required = ((1L shl offers.size) - 1L) shl selection.size
+        val publication = beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner) ?: return false
         val cameras = offers.map { (driver, channelId, offer) -> NativeDirectorCamera(nextTileId++, driver, channelId, offer) }
-        val edit = NativeDirectorPreparation(view, epoch, cameras, now + CAST_EXTERNAL_HANDOFF_TIMEOUT_MS, shot, visits, {
+        val edit = NativeDirectorPreparation(view, epoch, cameras, now + CAST_EXTERNAL_HANDOFF_TIMEOUT_MS, shot, visits, publication, {
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
                 sessions[programme.contentId] === authorization && DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
         }, {
@@ -23347,13 +23352,7 @@ class AppState(
         edit.priorPitTimes = prior?.pitTimes?.filterKeys { it in visits }.orEmpty()
         edit.priorPresentation = prior?.takeIf { it.shot?.let { old -> shot?.sameEvent(old) } == true }?.presentation
         edit.incomingPit = visits.lastOrNull { it !in edit.priorPitTimes }
-        if (!edit.isCurrent()) return false
-        val eventDrivers = shot?.drivers?.filterTo(mutableSetOf()) { it in wanted } ?: wanted.toSet()
-        val signal = directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,eventDrivers)
-            ?.takeIf { it in 1..selectedNs } ?: selectedNs
-        val required = ((1L shl cameras.size) - 1L) shl selection.size
-        edit.publication = beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner)
-        edit.cameraRequest = edit.publication?.request
+        if (!edit.isCurrent()) { publication.retire(); return false }
         nativeDirectorPreflight = edit
         prepareNativeComposedCast(tiles.toList(), director = edit)
         if (!castBusy) { nativeDirectorPreflight = null; return false }
@@ -23391,7 +23390,9 @@ class AppState(
                             .put("retainedPlaybackId", pending.previousId))
                     return@launch
                 }
-                kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                // A newer manual request can revoke the staged TV load
+                // immediately. Keep the heartbeat for unrelated route changes.
+                kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) { edit.awaitIntentRetirement() }
             }
         }
     }

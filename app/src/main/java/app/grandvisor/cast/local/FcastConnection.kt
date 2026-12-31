@@ -212,14 +212,14 @@ internal class FcastConnection(
 
     /** Admit LOAD and its initial paused intent together. This confirms only
      * local queue acceptance, never receiver preparation or first frame. */
-    fun sendPlaybackLoad(body: JSONObject, playing: Boolean): Boolean {
+    fun sendPlaybackLoad(body: JSONObject, playing: Boolean, preserveOnBackpressure: Boolean = false): Boolean {
         if (closed.get()) return false
         val packets = buildList {
             add(FcastProtocol.Packet(FcastProtocol.PLAY, body))
             if (!playing) add(FcastProtocol.Packet(FcastProtocol.PAUSE, null))
         }
         if (enqueueControl(Outbound(packets))) return true
-        finish("CONTROL_QUEUE_FULL")
+        if (!preserveOnBackpressure) finish("CONTROL_QUEUE_FULL")
         return false
     }
 

@@ -101,6 +101,7 @@ internal class CameraDecision(
         private var observedRevision = -1L
         private var stagedNs = 0L
         private var revisionPending = false
+        private var retiredSignal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
         // The renderer callback carries a submission, not proof of continuous
@@ -109,7 +110,7 @@ internal class CameraDecision(
             if (!current() || !committed || firstNs<signal || secondNs<=firstNs || secondNs>System.nanoTime())
                 return@synchronized false
             val result=transition(6,id,epoch,body=longArrayOf(firstNs,secondNs,requiredMask,0,0))
-            if (result==0) { freeze(this@Request); active=null }
+            if (result==0) { freeze(this@Request); clearActive(this@Request) }
             result==0
         }
 
@@ -156,7 +157,7 @@ internal class CameraDecision(
             }
             freeze(this@Request,revisionSubmitted=true)
             armed = null
-            active = null
+            clearActive(this@Request)
             true
         }
         // A timed-out picture receipt revokes attribution only. It cannot
@@ -169,7 +170,7 @@ internal class CameraDecision(
                     return@synchronized false
                 freeze(this@Request)
                 armed = null
-                active = null
+                clearActive(this@Request)
             } else invalidate()
             true
         }
@@ -184,6 +185,16 @@ internal class CameraDecision(
             if (layoutOnly && current()) invalidate()
         }
         fun current() = active === this
+        suspend fun awaitRetirement() {
+            val signal = synchronized(this@CameraDecision) {
+                if (!current()) return
+                retiredSignal ?: kotlinx.coroutines.CompletableDeferred<Unit>().also { retiredSignal = it }
+            }
+            signal.await()
+        }
+        internal fun notifyRetired() {
+            retiredSignal?.complete(Unit)
+        }
         fun snapshot(epoch:Long, authorised:Boolean, decoders:Int, heat:Int, pressure:Boolean) =
             Snapshot(this,epoch,authorised,decoders,heat,pressure)
     }
@@ -219,12 +230,17 @@ internal class CameraDecision(
         return true
     }
     fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }
+    private fun clearActive(request: Request) {
+        active = null
+        request.notifyRetired()
+    }
+
     @Synchronized fun invalidate() {
         val previous=active ?: return
         armed = null
         if (transition(7,previous.id,previous.epoch)!=0) state[11]=0
         freeze(previous)
-        active=null
+        clearActive(previous)
     }
 
     // Bind callbacks to the exact plan that opened their parent. A retry

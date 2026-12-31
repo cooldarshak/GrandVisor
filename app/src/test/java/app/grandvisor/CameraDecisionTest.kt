@@ -6,10 +6,29 @@ import app.grandvisor.CameraPlaybackOwner.GOOGLE_CAST
 import app.grandvisor.CameraPlaybackOwner.GRANDVISOR_CAST
 import app.grandvisor.CameraPlaybackOwner.OTHER
 import app.grandvisor.CameraPlaybackOwner.PROTECTED_ATLAS
+import kotlinx.coroutines.async
 import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun replacingDirectorIntentWakesOnlyTheRetiredRequest() = kotlinx.coroutines.runBlocking {
+        val decision = CameraDecision { _,_ -> -1 }
+        fun begin(priority: Int) = decision.begin(77,8,System.nanoTime(),priority,2,GRANDVISOR_CAST)
+        assertTrue(begin(2))
+        val director = requireNotNull(decision.current(77,8))
+        val retired = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            director.awaitRetirement()
+            director.current()
+        }
+        assertFalse(retired.isCompleted)
+        assertTrue(begin(3))
+        assertFalse(retired.await())
+        val manual = requireNotNull(decision.current(77,8))
+        assertTrue(manual.current())
+        assertFalse(begin(2))
+        assertTrue(manual.current())
+    }
+
     @Test fun obsoleteLayoutCannotRetireAnotherLayoutOrAZeroLaneCameraEdit() {
         for (route in CameraPlaybackOwner.entries.filter { it != OTHER }) {
             val decision = CameraDecision { _,_ -> -1 }
