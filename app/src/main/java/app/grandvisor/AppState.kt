@@ -308,32 +308,39 @@ class AppState(
             (if (protectedRollingScene?.descriptor === atlas) protectedRollingScene?.submitted else submittedClearScene) === scene &&
             binding.matches(request.content,hudClockEpoch,tiles.map { it.channel },null) &&
             matchesPublishedLanes(scene,atlas.sourceLabels)
-        if (!owns()) {
+        fun retireObservation() {
             request.retireRevision(revision, remote = false)
+            if (!request.current() && cameraBinding === binding) cameraBinding = null
+        }
+        if (!owns()) {
+            retireObservation()
             return
         }
         publicationExpiry?.cancel()
         localRevisionObserver?.cancel()
-        localRevisionObserver = scope.launch {
-            kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) {
-                var after = maxOf(request.signal,correlation.latestSubmittedFrame()?.latchNs ?: 0L)
-                var prior: Long? = null
-                while (owns()) {
-                    val submitted = correlation.awaitTimedSubmissionAfter(after,generation) ?: break
-                    val frame = submitted.identity
-                    if (!owns() || frame.formatId != atlas.codecFormatId ||
-                        correlation.atlasFence.submittedDescriptor() !== atlas) break
-                    after = frame.latchNs
-                    val pts = prior
-                    if (pts != null && frame.ptsUs > pts) {
-                        if (request.finishRevision(revision,remote=false,observedNs=submitted.swapNs) &&
-                            cameraBinding === binding) cameraBinding = null
-                        break
+        localRevisionObserver = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) {
+                    var after = maxOf(request.signal,correlation.latestSubmittedFrame()?.latchNs ?: 0L)
+                    var prior: Long? = null
+                    while (owns()) {
+                        val submitted = correlation.awaitTimedSubmissionAfter(after,generation) ?: break
+                        val frame = submitted.identity
+                        if (!owns() || frame.formatId != atlas.codecFormatId ||
+                            correlation.atlasFence.submittedDescriptor() !== atlas) break
+                        after = frame.latchNs
+                        val pts = prior
+                        if (pts != null && frame.ptsUs > pts) {
+                            request.finishRevision(revision,remote=false,observedNs=submitted.swapNs)
+                            break
+                        }
+                        prior = frame.ptsUs
                     }
-                    prior = frame.ptsUs
                 }
+            } finally {
+                retireObservation()
             }
-        }.also { job -> job.invokeOnCompletion { request.retireRevision(revision, remote = false) } }
+        }
     }
 
     private fun observeCommittedCamera(request:CameraDecision.Request,host:FeedPlayer,

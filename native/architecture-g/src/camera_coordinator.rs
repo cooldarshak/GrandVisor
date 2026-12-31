@@ -426,11 +426,18 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             s[FIRST] = staged;
             s[PHASE] = STAGED;
         }
-        10 | 11 if s[PHASE] == STAGED => {
+        10..=12 if s[PHASE] == STAGED || op == 11 && s[PHASE] == REQUESTED => {
             if e[5] != s[ROUTE] || e[6] != s[PLAN] || e[7] != s[SESSION]
                 || e[8] != s[REQUIRED] || s[GROUP] != -1 || s[PLAN] <= 0
             {
                 return 2;
+            }
+            // A send can fail after stage and before the receiver accepts
+            // it. Reject any subsequent observation of the retired revision
+            // and allow a strictly newer one without restarting the intent.
+            if op == 12 {
+                s[PHASE] = REQUESTED;
+                return 0;
             }
             // Submission and expiry use the same revision fence. Neither
             // a receipt nor abandonment certifies physical presentation.
@@ -619,6 +626,36 @@ mod tests {
             assert_eq!(apply(&mut state, &finish), 0);
             assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, 0, -1));
             assert_ne!(apply(&mut state, &finish), 0);
+        }
+    }
+
+    #[test]
+    fn withdrawn_revision_rejects_late_evidence_and_preserves_retry_deadline() {
+        for route in 1..=GOOGLE_CAST {
+            let mut state = [0; WORDS];
+            assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 2, 6, route, 40])), 0);
+            let revision = [route, 7, 40, 6];
+            let retry = [route, 8, 40, 6];
+            assert_eq!(apply(&mut state, &event(9, &revision)), 0);
+            let staged = state;
+            assert_eq!(apply(&mut state, &event(12, &retry)), 2);
+            assert_eq!(state, staged);
+            assert_eq!(apply(&mut state, &event(12, &revision)), 0);
+            assert_eq!(state[PHASE], REQUESTED);
+            let withdrawn = state;
+            assert_ne!(apply(&mut state, &event(10, &revision)), 0);
+            assert_ne!(apply(&mut state, &event(9, &revision)), 0);
+            assert_eq!(state, withdrawn);
+            let mut expired = withdrawn;
+            assert_eq!(apply(&mut expired, &event(11, &revision)), 0);
+            assert_eq!((expired[PHASE], expired[VERDICT]), (FINISHED, -2));
+            assert_eq!(apply(&mut state, &event(9, &retry)), 0);
+            assert_eq!(apply(&mut state, &event(11, &revision)), 2);
+            assert_eq!(state[DEADLINE], NS + LIMIT);
+            let mut receipt = event(10, &retry);
+            receipt[4] = NS + LIMIT;
+            assert_eq!(apply(&mut state, &receipt), 0);
+            assert_eq!((state[PHASE], state[VERDICT]), (FINISHED, -1));
         }
     }
 

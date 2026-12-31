@@ -100,6 +100,7 @@ internal class CameraDecision(
         @Volatile private var committed=false
         private var observedRevision = -1L
         private var stagedNs = 0L
+        private var revisionPending = false
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
         // The renderer callback carries a submission, not proof of continuous
@@ -129,13 +130,25 @@ internal class CameraDecision(
                 }
                 observedRevision = revision
                 stagedNs = stagedAt
+                revisionPending = true
                 true
             }
+
+        // A failed send withdraws this revision. The same intent may stage
+        // a newer one under its original deadline and revision high-water mark.
+        fun withdrawRevision(revision: Long, remote: Boolean): Boolean = synchronized(this@CameraDecision) {
+            if (!current() || !revisionPending || revision != observedRevision || remote != route.remote)
+                return@synchronized false
+            if (nativeActive && transition(12L,id,epoch,
+                    body=longArrayOf(route.wire,revision,content,requiredMask)) != 0) return@synchronized false
+            revisionPending = false
+            true
+        }
 
         // An exact local swap or sender-side receipt carries the caller's
         // monotonic timestamp. Receiver timestamps belong to a different clock.
         fun finishRevision(revision: Long, remote: Boolean, observedNs: Long): Boolean = synchronized(this@CameraDecision) {
-            if (!current() || revision <= 0L || revision != observedRevision || remote != route.remote ||
+            if (!current() || !revisionPending || revision != observedRevision || remote != route.remote ||
                 observedNs !in stagedNs..System.nanoTime()) return@synchronized false
             if (nativeActive && transition(10L,id,epoch,
                     body=longArrayOf(route.wire,revision,content,requiredMask,observedNs)) != 0) {

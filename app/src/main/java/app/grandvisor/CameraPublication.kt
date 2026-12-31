@@ -12,6 +12,7 @@ internal class CameraPublication(
     private var revision = -1L
     private var sentNs = -1L
     private var loadId = ""
+    private var pending = false
     private var complete = false
 
     fun matches(content: Long, epoch: Long, selected: List<Channel>, receiver: Any?): Boolean =
@@ -19,13 +20,11 @@ internal class CameraPublication(
             (if (owner == null) receiver == null else receiver != null && owner.get() === receiver) &&
             ordered == selected && selected.isNotEmpty() && selected.distinct().size == selected.size
 
-    fun needsDispatch() = !complete && revision < 0 && request.current()
+    fun needsDispatch() = !complete && !pending && request.current()
 
     fun cancelDispatch(load: String, version: Long) {
-        if (complete || revision != version || load != loadId) return
-        revision = -1L
-        sentNs = -1L
-        loadId = ""
+        if (complete || !pending || revision != version || load != loadId) return
+        if (request.withdrawRevision(version, remote = true)) pending = false
     }
 
     /** The retained-layout grace has already elapsed. A receipt probe for
@@ -37,11 +36,12 @@ internal class CameraPublication(
 
     fun dispatch(load: String, version: Long, nowNs: Long): Boolean {
         if (complete || !request.current() || load.isBlank() || version <= revision || nowNs < request.signal) return false
-        if (revision > 0 && load != loadId) return false
+        if (pending && load != loadId) return false
         if (!request.stageRevision(version, remote=true, stagedAt=nowNs)) return false
         revision = version
         loadId = load
         sentNs = nowNs
+        pending = true
         return true
     }
 
@@ -49,7 +49,7 @@ internal class CameraPublication(
      * and both advancing media timestamps. Elapsed time includes retries and
      * return transport. Never treat it as a local presentation clock. */
     fun receive(load: String, version: Long, nowNs: Long): Long? {
-        if (complete || !request.current() || revision <= 0 || load != loadId ||
+        if (complete || !pending || !request.current() || load != loadId ||
             version != revision || nowNs <= sentNs) return null
         if (!request.finishRevision(version, remote=true, observedNs=nowNs)) return null
         complete = true

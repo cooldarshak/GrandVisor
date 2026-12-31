@@ -75,6 +75,39 @@ class CameraPublicationTest {
         assertFalse(gate.cancelPending(2))
     }
 
+    @Test fun failedCastRevisionIsWithdrawnInRustBeforeItsRetry() {
+        for (route in listOf(CameraPlaybackOwner.GRANDVISOR_CAST, CameraPlaybackOwner.GOOGLE_CAST)) {
+            val steps = mutableListOf<List<Long>>()
+            val decision = CameraDecision { state, event ->
+                if (event[0] == 1L) {
+                    state[1] = event[2]
+                    state[2] = event[3]
+                    state[3] = event[5]
+                    state[4] = event[5] + 700_000_000L
+                } else steps += listOf(event[0], event[5], event[6], event[7])
+                0
+            }
+            val now = System.nanoTime() - 1_000_000L
+            assertTrue(decision.begin(11,7,now,3,route=route))
+            val request = requireNotNull(decision.current(11,7))
+            val publication = CameraPublication(request,listOf(Channel("Car",2)),Any())
+            assertTrue(publication.dispatch("load",1,now+10))
+            publication.cancelDispatch("wrong load",1)
+            assertFalse(publication.needsDispatch())
+            publication.cancelDispatch("load",1)
+            assertTrue(publication.needsDispatch())
+            assertFalse(request.finishRevision(1,remote=true,observedNs=now+20))
+            assertNull(publication.receive("load",1,now+20))
+            assertFalse(publication.dispatch("load",1,now+25))
+            assertTrue(publication.dispatch("load",2,now+30))
+            publication.expireDispatch("load",1)
+            assertEquals(now+700_000_000L,request.deadline)
+            assertEquals(40L,publication.receive("load",2,now+40))
+            assertEquals(listOf(9L to 1L,12L to 1L,9L to 2L,10L to 2L)
+                .map { (op,revision) -> listOf(op,route.wire,revision,11L) },steps)
+        }
+    }
+
     @Test fun wakeBeforeOrDuringWaitNeverAdvancesWarningOrTelemetry() = runBlocking {
         var now = 10L
         val pulse = CastScenePulse { now }
