@@ -5027,12 +5027,7 @@ class AppState(
         val originalLocal = localChosen
         val originalConnection = localConnection
         val originalGoogleReceiver = googleCastRemoteClient
-        // A whole-group clear atlas has a validated real input for every
-        // listed lane. Keep this exact descriptor as the capture authority.
-        val attributionAtlas = host.installedArchiveAtlas?.takeIf {
-            !originalLocal && usesLayoutCastReceiver && archive.adaptiveVideoEligible && !archive.observesProgressiveEgl &&
-                it.ownsReplay(host,archive.sourceLabels) && it.encodedSlots == it.sourceLabels.size
-        }
+        val attributionRoot = host.archiveVideoGraph.takeIf { !originalLocal && usesLayoutCastReceiver }
         val selected = castTiles.map { it.id to it.feed.sourceStream.profileLabel }
         val generation = castCoordinator.beginPreparation()
         castResources.ensureReplacementCapacity()
@@ -5061,7 +5056,7 @@ class AppState(
                     app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), audioUri, audible, castTiles.size, scope,
                     tls = if (localChosen) requireNotNull(originalConnection?.secureSession) else null,
                     nativeAudioRequested = settings.nativeRustStitching, nativeContext = context,
-                    absoluteTimeline = absoluteTimeline) { reason ->
+                    absoluteTimeline = absoluteTimeline, attributionRoot = attributionRoot) { reason ->
                     scope.launch {
                         if (bakedCastSession === session) {
                             castStatus = reason.take(220); message = castStatus
@@ -5070,7 +5065,7 @@ class AppState(
                     }
                 }
                 session = next
-                next.attributionAtlas = attributionAtlas
+                next.publishAttributionAtlas(host)
                 next.onLayoutTarget = { window ->
                     val sender = googleCastSession
                     if (bakedCastSession === next && !localChosen && usesLayoutCastReceiver &&
@@ -17208,6 +17203,7 @@ class AppState(
                             nativeArchiveTiles=visible
                             clearSceneBinding=InstalledSceneBinding(atlas,tileBinding,installedTilePresentation(selected))
                             selectionTransitions.publishInstalled(clearSceneBinding)
+                            retainedBakedOutput?.publishAttributionAtlas(host.feed)
                             val visiblePreviews = preparedPreviewHeights.filterKeys { label ->
                                 visible.any { it.feed.sourceStream.profileLabel == label }
                             }
@@ -23851,15 +23847,16 @@ class AppState(
             }
         } else if (route.route == CameraOutput.Route.GOOGLE) {
             val baked = bakedCastSession
-            if (castSceneConfirmed && castPlaybackHandedOff && usesLayoutCastReceiver && baked?.attributionAtlas != null &&
-                singleDecoderScenePlayer?.installedArchiveAtlas === baked.attributionAtlas &&
+            val bakedAtlas = baked?.attributionAtlas
+            if (castSceneConfirmed && castPlaybackHandedOff && usesLayoutCastReceiver && bakedAtlas != null &&
+                singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas &&
                 googleBakedClockLoadId == googleLoadId && googleHasPlayed) {
                 val owner = googleCastSession?.takeIf { it.isConnected && ownedGoogleRemoteClient() != null }
                 if (owner != null) {
                     receiver = DirectorEventCoverage.ReceiverOwner(owner, googleLoadId)
                     evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
                     val sources = if (playing && !castRemoteBuffering)
-                        googleMotionReceipt.recentBakedSources(owner,googleLoadId,epoch,now) else null
+                        googleMotionReceipt.recentBakedSources(owner,googleLoadId,epoch,bakedAtlas.sourceRevision,now) else null
                     if (sources != null) for (tile in tiles) {
                         if (sources[tile.id] == tile.feed.sourceStream.profileLabel)
                             tile.channel.racingNumber?.let { submitted.add(it.toString()) }

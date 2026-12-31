@@ -3987,15 +3987,33 @@ class ProductionWiringTests(unittest.TestCase):
         fence = contents(base + "scene/SceneAtlasFrameFence.kt")
         relay = contents(base + "cast/BakedCastLiveSession.kt")
         receiver = contents(base + "cast/CastMotionReceipt.kt")
-        self.assertIn("archive.adaptiveVideoEligible && !archive.observesProgressiveEgl", sender)
-        self.assertIn("singleDecoderScenePlayer?.installedArchiveAtlas === baked.attributionAtlas", sender)
+        self.assertIn("archive.adaptiveVideoEligible && !archive.observesProgressiveEgl", relay)
+        self.assertIn("singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas", sender)
         self.assertIn("sources[tile.id] == tile.feed.sourceStream.profileLabel", sender)
         self.assertIn("staged == null && timedCrop == null && latchNs > reducedThroughNs && latchNs == eligibleLatch", fence)
         self.assertLess(relay.index("hls.append(ready.orderedSamples(), ready.durationUs)"),
                         relay.index("sourceFrames[sample.ptsUs]"))
-        self.assertIn("window.frames?.provenWindows(firstUtc,nextUtc)", receiver)
+        self.assertIn("frames.provenWindows(firstUtc,nextUtc)", receiver)
         self.assertIn("load == it.load", receiver)
         self.assertIn("now-it.atMs in 0L..1_500L", receiver)
+
+    def test_a11_baked_source_replacement_rebinds_after_clear_splice_commit(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        relay = contents(base + "cast/BakedCastLiveSession.kt")
+        receiver = contents(base + "cast/CastMotionReceipt.kt")
+        splice = sender.split("check(host.feed.publishArchiveVideoSplice(previousVideoGraph,session))",1)[1].split(
+            "session.startupStage(\"COMPATIBLE_VIDEO_SPLICE_SUBMITTED\")",1)[0]
+        self.assertLess(splice.index("selectionTransitions.publishInstalled(clearSceneBinding)"),
+                        splice.index("retainedBakedOutput?.publishAttributionAtlas(host.feed)"))
+        self.assertIn("host.archiveVideoGraph === root", relay)
+        self.assertIn("host.sceneCodecCorrelation.atlasFence.installedDescriptor() === it", relay)
+        reset = relay.split("if (attributionAtlas === next || stopped) return",1)[1].split(
+            "@Synchronized internal fun encodingScene",1)[0]
+        self.assertIn("sourceFrames.clear()", reset)
+        self.assertIn("targetUs = null", reset)
+        self.assertIn("!attributionProbeCarried", relay)
+        self.assertIn("it.sourceRevision == sourceRevision", receiver)
 
     def test_consolidated_memory_ownership_and_regression_paths(self):
         base = "app/src/main/java/app/grandvisor/"

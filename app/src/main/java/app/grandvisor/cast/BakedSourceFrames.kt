@@ -1,7 +1,7 @@
 package app.grandvisor.cast
 
 /** Sender-only attribution for samples that made it into one advertised HLS segment. */
-internal class BakedSourceFrames(private val samples: List<Sample>) {
+internal class BakedSourceFrames(val sourceRevision: Long, private val samples: List<Sample>) {
     data class Sample(val utcUs: Long, val sourcePtsUs: Long?, val windows: Map<Int, String>)
 
     fun provenWindows(firstUtcUs: Long, nextUtcUs: Long): Map<Int, String>? {

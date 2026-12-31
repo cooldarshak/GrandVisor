@@ -22,16 +22,18 @@ internal class CastMotionReceipt {
     }
     private var observed: Coverage? = null
     private data class BakedCoverage(val owner: java.lang.ref.WeakReference<Any>, val load: String,
-                                     val epoch: Long, val atMs: Long, val windows: Map<Int, String>)
+                                     val epoch: Long, val sourceRevision: Long, val atMs: Long,
+                                     val windows: Map<Int, String>)
     private var observedBaked: BakedCoverage? = null
     // Anchor expiry to dispatch, not packet arrival. A delayed report may
     // complete a diagnostic trace without proving current Director coverage.
     @Synchronized fun recentSources(owner: Any?, load: String, epoch: Long, now: Long): Map<Int, Int>? =
         observed?.takeIf { owner != null && it.session.get() === owner && load == it.load &&
             it.epoch == epoch && now-it.sentMs in 0L..1_500L }?.sources
-    @Synchronized fun recentBakedSources(owner: Any?, load: String, epoch: Long, now: Long): Map<Int, String>? =
+    @Synchronized fun recentBakedSources(owner: Any?, load: String, epoch: Long,
+                                        sourceRevision: Long, now: Long): Map<Int, String>? =
         observedBaked?.takeIf { owner != null && it.owner.get() === owner && load == it.load &&
-            it.epoch == epoch && now-it.atMs in 0L..1_500L }?.windows
+            it.epoch == epoch && it.sourceRevision == sourceRevision && now-it.atMs in 0L..1_500L }?.windows
     private var current: Request? = null
     private data class Proof(val revision:Long, val atlas:MotionAtlas, val lanes:String?)
     private var matched: Proof? = null
@@ -111,13 +113,15 @@ internal class CastMotionReceipt {
             if (packet.opt("bakedClockId") != window.clockId || firstUtc !in start until end ||
                 nextUtc !in (firstUtc + 1L) until end) return null
             val epoch = wanted.bakedEpoch
-            if (epoch != null) window.frames?.provenWindows(firstUtc,nextUtc)?.let { lanes ->
+            val frames = window.frames
+            if (epoch != null && frames != null) frames.provenWindows(firstUtc,nextUtc)?.let { lanes ->
                 // A baked fragment can wait in the receiver buffer for
                 // seconds. Discount only the measured receiver interval.
                 val earliestDraw = ReceiverSpan.parse(packet, nowMs-wanted.sentMs)?.let {
                     nowMs - (it.residualNs + 999_999L) / 1_000_000L
                 } ?: wanted.sentMs
-                observedBaked = BakedCoverage(java.lang.ref.WeakReference(owner),load,epoch,earliestDraw,lanes)
+                observedBaked = BakedCoverage(java.lang.ref.WeakReference(owner),load,epoch,frames.sourceRevision,
+                    earliestDraw,lanes)
             }
         }
         current = null

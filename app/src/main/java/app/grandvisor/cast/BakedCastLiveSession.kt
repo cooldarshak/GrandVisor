@@ -24,6 +24,7 @@ internal class BakedCastLiveSession(
     nativeAudioRequested: Boolean = false,
     nativeContext: android.content.Context? = null,
     absoluteTimeline: Boolean = false,
+    attributionRoot: app.grandvisor.tiled.HevcArchiveVodSession? = null,
     private val onFailure: (String) -> Unit,
 ) : AutoCloseable {
     @Volatile private var nativeAudioPreference = nativeAudioRequested
@@ -39,7 +40,9 @@ internal class BakedCastLiveSession(
     private val firstSegment = CompletableDeferred<Unit>()
     private val audioRetired = CompletableDeferred<Boolean>()
     private val publisherRetired = CompletableDeferred<Boolean>()
+    private val attributionGraph = attributionRoot?.let { java.lang.ref.WeakReference(it) }
     @Volatile internal var attributionAtlas: app.grandvisor.scene.InstalledAtlasDescriptor? = null
+        private set
     @Volatile private var audioRetirementVerified = false
     @Volatile private var publisherRetirementVerified = false
     internal fun mediaRetirementVerified(): Boolean = audioRetirementVerified && publisherRetirementVerified && hls.retirementVerified()
@@ -166,20 +169,35 @@ internal class BakedCastLiveSession(
                         // A latched layout is evidence only after its exact
                         // encoded sample is in the advertised receiver stream.
                         val marker = targetUs?.takeIf { it <= ready.video.last().ptsUs }
-                        if (marker != null) targetUs = null
-                        val proof = if (marker != null && receiverRendering && sourceFrames.isNotEmpty()) {
+                        val sourceRevision = attributionAtlas?.sourceRevision
+                        val firstAttributedPts = if (marker != null && receiverRendering && sourceRevision != null)
+                            ready.video.firstOrNull { it.ptsUs >= marker && it.ptsUs in sourceFrames }?.ptsUs
+                        else null
+                        val proof = if (marker != null && receiverRendering && sourceRevision != null && sourceFrames.isNotEmpty()) {
                             val start = requireNotNull(publishedVideoStartUs)
                             val timed = ready.video.map { sample ->
                                 val proof = sourceFrames[sample.ptsUs]
                                 BakedSourceFrames.Sample(absoluteOriginMs * 1_000L + sample.ptsUs - start,
                                     proof?.ptsUs, proof?.windows.orEmpty())
                             }
-                            BakedSourceFrames(timed).takeIf { timed.count { it.sourcePtsUs != null } >= 2 }
+                            BakedSourceFrames(sourceRevision,timed).takeIf { timed.count { it.sourcePtsUs != null } >= 2 }
                         } else null
                         sourceFrames.keys.removeAll { it <= ready.video.last().ptsUs }
-                        marker?.takeIf { receiverRendering && ready.video.any { sample -> sample.ptsUs == it } }?.let {
+                        if (marker != null && proof == null && !attributionProbeCarried && receiverRendering &&
+                            sourceRevision != null && encodedWindows.isNotEmpty()) {
+                            // A camera cut can land on the last encoded frame.
+                            // Keep collecting through one more advertised GOP.
+                            attributionProbeCarried = true
+                            return@synchronized null
+                        }
+                        if (marker != null) {
+                            targetUs = null
+                            attributionProbeCarried = false
+                        }
+                        val target = if (proof != null) firstAttributedPts else marker
+                        target?.takeIf { receiverRendering && ready.video.any { sample -> sample.ptsUs == it } }?.let {
                             val startUs = requireNotNull(publishedVideoStartUs)
-                            val targetUtc = absoluteOriginMs + (it - startUs + 999L) / 1000L
+                            val targetUtc = absoluteOriginMs + (it - startUs + if (proof == null) 999L else 0L) / 1000L
                             val endUtc = absoluteOriginMs + (ready.video.first().ptsUs + ready.durationUs - startUs) / 1000L
                             if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc,proof) else null
                         }
@@ -269,7 +287,30 @@ internal class BakedCastLiveSession(
     private data class SourceFrame(val ptsUs: Long, val windows: Map<Int, String>)
     private val sourceFrames = linkedMapOf<Long, SourceFrame>()
     private var targetUs: Long? = null
+    private var attributionProbeCarried = false
     @Volatile internal var onLayoutTarget: ((CastMotionReceipt.BakedWindow) -> Unit)? = null
+
+    /** Called by the sender after it publishes its installed clear camera binding. */
+    @Synchronized internal fun publishAttributionAtlas(host: app.grandvisor.FeedPlayer) {
+        val root = attributionGraph?.get() ?: return
+        val archive = host.archiveSceneSession
+        val next = host.installedArchiveAtlas?.takeIf {
+            host.archiveVideoGraph === root && archive != null &&
+                archive.adaptiveVideoEligible && !archive.observesProgressiveEgl &&
+                it.ownsReplay(host,archive.sourceLabels) && it.encodedSlots == it.sourceLabels.size &&
+                host.sceneCodecCorrelation.atlasFence.installedDescriptor() === it
+        }
+        if (attributionAtlas === next || stopped) return
+        attributionAtlas = next
+        // A delayed encoder output can have the old slot map, even when the
+        // same codec and playback item carry the new camera.
+        sourceFrames.clear()
+        encodedScene = null
+        encodedWindows = emptyMap()
+        targetUs = null
+        attributionProbeCarried = false
+    }
+
     @Synchronized internal fun encodingScene(ptsUs: Long, draw: app.grandvisor.scene.BakedCastGpuCapture.DrawnAtlas?) {
         val model = draw?.scene
         if (model != encodedScene) {
@@ -287,6 +328,7 @@ internal class BakedCastLiveSession(
                 }.toMap()
             else emptyMap()
             targetUs = ptsUs.takeIf { model != null && publishedVideoStartUs != null && receiverRendering && !stopped }
+            attributionProbeCarried = false
         }
         val sampled = draw?.sourcePtsUs ?: return
         if (targetUs == null || !receiverRendering || stopped || encodedWindows.isEmpty()) return
