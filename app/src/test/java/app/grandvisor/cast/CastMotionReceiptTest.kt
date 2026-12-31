@@ -8,6 +8,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun pairedBakedSurfaceUsesTheSenderTransportClockAndRequiresOneDecoder() {
+        val owner = Any()
+        val gate = CastMotionReceipt()
+        val start = 1_700_000_000_000L
+        val utc = start * 1_000L
+        val sources = mapOf(1 to "programme", 2 to "driver-a")
+        val frames = BakedSourceFrames(17L, listOf(
+            BakedSourceFrames.Sample(utc, 1_000_000L, sources),
+            BakedSourceFrames.Sample(utc + 40_000L, 1_040_000L, sources)))
+        val window = CastMotionReceipt.BakedWindow("producer", start, start + 100L, frames, utc - 1_000_000L)
+        gate.request(owner, "load", 1L, 1, 100L, coverageEpoch = 2L,
+            baked = window, surfaceSubmission = true)
+        val reply = JSONObject().put("action", "draw").put("playbackId", "load")
+            .put("layoutRevision", 1L).put("visibleWindows", 1).put("videoDecoders", 1)
+            .put("bakedClockId", "producer").put("firstPtsUs", 1_000_000L).put("nextPtsUs", 1_040_000L)
+            .put("firstUtcUs", utc - 100_000L).put("nextUtcUs", utc + 300_000L)
+        assertNull(gate.receive(owner, "load", reply, 120L))
+        reply.put("action", "bakedSurfaceMoving").put("videoDecoders", 2)
+        assertNull(gate.receive(owner, "load", reply, 121L))
+        reply.put("videoDecoders", 1).put("firstPtsUs", 999_999L)
+        assertNull(gate.receive(owner, "load", reply, 122L))
+        assertEquals(23L, gate.receive(owner, "load", reply.put("firstPtsUs", 1_000_000L), 123L))
+        assertEquals(sources, gate.recentBakedSources(owner, "load", 2L, 17L, 123L))
+    }
+
     @Test fun bakedAttributionNeedsExactPublishedDrawsAndAdvancingSourceUnderTheSameOwner() {
         val owner = Any()
         val gate = CastMotionReceipt()

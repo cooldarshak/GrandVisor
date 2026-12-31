@@ -52,6 +52,7 @@ internal class AdaptivePlaybackCadenceObserver(
     @Volatile var archiveLimits: AdaptiveLimits? = null
     var observeReceiverCodec = false
     @Volatile var receiverEnvelope: app.grandvisor.cast.local.ReceiverCodecEnvelope? = null
+    var bakedSurfaceProbe: app.grandvisor.cast.local.BakedSurfaceProbe? = null
     @Volatile var composedSingle: Boolean = false
     @Volatile var decoderLowLatencyTrial: Boolean = false
     // The scene provides its ACTUAL display ID. DEFAULT_DISPLAY can be wrong

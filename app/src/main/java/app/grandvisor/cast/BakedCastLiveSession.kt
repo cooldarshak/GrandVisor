@@ -199,7 +199,8 @@ internal class BakedCastLiveSession(
                             val startUs = requireNotNull(publishedVideoStartUs)
                             val targetUtc = absoluteOriginMs + (it - startUs + if (proof == null) 999L else 0L) / 1000L
                             val endUtc = absoluteOriginMs + (ready.video.first().ptsUs + ready.durationUs - startUs) / 1000L
-                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc,proof) else null
+                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc,proof,
+                                transportZeroUtcUs = absoluteOriginMs * 1_000L - startUs) else null
                         }
                     }
                     if (layoutWindow != null)

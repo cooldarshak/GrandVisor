@@ -109,7 +109,7 @@ internal class BakedCastTransportStream(private val nativeRequested: () -> Boole
         val ordered = orderedSamples(samples)
         for (sample in ordered) {
             val ticks = (sample.ptsUs / 100 * 9) + ((sample.ptsUs % 100) * 9 / 100)
-            val pts = (ticks + 9_000) and PTS_MASK
+            val pts = (ticks + PTS_LEAD_TICKS) and PTS_MASK
             val length = if (sample.video) 0 else sample.bytes.size + 8
             pesHeader[0] = 0; pesHeader[1] = 0; pesHeader[2] = 1
             pesHeader[3] = (if (sample.video) 0xe0 else 0xc0).toByte()
@@ -121,7 +121,7 @@ internal class BakedCastTransportStream(private val nativeRequested: () -> Boole
             pesHeader[12] = (pts ushr 7).toByte()
             pesHeader[13] = (1 or ((pts shl 1).toInt() and 254)).toByte()
             at = packetize(output, at, if (sample.video) VIDEO else AUDIO, pesHeader,
-                sample.bytes, if (sample.video) (pts - 9_000) and PTS_MASK else null,
+                sample.bytes, if (sample.video) (pts - PTS_LEAD_TICKS) and PTS_MASK else null,
                 sample.video && sample.keyFrame)
         }
         check(at == output.size)
@@ -185,11 +185,15 @@ internal class BakedCastTransportStream(private val nativeRequested: () -> Boole
         return bytes + byteArrayOf((crc ushr 24).toByte(), (crc ushr 16).toByte(), (crc ushr 8).toByte(), crc.toByte())
     }
 
-    private companion object {
-        val EMPTY = ByteArray(0)
-        const val PMT = 0x1000
-        const val VIDEO = 0x100
-        const val AUDIO = 0x101
-        const val PTS_MASK = 0x1ffffffffL
+    companion object {
+        private val EMPTY = ByteArray(0)
+        private const val PMT = 0x1000
+        private const val VIDEO = 0x100
+        private const val AUDIO = 0x101
+        private const val PTS_MASK = 0x1ffffffffL
+        private const val PTS_LEAD_TICKS = 9_000L
+
+        /** Both muxers publish presentation timestamps ahead of the PCR. */
+        fun mediaPtsFromTransportUs(transportUs: Long): Long = transportUs - PTS_LEAD_TICKS * 1_000_000L / 90_000L
     }
 }

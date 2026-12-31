@@ -328,6 +328,7 @@ private class ThinningVideoRenderer(
 
     override fun onPositionReset(positionUs: Long, joining: Boolean,
         sampleStreamIsResetToKeyFrame: Boolean) {
+        outputCadence.bakedSurfaceProbe?.cancel()
         // Media3 1.11.1 tracks keyframe-reset seeks to avoid briefly showing
         // stale frames. Forward the new flag before resetting local thinning.
         outputCadence.avcWindow.reset()
@@ -345,9 +346,13 @@ private class ThinningVideoRenderer(
     override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
         archive?.readAhead?.output(android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
         if (thinner.keep(presentationTimeUs, playbackSpeed,
-                if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)))
+                if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed))) {
             super.renderOutputBufferV21(codec, index, presentationTimeUs,
                 archive?.releaseClock?.submitMetadata(presentationTimeUs, releaseTimeNs) ?: releaseTimeNs)
+            // MediaCodecVideoRenderer passes the stream-adjusted sample time.
+            // Count a surface submission only after releaseOutputBuffer succeeds.
+            outputCadence.bakedSurfaceProbe?.submitted(presentationTimeUs, releaseTimeNs, System.nanoTime())
+        }
         else skipOutputBuffer(codec, index, presentationTimeUs)
     }
 

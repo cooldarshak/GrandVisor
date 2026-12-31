@@ -301,6 +301,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var standardView: PlayerView? = null
     private var standardOwner: DirectPresentationOwner<PlayerView>? = null
     private val standardLifecycle = DirectSurfaceLifecycle()
+    private var bakedSurfaceProbe: BakedSurfaceProbe? = null
+    private var bakedSurfaceRevision = 0L
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun attachStandard(current: ExoPlayer, view: PlayerView) {
@@ -592,6 +594,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1).put("pitwallOverlays", 1)
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
+            .put("pitwallBakedSurfaceReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
             .put("pitwallQualityRecovery", 1)
             .put("pitwallQualityResize", 1)
@@ -745,6 +748,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 player?.let(::applyReceiverVolume)
                             }
                             "outputHandoffAlign" -> alignOutputHandoff(body ?: return)
+                            "bakedSurfaceProbe" -> observeBakedSurface(body ?: return)
                             "outputHandoffVolume" -> applyOutputHandoffVolume(body ?: return)
                             "cancelReplacement" -> {
                                 val request = body ?: return
@@ -2583,9 +2587,15 @@ class PitwallReceiverActivity : ComponentActivity() {
         val requestedScene = custom?.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode)
         val correlation = SceneCodecTimestampCorrelation()
         val nativeAtlas = nativeComposedRepresentation(custom) != null
+        val baked = !direct && custom?.optBoolean("pitwallBaked") == true
+        val surfaceProbe = if (baked && !secureOutput && widevine == null && pitwallPeer &&
+            connection?.secureSession != null) BakedSurfaceProbe() else null
+        bakedSurfaceProbe = surfaceProbe
+        bakedSurfaceRevision = 0L
         val cadence = AdaptivePlaybackCadenceObserver(this, correlation).apply {
             composedSingle = requestedScene != null
             observeReceiverCodec = nativeAtlas
+            bakedSurfaceProbe = surfaceProbe
         }
         val programmeTrace = if (nativeAtlas) ProgrammeSinkTrace() else null
         receiverProgrammeTrace = programmeTrace
@@ -2608,13 +2618,12 @@ class PitwallReceiverActivity : ComponentActivity() {
         val receiverAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
         val sourceAllocations = app.grandvisor.Media3SourceAllocationLedger()
         receiverSourceAllocations = sourceAllocations
-        val baked = !direct && custom?.optBoolean("pitwallBaked") == true
         val mediaFactory: androidx.media3.exoplayer.source.MediaSource.Factory = if (baked) {
             // MediaCodec AVC is not guaranteed to carry AUD NALs. The Media3
             // default HLS extractor does not detect access-unit boundaries.
             // Scope the change to authenticated clear baked AVC/AAC only.
             Log.i("PitwallReceiver", "BAKED_HLS_EXTRACTOR detectAccessUnits=true")
-            androidx.media3.exoplayer.hls.HlsMediaSource.Factory(data).setExtractorFactory(BakedHlsExtractorFactory())
+            androidx.media3.exoplayer.hls.HlsMediaSource.Factory(data).setExtractorFactory(BakedHlsExtractorFactory(surfaceProbe))
         } else DefaultMediaSourceFactory(data).apply { widevine?.sessions?.let { key -> setDrmSessionManagerProvider { key } } }
         val next = PitwallPlayerMemoryPolicy.build(
             ExoPlayer.Builder(this, renderers).setTrackSelector(selector)
@@ -3216,6 +3225,45 @@ class PitwallReceiverActivity : ComponentActivity() {
             "before=$before after=$after")
     }
 
+    private fun observeBakedSurface(body: JSONObject) {
+        val owner = connection?.takeIf { it.secureSession != null } ?: return
+        val current = player ?: return
+        val probe = bakedSurfaceProbe ?: return
+        val metadata = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return
+        val load = playbackId()
+        val clockId = metadata.optString("pitwallBakedClockId")
+        val revision = body.optLong("layoutRevision", -1L)
+        val start = body.optLong("startPtsUs", -1L)
+        val end = body.optLong("endPtsUs", -1L)
+        val epoch = timingState.clockEpoch
+        val decoder = videoDecoderSerial
+        val surface = standardLifecycle.generation
+        fun currentSurface() = player === current && connection === owner && playbackId() == load &&
+            current.currentMediaItem?.mediaId == load && timingState.clockEpoch == epoch &&
+            videoDecoderSerial == decoder && decoderCount == 1 && standardLifecycle.surface != null &&
+            standardLifecycle.generation == surface && bakedSurfaceProbe === probe &&
+            active && renderingReported && pendingAuthorization == null && current.isPlaying && !secureOutput
+        if (!currentSurface() || !isBakedPlayback() || load.isBlank() || clockId.isBlank() ||
+            body.optString("playbackId") != load || body.optString("clockId") != clockId ||
+            body.optLong("clockEpoch", -1L) != epoch || revision <= bakedSurfaceRevision ||
+            start !in 0L..604_800_000_000L || end !in (start + 1L)..(start + 4_000_000L)) return
+        bakedSurfaceRevision = revision
+        val receipt = probe.arm(start,end,System.nanoTime())
+        lifecycleScope.launch {
+            val result = try {
+                withTimeoutOrNull(15_000L) { receipt.await() } ?: return@launch
+            } finally {
+                probe.cancel(receipt)
+            }
+            if (revision != bakedSurfaceRevision || !currentSurface()) return@launch
+            owner.send(FcastProtocol.UI_CONTROL, JSONObject().put("action","bakedSurfaceMoving")
+                .put("playbackId",load).put("bakedClockId",clockId).put("layoutRevision",revision)
+                .put("clockEpoch",epoch).put("visibleWindows",1).put("videoDecoders",decoderCount)
+                .put("firstPtsUs",result.firstPtsUs).put("nextPtsUs",result.nextPtsUs)
+                .put("receiverFirstNs",result.firstNs).put("receiverMotionNs",result.motionNs))
+        }
+    }
+
     private fun alignOutputHandoff(body: JSONObject) {
         val current = player ?: return
         val load = body.optString("playbackId")
@@ -3522,6 +3570,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             "load=${playbackId()} candidate=${pendingAuthorization?.id.orEmpty()} reason=$reason bufferedMs=$bufferedMs")
     }
     private fun stopPlayback() {
+        bakedSurfaceProbe?.cancel()
+        bakedSurfaceProbe = null
         retireEarlyReplay()
         ++loadEpoch
         loadingRequested = false

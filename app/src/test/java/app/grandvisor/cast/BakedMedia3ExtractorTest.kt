@@ -14,6 +14,8 @@ import java.io.File
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import app.grandvisor.cast.local.BakedHlsExtractorFactory
+import app.grandvisor.cast.local.BakedSurfaceProbe
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -83,7 +85,8 @@ class BakedMedia3ExtractorTest {
             override fun endTracks() {}
             override fun seekMap(seekMap: SeekMap) {}
         }
-        val extractor = BakedHlsExtractorFactory.Chunk(TimestampAdjuster(0))
+        val probe = BakedSurfaceProbe()
+        val extractor = BakedHlsExtractorFactory.Chunk(TimestampAdjuster(0), probe)
         extractor.init(output)
         try {
             repeat(2) { segment ->
@@ -119,6 +122,14 @@ class BakedMedia3ExtractorTest {
             assertEquals(0, formats.keys.count { it == C.TRACK_TYPE_TEXT })
             assertTrue(video.zipWithNext().all { (a,b) -> b > a })
             assertTrue(audio.zipWithNext().all { (a,b) -> b > a })
+            val start = expected.first().ptsUs
+            val receipt = probe.arm(start, start + 80_000L, 1_000L)
+            probe.submitted(received[0].ptsUs, 1_001L, 1_002L)
+            probe.submitted(received[1].ptsUs, 1_003L, 1_004L)
+            assertTrue("Receiver timestamps map to the sender clock without the TS PTS lead", receipt.isCompleted)
+            val motion = runBlocking { receipt.await() }
+            assertEquals(start, motion.firstPtsUs)
+            assertEquals(expected[1].ptsUs, motion.nextPtsUs)
         } finally { /* Chunk owns only Media3 parser state, no external resources. */ }
     }
 }

@@ -1444,6 +1444,7 @@ class AppState(
     private var localTimingSupported = false
     private var localRetainedLayoutSupported = false
     private var localRetainedLayoutReceiptSupported = false
+    private var localBakedSurfaceReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
     private var localNativeQualityRecoverySupported = false
@@ -3243,6 +3244,7 @@ class AppState(
         localRetainedLayoutSupported = body.optInt("pitwallRetainedLayout") == 1
         localRetainedLayoutReceiptSupported = localRetainedLayoutSupported &&
             body.optInt("pitwallRetainedLayoutReceipt") == 1
+        localBakedSurfaceReceiptSupported = body.optInt("pitwallBakedSurfaceReceipt") == 1
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
         localNativeQualityRecoverySupported = body.optInt("pitwallQualityRecovery") == 1
@@ -3319,6 +3321,18 @@ class AppState(
                             destination.muteRequested && ownsPairedDestinationIncumbent(destination) &&
                             destination.incumbentLoadId == body.optString("playbackId") && destination.ticket == body.optString("ticket"))
                             destination.muted.complete(true)
+                        return
+                    }
+                    if (action == "bakedSurfaceMoving") {
+                        val peer = localConnection?.takeIf { it.secureSession != null } ?: return
+                        if (localChosen && localBakedSurfaceReceiptSupported && bakedCastSession != null &&
+                            castSceneConfirmed && castCoordinator.accepts(localLoadId) &&
+                            body.optLong("clockEpoch", -1L) == castTimingEpoch) {
+                            pairedMotionReceipt.receive(peer,localLoadId,body,android.os.SystemClock.elapsedRealtime())?.let {
+                                if (DiagnosticLogs.recording)
+                                    logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$it route=PAIRED scope=SURFACE_SUBMISSION")
+                            }
+                        }
                         return
                     }
                     if (action == "retainedLayoutMoving") {
@@ -5027,7 +5041,9 @@ class AppState(
         val originalLocal = localChosen
         val originalConnection = localConnection
         val originalGoogleReceiver = googleCastRemoteClient
-        val attributionRoot = host.archiveVideoGraph.takeIf { !originalLocal && usesLayoutCastReceiver }
+        val attributionRoot = host.archiveVideoGraph.takeIf {
+            if (originalLocal) localBakedSurfaceReceiptSupported else usesLayoutCastReceiver
+        }
         val selected = castTiles.map { it.id to it.feed.sourceStream.profileLabel }
         val generation = castCoordinator.beginPreparation()
         castResources.ensureReplacementCapacity()
@@ -5068,7 +5084,8 @@ class AppState(
                 next.publishAttributionAtlas(host)
                 next.onLayoutTarget = { window ->
                     val sender = googleCastSession
-                    if (bakedCastSession === next && !localChosen && usesLayoutCastReceiver &&
+                    if (bakedCastSession === next && localChosen) sendPairedBakedSurfaceProbe(next,window)
+                    else if (bakedCastSession === next && usesLayoutCastReceiver &&
                         sender != null && googleBakedClockLoadId == googleLoadId && next.receiverRendering) {
                         val revision = ++retainedLayoutSerial
                         googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime(),
@@ -5144,6 +5161,23 @@ class AppState(
             listOf(app.grandvisor.scene.VideoWindow(0, 0, 0f, 0f,
                 session.width.toFloat(), session.height.toFloat(), 0f)),
             1, session.width, session.height, session.width, session.height))
+
+    private fun sendPairedBakedSurfaceProbe(session: app.grandvisor.cast.BakedCastLiveSession,
+                                           window: app.grandvisor.cast.CastMotionReceipt.BakedWindow) {
+        val peer = localConnection?.takeIf { it.secureSession != null } ?: return
+        val zero = window.transportZeroUtcUs ?: return
+        val load = localLoadId
+        if (!localBakedSurfaceReceiptSupported || !castSceneConfirmed || !castPlaybackHandedOff ||
+            !session.receiverRendering || load.isBlank() || !playing || castRemoteBuffering) return
+        val revision = ++retainedLayoutSerial
+        pairedMotionReceipt.request(peer,load,revision,1,android.os.SystemClock.elapsedRealtime(),
+            coverageEpoch = hudClockEpoch, baked = window, surfaceSubmission = true)
+        if (!peer.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,JSONObject()
+            .put("action","bakedSurfaceProbe").put("playbackId",load).put("clockId",window.clockId)
+            .put("layoutRevision",revision).put("clockEpoch",castTimingEpoch)
+            .put("startPtsUs",(window.targetUtcMs * 1_000L - zero).coerceAtLeast(0L))
+            .put("endPtsUs",window.endUtcMs * 1_000L - zero))) pairedMotionReceipt.cancelPending(revision)
+    }
 
     private fun loadLocalBakedCast(session: app.grandvisor.cast.BakedCastLiveSession) {
         val link = localConnection ?: throw IOException("GrandVisor receiver disconnected")
@@ -5706,6 +5740,7 @@ class AppState(
         localReady = false; localTimingSupported = false; localOvertakesSupported = false; localWidevineSupported = false
         localRetainedLayoutSupported = false
         localRetainedLayoutReceiptSupported = false
+        localBakedSurfaceReceiptSupported = false
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
         localNativeQualityRecoverySupported = false
@@ -23831,7 +23866,19 @@ class AppState(
             if (receiver == null && castSceneConfirmed && castPlaybackHandedOff) {
                 val archive = castRelay
                 val peer = localConnection?.takeIf { it.secureSession != null }
-                if (archive != null && peer != null) {
+                val bakedAtlas = bakedCastSession?.attributionAtlas
+                if (peer != null && localBakedSurfaceReceiptSupported && bakedAtlas != null &&
+                    singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas) {
+                    receiver = DirectorEventCoverage.ReceiverOwner(peer,localLoadId)
+                    evidence = DirectorEventCoverage.Evidence.RECEIVER_SURFACE_SUBMISSION
+                    val sources = if (playing && !castRemoteBuffering)
+                        pairedMotionReceipt.recentBakedSources(peer,localLoadId,epoch,bakedAtlas.sourceRevision,now)
+                    else null
+                    if (sources != null) for (tile in tiles) {
+                        if (sources[tile.id] == tile.feed.sourceStream.profileLabel)
+                            tile.channel.racingNumber?.let { submitted.add(it.toString()) }
+                    }
+                } else if (archive != null && peer != null) {
                     receiver = DirectorEventCoverage.ReceiverOwner(peer, localLoadId)
                     evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
                     if (playing && !castRemoteBuffering &&

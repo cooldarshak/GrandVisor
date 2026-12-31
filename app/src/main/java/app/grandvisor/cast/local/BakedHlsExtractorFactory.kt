@@ -22,6 +22,7 @@ import androidx.media3.extractor.ts.SeiReader
 import androidx.media3.extractor.ts.PesReader
 import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.extractor.ts.TsPayloadReader
+import app.grandvisor.cast.BakedCastTransportStream
 
 /**
  * Only the authenticated Pitwall baked AVC/AAC route uses this adapter.
@@ -39,17 +40,17 @@ import androidx.media3.extractor.ts.TsPayloadReader
  * Never install this factory for arbitrary HLS, protected video or captions.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class BakedHlsExtractorFactory : HlsExtractorFactory {
+internal class BakedHlsExtractorFactory(private val proof: BakedSurfaceProbe? = null) : HlsExtractorFactory {
     override fun createExtractor(uri: Uri, format: Format, muxedCaptionFormats: MutableList<Format>?,
         timestampAdjuster: TimestampAdjuster, responseHeaders: MutableMap<String, MutableList<String>>,
         sniffingExtractorInput: ExtractorInput, playerId: PlayerId): HlsMediaChunkExtractor {
         require(uri.lastPathSegment?.matches(Regex("view-[0-9]+\\.ts")) == true) {
             "Unexpected baked HLS segment"
         }
-        return Chunk(timestampAdjuster)
+        return Chunk(timestampAdjuster,proof)
     }
 
-    internal class Chunk(timestampAdjuster: TimestampAdjuster) : HlsMediaChunkExtractor {
+    internal class Chunk(timestampAdjuster: TimestampAdjuster, proof: BakedSurfaceProbe? = null) : HlsMediaChunkExtractor {
         private class CompletePes(private val reader: PesReader) : TsPayloadReader by reader {
             private var consumed = false
             override fun consume(data: ParsableByteArray, flags: Int) {
@@ -72,7 +73,8 @@ internal class BakedHlsExtractorFactory : HlsExtractorFactory {
         /** Media3 parses format and transfers original elementary bytes.
          * Only the owned one-picture/PES transport uses exact PES completion
          * for metadata. No copied video buffer or synthetic payload bytes. */
-        private class PicturePes : ElementaryStreamReader {
+        private class PicturePes(private val timestampAdjuster: TimestampAdjuster,
+                                 private val proof: BakedSurfaceProbe?) : ElementaryStreamReader {
             private val formatReader = H264Reader(
                 SeiReader(emptyList(), MimeTypes.VIDEO_MP2T),
                 false, false, MimeTypes.VIDEO_MP2T)
@@ -123,6 +125,11 @@ internal class BakedHlsExtractorFactory : HlsExtractorFactory {
             override fun packetFinished() {
                 check(started && bytes > 0 && formatReady) { "Incomplete baked AVC access unit or missing format" }
                 formatReader.packetFinished()
+                if (proof != null) {
+                    val offset = timestampAdjuster.timestampOffsetUs
+                    if (offset != C.TIME_UNSET)
+                        proof.parsed(timeUs,BakedCastTransportStream.mediaPtsFromTransportUs(timeUs-offset))
+                }
                 checkNotNull(output).sampleMetadata(timeUs, flags, bytes, 0, null)
                 bytes = 0
                 started = false
@@ -157,7 +164,7 @@ internal class BakedHlsExtractorFactory : HlsExtractorFactory {
             override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? {
                 if (streamType != TsExtractor.TS_STREAM_TYPE_H264 &&
                     streamType != TsExtractor.TS_STREAM_TYPE_AAC_ADTS) return null
-                val reader = if (streamType == TsExtractor.TS_STREAM_TYPE_H264) PesReader(PicturePes())
+                val reader = if (streamType == TsExtractor.TS_STREAM_TYPE_H264) PesReader(PicturePes(timestampAdjuster,proof))
                     else defaults.createPayloadReader(streamType, esInfo) as? PesReader ?: return null
                 return CompletePes(reader).also { readers.add(it) }
             }

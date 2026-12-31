@@ -8,11 +8,11 @@ import org.json.JSONObject
  * Compare media timestamps on one receiver and elapsed time only on the sender. */
 internal class CastMotionReceipt {
     data class BakedWindow(val clockId: String, val targetUtcMs: Long, val endUtcMs: Long,
-                           val frames: BakedSourceFrames? = null)
+                           val frames: BakedSourceFrames? = null, val transportZeroUtcUs: Long? = null)
 
     private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long,
                                val lanes:String?, val atlas: MotionAtlas?, val coverage: Coverage?,
-                               val baked: BakedWindow?, val bakedEpoch: Long?)
+                               val baked: BakedWindow?, val bakedEpoch: Long?, val surfaceSubmission: Boolean)
     private class Coverage(owner: Any, val load: String, val epoch: Long, val sentMs: Long, private val scene: VideoScene) {
         val session = java.lang.ref.WeakReference(owner)
         val sources = scene.windows.associate { it.id to it.source }
@@ -50,7 +50,8 @@ internal class CastMotionReceipt {
     // A replay must never re-arm a consumed receipt or reset its start.
     private var highWater=0L
     @Synchronized fun request(owner: Any, load: String, revision: Long, windows: Int, nowMs: Long, lanes:String?=null,
-                              sourceScene: VideoScene? = null, coverageEpoch: Long? = null, baked: BakedWindow? = null) {
+                              sourceScene: VideoScene? = null, coverageEpoch: Long? = null, baked: BakedWindow? = null,
+                              surfaceSubmission: Boolean = false) {
         if (revision<=highWater || load.isBlank() || load.length>80 || windows !in 1..24 || nowMs<0) return
         highWater=revision
         matched = null
@@ -61,7 +62,8 @@ internal class CastMotionReceipt {
             observed = null
             return
         }
-        if (baked != null && (windows != 1 || sourceScene != null || lanes != null ||
+        if (surfaceSubmission && baked?.transportZeroUtcUs == null ||
+            baked != null && (windows != 1 || sourceScene != null || lanes != null ||
                 baked.clockId.isBlank() || baked.clockId.length > 80 ||
                 baked.targetUtcMs !in 946684800000L..4102444800000L ||
                 baked.endUtcMs !in (baked.targetUtcMs + 1L)..(baked.targetUtcMs + 4_000L))) {
@@ -74,7 +76,7 @@ internal class CastMotionReceipt {
         // usable until the original expiry. Dispatch alone adds no evidence.
         observed = observed?.takeIf { coverage != null && it.matches(owner, coverage) }
         current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas),coverage,baked,
-            coverageEpoch?.takeIf { baked?.frames != null })
+            coverageEpoch?.takeIf { baked?.frames != null },surfaceSubmission)
     }
 
     // An unchanged retransmission must not restart the sender stopwatch or
@@ -108,8 +110,18 @@ internal class CastMotionReceipt {
         wanted.baked?.let { window ->
             val start = window.targetUtcMs * 1_000L
             val end = window.endUtcMs * 1_000L
-            val firstUtc = number("firstUtcUs")
-            val nextUtc = number("nextUtcUs")
+            val firstUtc: Long
+            val nextUtc: Long
+            if (wanted.surfaceSubmission) {
+                if (packet.opt("action") != "bakedSurfaceMoving" || number("videoDecoders") != 1L ||
+                    last > 604_800_000_000L) return null
+                val zero = window.transportZeroUtcUs ?: return null
+                firstUtc = zero + first
+                nextUtc = zero + last
+            } else {
+                firstUtc = number("firstUtcUs")
+                nextUtc = number("nextUtcUs")
+            }
             if (packet.opt("bakedClockId") != window.clockId || firstUtc !in start until end ||
                 nextUtc !in (firstUtc + 1L) until end) return null
             val epoch = wanted.bakedEpoch

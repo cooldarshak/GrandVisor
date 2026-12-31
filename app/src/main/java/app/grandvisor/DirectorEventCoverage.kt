@@ -8,7 +8,7 @@ internal data class CameraOutput(val route: Route, val protected: Boolean, val l
  * have a complete set of submitted windows. A pause, seek or missing tick
  * cannot manufacture coverage. Events are scoped to an output and epoch. */
 internal class DirectorEventCoverage {
-    enum class Evidence { LOCAL_SUBMISSION, RECEIVER_DRAW, OBSERVE_ONLY }
+    enum class Evidence { LOCAL_SUBMISSION, RECEIVER_DRAW, RECEIVER_SURFACE_SUBMISSION, OBSERVE_ONLY }
     data class ReceiverOwner(val connection: Any, val playbackId: String)
     data class Key(val view: DirectorView, val utc: Long, val drivers: List<String>)
     data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
@@ -80,7 +80,7 @@ internal class DirectorEventCoverage {
             if (key.drivers.isEmpty()) continue
             val visit = active.getOrPut(key) { Visit(utc,System.nanoTime(),route,clock,evidence) }
             val qualified = evidence != Evidence.OBSERVE_ONLY &&
-                (evidence != Evidence.RECEIVER_DRAW || receiver != null)
+                (evidence == Evidence.LOCAL_SUBMISSION || receiver != null)
             if (qualified) for (driver in key.drivers) if (driver in submitted) visit.observed.putIfAbsent(driver,utc)
             val complete = qualified && submitted.containsAll(key.drivers)
             val delta = utc-visit.last

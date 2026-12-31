@@ -4015,6 +4015,26 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("!attributionProbeCarried", relay)
         self.assertIn("it.sourceRevision == sourceRevision", receiver)
 
+    def test_a11_paired_baked_receipt_uses_an_existing_surface_and_sender_camera_proof(self):
+        base = "app/src/main/java/app/grandvisor/"
+        renderer = contents(base + "FrameThinning.kt")
+        extractor = contents(base + "cast/local/BakedHlsExtractorFactory.kt")
+        peer = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        sender = contents(base + "AppState.kt")
+        receipt = contents(base + "cast/CastMotionReceipt.kt")
+        self.assertLess(renderer.index("super.renderOutputBufferV21("), renderer.index("bakedSurfaceProbe?.submitted("))
+        self.assertIn("mediaPtsFromTransportUs(timeUs-offset)", extractor)
+        probe = peer.split("private fun observeBakedSurface", 1)[1].split("private fun alignOutputHandoff", 1)[0]
+        for fence in ("it.secureSession != null", "decoderCount == 1", "!secureOutput",
+                      "standardLifecycle.generation == surface", "timingState.clockEpoch == epoch",
+                      "current.currentMediaItem?.mediaId == load", "!currentSurface()"):
+            self.assertIn(fence, probe)
+        self.assertIn('put("action","bakedSurfaceMoving")', probe)
+        self.assertIn("scope=SURFACE_SUBMISSION", sender)
+        self.assertIn("surfaceSubmission = true", sender)
+        self.assertIn("Evidence.RECEIVER_SURFACE_SUBMISSION", sender)
+        self.assertIn("firstUtc = zero + first", receipt)
+
     def test_consolidated_memory_ownership_and_regression_paths(self):
         base = "app/src/main/java/app/grandvisor/"
         self.assertIn("MediaMemoryAccounting", contents(base + "ProcessMemoryDiagnostic.kt"))
