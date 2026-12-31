@@ -4212,7 +4212,7 @@ class AppState(
                     client.mediaInfo?.contentId, client.mediaInfo?.customData?.optString("playbackId"))
             } == true
             try {
-                if (requiresFrameReceipt && (incumbent.session.sourceDisplayHeight < 720 || !registerGoogleReceiverMessages(session)))
+                if (requiresFrameReceipt && !registerGoogleReceiverMessages(session))
                     return@launch
                 val timingDescriptor = targetTiming?.let { proof ->
                     session.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, proof.negotiation.probe().toString())
@@ -4237,6 +4237,9 @@ class AppState(
                 val relay = requireNotNull(candidate)
                 val layout = if (requiresFrameReceipt) awaitCastLayout { castVideoScene(relay.session) } else null
                 if (!current() || requiresFrameReceipt && layout == null) return@launch
+                val archiveQuality = layout?.let {
+                    googleArchiveQualityDescriptor(it,relay.session,relay.programmeLabel,checkNotNull(targetTiming).negotiation)
+                }
                 val metadata = com.google.android.gms.cast.MediaMetadata(com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MOVIE)
                     .apply { putString(com.google.android.gms.cast.MediaMetadata.KEY_TITLE, "GrandVisor MultiView") }
                 val media = com.google.android.gms.cast.MediaInfo.Builder(relay.googleCastMediaUrl)
@@ -4248,6 +4251,7 @@ class AppState(
                             put("pitwallOutputHandoff", true)
                         }
                         timingDescriptor?.let { put("pitwallTiming", it) }
+                        archiveQuality?.let { put("pitwallArchiveOnboards",it) }
                     }).build()
                 val loaded = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 client.load(media, false, castFramePositionMs).setResultCallback {
@@ -4765,6 +4769,12 @@ class AppState(
             ?: castTiles.firstOrNull { it.audible }
             ?: castTiles.first()
         val requestedProgramme = castTiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
+        val captureHeights = if (!localChosen && usesLayoutCastReceiver && googleTimingNegotiation.archiveOnboards540 &&
+            !qualityReplacement) {
+            val onboards = castTiles.filter { it !== clockTile && googleArchiveOnboard(it) }
+                .mapTo(mutableSetOf()) { it.feed.sourceStream.profileLabel }
+            requestedHeights.mapValues { (label,height) -> if (height == 0 && label in onboards) 540 else height }
+        } else requestedHeights
         val selection = castTiles.map { it.id to it.feed.sourceStream.profileLabel }
         val sourceOwners=castTiles.map{it.id to it.feed}
         val usingLocalReceiver = localChosen
@@ -4855,7 +4865,7 @@ class AppState(
                             preferredHeight = castQuality?.targetHeight?.takeIf { it > 0 } ?: 720,
                             commentary = settings.commentary,
                             minimumHeight = 0,
-                            preferredHeights = requestedHeights,
+                            preferredHeights = captureHeights,
                             autoBandwidthBps = compositionBandwidthBudget(selectedQualities),
                             primaryProgramme = requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
                             startupContext = context,
@@ -4944,17 +4954,19 @@ class AppState(
                         }
                     }
                     val scene = if (usingLocalReceiver || usesLayoutCastReceiver) awaitCastLayout { castVideoScene(session) } else null
+                    val archiveQuality = if (!usingLocalReceiver && scene != null)
+                        googleArchiveQualityDescriptor(scene,session,requestedProgramme ?: session.clockLabel,googleTimingNegotiation)
+                    else null
                     if (scene != null && previousGoogleLoad != null && previousGoogleLoad == googleLoadId &&
                         originalGoogleSession != null && originalGoogleSession === googleCastSession && ownsPreparation()) {
                         val message = JSONObject().put("type", "prepareArchiveLayout").put("previousId", previousGoogleLoad)
                             .put("playbackId", pairedLoadId).put("scene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
+                        archiveQuality?.let { message.put("pitwallArchiveOnboards",it) }
                         runCatching { originalGoogleSession.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, message.toString()) }
                     }
                     audioReady.await()
                     scene
                 }
-                if (!usingLocalReceiver && usesLayoutCastReceiver && session.sourceDisplayHeight < 720)
-                    throw IOException("This Google layout receiver requires a source of at least 720p. Choose a compatible quality or use GrandVisor Cast.")
                 val stillConnected = if (usingLocalReceiver) {
                     localChosen && localReady && originalConnection != null && localConnection === originalConnection
                 } else {
@@ -5323,6 +5335,12 @@ class AppState(
             failGoogleCastLoad("The phone video layout is not ready. Keep the player open and reconnect Cast.")
             return
         }
+        val archiveQuality = try {
+            layoutScene?.let { googleArchiveQualityDescriptor(it,relay.session,relay.programmeLabel,googleTimingNegotiation) }
+        } catch (failure: IOException) {
+            reportGoogleCastFailure(failure.message ?: "This TV cannot display the selected archive quality.")
+            return
+        }
         val encodedLayout = layoutScene?.let(app.grandvisor.cast.CastSceneProtocol::encode)
         val metadata = com.google.android.gms.cast.MediaMetadata(
             com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MOVIE
@@ -5364,6 +5382,7 @@ class AppState(
                 if (encodedLayout != null) put("pitwallScene", encodedLayout)
                 if (initialRevision != null) put("pitwallMotionRevision", initialRevision)
                 if (timingDescriptor != null) put("pitwallTiming", timingDescriptor)
+                archiveQuality?.let { put("pitwallArchiveOnboards",it) }
                 if (presentationTransfer != null && usesLayoutCastReceiver) put("pitwallOutputHandoff", true)
                 put("playbackId", googleLoadId)
             })
@@ -6680,6 +6699,24 @@ class AppState(
             session.sourceDisplayWidth, session.sourceDisplayHeight,
             session.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) },
         )
+    }
+
+    private fun googleArchiveOnboard(tile: Tile): Boolean =
+        tile.channel.racingNumber != null && !tile.audible && tile.id != bigTileId
+
+    private fun googleArchiveQualityDescriptor(scene: VideoScene, session: app.grandvisor.tiled.HevcArchiveVodSession,
+                                               programme: String,
+                                               negotiation: app.grandvisor.cast.GoogleTimingNegotiation): JSONObject? {
+        val eligible = session.sourceLabels.mapIndexedNotNullTo(mutableSetOf()) { index,label ->
+            index.takeIf { label != programme && label != session.clockLabel && tiles.any { tile ->
+                tile.feed.sourceStream.profileLabel == label && googleArchiveOnboard(tile)
+            } }
+        }
+        val onboards = app.grandvisor.cast.CastSceneProtocol.googleArchiveOnboards(scene,eligible)
+            ?: throw IOException("Google Cast requires 720p for the main picture and 540p for silent onboards.")
+        if (onboards.isEmpty()) return null
+        return negotiation.archiveOnboardsDescriptor(onboards)
+            ?: throw IOException("This Google Cast receiver requires every camera to be at least 720p.")
     }
 
     /** Only receiver reports establish reserve. The HTTP high-water mark

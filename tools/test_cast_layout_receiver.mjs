@@ -508,7 +508,53 @@ custom({senderId:'different-controller',data:{type:'scene',playbackId:'supersede
 drawnFrame(12.40);drawnFrame(12.44);
 assert.equal(layoutReceipts().length,beforeLoadMotion+2);
 assert.equal(layoutReceipts().at(-1).layoutRevision,24);
-console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
+// Qualify a silent 540p onboard by actual encoded source index. The main
+// picture stays at 720p even when it is not source zero.
+{
+  const previous=accepted;
+  const mixed={...scene,sourceRects:[
+    {x:0,y:0,width:1280,height:720},{x:1280,y:0,width:960,height:540},
+    {x:0,y:736,width:1280,height:720},{x:1280,y:736,width:1280,height:720}]};
+  const requestFor=(layout=mixed,quality,senderId='mixed-phone')=>({senderId,media:{
+    contentId:'mixed',customData:{playbackId:'mixed1',pitwallScene:layout,pitwallArchiveOnboards:quality}}});
+  const quality={nonce:'owned-mixed',sources:[1]};
+  assert.equal(load(requestFor()),null);
+  assert.equal(load(requestFor(mixed,quality)),null);
+  assert.equal(accepted,previous);
+  custom({senderId:'mixed-phone',data:{type:'timingHello',version:1,nonce:'owned-mixed'}});
+  assert.equal(messages.at(-1).archiveOnboards540,true);
+  assert.equal(load(requestFor(mixed,quality,'other-phone')),null);
+  assert.equal(load(requestFor(mixed,{...quality,sources:[1,1]})),null);
+  assert.equal(load(requestFor(mixed,{...quality,sources:[0,1,2,3]})),null);
+  const lowMain={...mixed,sourceRects:mixed.sourceRects.map((r,i)=>i===2?{...r,height:540}:r)};
+  assert.equal(load(requestFor(lowMain,quality)),null);
+  const valid=requestFor(mixed,quality);
+  assert.equal(load(valid),valid);
+  mediaInfo={contentId:'mixed',customData:{playbackId:'mixed1'}};
+  video.videoWidth=1280;
+  assert.equal(channel.acceptsPicture(),false);
+  assert.equal(channel.rendered(4,1),false);
+  video.videoWidth=2560;
+  assert.equal(channel.acceptsPicture(),true);
+  assert.equal(channel.rendered(4,1),true);
+  assert.deepEqual(messages.at(-1).sourceCrops[1],[960,540]);
+  const rearranged={...mixed,windows:moved.windows};
+  custom({senderId:'mixed-phone',data:{type:'scene',playbackId:'mixed1',scene:rearranged}});
+  assert.equal(accepted,rearranged);
+  custom({senderId:'mixed-phone',data:{type:'scene',playbackId:'mixed1',scene:lowMain}});
+  assert.equal(accepted,rearranged);
+  custom({senderId:'mixed-phone',data:{type:'prepareArchiveLayout',previousId:'mixed1',playbackId:'mixed2',
+    scene:mixed,pitwallArchiveOnboards:quality}});
+  const droppedDescriptor={...valid,media:{...valid.media,customData:{playbackId:'mixed2',pitwallScene:mixed}}};
+  assert.equal(load(droppedDescriptor),null);
+  assert.equal(accepted,rearranged);
+  const prepared={...valid,media:{...valid.media,customData:{...valid.media.customData,playbackId:'mixed3'}}};
+  custom({senderId:'mixed-phone',data:{type:'prepareArchiveLayout',previousId:'mixed1',playbackId:'mixed3',
+    scene:mixed,pitwallArchiveOnboards:quality}});
+  assert.equal(load(prepared),prepared);
+  assert.equal(messages.at(-1).type,'layoutPreparationUsed');
+}
+console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, negotiated onboard quality, decoded geometry, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated
 // receiver table is rank ordered and the actual Canvas painter starts at P1.

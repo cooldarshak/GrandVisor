@@ -164,7 +164,7 @@ let resources;
 try{resources=initialize();}catch(error){failed=true;message(error.message);}
 function render(videoTick=false){
   if(!failed&&scene&&loadReady&&video.readyState>=2&&(!channel?.hasOutputHandoff()||!video.seeking)&&
-      (reported||channel?.isAdopted())){
+      channel?.acceptsPicture()&&(reported||channel?.isAdopted())){
     try{
       // Logical phone coordinates stay unchanged; the TV's graphics plane sets raster size.
       if(!fitKey||fitKey[0]!==scene.width||fitKey[1]!==scene.height||

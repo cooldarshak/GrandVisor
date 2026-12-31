@@ -3536,7 +3536,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("elapsedMs > nowMs - changedAtMs",network)
         self.assertIn("val selectedQualities = castTiles.map(::qualityFor)", app)
         self.assertIn("autoBandwidthBps = compositionBandwidthBudget(selectedQualities)", app)
-        self.assertIn("preferredHeights = requestedHeights", app)
+        cast_setup = app.split("private fun applyFullSceneCast(", 1)[1].split("private fun prepareBakedCast(", 1)[0]
+        self.assertIn("preferredHeights = captureHeights", cast_setup)
+        self.assertIn("if (height == 0 && label in onboards) 540 else height", cast_setup)
+        self.assertIn("else requestedHeights", cast_setup)
         self.assertIn("QualityDisclosurePolicy.canReuseCastComposition(requestedHeights,", app)
         self.assertIn('throw kotlinx.coroutines.CancellationException("Cast source quality changed during preparation")', app)
         self.assertIn("DefaultBandwidthMeter.getSingletonInstance(context)", player)

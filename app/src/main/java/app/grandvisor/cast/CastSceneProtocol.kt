@@ -8,6 +8,19 @@ import org.json.JSONObject
 
 internal object CastSceneProtocol {
     const val NAMESPACE = "urn:x-cast:app.pitwall.scene"
+
+    /** Indices that need the negotiated onboard floor. An empty set uses
+     * the legacy load contract. Null means this scene cannot be installed. */
+    fun googleArchiveOnboards(scene: VideoScene, onboards: Set<Int>): Set<Int>? {
+        val mixed = linkedSetOf<Int>()
+        for (index in 0 until scene.sources) {
+            val height = scene.sourceRects.getOrNull(index)?.height ?: scene.sourceDisplayHeight
+            if (height >= 720) continue
+            if (height < 540 || index !in onboards) return null
+            mixed.add(index)
+        }
+        return mixed.takeIf { it.size < scene.sources }
+    }
     /** The renderer samples these crops in encoded source order. This is
      * scene evidence only. Source SPS evidence stays with the producer. */
     fun sourceCrops(scene: VideoScene): JSONArray = JSONArray().apply {

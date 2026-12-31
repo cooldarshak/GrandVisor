@@ -61,6 +61,14 @@ class GoogleTimingDrawGateTest{
         assertFalse(n.accept(first))
         assertTrue(n.accept(next))
         assertTrue(n.awaitCapabilities())
+        assertNull(n.archiveOnboardsDescriptor(setOf(1)))
         assertFalse(n.accept(next))
+        val mixed = reply().put("archiveOnboards540",true)
+        assertTrue(n.accept(mixed))
+        val descriptor = requireNotNull(n.archiveOnboardsDescriptor(setOf(3,1)))
+        assertEquals(mixed.getString("nonce"),descriptor.getString("nonce"))
+        assertEquals("[1,3]",descriptor.getJSONArray("sources").toString())
+        n.reset()
+        assertNull(n.archiveOnboardsDescriptor(setOf(1,3)))
     }
 }

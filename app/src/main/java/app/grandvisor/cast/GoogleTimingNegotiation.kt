@@ -1,6 +1,7 @@
 package app.grandvisor.cast
 
 import app.grandvisor.MapMode
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -12,6 +13,8 @@ internal class GoogleTimingNegotiation {
     var version = 0
         private set
     var overtakes = false
+        private set
+    var archiveOnboards540 = false
         private set
     private var ready = kotlinx.coroutines.CompletableDeferred<Unit>()
     suspend fun awaitCapabilities(): Boolean {
@@ -26,6 +29,7 @@ internal class GoogleTimingNegotiation {
         modes = emptySet()
         version = 0
         overtakes = false
+        archiveOnboards540 = false
         previous.complete(Unit)
     }
     fun probe(): JSONObject {
@@ -47,10 +51,15 @@ internal class GoogleTimingNegotiation {
         version = 1
         modes = accepted
         overtakes = message.opt("overtakeEvents") == true
+        archiveOnboards540 = message.opt("archiveOnboards540") == true
         ready.complete(Unit)
         return true
     }
     fun supports(mode: MapMode) = version == 1 && mode in modes
     fun loadDescriptor(mode: MapMode): JSONObject? =
         if (supports(mode)) JSONObject().put("version",version).put("nonce",nonce).put("drawIdentity",true).put("clockProbe",true) else null
+
+    fun archiveOnboardsDescriptor(sources: Set<Int>): JSONObject? =
+        if (archiveOnboards540 && sources.isNotEmpty())
+            JSONObject().put("nonce",nonce).put("sources",JSONArray(sources.sorted())) else null
 }

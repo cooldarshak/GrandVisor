@@ -56,6 +56,10 @@ class CastSceneProtocolTest {
         val scene = VideoScene(2316f, 1080f, 1920, 2176, 4, windows,
             atlasColumns = 2, sourceCodedWidth = 1920, sourceCodedHeight = 1088,
             sourceDisplayWidth = 1920, sourceDisplayHeight = 1080, sourceRects = rects)
+        assertEquals(setOf(1,2,3),CastSceneProtocol.googleArchiveOnboards(scene,setOf(1,2,3)))
+        assertNull(CastSceneProtocol.googleArchiveOnboards(scene,setOf(0,2,3)))
+        val tooSmall = scene.copy(sourceRects = rects.toMutableList().apply { this[1] = VideoSourceRect(0,1088,640,360) })
+        assertNull(CastSceneProtocol.googleArchiveOnboards(tooSmall,setOf(1,2,3)))
         val decoded = CastSceneProtocol.decode(CastSceneProtocol.encode(scene))
         assertEquals(scene, decoded)
         assertEquals(4, decoded.windows.size)

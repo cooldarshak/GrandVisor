@@ -38,6 +38,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   const manager=context.getPlayerManager();
   let playbackId='', contentId='', baked=false, outputHandoff=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
+  let archiveOnboards=new Set();
   let preparedLayout=null;
   let revision=0, pendingMotion=null, loadMotion=null;
   // The receiver budget starts at message ingress. Sender intent time
@@ -84,11 +85,26 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     onError(safe,keepPicture);
     sendObservation(senderId??undefined,{type:'error',message:safe,playbackId:id});
   };
-  const validate=(value,isBaked)=>{
+  const onboardOrder=(descriptor,sender,id,isBaked)=>{
+    if(descriptor===undefined)return new Set();
+    const sources=descriptor?.sources;
+    if(isBaked||!id||!sender||typeof descriptor?.nonce!=='string'||
+      capabilities.get(sender)!==descriptor.nonce||!Array.isArray(sources)||sources.length<1||sources.length>23||
+      sources.some(i=>!Number.isInteger(i)||i<0||i>=24)||new Set(sources).size!==sources.length)
+      throw Error('540p onboards require a compatible Cast session.');
+    return new Set(sources);
+  };
+  const validate=(value,isBaked,onboards)=>{
     const scene=validateScene(value);
-    if(!isBaked&&((scene.sourceDisplayHeight??scene.sourceCodedHeight??scene.atlasHeight)<720||
-       scene.sourceRects?.some(r=>r.height<720)))
-      throw Error('Cast sources must be at least 720p.');
+    if(!isBaked){
+      if(onboards.size>=scene.sources||[...onboards].some(i=>i>=scene.sources))
+        throw Error('Invalid Cast onboard indices.');
+      for(let i=0;i<scene.sources;i++){
+        const height=scene.sourceRects?.[i]?.height??scene.sourceDisplayHeight??scene.sourceCodedHeight??scene.atlasHeight;
+        const floor=onboards.has(i)?540:720;
+        if(height<floor)throw Error('Cast source '+i+' must be at least '+floor+'p.');
+      }
+    }
     if(scene.windows.length!==scene.sources||new Set(scene.windows.map(w=>w.source)).size!==scene.sources)
       throw Error('The scene must include every selected source exactly once.');
     // Baked AVC is already the finished picture, not a set of 720p HEVC
@@ -112,12 +128,14 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       const isBaked=data?.pitwallBaked===true;
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
+      const onboards=onboardOrder(data?.pitwallArchiveOnboards,request.senderId,id,isBaked);
       const candidate=preparedLayout;
       if(candidate?.id===id||candidate?.deadline<=performance.now())preparedLayout=null;
       const staged=!isBaked&&candidate?.id===id&&candidate.previous===playbackId&&
         candidate.sender===request.senderId&&candidate.deadline>performance.now()&&
-        candidate.signature===JSON.stringify(data?.pitwallScene);
-      const {scene:next,geometry}=staged?candidate.layout:validate(data?.pitwallScene,isBaked);
+        candidate.signature===JSON.stringify(data?.pitwallScene)&&
+        candidate.onboards===JSON.stringify(data?.pitwallArchiveOnboards);
+      const {scene:next,geometry}=staged?candidate.layout:validate(data?.pitwallScene,isBaked,onboards);
       const handoff=data?.pitwallOutputHandoff===true;
       const clockId=data?.pitwallBakedClockId;
       if(clockId!==undefined&&(!isBaked||!id||typeof clockId!=='string'||!clockId||clockId.length>80||
@@ -145,6 +163,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         {id:firstRevision,accepted:received,count:next.windows.length,lanes:laneNames(next)}:null;
       onScene(next,true,geometry);
       atlas=next;
+      archiveOnboards=onboards;
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
       preparedLayout=null;
       bakedClockId=clockId??'';
@@ -169,7 +188,8 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(!capabilities.has(event.senderId)&&capabilities.size>=4)capabilities.delete(capabilities.keys().next().value);
         capabilities.set(event.senderId,data.nonce);
         sendObservation(event.senderId,{type:'timingCapabilities',version:1,
-          nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true});
+          nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true,
+          archiveOnboards540:true});
       }else if(data?.type==='prepareArchiveLayout'){
         if(!baked&&playbackId&&adopted()&&event.senderId===sceneSender&&data.previousId===playbackId&&
           typeof data.playbackId==='string'&&data.playbackId.length>0&&data.playbackId.length<=80&&data.playbackId!==playbackId){
@@ -180,9 +200,11 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           // Only geometry is prepared. CAF keeps the current media element
           // and independently chooses when to adopt a subsequent LOAD.
           try{
-            const layout=validate(data.scene,false);
+            const onboards=onboardOrder(data.pitwallArchiveOnboards,event.senderId,data.playbackId,false);
+            const layout=validate(data.scene,false,onboards);
             preparedLayout={id:data.playbackId,previous:playbackId,sender:event.senderId,
-              signature:JSON.stringify(data.scene),layout,deadline:received+3000};
+              signature:JSON.stringify(data.scene),onboards:JSON.stringify(data.pitwallArchiveOnboards),
+              layout,deadline:received+3000};
           }catch{/* Optional preparation cannot fail the incumbent. */}
         }
       }else if(data?.type==='bakedMotionProbe'){
@@ -231,7 +253,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         // Include losses during validation and layout publication. The first
         // moving picture must never reset the continuity measurement.
         const dropped=data.layoutRevision===undefined?null:droppedFrames();
-        const {scene:next,geometry}=validate(data.scene,false);
+        const {scene:next,geometry}=validate(data.scene,false,archiveOnboards);
         if(!sameSourceAtlas(atlas,next)||next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);
@@ -262,8 +284,10 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     }
   });
   context.start({mediaElement:video,customNamespaces:{[NAMESPACE]:framework.system.MessageType.JSON}});
+  const acceptsPicture=()=>!!atlas&&(baked||video.videoWidth===atlas.atlasWidth&&video.videoHeight===atlas.atlasHeight);
   return {
     isAdopted:adopted,
+    acceptsPicture,
     hasOutputHandoff:()=>outputHandoff,
     hasTiming:()=>!!timing.id,
     timingSnapshot:now=>{
@@ -364,7 +388,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     rendered:(sources,frameMediaTime,onValidated)=>{
       // The CAF player must have adopted this exact media, not the previous
       // load whose final frame can remain visible during preparation.
-      if(!atlas||sources!==atlas.sources||!adopted())return false;
+      if(!acceptsPicture()||sources!==atlas.sources||!adopted())return false;
       const positionMs=Math.round(frameMediaTime*1000);
       if((outputHandoff||bakedClockId)&&(video.seeking||!Number.isFinite(frameMediaTime)||
         !Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
