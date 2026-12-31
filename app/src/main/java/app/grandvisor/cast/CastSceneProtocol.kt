@@ -114,5 +114,7 @@ internal class GoogleArchiveProjection(val load: String, val content: Long, val 
     fun permits(currentLoad: String, currentContent: Long, currentProgramme: String,
                 lanes: Map<Int,Any>): Boolean =
         currentLoad == load && currentContent == content && currentProgramme == programme &&
-            lanes.keys.containsAll(required) && lanes.all { (lane,owner) -> owners.getOrNull(lane)?.get() === owner }
+            lanes.keys.containsAll(required) && lanes.all { (lane,owner) -> owns(lane,owner) }
+
+    fun owns(lane: Int, offer: Any): Boolean = owners.getOrNull(lane)?.get() === offer
 }

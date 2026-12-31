@@ -4442,6 +4442,7 @@ class AppState(
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
                             if (googleMotionReceipt.isBakedRefresh(event.optLong("layoutRevision"))) return@let
                             if (bakedCastSession == null) {
+                                recordGoogleDirectorMotion(session,event.optLong("layoutRevision"),receivedNs)
                                 recordReceiverMotion(it,event,googleMotionReceipt,receivedNs,googleArchiveLoad = true)
                             } else if (DiagnosticLogs.recording && googleBakedClockLoadId == googleLoadId) {
                                 logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$it revision=${event.optLong("layoutRevision")} " +
@@ -5703,6 +5704,7 @@ class AppState(
         bakedReceiverPlayhead = null
         nativeDirectorScene = null
         nativeDirectorPreflight = null
+        googleDirectorLayout = null
         retainedLocalLoad = null
         rejectedLocalSelection = null
         localLoadWatchdog?.cancel(); localLoadWatchdog = null
@@ -6894,7 +6896,11 @@ class AppState(
                     // The old load keeps its own audio and caption URLs until the new load takes over.
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 }
-                val scene = if (localChosen || googleSender != null && !projectionRejected) castVideoScene(relay.session,projection) else null
+                val base = if (localChosen || googleSender != null && !projectionRejected) castVideoScene(relay.session,projection) else null
+                val directed = if (projection != null && googleSender != null && base != null)
+                    currentGoogleDirector(relay,base,googleSender) else null
+                if (directed == null && googleDirectorLayout?.relay === relay) googleDirectorLayout = null
+                val scene = directed?.scene ?: base
                 if (scene != null) {
                     val windowIds = projection?.windowIds.orEmpty()
                     val directorObserved = googleDirectorSample?.let { sample ->
@@ -6909,9 +6915,9 @@ class AppState(
                         pulse.restartRefresh(1_000L)
                         true
                     } else pulse.refreshDue(if (!localChosen && (googleTimingLoadId != null || directorObserved)) 1000L else 5000L)
-                    val newDecision = googleSender != null &&
-                        matchingReceiverPublication()?.needsDispatch() == true &&
-                        matchesPublishedLanes(scene,relay.session.sourceLabels,windowIds)
+                    val newDecision = if (directed != null) directed.publication.needsDispatch()
+                    else googleSender != null && matchingReceiverPublication()?.needsDispatch() == true &&
+                            matchesPublishedLanes(scene,relay.session.sourceLabels,windowIds)
                     if (scene != last || refresh || newDecision) {
                         if (localChosen) {
                             if (castSceneConfirmed) try {
@@ -6927,8 +6933,11 @@ class AppState(
                             val retry = if (scene == last && !newDecision) googleMotionReceipt.retryRevision(sender,load,now) else null
                             val revision = retry ?: ++retainedLayoutSerial
                             if (retry == null) {
-                                observeReceiverRevision(revision,scene.windows.size,scene,relay.session.sourceLabels,
-                                    installedWindowIds = windowIds)
+                                if (directed != null) {
+                                    if (!directed.presentation.hasSubmitted &&
+                                        !directed.publication.dispatch(load,revision,System.nanoTime())) return@let
+                                } else observeReceiverRevision(revision,scene.windows.size,scene,relay.session.sourceLabels,
+                                        installedWindowIds = windowIds)
                                 googleMotionReceipt.request(sender,load,revision,scene.windows.size,
                                     now,app.grandvisor.cast.motionLanes(scene),sourceScene = scene, coverageEpoch = hudClockEpoch)
                             }
@@ -6938,7 +6947,7 @@ class AppState(
                                 if (retry == null && !localChosen && castRelay === relay && googleCastSession === sender &&
                                     googleLoadId == load && googleMotionReceipt.cancelPending(revision)) {
                                     last = null
-                                    val binding = cameraBinding
+                                    val binding = directed?.publication ?: cameraBinding
                                     if (binding?.cancelDispatch(load, revision) == true &&
                                         binding.takeEarlyRetry(System.nanoTime())) {
                                         if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
@@ -23260,9 +23269,9 @@ class AppState(
             }.toMap()
     }
 
-    private fun nativeDirectorProjection(base: VideoScene, additions: List<app.grandvisor.scene.VideoWindow>): VideoScene? {
+    private fun nativeDirectorProjection(base: VideoScene, additions: List<app.grandvisor.scene.VideoWindow>,
+                                         mainId: Int? = bigTileIdForUi): VideoScene? {
         if (additions.any { new -> base.windows.any { it.source == new.source || it.id == new.id } }) return null
-        val mainId = bigTileIdForUi
         val windows = base.windows.sortedByDescending { it.id == mainId } + additions
         val area = combinedOverlayPlan?.feeds ?: Area(0f, 0f, base.width, base.height)
         val count = visibleOnboardCount() + additions.size
@@ -24009,6 +24018,118 @@ class AppState(
     private data class GoogleDirectorSample(val owner: DirectorEventCoverage.ReceiverOwner,
                                             val epoch: Long, val observedAtMs: Long)
     private var googleDirectorSample: GoogleDirectorSample? = null
+    private class GoogleDirectorLayout(val relay: app.grandvisor.cast.SceneCastRelay, val load: String,
+                                       val epoch: Long, val base: VideoScene, val scene: VideoScene,
+                                       val cameras: Map<String,Int>, val events: List<DirectorShot>,
+                                       val publication: CameraPublication, val authorized: () -> Boolean) {
+        val presentation = DirectorShotPresentation()
+    }
+    private var googleDirectorLayout: GoogleDirectorLayout? = null
+        set(value) {
+            if (value === field) return
+            field?.publication?.retire()
+            field = value
+            castSceneWake.value++
+        }
+
+    private fun currentGoogleDirector(relay: app.grandvisor.cast.SceneCastRelay, base: VideoScene,
+                                      sender: com.google.android.gms.cast.framework.CastSession): GoogleDirectorLayout? =
+        googleDirectorLayout?.takeIf {
+            it.relay === relay && it.load == googleLoadId && it.epoch == hudClockEpoch && it.base == base &&
+                castSceneConfirmed && castPlaybackHandedOff && !castBusy && !castRemoteBuffering &&
+                it.authorized() && settings.directorMode == DirectorMode.AUTO &&
+                it.cameras.size <= directorVisibleRoom() && it.events.all { shot ->
+                    shot.view in settings.directorViews && (shot.view != DirectorView.PIT_STOPS || directorPitEnabled())
+                } && directorMayStartCamera() &&
+                cameraDecisions.current(it.publication.request.content,it.epoch)?.priority != 3 &&
+                (it.presentation.hasSubmitted || it.publication.matches(it.publication.request.content,it.epoch,
+                    tiles.map { tile -> tile.channel },sender))
+        }
+
+    private fun recordGoogleDirectorMotion(sender: com.google.android.gms.cast.framework.CastSession,
+                                           revision: Long, receivedNs: Long) {
+        val relay = castRelay ?: return
+        val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
+        val projection = googleArchiveProjection(relay,programme) ?: return
+        val base = castVideoScene(relay.session,projection) ?: return
+        val directed = currentGoogleDirector(relay,base,sender) ?: return
+        val elapsed = directed.publication.receive(googleLoadId,revision,receivedNs) ?: return
+        directed.presentation.submitted(android.os.SystemClock.elapsedRealtime())
+        if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
+            "DIRECTOR_GOOGLE_COORDINATED kind=RETAINED revision=$revision elapsedMs=${elapsed / 1_000_000.0}")
+    }
+
+    private fun preferGoogleDirectorLayout(epoch: Long, detected: List<DirectorShot>, pits: DirectorPitFrame?): GoogleDirectorLayout? {
+        val relay = castRelay ?: return null
+        val sender = googleArchiveSceneSender(relay) ?: return null
+        val programme = tiles.firstOrNull { it.audible } ?: return null
+        val projection = googleArchiveProjection(relay,programme.feed.sourceStream.profileLabel) ?: return null
+        if (!castPlaybackHandedOff || !castSceneConfirmed || castBusy || isLive || !directorMayStartCamera() ||
+            settings.directorMode != DirectorMode.AUTO || !api.hasMultiview || playbackSpeed != 1f ||
+            auth != AuthState.SIGNED_IN || handPlaced || layoutMode == LayoutMode.CUSTOM) return null
+        val content = programme.contentId
+        if (cameraDecisions.current(content,epoch)?.priority == 3) return null
+        val base = castVideoScene(relay.session,projection) ?: return null
+        val previous = currentGoogleDirector(relay,base,sender)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val visible = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
+        val events = buildList {
+            addAll(detected)
+            if (DirectorView.PIT_STOPS in settings.directorViews && directorPitEnabled() && pits != null) {
+                for (visit in pits.visits) if (!pits.hasExited(visit))
+                    add(DirectorShot(DirectorView.PIT_STOPS,listOf(visit.driver),visit.enteredUtc))
+            }
+            if (previous?.presentation?.hasSubmitted == true) {
+                addAll(previous.events.filter { shot ->
+                    shot.view.allowsDirectorViewingHold && detected.none(shot::sameEvent) &&
+                        shot.drivers.all { it in visible || it in previous.cameras } &&
+                        previous.presentation.keepAfterEvent(now,shot.view)
+                })
+            }
+        }.distinctBy { it.identity() }
+        val wanted = events.flatMapTo(hashSetOf()) { it.drivers } - visible
+        val room = directorVisibleRoom().coerceAtMost(MAX_SINGLE_DECODER_FEEDS-base.windows.size)
+        if (wanted.isEmpty() || room <= 0) return null
+        val account = api
+        val authorization = sessions[content] ?: return null
+        val permission = playOfferEpoch.ticket()
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
+        val labels = relay.session.sourceLabels
+        val available = channelsFor(programme).filter { it.racingNumber?.toString()?.let(wanted::contains) == true }
+            .groupBy { it.racingNumber.toString() }.mapNotNull { (driver,channels) ->
+                val channel = channels.singleOrNull() ?: return@mapNotNull null
+                val offer = runCatching { authorization.channelStream(channel,content) }.getOrNull() ?: return@mapNotNull null
+                val source = labels.indexOf(offer.profileLabel)
+                (driver to source).takeIf { projection.owns(source,offer) }
+            }.toMap()
+        val cameras = retainedDirectorCameras(events,visible,available,room)
+        if (cameras.isEmpty()) return null
+        val shownEvents = events.filter { shot -> shot.drivers.any { it in cameras } }
+        if (previous != null && previous.cameras == cameras && previous.events.size == shownEvents.size &&
+            previous.events.all { old -> shownEvents.any(old::sameEvent) }) return previous
+        val additions = cameras.values.map { source ->
+            app.grandvisor.scene.VideoWindow(projection.windowIds[source] ?: return null,source,0f,0f,1f,1f,topZ)
+        }
+        val main = projection.windowIds[labels.indexOf(relay.session.clockLabel)] ?: return null
+        val layout = nativeDirectorProjection(base,additions,main) ?: return null
+        val required = layout.windows.foldIndexed(0L) { index,mask,window ->
+            if (window.source in cameras.values) mask or (1L shl index) else mask
+        }
+        val selectedNs = System.nanoTime()
+        val output = cameraOutput()
+        val signal = shownEvents.mapNotNull { shot ->
+            directorEventCoverage.signalNs(epoch,output,DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers))
+        }.minOrNull() ?: previous?.publication?.request?.signal ?: return null
+        if (signal !in 1..selectedNs) return null
+        if (!cameraDecisions.begin(content,epoch,signal,2,required,CameraPlaybackOwner.GOOGLE_CAST)) return null
+        val request = cameraDecisions.current(content,epoch) ?: return null
+        val publication = CameraPublication(request,tiles.map { it.channel },sender)
+        return GoogleDirectorLayout(relay,googleLoadId,epoch,base,layout,cameras,shownEvents,publication) {
+            auth == AuthState.SIGNED_IN && api === account && playOfferEpoch.owns(permission) &&
+                sessions[content] === authorization && network == DefaultNetworkEpoch.snapshot()
+        }.also { it.presentation.installed(now) }
+    }
+
     private var bakedDirectorClock: BakedGoogleClockProbe? = null
     private var bakedDirectorClockEpoch = Long.MIN_VALUE
 
@@ -24125,12 +24246,21 @@ class AppState(
                         googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now) else null
                     val labels = relay.session.sourceLabels
                     val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
-                    val windowIds = googleArchiveProjection(relay,programme)?.windowIds.orEmpty()
+                    val projection = googleArchiveProjection(relay,programme)
+                    val windowIds = projection?.windowIds.orEmpty()
                     if (sources != null) for (tile in tiles) {
                         val index = labels.indexOf(tile.feed.sourceStream.profileLabel)
                         val window = windowIds[index] ?: tile.id
                         if (index >= 0 && sources[window] == index)
                             tile.channel.racingNumber?.let { submitted.add(it.toString()) }
+                    }
+                    if (sources != null && projection != null && owner != null) {
+                        val base = castVideoScene(relay.session,projection)
+                        val directed = base?.let { currentGoogleDirector(relay,it,owner) }
+                        if (directed?.presentation?.hasSubmitted == true) for ((driver,lane) in directed.cameras) {
+                            val window = windowIds[lane] ?: continue
+                            if (sources[window] == lane) submitted.add(driver)
+                        }
                     }
                 }
             }
@@ -24344,6 +24474,7 @@ class AppState(
         val detected = if (settings.directorMode == DirectorMode.AUTO)
             shots.filter { it.hasParticipants && it.view in settings.directorViews } else emptyList()
         recordEventCoverage(epoch, utc, detected, pits)
+        googleDirectorLayout = preferGoogleDirectorLayout(epoch,detected,pits)
     }
 
     private fun applyDirectorCoverageTick(epoch: Long, utc: Long, shots: List<DirectorShot>, yellowOnly: Boolean,
@@ -24360,6 +24491,10 @@ class AppState(
                 logDirectorReadiness(epoch,shot.view,shot.utc,shot.drivers)
         }
         recordEventCoverage(epoch, utc, detected, pits)
+        if (castPlaybackHandedOff && !localChosen) {
+            googleDirectorLayout = preferGoogleDirectorLayout(epoch,detected,pits)
+            return
+        }
         val automatic = settings.directorMode == DirectorMode.AUTO
         val activeVisits = if (directorPitEnabled() && pits != null) pits.visits.filterNot(pits::hasExited) else emptyList()
         directorCoverageUtc = utc

@@ -489,6 +489,22 @@ internal fun Iterable<DirectorShot>.directorAdmissionOrder(installed: Set<String
             }
         })
 
+/** Use only installed cameras. A missing participant never holds a moving
+ * peer, or a camera from another event, out of the remaining visible slots. */
+internal fun retainedDirectorCameras(shots: List<DirectorShot>, visible: Set<String>, available: Map<String,Int>,
+                                     room: Int): Map<String,Int> {
+    if (room <= 0 || available.isEmpty()) return emptyMap()
+    val selected = linkedMapOf<String,Int>()
+    for (shot in shots.directorAdmissionOrder(visible)) for (driver in shot.drivers) {
+        val lane = available[driver] ?: continue
+        if (driver !in visible && driver !in selected && lane !in selected.values) {
+            selected[driver] = lane
+            if (selected.size == room) return selected
+        }
+    }
+    return selected
+}
+
 /** Two confirmed passes with a common car can use one composition change.
  * Require at least half the confirmed-pass window left for both. A late,
  * unrelated or tentative shot must never hold the first pair hostage. */

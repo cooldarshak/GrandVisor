@@ -4347,7 +4347,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("pulse.restartRefresh(1_000L)", loop)
         self.assertIn("googleTimingLoadId != null || directorObserved", loop)
 
-    def test_a11_observation_only_ticks_feed_receipts_without_requesting_a_camera(self):
+    def test_a11_receiver_ticks_only_request_already_encoded_google_director_lanes(self):
         base = "app/src/main/java/app/grandvisor/"
         state = contents(base + "AppState.kt")
         overlay = contents(base + "OvertakeOverlay.kt")
@@ -4356,8 +4356,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("else if (observeOnly && director) app.observeDirectorCoverageTick(tick.epoch, tick.utc, shots, pits)", overlay)
         self.assertIn("if (a12Replay || epoch != hudClockEpoch) return", sampled)
         self.assertIn("recordEventCoverage(epoch, utc, detected, pits)", sampled)
+        self.assertIn("preferGoogleDirectorLayout(epoch,detected,pits)", sampled)
         self.assertNotIn("prepareDirectorDemand", sampled)
         self.assertNotIn("applyDirectorCoverageTick(", sampled)
+        route = state.split("private fun preferGoogleDirectorLayout(", 1)[1].split("private var bakedDirectorClock", 1)[0]
+        self.assertIn("googleArchiveSceneSender(relay) ?: return null", route)
+        self.assertIn("projection.owns(source,offer)", route)
+        self.assertIn("cameraDecisions.begin(content,epoch,signal,2,required,CameraPlaybackOwner.GOOGLE_CAST)", route)
+        self.assertNotIn("prepareFullSceneCast(", route)
+        loop = state.split("private fun startCastSceneUpdates(", 1)[1].split("private fun canReplaceCastSelection(", 1)[0]
+        self.assertLess(loop.index("directed.publication.dispatch(load,revision,System.nanoTime())"),
+                        loop.index("sender.sendMessage("))
 
     def test_a11_paired_archive_lane_proof_stays_separate_from_programme_audio(self):
         base = "app/src/main/java/app/grandvisor/"

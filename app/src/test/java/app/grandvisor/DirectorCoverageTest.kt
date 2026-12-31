@@ -10,6 +10,38 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectorCoverageTest {
+    @Test fun retainedDirectorUsesReadyLanesAcrossEventsWithoutWaitingForColdPeers() {
+        val shots = listOf(
+            DirectorShot(DirectorView.PREDICTOR,listOf("4"),1_000L),
+            DirectorShot(DirectorView.INCIDENT,listOf("14","31"),1_040L),
+            DirectorShot(DirectorView.PIT_STOPS,listOf("63"),1_080L),
+        )
+        val available = mapOf("4" to 3,"31" to 2,"63" to 1)
+        val selected = retainedDirectorCameras(shots,emptySet(),available,3)
+        assertEquals(setOf("4","31","63"),selected.keys)
+        assertEquals(listOf("31"),retainedDirectorCameras(shots,emptySet(),available,1).keys.toList())
+        assertEquals(setOf("4","63"),retainedDirectorCameras(shots,setOf("31"),available,3).keys)
+        assertEquals(2,retainedDirectorCameras(shots,emptySet(),available + ("63" to 3),3).size)
+        assertTrue(retainedDirectorCameras(shots,emptySet(),available,0).isEmpty())
+    }
+
+    @Test fun overlappingReceiverEventsKeepDistinctOriginalSignalBindings() {
+        val coverage = DirectorEventCoverage()
+        val route = CameraOutput(CameraOutput.Route.GOOGLE,false,false,true)
+        val receiver = DirectorEventCoverage.ReceiverOwner(Any(),"load")
+        val first = DirectorEventCoverage.Key(DirectorView.PREDICTOR,1_000L,listOf("4"))
+        val later = first.copy(utc = 1_100L)
+        fun sample(utc: Long, keys: Set<DirectorEventCoverage.Key>) = coverage.sampleOwned(2,route,utc,keys,
+            emptySet(),DirectorEventCoverage.Evidence.RECEIVER_DRAW,receiver) {}
+        sample(1_000L,setOf(first))
+        val original = requireNotNull(coverage.signalNs(2,route,first))
+        sample(1_100L,setOf(first,later))
+        assertNull(coverage.signalNs(2,route,DirectorView.PREDICTOR.name,setOf("4")))
+        assertEquals(original,coverage.signalNs(2,route,first))
+        assertTrue(coverage.signalNs(2,route,later) != null)
+        assertNull(coverage.signalNs(3,route,first))
+    }
+
     @Test fun pairedDwellStartsOnlyWithMatchingMotionAndSurvivesSetupTimeout() {
         val clock=DirectorReceiverClock(8500)
         clock.expect(8)
