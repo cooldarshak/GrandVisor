@@ -4806,6 +4806,12 @@ class AppState(
         val archiveCommentary = settings.commentary
         val qualityProof = CastQualitySnapshot(archiveContent, requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
             archiveOffers.map { it.profileLabel }, selectedQualities, archiveOffers, archiveCommentary)
+        val relayRoute = if (usingLocalReceiver) CameraPlaybackOwner.GRANDVISOR_CAST else CameraPlaybackOwner.GOOGLE_CAST
+        val relayCameraEdit = incumbentArchiveRelay?.takeIf { !qualityReplacement &&
+            it.session.clockLabel == clockTile.feed.sourceStream.profileLabel
+        }?.let { pendingReceiverCameraAddition(relayRoute) }
+        val relayCameraLabels = if (relayCameraEdit == null) emptySet()
+            else incumbentArchiveRelay?.addedArchiveLabels(qualityProof).orEmpty()
         val archiveProgramme = castTiles.singleOrNull { it.audible }?.channel?.channelId
         castBusy = true; castStatus = "Preparing ${castTiles.size} feed${if (castTiles.size == 1) "" else "s"} for the TV…"
         message = castStatus
@@ -4849,8 +4855,11 @@ class AppState(
                                 val matchingLoad = if (usingLocalReceiver) localLoadId == previousPairedArchive
                                     else googleLoadId == previousGoogleLoad && googleCastSession === originalGoogleSession &&
                                         ownedGoogleRemoteClient() === originalGoogleReceiver
+                                val matchingEdit = relayCameraLabels.isEmpty() ||
+                                    matchingReceiverSelection(relayRoute) === relayCameraEdit && settings.commentary == archiveCommentary
                                 if (!matchingLoad || !ownsPreparation() || castRelay !== incumbent ||
-                                    hudClockEpoch != incumbentArchiveEpoch || !castPlaybackHandedOff || !castSceneConfirmed)
+                                    !matchingEdit || hudClockEpoch != incumbentArchiveEpoch ||
+                                    !castPlaybackHandedOff || !castSceneConfirmed)
                                     throw kotlinx.coroutines.CancellationException("Cast probe owner changed")
                                 castFramePositionMs.coerceAtLeast(0L)
                             }
@@ -4873,6 +4882,7 @@ class AppState(
                             initialThermalStatus = if (!castPlaybackHandedOff && !qualityReplacement)
                                 archiveWorkThermalStatus else -1,
                             relayProbePosition = relayProbePosition,
+                            relayCameraLabels = relayCameraLabels,
                         ).also {
                             ownedSession = it
                             it.configureNativeBudget(context)

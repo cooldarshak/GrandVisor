@@ -181,6 +181,7 @@ internal class F1ArchiveFeedCapture(
                            earlyPrior: ((F1HlsFeedCapture.PickerMediaWindow) -> F1HlsFeedCapture.PickerMediaWindow?)? = null,
                            relayProbePosition: (suspend () -> Long)? = null,
                            programmeRecovery: app.grandvisor.ProgrammeRecovery? = null,
+                           relayCameraLabels: Set<String> = emptySet(),
                            ): HevcArchiveVodSession {
         // A cancellation/reset of an older capture cannot zero an in-flight preparation's maps.
         val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps, tvReplaySpeed = tvReplaySpeed,
@@ -194,7 +195,7 @@ internal class F1ArchiveFeedCapture(
                 allowLocalCompatibleRung, reservedAtlasSlots, expandReservedAtlas, exactHeights, initialThermalStatus, programmeReserveMs, incumbentLabels, currentReserve, earlyWindow.takeIf { expectedWarmReceipt == null && pickerArchiveAccess == null },
                 wideAutoLabels, wideDecoderName, progressiveAdaptiveDelivery, quickOnboards, runningFrameRate,
                 coldFitOnboards = coldFitOnboards, earlyPrior = earlyPrior, relayProbePosition = relayProbePosition,
-                programmeRecovery = programmeRecovery) },
+                programmeRecovery = programmeRecovery, relayCameraLabels = relayCameraLabels) },
             retire = {
                 val retirement=ArchiveRetirementSteps()
                 retirement.run { finiteOffers = worker.offeredSourceDimensions }

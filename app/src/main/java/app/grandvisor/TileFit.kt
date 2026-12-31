@@ -240,6 +240,23 @@ internal class CastQualitySnapshot(
 
     fun sameAuthority(next: CastQualitySnapshot): Boolean = choices == next.choices && samePlayback(next)
 
+    /** A relay replacement can prioritize new inputs only while the
+     * installed programme and every retained offer still have the same owner. */
+    fun addedArchiveLabels(next: CastQualitySnapshot, installed: List<String>): Set<String> {
+        if (labels != installed || labels.size != labels.distinct().size ||
+            next.labels.size != next.labels.distinct().size || programme !in labels ||
+            programme !in next.labels || content != next.content || programme != next.programme ||
+            commentary != next.commentary || owners.size != labels.size || next.owners.size != next.labels.size)
+            return emptySet()
+        for ((index, label) in labels.withIndex()) {
+            val nextIndex = next.labels.indexOf(label)
+            if (nextIndex < 0) continue
+            val owner = owners[index].get()
+            if (owner == null || owner !== next.owners[nextIndex].get()) return emptySet()
+        }
+        return next.labels.filterTo(linkedSetOf()) { it !in labels }
+    }
+
     /** An explicit onboard quality request can keep this load only when
      * its verified picture already fits the new quality cap. */
     fun changedChoices(next: CastQualitySnapshot, sizes: Map<String,Pair<Int,Int>>): Set<String>? {

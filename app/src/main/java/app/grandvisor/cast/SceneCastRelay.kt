@@ -31,6 +31,11 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     internal fun keepsQuality(candidate: app.grandvisor.CastQualitySnapshot,
                               sizes: Map<String,Pair<Int,Int>>) =
         !stopped.get() && installedQuality?.retainInstalled(candidate, actualSourceDimensions, sizes) == true
+
+    internal fun addedArchiveLabels(candidate: app.grandvisor.CastQualitySnapshot): Set<String> =
+        if (stopped.get()) emptySet()
+        else installedQuality?.addedArchiveLabels(candidate,session.sourceLabels).orEmpty()
+
     private val random = SecureRandom()
     private val token = ByteArray(24).also(random::nextBytes).joinToString("") { "%02x".format(it) }
     private val scheme = if (tls == null) "http" else "https"

@@ -4,6 +4,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TileFitTest {
+    @Test fun relayCameraPriorityRequiresTheSameProgrammeAndEveryRetainedOffer() {
+        val main = Any()
+        val existing = Any()
+        val incoming = Any()
+        val activeLabels = listOf("main","existing")
+        fun snapshot(labels: List<String>, sources: List<Any>, content: Long = 1L,
+                     programme: String = "main", commentary: String = "en") =
+            CastQualitySnapshot(content,programme,labels,labels.map { VideoQuality.AUTO },sources,commentary)
+        val active = snapshot(activeLabels,listOf(main,existing))
+        val target = listOf("main","incoming","existing")
+        val offers = listOf(main,incoming,existing)
+        assertEquals(setOf("incoming"),active.addedArchiveLabels(snapshot(target,offers),activeLabels))
+        assertEquals(emptySet<String>(),active.addedArchiveLabels(snapshot(target,offers),activeLabels.reversed()))
+        assertEquals(emptySet<String>(),active.addedArchiveLabels(snapshot(target,offers,content = 2L),activeLabels))
+        assertEquals(emptySet<String>(),active.addedArchiveLabels(snapshot(target,offers,programme = "incoming"),activeLabels))
+        assertEquals(emptySet<String>(),active.addedArchiveLabels(snapshot(target,offers,commentary = "fr"),activeLabels))
+        assertEquals(emptySet<String>(),active.addedArchiveLabels(snapshot(target,listOf(main,incoming,Any())),activeLabels))
+        assertEquals(setOf("incoming"),
+            active.addedArchiveLabels(snapshot(listOf("main","incoming"),listOf(main,incoming)),activeLabels))
+    }
+
     @Test fun onlyTheSameReceiverSourcePolicyCanKeepItsVerifiedFallback() {
         val owners = listOf(Any(), Any())
         val labels = listOf("main","driver")

@@ -1656,6 +1656,51 @@ seg.m4s
         } finally { capture.reset(); cache.clear() }
     }
 
+    @Test fun relayReplacementStartsTheAuthorizedCameraBeforeIncumbentMetadataAndResamplesTheClock() = runBlocking<Unit> {
+        val all = feeds(2)
+        val programme = all.first()
+        val camera = all.last()
+        val net = Network(archiveSwitchInputs())
+        val capture = F1HlsFeedCapture(net.factory, metadataScope = { "wifi" })
+        var ownerChecks = 0
+        try {
+            capture.prepareVod(all,0,programme.label,preferredHeight = 128,commentary = "en",
+                programmeReserveMs = 900L,relayCameraLabels = setOf(programme.label,camera.label),
+                relayProbePosition = {
+                    if (ownerChecks++ == 0) {
+                        assertTrue(net.requested.isEmpty())
+                        0L
+                    } else {
+                        assertTrue(programme.manifestUrl in net.requested)
+                        2_000L
+                    }
+                }).use { session ->
+                val requested = net.requested
+                val cameraVideo = camera.manifestUrl.replace("master.m3u8","video.m3u8")
+                assertEquals(camera.manifestUrl,requested.first())
+                assertTrue(requested.indexOf(cameraVideo) in 1 until requested.indexOf(programme.manifestUrl))
+                assertEquals(1,requested.count { it == cameraVideo })
+                assertEquals(all.map { it.label },session.sourceLabels)
+                assertTrue(ownerChecks >= 2)
+            }
+        } finally { capture.reset() }
+    }
+
+    @Test fun relayReplacementDoesNotFetchAnythingAfterItsReceiverLoadIsRetired() = runBlocking<Unit> {
+        val all = feeds(2)
+        val net = Network(emptyMap())
+        val capture = F1HlsFeedCapture(net.factory, metadataScope = { "wifi" })
+        val retired = kotlinx.coroutines.CancellationException("Receiver load changed")
+        try {
+            val error = runCatching {
+                capture.prepareVod(all,0,all.first().label,relayCameraLabels = setOf(all.last().label),
+                    relayProbePosition = { throw retired }).close()
+            }.exceptionOrNull()
+            assertTrue(error is kotlinx.coroutines.CancellationException)
+            assertTrue(net.requested.isEmpty())
+        } finally { capture.reset() }
+    }
+
     @Test fun selectedBodyCanOpenWhileItsInitIsStillBlockedOnAMeasuredPair() = runBlocking<Unit> {
         val directory = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
         assumeTrue(directory != null)

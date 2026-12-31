@@ -787,6 +787,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         earlyPrior: ((PickerMediaWindow) -> PickerMediaWindow?)? = null,
         relayProbePosition: (suspend () -> Long)? = null,
         programmeRecovery: app.grandvisor.ProgrammeRecovery? = null,
+        relayCameraLabels: Set<String> = emptySet(),
     ): HevcArchiveVodSession {
         if (actionTrace != null) {
             actionTrace.switchTiming.verifyLaneOrder(feeds.map { it.label })
@@ -854,6 +855,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Keep the same lane through the variant and its unambiguous init.
             val incoming = if (incumbentLabels.isEmpty()) emptySet() else
                 feeds.indices.filterTo(mutableSetOf()) { feeds[it].label !in incumbentLabels }
+            // The receiver owns this edit. Validate its load before any
+            // input opens and refresh its clock again at the actual probe.
+            // Admission only reorders existing prerequisite worker slots.
+            val relayPrerequisites = relayCameraLabels - primaryProgramme - clockLabel
+            val relayIncoming = if (relayProbePosition != null && relayPrerequisites.isNotEmpty() && !speculativeMetadata) {
+                relayProbePosition()
+                feeds.indices.filterTo(mutableSetOf()) { feeds[it].label in relayPrerequisites }
+            } else emptySet()
             // An exact single-offer camera can fetch its variant and shared
             // initialization during its master wave, even in a uniform grid.
             // Only the unchanged common selection may consume that work.
@@ -863,7 +872,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Reordering the batch leaves the programme's own read budget intact.
             val cached = feeds.indices.filterTo(mutableSetOf()) { feeds[it].manifestUrl in resident }
             val selectedFirst = editingReplay && !speculativeMetadata && incoming.size == 1 && earlyWindow != null
-            val priority = if (selectedFirst || incoming.isNotEmpty() && earlyWindow != null &&
+            val priority = if (relayIncoming.isNotEmpty()) relayIncoming
+            else if (selectedFirst || incoming.isNotEmpty() && earlyWindow != null &&
                 programmeReserveMs >= 6_000L &&
                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) incoming
             else cached.ifEmpty { incoming }
@@ -1197,8 +1207,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         // A single available rendition cannot change while
                         // waiting for the remaining masters. This also covers
                         // exact incumbent slots whose prerequisites expired.
-                        if (ladder.size == 1 && offers[feed.label]?.remainingMaster == null && incumbentLabels.isNotEmpty() &&
-                            android.os.SystemClock.elapsedRealtime() < overlapUntil.get() && (requested == null ||
+                        val incumbentOverlap = incumbentLabels.isNotEmpty() &&
+                            android.os.SystemClock.elapsedRealtime() < overlapUntil.get()
+                        val relayPriority = relayIncoming.isNotEmpty() && feed.label in relayPrerequisites
+                        if (ladder.size == 1 && offers[feed.label]?.remainingMaster == null &&
+                            (incumbentOverlap || relayPriority) && (requested == null ||
                                 ladder.single().format?.height == requested))
                             overlapped[feed.label] = loadVodPlaylistAndSharedInit(ladder.single()) {
                                 overlapIncoming(it, unfinished, startupWorkers)
@@ -1241,7 +1254,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.video },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming,
                 wideAutoLabels - incumbentLabels, wideDecoderName, quickOnboards - exactHeights.keys, runningFrameRate,
-                coldFitOnboards - exactHeights.keys - clockLabel, relayProbePosition)
+                coldFitOnboards - exactHeights.keys - clockLabel, relayProbePosition,
+                prerequisitePriority = relayIncoming.ifEmpty { incoming })
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -1739,6 +1753,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         runningFrameRate: Double?,
         coldFitOnboards: Set<String>,
         relayProbePosition: (suspend () -> Long)?,
+        prerequisitePriority: Set<Int>,
     ): FittedVod {
         var offers = perFeed
         var firstFit = true
@@ -1753,7 +1768,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val loaded = if (independent) individual else {
                 val workers = mediaWorkers()
                 val remaining = java.util.concurrent.atomic.AtomicInteger(selected.size)
-                mapArchiveFeedsBounded(selected, concurrency = workers, priority = incoming, refreshLimit = if (dynamic) mediaWorkers else null) { offer ->
+                mapArchiveFeedsBounded(selected, concurrency = workers, priority = prerequisitePriority, refreshLimit = if (dynamic) mediaWorkers else null) { offer ->
                     val resident = overlapped[offer.feed.label]?.takeIf { it.offer === offer }
                     val lane = resident ?: runInterruptible {
                         loadVodPlaylistAndSharedInit(offer) {
@@ -1795,7 +1810,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Shared was proven against every segment of this exact playlist.
             // Rotating maps still resolve at the selected probe as before.
             val inits = if (loaded.all { it.sharedInit!=null }) loaded.map { checkNotNull(it.sharedInit) }
-            else mapArchiveFeedsBounded(selected.indices.toList(),concurrency=mediaWorkers(),priority=incoming, refreshLimit = if (dynamic) mediaWorkers else null) { i ->
+            else mapArchiveFeedsBounded(selected.indices.toList(),concurrency=mediaWorkers(),priority=prerequisitePriority, refreshLimit = if (dynamic) mediaWorkers else null) { i ->
                 loaded[i].sharedInit ?: runInterruptible { loadInit(selected[i], playlists[i], playlists[i].segments[probes[i]]) }
             }
             val tracks = inits.map { it.report.tracks.singleOrNull { track -> track.handler == "vide" }
