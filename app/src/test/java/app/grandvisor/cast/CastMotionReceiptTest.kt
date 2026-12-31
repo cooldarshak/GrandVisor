@@ -8,6 +8,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun bakedReceiptRequiresTwoDrawsInsideTheSamePublishedWindow() {
+        val owner = Any()
+        val gate = CastMotionReceipt()
+        val window = CastMotionReceipt.BakedWindow("producer",1_700_000_000_000L,1_700_000_000_100L)
+        val first = window.targetUtcMs * 1_000L
+        val end = window.endUtcMs * 1_000L
+        val reply = JSONObject().put("playbackId","load").put("layoutRevision",1)
+            .put("visibleWindows",1).put("firstPtsUs",0L).put("nextPtsUs",40_000L)
+        gate.request(owner,"load",1,1,100L,baked = window)
+        assertNull(gate.receive(owner,"load",reply,120L))
+        reply.put("firstUtcUs",first).put("nextUtcUs",end).put("bakedClockId",window.clockId)
+        assertNull(gate.receive(owner,"load",reply,121L))
+        reply.put("firstUtcUs",first-1).put("nextUtcUs",end-1)
+        assertNull(gate.receive(owner,"load",reply,122L))
+        reply.put("firstUtcUs",first).put("nextUtcUs",first+40_000L).put("bakedClockId","stale")
+        assertNull(gate.receive(owner,"load",reply,123L))
+        assertEquals(24L,gate.receive(owner,"load",reply.put("bakedClockId",window.clockId),124L))
+        assertNull(gate.recentSources(owner,"load",0L,124L))
+        assertNull(gate.consumeEvidence(1L))
+    }
+
     @Test fun refreshingIdenticalSceneKeepsOnlyTheUnexpiredEvidence() {
         val scene = VideoScene(1280f,720f,2560,720,2,
             listOf(VideoWindow(10,1,0f,0f,1280f,720f,0f)))

@@ -3936,6 +3936,30 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("BakedCastGpuCapture", contents(base + "scene/ProtectedDecoderSceneView.kt"))
         self.assertIn("BakedCastCaptureAndroidTest", contents("scripts/run_rendernode_instrumentation.sh"))
 
+    def test_baked_cast_layout_probe_follows_latched_and_advertised_video(self):
+        base = "app/src/main/java/app/grandvisor/"
+        scene = contents(base + "scene/SingleDecoderSceneView.kt")
+        worker = contents(base + "scene/BakedCastCaptureWorker.kt")
+        capture = contents(base + "scene/BakedCastGpuCapture.kt")
+        relay = contents(base + "cast/BakedCastLiveSession.kt")
+        self.assertIn("EGLExt.eglPresentationTimeANDROID(display, output, stamp)", scene)
+        self.assertIn("target.stampScene(stamp, sampledScene)", scene)
+        self.assertIn("submitted.getAndSet(null)?.takeIf { it.timestampNs == timestampNs }", capture)
+        self.assertIn("videoTarget?.takeScene(video.latch())", capture)
+        self.assertIn("session.encodingScene(timestamp / 1000L, direct.draw(placement))", worker)
+        self.assertIn("direct.discard()", worker)
+        self.assertLess(relay.index("hls.append(ready.orderedSamples(), ready.durationUs)"),
+                        relay.index("ready.video.any { sample -> sample.ptsUs == it }"))
+        self.assertIn("onLayoutTarget?.invoke(layoutWindow)", relay)
+        self.assertNotIn("onLayoutTarget", relay.split("fun videoSample(", 1)[1])
+        sender = contents(base + "AppState.kt")
+        self.assertIn('put("targetUtcMs",window.targetUtcMs).put("endUtcMs",window.endUtcMs)', sender)
+        baked = sender.split("next.onLayoutTarget = { window ->", 1)[1].split("host.player.volume", 1)[0]
+        self.assertNotIn("observeReceiverRevision", baked)
+        receipt = sender.split('"layoutMoving" ->', 1)[1].split('"bakedClockReply" ->', 1)[0]
+        self.assertIn("if (bakedCastSession == null)", receipt)
+        self.assertIn("scope=COMPOSITE_DRAW", receipt)
+
     def test_consolidated_memory_ownership_and_regression_paths(self):
         base = "app/src/main/java/app/grandvisor/"
         self.assertIn("MediaMemoryAccounting", contents(base + "ProcessMemoryDiagnostic.kt"))

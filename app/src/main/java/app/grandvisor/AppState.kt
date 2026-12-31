@@ -4409,7 +4409,12 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
-                            recordReceiverMotion(it,event,googleMotionReceipt,receivedNs,googleArchiveLoad = true)
+                            if (bakedCastSession == null) {
+                                recordReceiverMotion(it,event,googleMotionReceipt,receivedNs,googleArchiveLoad = true)
+                            } else if (DiagnosticLogs.recording && googleBakedClockLoadId == googleLoadId) {
+                                logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$it revision=${event.optLong("layoutRevision")} " +
+                                    "ptsDeltaUs=${event.optLong("nextPtsUs") - event.optLong("firstPtsUs")} scope=COMPOSITE_DRAW")
+                            }
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
                     }
@@ -5057,17 +5062,18 @@ class AppState(
                     }
                 }
                 session = next
-                next.onLayoutTarget = { utc ->
+                next.onLayoutTarget = { window ->
                     val sender = googleCastSession
                     if (bakedCastSession === next && !localChosen && usesLayoutCastReceiver &&
                         sender != null && googleBakedClockLoadId == googleLoadId && next.receiverRendering) {
                         val revision = ++retainedLayoutSerial
-                        observeReceiverRevision(revision,tiles.size)
-                        googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime())
+                        googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime(),
+                            baked = window)
                         runCatching {
                             sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
                                 JSONObject().put("type","bakedMotionProbe").put("playbackId",googleLoadId)
-                                    .put("layoutRevision",revision).put("clockId",next.clockId).put("targetUtcMs",utc).toString())
+                                    .put("layoutRevision",revision).put("clockId",window.clockId)
+                                    .put("targetUtcMs",window.targetUtcMs).put("endUtcMs",window.endUtcMs).toString())
                         }
                     }
                 }

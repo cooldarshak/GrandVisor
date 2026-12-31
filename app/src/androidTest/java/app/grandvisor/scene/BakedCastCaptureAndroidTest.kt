@@ -130,13 +130,13 @@ class BakedCastCaptureAndroidTest {
         }
     }
 
-    @Test fun directEglKeepsViewerLayerAlphaAndPositionAfterAnUpdate() = verifyCapture(false)
+    @Test fun directEglKeepsViewerLayerAlphaAndPositionAfterAnUpdate() = verifyCapture(false, discardFirst = true)
 
     @Test fun nestedLayerRevisionPreventsStaleReuseWithoutRootRecording() = verifyCapture(true)
 
     @Test fun productionViewerLayersReuseMatchesFreshClearCapture() = verifyCapture(false,production=true)
 
-    private fun verifyCapture(nested:Boolean,production:Boolean=false) {
+    private fun verifyCapture(nested:Boolean,production:Boolean=false,discardFirst:Boolean=false) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val slowEmulator=InstrumentationRegistry.getArguments().getString("slowEmulator")=="true"
         val activity = instrumentation.startActivitySync(
@@ -206,7 +206,7 @@ class BakedCastCaptureAndroidTest {
         var surface = EGL14.EGL_NO_SURFACE
         var capture: BakedCastGpuCapture? = null
 
-        fun read(forceFresh:Boolean=false): ByteBuffer {
+        fun read(forceFresh:Boolean=false,discard:Boolean=false): ByteBuffer {
             val pixels = ByteBuffer.allocateDirect(64 * 64 * 4)
             val done = CountDownLatch(1)
             val error = AtomicReference<Throwable?>()
@@ -247,10 +247,11 @@ class BakedCastCaptureAndroidTest {
                                 capture!!.requestFrame({ error("Unexpected overlapping capture") },
                                     { error("Unexpected overlapping callback") })
                             }.exceptionOrNull() is IllegalStateException)
-                            capture!!.draw(placement)
+                            if (discard) capture!!.discard() else capture!!.draw(placement)
                             assertTrue(runCatching { capture!!.draw(placement) }
                                 .exceptionOrNull() is IllegalStateException)
-                            GLES20.glReadPixels(0, 0, 64, 64, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+                            if (!discard)
+                                GLES20.glReadPixels(0, 0, 64, 64, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
                             check(GLES20.glGetError() == GLES20.GL_NO_ERROR)
                             done.countDown()
                         } catch (failure: Exception) { failed(failure) }
@@ -312,6 +313,7 @@ class BakedCastCaptureAndroidTest {
                 activity.root.addView(view, FrameLayout.LayoutParams(if(production)640 else 64,if(production)400 else 64))
             }
             assertTrue(firstOverlay.await(10, TimeUnit.SECONDS))
+            if (discardFirst) read(discard = true)
             if(production){
                 // Await actual complete production descendants, not a synthetic
                 // registry or a timer that assumes the surface has drawn.

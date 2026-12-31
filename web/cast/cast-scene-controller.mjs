@@ -61,9 +61,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           crop?.width??atlas.sourceDisplayWidth??cw,crop?.height??atlas.sourceDisplayHeight??ch];
       })};
   };
-  const beginMotion=(accepted,id,count,targetUtcMs=null,lanes=null,dropped=droppedFrames())=>{
+  const beginMotion=(accepted,id,count,targetUtcMs=null,lanes=null,dropped=droppedFrames(),endUtcMs=null)=>{
     revision=id;
-    pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted,dropped};
+    pendingMotion={id,count,targetUtcMs,endUtcMs,lanes,first:null,accepted,dropped};
   };
   const invalidateMedia=()=>{pendingMotion=null;preparedLayout=null;};
   const laneNames=scene=>[...scene.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(',');
@@ -186,10 +186,12 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           }catch{/* Optional preparation cannot fail the incumbent. */}
         }
       }else if(data?.type==='bakedMotionProbe'){
+        const end=data.endUtcMs;
         if(bakedClockId&&sceneSender&&adopted()&&!video.seeking&&!video.ended&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&Number.isSafeInteger(data.layoutRevision)&&data.layoutRevision>revision&&
-          Number.isSafeInteger(data.targetUtcMs)&&data.targetUtcMs>=946684800000&&data.targetUtcMs<=4102444800000)
-          beginMotion(received,data.layoutRevision,1,data.targetUtcMs);
+          Number.isSafeInteger(data.targetUtcMs)&&data.targetUtcMs>=946684800000&&data.targetUtcMs<=4102444800000&&
+          (end===undefined||Number.isSafeInteger(end)&&end>data.targetUtcMs&&end-data.targetUtcMs<=4000))
+          beginMotion(received,data.layoutRevision,1,data.targetUtcMs,null,droppedFrames(),end??null);
       }else if(data?.type==='bakedClockProbe'){
         if(bakedClockId&&sceneSender&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
           data.clockId===bakedClockId&&typeof data.ticket==='string'&&data.ticket.length>0&&data.ticket.length<=80&&
@@ -313,12 +315,17 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(proof.receipt)pendingMotion=null;
         proof.first=null;return;
       }
+      let utcUs=null;
       if(proof.targetUtcMs!==null){
         let absolute;
         try{absolute=manager.getAbsoluteTimeForMediaTime(time);}catch{absolute=null;}
         if(!Number.isFinite(absolute)||absolute*1000<proof.targetUtcMs||absolute*1000-proof.targetUtcMs>15000){
           if(proof.receipt)pendingMotion=null;
           proof.first=null;return;
+        }
+        utcUs=Math.round(absolute*1e6);
+        if(proof.endUtcMs!==null&&utcUs>=proof.endUtcMs*1000){
+          pendingMotion=null;return;
         }
       }
       const pts=Math.round(time*1e6);
@@ -331,8 +338,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           sendObservation(sceneSender,proof.receipt);
         return;
       }
-      if(proof.first===null||pts<proof.first||pts-proof.first>1e6){
-        proof.first=pts;proof.firstAt=observed;return;
+      if(proof.first===null||pts<proof.first||pts-proof.first>1e6||
+        (proof.endUtcMs!==null&&utcUs<=proof.firstUtcUs)){
+        proof.first=pts;proof.firstAt=observed;proof.firstUtcUs=utcUs;return;
       }
       if(pts===proof.first)return;
       const dropped=droppedFrames();
@@ -347,6 +355,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         ...(Number.isSafeInteger(dropped)&&Number.isSafeInteger(proof.dropped)&&dropped>=proof.dropped?
           {drops:dropped-proof.dropped}:{}),
         ...(audioEnabled===undefined?{}:{audioEnabled}),
+        ...(proof.endUtcMs===null?{}:{bakedClockId,firstUtcUs:proof.firstUtcUs,nextUtcUs:utcUs}),
         visibleWindows:proof.count,...(proof.lanes?{lanes:proof.lanes,...sampledAtlas()}:{}),firstPtsUs:proof.first,nextPtsUs:pts};
       if(sendObservation(sceneSender,receipt)){
         if(pendingMotion===proof)pendingMotion=null;

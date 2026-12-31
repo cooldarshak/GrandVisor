@@ -9,6 +9,7 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.opengl.EGLExt
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
@@ -393,7 +394,11 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     clearTarget();sampledScene = drawVideoGl(model);0L
                 }
                 check(outputReadiness.matches(renderEpoch) && atlasCurrent(model) && (independent==null||sampledAt>0L))
-                castSession?.drawingScene(sampledScene)
+                // Attach the layout to the intermediate buffer that actually
+                // crosses into the encoder's GL context.
+                val stamp = System.nanoTime()
+                if (castSession != null && EGLExt.eglPresentationTimeANDROID(display, output, stamp))
+                    target.stampScene(stamp, sampledScene)
                 check(EGL14.eglSwapBuffers(display, output)) { "Clear Cast video output swap failed" }
                 if (model.atlasGeneration != 0L && codecCorrelation?.atlasFence?.recordSubmission(input,
                         model.atlasGeneration, if (independent != null) sampledAt else lastSyncLatchNs) != true) return@post

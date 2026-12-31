@@ -149,7 +149,7 @@ internal class BakedCastLiveSession(
                         synchronized(this@BakedCastLiveSession) { pending.finish(ready) }
                     }
                     val muxMs = (System.nanoTime() - started) / 1_000_000L
-                    synchronized(this@BakedCastLiveSession) {
+                    val layoutWindow = synchronized(this@BakedCastLiveSession) {
                         if (stopped) return@launch
                         if (published == 0L) publishedVideoStartUs = ready.video.first().ptsUs
                         published++
@@ -162,7 +162,19 @@ internal class BakedCastLiveSession(
                         if (published <= 3L || published % 5L == 0L) Log.i("PitwallCast",
                             "BAKED_CAST_SEGMENT count=$published durationUs=${ready.durationUs} intervalMs=$intervalMs muxPublishMs=$muxMs muxNs=${phaseTiming.muxNs} publicationNs=${phaseTiming.publicationNs} diskWriteNs=${phaseTiming.diskWriteNs} ${health()} " +
                             "picture=${width}x$height feeds=$feeds audioFrames=${ready.audio.size} videoFrames=${ready.video.size} transport=HLS_AVC_AAC")
+                        // A latched layout is evidence only after its exact
+                        // encoded sample is in the advertised receiver stream.
+                        val marker = targetUs?.takeIf { it <= ready.video.last().ptsUs }
+                        if (marker != null) targetUs = null
+                        marker?.takeIf { receiverRendering && ready.video.any { sample -> sample.ptsUs == it } }?.let {
+                            val startUs = requireNotNull(publishedVideoStartUs)
+                            val targetUtc = absoluteOriginMs + (it - startUs + 999L) / 1000L
+                            val endUtc = absoluteOriginMs + (ready.video.first().ptsUs + ready.durationUs - startUs) / 1000L
+                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc) else null
+                        }
                     }
+                    if (layoutWindow != null)
+                        scope.launch(Dispatchers.Main.immediate) { onLayoutTarget?.invoke(layoutWindow) }
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -241,17 +253,13 @@ internal class BakedCastLiveSession(
 
     // A baked layout cannot be changed inside an already delivered segment.
     // Track the first encoded sample of the new scene in the HLS programme clock.
-    @Volatile private var drawnScene: app.grandvisor.scene.VideoScene? = null
     private var encodedScene: app.grandvisor.scene.VideoScene? = null
     private var targetUs: Long? = null
-    @Volatile internal var onLayoutTarget: ((Long) -> Unit)? = null
-    internal fun drawingScene(scene: app.grandvisor.scene.VideoScene) { drawnScene = scene }
-
-    @Synchronized internal fun encodingScene(ptsUs: Long) {
-        val model = drawnScene ?: return
-        if (model === encodedScene || model == encodedScene) return
+    @Volatile internal var onLayoutTarget: ((CastMotionReceipt.BakedWindow) -> Unit)? = null
+    @Synchronized internal fun encodingScene(ptsUs: Long, model: app.grandvisor.scene.VideoScene?) {
+        if (model == encodedScene) return
         encodedScene = model
-        targetUs = ptsUs.takeIf { publishedVideoStartUs != null && receiverRendering && !stopped }
+        targetUs = ptsUs.takeIf { model != null && publishedVideoStartUs != null && receiverRendering && !stopped }
     }
 
     /** GL encoder callback: validate/transfer and signal only, never mux or publish. */
@@ -259,19 +267,10 @@ internal class BakedCastLiveSession(
         try {
             synchronized(this) {
                 if (stopped) { sample.bytes.fill(0); return }
-                val marker = targetUs
                 try { pending.offerVideo(sample) }
                 catch (failure: Throwable) {
                     sample.bytes.fill(0)
                     throw failure
-                }
-                if (marker != null && sample.ptsUs >= marker) {
-                    targetUs = null
-                    val start = publishedVideoStartUs
-                    if (start != null && marker >= start && sample.ptsUs == marker) {
-                        val utc = absoluteOriginMs + (marker-start+999L)/1000L
-                        scope.launch(Dispatchers.Main.immediate) { onLayoutTarget?.invoke(utc) }
-                    }
                 }
                 if (pending.hasReady()) publishRequests.trySend(Unit)
             }

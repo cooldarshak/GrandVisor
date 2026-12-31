@@ -29,11 +29,18 @@ internal class BakedCastGpuCapture(
             app.grandvisor.BuildConfig.DEBUG && castGroup == null && offlineProofDeadlineMs in 2_000L..5_000L)
     }
     internal class VideoTarget(val surface: Surface, val width: Int, val height: Int, val fail: (Exception) -> Unit) {
+        private data class StampedScene(val timestampNs: Long, val scene: VideoScene)
         private val retirement = ProducerRetirement()
+        private val submitted = java.util.concurrent.atomic.AtomicReference<StampedScene?>()
         val closed get() = retirement.closed
         fun attachProducer() = retirement.attach()
         fun producerDetached() = retirement.detach()
         fun retire(release: () -> Unit) = retirement.retire(release)
+        fun stampScene(timestampNs: Long, scene: VideoScene) {
+            submitted.set(StampedScene(timestampNs, scene))
+        }
+        fun takeScene(timestampNs: Long): VideoScene? =
+            submitted.getAndSet(null)?.takeIf { it.timestampNs == timestampNs }?.scene
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -193,17 +200,24 @@ internal class BakedCastGpuCapture(
     }
 
     /** Called with the encoder's EGL surface current on the encoder thread. */
-    fun draw(placement: BakedCastVideoPlacement) {
+    fun draw(placement: BakedCastVideoPlacement): VideoScene? = consume(placement)
+
+    /** Drain the completed request if its capture generation retired before encoding. */
+    fun discard() { consume(null) }
+
+    private fun consume(placement: BakedCastVideoPlacement?): VideoScene? {
         check(!closed && !captureFailed && awaitingDraw)
         try {
             val video = checkNotNull(video)
             val ui = checkNotNull(ui)
-            video.latch();videoLatchCount++
+            val scene = videoTarget?.takeScene(video.latch())
+            videoLatchCount++
             if (!nextReuseOverlay) {ui.latch();overlayLatchCount++}
-            shader.draw(video.id, video.matrix, ui.id, ui.matrix, placement)
+            if (placement != null) shader.draw(video.id, video.matrix, ui.id, ui.matrix, placement)
             check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "Cast layer draw failed" }
             if (nextReuseOverlay) overlayReuseCount++
             latchedOverlayRevision = nextOverlayRevision
+            return scene.takeIf { placement != null }
         } catch (failure: Exception) {
             // Latch or shader failure makes the input pair indeterminate.
             captureFailed = true
@@ -312,7 +326,11 @@ internal class BakedCastGpuCapture(
             }
         }
 
-        fun latch() { frames.updateTexImage(); frames.getTransformMatrix(matrix) }
+        fun latch(): Long {
+            frames.updateTexImage()
+            frames.getTransformMatrix(matrix)
+            return frames.timestamp
+        }
 
         private fun deleteTextureOnOwner() {
             if (EGL14.eglGetCurrentContext() == ownerContext) GLES20.glDeleteTextures(1, intArrayOf(id), 0)

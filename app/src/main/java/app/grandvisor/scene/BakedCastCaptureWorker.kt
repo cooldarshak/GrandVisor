@@ -154,9 +154,7 @@ internal class BakedCastCaptureWorker(
             val requestedAtNs = System.nanoTime()
             val direct = checkNotNull(directCapture) { "Independent Cast capture is unavailable" }
             direct.requestFrame({ placement ->
-                submitFrame(position, requestedAtNs, generation) { encoder, timestamp ->
-                    encoder.frame(timestamp) { direct.draw(placement) }
-                }
+                submitFrame(position, requestedAtNs, generation, direct, placement)
             }, { error ->
                 if (generation == session.currentPresentationCaptureGeneration()) fail(error)
                 else gl.postDelayed({ requestNext() }, BakedCastCapturePacing.delayMs(0L, 0L))
@@ -166,19 +164,22 @@ internal class BakedCastCaptureWorker(
         }
     }
 
-    private fun submitFrame(position: Long, requestedAtNs: Long, generation: Long, draw: (ReplayClipEncoder, Long) -> Unit) {
+    private fun submitFrame(position: Long, requestedAtNs: Long, generation: Long,
+                            direct: BakedCastGpuCapture, placement: BakedCastVideoPlacement) {
         if (stopped) return
-        if (generation != session.currentPresentationCaptureGeneration()) {
-            gl.postDelayed({ requestNext() }, BakedCastCapturePacing.delayMs(0L, 0L))
-            return
-        }
         try {
+            if (generation != session.currentPresentationCaptureGeneration()) {
+                direct.discard()
+                gl.postDelayed({ requestNext() }, BakedCastCapturePacing.delayMs(0L, 0L))
+                return
+            }
             val layersReadyNs = System.nanoTime()
             maxCopyMs = maxOf(maxCopyMs, (layersReadyNs - requestedAtNs) / 1_000_000L)
             if (mediaClock.originMs == null) session.setOutputSize(width, height, position)
             val timestamp = mediaClock.timestampNs(position)
-            session.encodingScene(timestamp / 1000L)
-            draw(checkNotNull(encoder), timestamp)
+            checkNotNull(encoder).frame(timestamp) {
+                session.encodingScene(timestamp / 1000L, direct.draw(placement))
+            }
             frames++
             maxEncoderMs = maxOf(maxEncoderMs, (System.nanoTime() - layersReadyNs) / 1_000_000L)
             if (lastReportNs == 0L) lastReportNs = requestedAtNs
