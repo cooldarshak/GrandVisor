@@ -1,5 +1,7 @@
 package app.grandvisor
 
+import app.grandvisor.cast.local.ReceiverDecoderReceipt
+import app.grandvisor.cast.local.ReceiverProgrammeWindow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +55,37 @@ class DirectorCoverageTest {
         assertEquals(1_000L,publication.receive("load",2,received))
         assertEquals(selected+700_000_000L,request.deadline)
         assertNull(publication.receive("load",2,received))
+    }
+
+    @Test fun pairedReplacementPreservesOriginalDeadlineAndNeedsMotionAfterTheCurrentLoadRenders() {
+        val decisions = CameraDecision { _, _ -> -1 }
+        val requestedNs = System.nanoTime() - 900_000_000L
+        val peer = Any()
+        val channels = listOf(Channel("Main",1))
+        assertTrue(decisions.begin(41,5,requestedNs,2,2,CameraPlaybackOwner.GRANDVISOR_CAST))
+        val request = requireNotNull(decisions.current(41,5))
+        val publication = CameraPublication(request,channels,peer)
+        val receiver = ReceiverProgrammeWindow()
+        val clock = DirectorReceiverClock(2_000L)
+        val lanes = "1:0,9:1"
+        val revision = 71L
+        assertTrue(publication.dispatch("replacement",revision,requestedNs+750_000_000L))
+        assertNull(publication.receive("previous",revision,requestedNs+780_000_000L))
+        assertFalse(clock.accept(100,null))
+        assertFalse(clock.motion(120,null,90,receivedNs=requestedNs+820_000_000L))
+
+        fun sample(at: Long, frames: Int): Long? = receiver.observe(peer,
+            ReceiverDecoderReceipt("replacement",6,1,at,1,frames,0),at,JSONObject()
+                .put("ptsUs",frames*20_000L).put("decoderSerial",1).put("breaks",0)
+                .put("sourceRevision",7).put("frameGeneration",4).put("lanes",lanes))
+        assertNull(sample(120,1))
+        val firstAt = requireNotNull(sample(140,2))
+        assertTrue(receiver.matchesScene(lanes))
+        assertFalse(receiver.matchesScene("1:0,10:1"))
+        assertFalse(publication.matches(41,5,channels,Any()))
+        assertTrue(clock.motion(140,null,firstAt,receivedNs=requestedNs+850_000_000L))
+        assertEquals(requestedNs+700_000_000L,request.deadline)
+        assertEquals(850_000_000L,publication.receive("replacement",revision,requireNotNull(clock.motionReceiptNs(null))))
     }
 
     @Test fun replayContinuesOnlyAfterAnOwnedPartialSubmissionWithinTheOriginalWindow() {

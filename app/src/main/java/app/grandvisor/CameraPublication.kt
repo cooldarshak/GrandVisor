@@ -46,7 +46,9 @@ internal class CameraPublication(
     }
 
     fun retire() {
-        if (!complete && request.retireRevision(revision, remote = true)) complete = true
+        if (complete) return
+        complete = if (revision > 0L) request.retireRevision(revision, remote = true)
+        else request.retireUnstagedPublication()
     }
 
     fun dispatch(load: String, version: Long, nowNs: Long): Boolean {

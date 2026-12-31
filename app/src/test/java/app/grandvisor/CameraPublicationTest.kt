@@ -9,6 +9,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraPublicationTest {
+    @Test fun retiredPreparationCancelsItsUnsentIntentAndKeepsANewerManualEdit() {
+        val decisions = CameraDecision { _, _ -> -1 }
+        val route = CameraPlaybackOwner.GRANDVISOR_CAST
+        fun automatic(): CameraPublication {
+            assertTrue(decisions.begin(11,7,System.nanoTime(),2,route=route))
+            return CameraPublication(requireNotNull(decisions.current(11,7)),listOf(Channel("Car",2)),Any())
+        }
+        val cancelled = automatic()
+        cancelled.retire()
+        assertFalse(cancelled.request.current())
+        assertEquals(false,decisions.lastTerminal?.submitted)
+
+        val superseded = automatic()
+        assertTrue(decisions.begin(11,7,System.nanoTime(),3,route=route))
+        val manual = requireNotNull(decisions.current(11,7))
+        superseded.retire()
+        assertTrue(manual.current())
+    }
+
     @Test fun staleCallbacksCannotAttachToEquivalentManualOrDirectorSelection() {
         for (priority in 2..3) {
             val d = CameraDecision { _,_ -> -1 }

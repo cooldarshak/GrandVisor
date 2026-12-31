@@ -3808,12 +3808,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tiles.all { session.ownsInstalledOffer(it.feed.sourceStream) }", scene)
         self.assertNotIn("prepareNativeComposedCast(", scene)
         receipt = sender.split('action == "retainedLayoutSubmitted"', 1)[1].split('action == "nativeAudioResult"', 1)[0]
-        self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("recordRetainedDirectorMotion("))
-        self.assertLess(receipt.index("directed.exposure.accept(now,receipt.revision)"), receipt.index("recordRetainedDirectorMotion("))
+        self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("recordPairedDirectorMotion("))
+        self.assertLess(receipt.index("directed.exposure.accept(now,receipt.revision)"), receipt.index("recordPairedDirectorMotion("))
         self.assertIn("nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)", receipt)
         motion = sender.split('action == "retainedLayoutMoving"', 1)[1].split('action == "retainedLayoutSubmitted"', 1)[0]
-        self.assertLess(motion.index("pairedMotionReceipt.receive("), motion.index("recordRetainedDirectorMotion("))
-        proof = sender.split("private fun recordRetainedDirectorMotion(", 1)[1].split("private fun prepareColdNativeDirector(", 1)[0]
+        self.assertLess(motion.index("pairedMotionReceipt.receive("), motion.index("recordPairedDirectorMotion("))
+        proof = sender.split("private fun recordPairedDirectorMotion(", 1)[1].split("private fun prepareColdNativeDirector(", 1)[0]
         self.assertIn("directed.presented = true", proof)
         self.assertLess(proof.index("directed.exposure.motionReceiptNs(revision)"), proof.index("publication.receive("))
         coverage = sender.split("private fun nativeDirectorCoverageTick(", 1)[1].split(
@@ -3832,6 +3832,19 @@ class ProductionWiringTests(unittest.TestCase):
         retire = sender.split("private fun retireRetainedLayout(", 1)[1].split("private var retainedCastUndo", 1)[0]
         self.assertIn("if (pending.directorScene != null && nativeDirectorScene === pending.directorScene)", retire)
         self.assertIn("nativeDirectorScene = null", retire)
+
+    def test_cold_paired_director_tracks_its_original_request_through_actual_replacement_motion(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        intent = sender.split("private fun prepareColdNativeDirector(", 1)[1].split("private fun adoptPreparedDirectorLayout(", 1)[0]
+        self.assertLess(intent.index("directorEventCoverage.signalNs("), intent.index("beginPairedDirectorPublication("))
+        self.assertLess(intent.index("beginPairedDirectorPublication("), intent.index("prepareNativeComposedCast("))
+        load = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
+        self.assertLess(load.index("link.sendPlaybackLoad("), load.index("publication.dispatch(nextLoadId,"))
+        self.assertIn("director.replacementLoadId = nextLoadId", load)
+        self.assertIn("preparedDirector.replacementLoadId == renderedId", sender)
+        self.assertIn("preparedDirector.ownsIntent()", sender)
+        proof = sender.split("val programmePeer = localConnection?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
+        self.assertLess(proof.index("pairedProgramme.matchesScene("), proof.index("recordPairedDirectorMotion(directed,null,at)"))
 
     def test_camera_delivery_is_independent_of_transport_and_metering(self):
         base = "app/src/main/java/app/grandvisor/"

@@ -3218,7 +3218,7 @@ class AppState(
                                 val revision=body.optLong("layoutRevision")
                                 if (directed!=null && nativeDirectorSceneCurrent(directed,now) &&
                                     directed.exposure.motion(now,revision,receivedNs=receivedNs)) {
-                                    recordRetainedDirectorMotion(directed,revision,now)
+                                    recordPairedDirectorMotion(directed,revision,now)
                                 }
                                 recordReceiverMotion(it,body,pairedMotionReceipt,receivedNs)
                                 android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=PAIRED revision=${body.optLong("layoutRevision")} elapsedMs=$it")
@@ -3242,7 +3242,7 @@ class AppState(
                         pending.directorScene?.let { directed ->
                             if (nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now) &&
                                 directed.exposure.accept(now,receipt.revision)) {
-                                recordRetainedDirectorMotion(directed,receipt.revision,now)
+                                recordPairedDirectorMotion(directed,receipt.revision,now)
                                 android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_ATLAS_SUBMITTED " +
                                     "view=${directed.view} cameras=${directed.sources.size} elapsedMs=$elapsed")
                             }
@@ -3377,10 +3377,10 @@ class AppState(
                     castSceneConfirmed = true
                     reconnectingDirect = null
                     val preparedDirector = nativeDirectorPreflight
-                    if (preparedDirector != null && nativeDirectorScene?.loadId == renderedId) {
+                    if (preparedDirector != null && preparedDirector.replacementLoadId == renderedId) {
                         nativeDirectorPreflight = null
-                        val directed = nativeDirectorScene
-                        if (directed != null && preparedDirector.eventCurrent && directed.isAuthorized() &&
+                        val directed = nativeDirectorScene?.takeIf { it.loadId == renderedId }
+                        if (directed != null && preparedDirector.eventCurrent && preparedDirector.ownsIntent() && directed.isAuthorized() &&
                             settings.directorMode == DirectorMode.AUTO && directed.view in settings.directorViews) {
                             directed.exposure.accept(android.os.SystemClock.elapsedRealtime(),null)
                             android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_PREPARED_SUBMITTED " +
@@ -3410,6 +3410,7 @@ class AppState(
                     if (firstConfirmation) castSceneWake.value++
                 }
                 protocol.PLAYBACK_UPDATE -> if (localReady && body != null) {
+                    val receivedNs = System.nanoTime()
                     val packetId = if (body.has("playbackId")) body.optString("playbackId") else null
                     if (packetId != null && !castCoordinator.accepts(packetId)) return
                     val state = body.optInt("state", -1)
@@ -3461,9 +3462,8 @@ class AppState(
                             val directed = nativeDirectorScene
                             if (firstAt != null && directed != null && !directed.presented &&
                                 pairedProgramme.matchesScene(directed.motionLanes) && nativeDirectorSceneCurrent(directed,at) &&
-                                directed.exposure.motion(at,null,firstAt)) {
-                                directed.presented = true
-                                directed.startViewingInterval(at)
+                                directed.exposure.motion(at,null,firstAt,receivedNs=receivedNs)) {
+                                recordPairedDirectorMotion(directed,null,at)
                             }
                             localReceiverDecoderReceipt = receipt to at
                             A12ReceiverControl.paired(localConnection,receipt,at,body)
@@ -6102,6 +6102,20 @@ class AppState(
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
         retainedLocalLoad = retained
         beginLocalCastLoad(nextLoadId, holdAudio)
+        if (director != null) {
+            director.replacementLoadId = nextLoadId
+            director.publication?.let { publication ->
+                // Local coordinator revision. The paired protocol continues to
+                // identify replacement playback by the exact load ID.
+                val revision = ++retainedLayoutSerial
+                if (publication.dispatch(nextLoadId,revision,System.nanoTime())) director.replacementRevision = revision
+                else {
+                    publication.retire()
+                    director.publication = null
+                    director.cameraRequest = null
+                }
+            }
+        }
         castSceneConfirmed = false
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_COMPOSED")
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
@@ -21862,10 +21876,20 @@ class AppState(
         var priorPresentation: DirectorShotPresentation? = null
         var incomingPit: DirectorPitVisit? = null
         var eventCurrent = true
+        var cameraRequest: CameraDecision.Request? = null
+        var publication: CameraPublication? = null
+        var replacementLoadId: String? = null
+        var replacementRevision: Long? = null
+        fun ownsIntent() = cameraRequest?.current() != false
         fun isCurrent() = eventCurrent && android.os.SystemClock.elapsedRealtime() < deadlineMs &&
-            isAuthorized() && ownsIncumbent()
+            ownsIntent() && isAuthorized() && ownsIncumbent()
     }
     private var nativeDirectorPreflight: NativeDirectorPreparation? = null
+        set(value) {
+            if (field === value) return
+            field?.publication?.retire()
+            field = value
+        }
     private class NativeDirectorScene(
         val session: app.grandvisor.cast.NativeComposedCastSession,
         val loadId: String,
@@ -21881,6 +21905,7 @@ class AppState(
         val presentation: DirectorShotPresentation? = null,
         val completeShot: Boolean,
         val retained: Boolean,
+        val replacementRevision: Long? = null,
         val isAuthorized: () -> Boolean,
     ) {
         val selectedNs = System.nanoTime()
@@ -22613,6 +22638,16 @@ class AppState(
             driver in sources || tiles.any { it.channel.racingNumber?.toString() == driver }
         } == true
 
+    private fun beginPairedDirectorPublication(content: Long, epoch: Long, signalNs: Long, required: Long,
+                                               connection: app.grandvisor.cast.local.FcastConnection): CameraPublication? {
+        // A Director projection owns its own evidence. Keep any pending
+        // manual proof even after its performance deadline has elapsed.
+        if (required == 0L || cameraDecisions.current(content,epoch)?.priority == 3 ||
+            !cameraDecisions.begin(content,epoch,signalNs,2,required,CameraPlaybackOwner.GRANDVISOR_CAST)) return null
+        val request = cameraDecisions.current(content,epoch) ?: return null
+        return CameraPublication(request,tiles.map { it.channel },connection)
+    }
+
     private fun bindRetainedDirectorPublication(directed: NativeDirectorScene,
                                                 connection: app.grandvisor.cast.local.FcastConnection,
                                                 receipt: RetainedLayoutSubmission) {
@@ -22623,36 +22658,35 @@ class AppState(
                 previous.dispatch(receipt.playbackId,receipt.revision,System.nanoTime())
             return
         }
-        // A Director projection owns its own evidence. Keep any pending
-        // manual proof even after its performance deadline has elapsed.
-        if (cameraDecisions.current(content,directed.epoch)?.priority == 3 || directed.scene.windows.size !in 1..10) return
+        if (directed.scene.windows.size !in 1..10) return
         val drivers = directed.shot?.drivers?.filterTo(mutableSetOf()) { it in directed.sources } ?: directed.sources.keys
         val start = directorEventCoverage.signalNs(directed.epoch,cameraOutput(),directed.view.name,drivers)
             ?.takeIf { it in 1..directed.selectedNs } ?: directed.selectedNs
         val required = directed.scene.windows.foldIndexed(0L) { index,mask,window ->
             if (window.source in directed.sources.values) mask or (1L shl index) else mask
         }
-        if (required == 0L || !cameraDecisions.begin(content,directed.epoch,start,2,required,
-                CameraPlaybackOwner.GRANDVISOR_CAST)) return
-        val request = cameraDecisions.current(content,directed.epoch) ?: return
-        val publication = CameraPublication(request,channels,connection)
+        val publication = beginPairedDirectorPublication(content,directed.epoch,start,required,connection) ?: return
         if (publication.dispatch(receipt.playbackId,receipt.revision,System.nanoTime())) directed.publication = publication
-        else if (request.current()) cameraDecisions.invalidate()
+        else publication.retire()
     }
 
-    private fun recordRetainedDirectorMotion(directed: NativeDirectorScene, revision: Long, now: Long) {
+    private fun recordPairedDirectorMotion(directed: NativeDirectorScene, revision: Long?, now: Long) {
         directed.presented = true
         directed.startViewingInterval(now)
+        val publicationRevision = if (directed.retained) revision else if (revision == null) directed.replacementRevision else null
+        if (publicationRevision == null) return
         val receivedNs = directed.exposure.motionReceiptNs(revision) ?: return
         val publication = directed.publication ?: return
         if (!publication.matches(directed.session.contentId,directed.epoch,tiles.map { it.channel },localConnection)) return
-        val elapsed = publication.receive(directed.loadId,revision,receivedNs) ?: return
+        val elapsed = publication.receive(directed.loadId,publicationRevision,receivedNs) ?: return
         if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
-            "DIRECTOR_PAIRED_COORDINATED kind=RETAINED revision=$revision elapsedMs=${elapsed / 1_000_000.0}")
+            "DIRECTOR_PAIRED_COORDINATED kind=${if (directed.retained) "RETAINED" else "REPLACEMENT"} " +
+                "revision=$publicationRevision elapsedMs=${elapsed / 1_000_000.0}")
     }
 
     private fun prepareColdNativeDirector(epoch: Long, view: DirectorView, drivers: List<String>,
                                           shot: DirectorShot? = null, visits: List<DirectorPitVisit> = emptyList()): Boolean {
+        val selectedNs = System.nanoTime()
         val incumbent = nativeComposedCast ?: return false
         val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return false
         if (!localNativeDirectorPreparationSupported || !localRetainedLoadCancelSupported || !canDirectPairedAtlas() || nativeDirectorPreflight != null ||
@@ -22702,6 +22736,12 @@ class AppState(
         edit.priorPresentation = prior?.takeIf { it.shot?.let { old -> shot?.sameEvent(old) } == true }?.presentation
         edit.incomingPit = visits.lastOrNull { it !in edit.priorPitTimes }
         if (!edit.isCurrent()) return false
+        val eventDrivers = shot?.drivers?.filterTo(mutableSetOf()) { it in wanted } ?: wanted.toSet()
+        val signal = directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,eventDrivers)
+            ?.takeIf { it in 1..selectedNs } ?: selectedNs
+        val required = ((1L shl cameras.size) - 1L) shl selection.size
+        edit.publication = beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner)
+        edit.cameraRequest = edit.publication?.request
         nativeDirectorPreflight = edit
         prepareNativeComposedCast(tiles.toList(), director = edit)
         if (!castBusy) { nativeDirectorPreflight = null; return false }
@@ -22718,14 +22758,19 @@ class AppState(
             edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
             edit.priorPresentation ?: edit.shot?.takeIf { it.view.allowsDirectorViewingHold }?.let {
                 DirectorShotPresentation().also { it.installed(now) }
-            }, nativeDirectorShotComplete(edit.shot, sources), retained = false, isAuthorized = edit.isAuthorized)
+            }, nativeDirectorShotComplete(edit.shot, sources), retained = false,
+            replacementRevision = edit.replacementRevision, isAuthorized = edit.isAuthorized)
         for (visit in directed.visits) edit.priorPitTimes[visit]?.let { directed.pitTimes[visit] = it }
+        if (edit.replacementRevision != null && edit.replacementLoadId == directed.loadId) {
+            directed.publication = edit.publication
+            edit.publication = null
+        }
         nativeDirectorScene = directed
         retainedCastUndo = RetainedCastUndo(session, localLoadId, edit.deadlineMs, base)
         val pending = retainedLocalLoad ?: return
         scope.launch {
             while (nativeDirectorPreflight === edit && retainedLocalLoad === pending && localConnection === pending.connection) {
-                val stillWanted = edit.eventCurrent && edit.isAuthorized() && hudClockEpoch == edit.epoch &&
+                val stillWanted = edit.eventCurrent && edit.ownsIntent() && edit.isAuthorized() && hudClockEpoch == edit.epoch &&
                     settings.directorMode == DirectorMode.AUTO && edit.view in settings.directorViews &&
                     android.os.SystemClock.elapsedRealtime() < edit.deadlineMs
                 if (!stillWanted) {

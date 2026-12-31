@@ -173,6 +173,11 @@ internal class CameraDecision(
             } else invalidate()
             true
         }
+        fun retireUnstagedPublication(): Boolean = synchronized(this@CameraDecision) {
+            if (!current() || !route.remote || observedRevision > 0L || committed) return@synchronized false
+            invalidate()
+            true
+        }
         // Layout observers can finish after an unrelated camera edit has begun.
         // A zero lane mask alone is insufficient: removals can also have one.
         fun retireLayout() = synchronized(this@CameraDecision) {

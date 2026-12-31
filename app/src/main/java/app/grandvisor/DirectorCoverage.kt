@@ -716,7 +716,7 @@ internal class DirectorReceiverClock(private val setupDeadline:Long) {
     private var moving:Long?=null
     private var senderMotionNs:Long?=null
     val visible get()=submitted!=null && moving!=null
-    fun motionReceiptNs(layout: Long): Long? = senderMotionNs.takeIf { layout == revision && visible }
+    fun motionReceiptNs(layout: Long?): Long? = senderMotionNs.takeIf { layout == revision && visible }
     fun current(now:Long):Boolean {
         val at=submitted ?: return now<setupDeadline
         return now>=at && (visible || now-at<5_000L)
