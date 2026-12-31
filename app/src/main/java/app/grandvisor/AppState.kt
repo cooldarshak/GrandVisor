@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.AndroidUiDispatcher
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -7017,6 +7019,7 @@ class AppState(
         {encoded->prefs.edit().putString(PREF_RECENTS,encoded).remove(PREF_SAVED_WATCH).apply()},
         {error->android.util.Log.w("PitwallWatch","Recent snapshot failed: ${error.javaClass.simpleName}")})
     private fun flushWatchPreferences(retire:Boolean=false){
+        if (retire) periodicWatchSave?.cancel()
         watchHistoryWriter.flush(history.toMap(),retire)
         watchRecentsWriter.flush(recents.toList(),retire)
         if(retire)watchIo.shutdown()
@@ -8821,6 +8824,7 @@ class AppState(
     private var replayPreviewPosition: Long? = null
     private var replayPreviewWrite: kotlinx.coroutines.Job? = null
     private var replayPreviewSavedCoverage = 0
+    private var periodicWatchSave: Job? = null
 
     private fun saveReplayPreview(contentId: Long, positionMs: Long) {
         // Do not make a fast tower wait for slow position data, or vice versa.
@@ -8832,9 +8836,9 @@ class AppState(
         val recentComplete=replayPreviewContent==contentId &&
             replayPreviewPosition?.let { abs(positionMs-it)<25_000L } == true &&
             replayPreviewSavedCoverage == (ReplayPreviewCoverage.MAP or ReplayPreviewCoverage.TOWER)
+        if (recentComplete || replayPreviewContent == contentId && replayPreviewWrite?.isActive == true) return
         val playhead = replayPlayhead(contentId, positionMs)
         val videoUtc = playhead.videoUtcMs ?: return
-        if(recentComplete)return
         val targetUtc = videoUtc + playhead.offsetMs
         val coverage = ReplayPreviewCoverage.at(archive, targetUtc)
         if (coverage == 0) return
@@ -8842,9 +8846,6 @@ class AppState(
             replayPreviewPosition?.let { abs(positionMs - it) < 25_000L } == true &&
             replayPreviewSavedCoverage and coverage == coverage
         ) return
-        // A healthy write may take longer on a TV. Complete it first; the next
-        // saveWatch can upgrade a map-only or tower-only preview immediately.
-        if (replayPreviewContent == contentId && replayPreviewWrite?.isActive == true) return
         replayPreviewContent = contentId
         replayPreviewPosition = positionMs
         replayPreviewSavedCoverage = 0
@@ -8870,59 +8871,75 @@ class AppState(
         }
     }
 
-    /**
-     * Records the leading session as it stands. Called every few seconds while watching, when
-     * the app goes to the background and when the viewer closes. A replay watched to its last
-     * minute is done, so the record is dropped.
-     */
-    fun saveWatch() {
-        val retained = detachedAvcProgramme?.tile?.takeIf { host ->
-            !castPlaybackHandedOff && tiles.any { it.contentId == host.contentId }
-        }
-        val leader = retained ?: leaderTile() ?: return
+    private fun savedWatchLeader(): Tile? = detachedAvcProgramme?.tile?.takeIf { host ->
+        !castPlaybackHandedOff && tiles.any { it.contentId == host.contentId }
+    } ?: leaderTile()
+
+    /** Explicit lifecycle and layout saves capture current state before it can be retired. */
+    internal fun saveWatch(periodic: Boolean = false) {
+        if (periodic && periodicWatchSave?.isActive == true) return
+        if (!periodic) periodicWatchSave?.cancel()
+        val leader = savedWatchLeader() ?: return
         val player = leader.feed.playerOrNull ?: return
-        val live = leader.contentId in knownLiveContentIds || player.isCurrentMediaItemLive
-        val duration = if (castPlaybackHandedOff) durationMs else player.duration.takeIf { it > 0 } ?: 0L
-        val position = if (castPlaybackHandedOff) castFramePositionMs
+        val contentId = leader.contentId
+        val remote = castPlaybackHandedOff
+        val live = contentId in knownLiveContentIds || player.isCurrentMediaItemLive
+        val duration = if (remote) durationMs else player.duration.takeIf { it > 0 } ?: 0L
+        val position = if (remote) castFramePositionMs
             else avcRetirementPosition(leader.feed, player.currentPosition)
-        noteSeen(leader.contentId, position, duration, live)
+        noteSeen(contentId, position, duration, live)
         if (!live && duration > 0 && position > duration - 60_000) {
-            clearSavedWatch()
+            if (recents.removeAll { it.contentId == contentId }) storeRecents()
             return
         }
-        val session = tiles.filter { it.contentId == leader.contentId }
-        val big = session.firstOrNull { it.id == bigTileId } ?: session.firstOrNull() ?: return
-        val layout = if (canvasW > 0f) SavedLayout.of(session.map { tile ->
-            protectedCompositionBounds[tile]?.let { Slot(it.x, it.y, it.w) } ?: Slot(tile.x, tile.y, tile.w)
-        }, canvasW, canvasH) else null
-        val saved = SavedWatch(
-            contentId = leader.contentId,
-            title = titles[leader.contentId] ?: "",
-            image = images[leader.contentId],
-            positionMs = position,
-            durationMs = duration,
-            live = live,
-            channels = session.map { it.channel.key() },
-            bigChannel = big.channel.key(),
-            audioChannel = (session.firstOrNull { it.audible } ?: big).channel.key(),
-            layoutMode = (if (layoutMode in setOf(LayoutMode.TILE_TEST, LayoutMode.SINGLE_DECODER_TEST)) LayoutMode.GRID else layoutMode).name,
-            mapMode = mapMode.name,
-            layout = layout,
-        )
-        if (!live) saveReplayPreview(leader.contentId, position)
+        val roster = tiles.toList()
+        val session = roster.filter { it.contentId == contentId }.takeIf { it.isNotEmpty() } ?: return
+        val width = canvasW
+        val height = canvasH
+        val bounds = protectedCompositionBounds
+        val title = titles[contentId].orEmpty()
+        val image = images[contentId]
+        fun record(): SavedWatch {
+            val preferred = bigTileId
+            val big = session.firstOrNull { it.id == preferred } ?: session.first()
+            val mode = when (val current = layoutMode) {
+                LayoutMode.TILE_TEST, LayoutMode.SINGLE_DECODER_TEST -> LayoutMode.GRID
+                else -> current
+            }
+            val layout = if (width > 0f && height > 0f) SavedLayout.of(session.map { tile ->
+                bounds[tile]?.let { Slot(it.x, it.y, it.w) } ?: Slot(tile.x, tile.y, tile.w)
+            }, width, height) else null
+            return SavedWatch(contentId, title, image, position, duration, live,
+                session.map { it.channel.key() }, big.channel.key(),
+                (session.firstOrNull { it.audible } ?: big).channel.key(), mode.name, mapMode.name, layout)
+        }
+        if (!live) saveReplayPreview(contentId, position)
+        if (!periodic) {
+            publishSavedWatch(record())
+            return
+        }
+        // The player clock and plain fields above are sampled on the UI thread.
+        // Freeze the Compose layout as of that sample and read it on a worker.
+        val snapshot = Snapshot.takeSnapshot()
+        periodicWatchSave = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val saved = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { snapshot.enter { record() } }
+            } finally { snapshot.dispose() }
+            if (tiles.toList() === roster && castPlaybackHandedOff == remote &&
+                savedWatchLeader() === leader && leader.feed.playerOrNull === player) publishSavedWatch(saved)
+        }
+    }
+
+    private fun publishSavedWatch(saved: SavedWatch) {
         recents.removeAll { it.contentId == saved.contentId }
         recents.add(0, saved)
         while (recents.size > MAX_RECENTS) recents.removeAt(recents.lastIndex)
         storeRecents()
     }
 
-    private fun clearSavedWatch() {
-        val leader = leaderTile() ?: return
-        if (recents.removeAll { it.contentId == leader.contentId }) storeRecents()
-    }
-
     fun removeContinueWatching(contentId: Long) {
         if (!recents.removeAll { it.contentId == contentId }) return
+        periodicWatchSave?.cancel()
         storeRecents()
         val pending = replayPreviewWrite.takeIf { replayPreviewContent == contentId }
         if (pending != null) {
@@ -30948,7 +30965,7 @@ class AppState(
         if (castPlaybackHandedOff) {
             positionMs = remoteCastClock.positionMs()
             parkLocalDecodersForCast()
-            if (++saveTicks % 10 == 0) saveWatch()
+            if (++saveTicks % 10 == 0) saveWatch(periodic = true)
             return
         }
         val leaderTile = leaderTile() ?: return
@@ -30989,7 +31006,7 @@ class AppState(
             message = "Caught up to live, so back to normal speed."
         }
         // Twice a second, so every 10th tick is a save every 5 s.
-        if (++saveTicks % 10 == 0) saveWatch()
+        if (++saveTicks % 10 == 0) saveWatch(periodic = true)
         watchStrain()
 
         composedArchiveOriginMs?.let { origin ->
