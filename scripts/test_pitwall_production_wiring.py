@@ -3186,12 +3186,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("::displayedControllerPosition", staging)
         self.assertLess(staging.index("early.manifest.publish()"), staging.index("prepareArchiveResources("))
         self.assertIn("ownsEarlyReplay(early) && current.playbackState == Player.STATE_READY", staging)
-        commit = receiver.split("val bytesStaged = startup?.seal() ?: 0", 1)[1].split(
+        commit = receiver.split("val bytesStaged = startup?.seal(allowIncompleteMedia = allowIncompleteMedia) ?: 0", 1)[1].split(
             "startPlayer(nextBody, preparedStartMs)", 1)[0]
         self.assertLess(commit.index("early?.worker?.cancel()"), commit.index("stopPlayback()"))
         self.assertNotIn("early?.worker?.join", commit)
         self.assertIn("step=VIDEO_USED", receiver)
-        self.assertIn("lifecycleScope.takeIf { key is PairedArchivePreparationKey }", receiver)
+        self.assertIn("key is PairedArchivePreparationKey || key is PairedReplayPreparationKey && !key.automatic", receiver)
         cache = contents(base + "ReceiverReplayStartup.kt")
         self.assertIn("spec.uriPositionOffset != 0L || !ordinaryFullRead(spec)", cache)
         self.assertIn("now() < mediaExpiresAtMs && read.readyBytes() > 0", cache)
@@ -3211,6 +3211,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("stagedMotion == firstPlan", receiver)
         self.assertIn("cache.coversCut(queuedPlan) &&", receiver)
         self.assertIn("retainedGrant?.coversContinuation(request) == true", receiver)
+        self.assertIn("cache.sealCut(plan) ?: return false", receiver)
+        self.assertIn("programme != null && sameQueuedProgramme(candidateMetadata, continuation.owner, programme)", receiver)
         cache = contents(base + "ReceiverReplayStartup.kt")
         self.assertIn("cut.programmeTimeUs - originUs", cache)
         self.assertIn("index.getTimeUs(number) != periodPositionUs", cache)

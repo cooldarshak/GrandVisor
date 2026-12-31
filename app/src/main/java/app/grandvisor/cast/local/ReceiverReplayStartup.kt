@@ -165,11 +165,11 @@ internal class ReceiverReplayStartup(
         val video = startup.video
         if (video != null && videoFactory != null) launch {
             val bodyLimit = videoBudget().coerceIn(0, MAX_MOTION_BYTES) - playlistBytes - AUDIO_BYTES - VIDEO_INIT_BYTES
-            if (bodyLimit > 0) stageArchiveVideo(video, videoFactory, bodyLimit)
+            if (bodyLimit > 0) stageVideo(video, videoFactory, bodyLimit)
         }
     }
 
-    private suspend fun stageArchiveVideo(uri: Uri, factory: DataSource.Factory, limit: Int) {
+    private suspend fun stageVideo(uri: Uri, factory: DataSource.Factory, limit: Int) {
         val scope = progressiveScope
         if (scope == null) {
             runInterruptible(Dispatchers.IO) { fill(listOf(uri), SharedMotionBudget(factory, limit), limit) }
@@ -185,11 +185,23 @@ internal class ReceiverReplayStartup(
         } finally {
             synchronized(this) {
                 if (mediaRead === read && accepting && !read.complete()) {
-                    mediaRead = null
+                    // Keep the cancelled producer attached until its owner
+                    // retires. An optional retarget must not double-charge it.
                     read.close()
                 }
             }
         }
+    }
+
+    private suspend fun retireMediaUnless(video: Uri?) {
+        val old = synchronized(this) {
+            val read = mediaRead ?: return
+            if (read.uri == video && now() < mediaExpiresAtMs && read.complete()) return
+            read.close()
+            read
+        }
+        old.awaitRetirement()
+        synchronized(this) { if (mediaRead === old) mediaRead = null }
     }
 
     /** Up to two exact paired-relay maps, independently downloadable. Keep
@@ -256,7 +268,9 @@ internal class ReceiverReplayStartup(
         if (!accepting || closed) return null
         val at = now()
         val manifestBytes = manifest?.let(staged::get)?.takeIf { at < it.expiresAtMs }?.bytes?.size ?: 0
-        var remaining = budget - manifestBytes
+        val preparedMedia = mediaRead?.takeIf { it.uri in resources && at < mediaExpiresAtMs && it.complete() }
+        val mediaBytes = preparedMedia?.readyBytes() ?: 0
+        var remaining = budget - manifestBytes - mediaBytes
         if (remaining < 0) return null
         val entries = staged.iterator()
         while (entries.hasNext()) {
@@ -267,7 +281,9 @@ internal class ReceiverReplayStartup(
                 release(entry.bytes)
             } else remaining -= entry.bytes.size
         }
-        return staged.mapValues { it.value.bytes.size }
+        return staged.mapValuesTo(linkedMapOf()) { it.value.bytes.size }.apply {
+            if (preparedMedia != null) put(preparedMedia.uri, mediaBytes)
+        }
     }
 
     /** ComposedCmafRelay publishes exact Content-Length. On tight heaps charge
@@ -297,11 +313,14 @@ internal class ReceiverReplayStartup(
     suspend fun prepareMotion(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
                               factory: DataSource.Factory, budget: Int) {
         if (budget !in 1..MAX_MOTION_BYTES) {
-            motion.withLock { retained(emptyList(), 0, null) }
+            motion.withLock {
+                retireMediaUnless(null)
+                retained(emptyList(), 0, null)
+            }
             return
         }
         val resources = startupResources(manifest, originMs, positionMs, programme)?.toList() ?: return
-        prepareResources(resources, factory, budget)
+        prepareResources(resources, factory, budget, progressiveVideo = progressiveScope != null)
     }
 
     fun planCut(manifest: DashManifest, originUs: Long, cut: ReceiverReplayWindow.AlignedCut,
@@ -313,14 +332,16 @@ internal class ReceiverReplayStartup(
         return CutResources(cut.programmeTimeUs, resources.toList())
     }
 
-    suspend fun prepareCut(plan: CutResources, factory: DataSource.Factory, budget: Int, manifest: Uri? = null) {
+    suspend fun prepareCut(plan: CutResources, factory: DataSource.Factory, budget: Int, manifest: Uri? = null,
+                           progressiveVideo: Boolean = false) {
         if (budget !in 1..MAX_MOTION_BYTES) return
-        prepareResources(plan.resources, factory, budget, manifest)
+        prepareResources(plan.resources, factory, budget, manifest, progressiveVideo)
     }
 
     private suspend fun prepareResources(resources: List<Uri>, factory: DataSource.Factory,
-                                         budget: Int, manifest: Uri? = null) {
+                                         budget: Int, manifest: Uri? = null, progressiveVideo: Boolean = false) {
         motion.withLock {
+            retireMediaUnless(resources.getOrNull(3))
             val held = retained(resources, budget, manifest) ?: return
             val free = budget - held.values.sum()
             if (free <= 0 || resources.all { it in held }) return
@@ -331,8 +352,8 @@ internal class ReceiverReplayStartup(
                 return
             }
             // The paired relay has three transport workers. Start the largest
-            // body without waiting on its initialization. Media3 never sees
-            // this candidate until all four exact resources are present.
+            // body without waiting on its initialization. Automatic cuts
+            // still require all four completed resources.
             val tight = budget <= MAX_BYTES
             val transport = if (tight) SharedMotionBudget(factory, free) else factory
             val audio = listOf(resources[0], resources[2])
@@ -345,9 +366,10 @@ internal class ReceiverReplayStartup(
                 launch { runInterruptible(Dispatchers.IO) {
                     fill(audio.filterNot { it in held }, transport, audioRemaining)
                 } }
-                if (resources[3] !in held) launch { runInterruptible(Dispatchers.IO) {
-                    fill(listOf(resources[3]), transport, mediaBytes)
-                } }
+                if (resources[3] !in held && mediaBytes > 0) launch {
+                    if (progressiveVideo) stageVideo(resources[3], transport, mediaBytes)
+                    else runInterruptible(Dispatchers.IO) { fill(listOf(resources[3]), transport, mediaBytes) }
+                }
                 if (resources[1] !in held) launch { runInterruptible(Dispatchers.IO) {
                     fill(listOf(resources[1]), transport, initBytes)
                 } }
@@ -387,7 +409,8 @@ internal class ReceiverReplayStartup(
     private fun hasResources(resources: Collection<Uri>): Boolean {
         return synchronized(this) {
             val at = now()
-            !closed && resources.all { uri -> staged[uri]?.let { at < it.expiresAtMs } == true }
+            val completeVideo = mediaRead?.takeIf { at < mediaExpiresAtMs && it.complete() }?.uri
+            !closed && resources.all { uri -> uri == completeVideo || staged[uri]?.let { at < it.expiresAtMs } == true }
         }
     }
 
@@ -459,14 +482,20 @@ internal class ReceiverReplayStartup(
         return true
     }
 
-    @Synchronized fun seal(): Int {
+    @Synchronized fun seal(allowIncompleteMedia: Boolean = true): Int {
         accepting = false
-        val ready = if (now() < mediaExpiresAtMs) mediaRead?.readyBytes() ?: 0 else 0
+        val ready = mediaRead?.takeIf { now() < mediaExpiresAtMs && (allowIncompleteMedia || it.complete()) }
+            ?.readyBytes() ?: 0
         if (ready == 0) {
             mediaRead?.close()
             mediaRead = null
         }
         return staged.values.sumOf { it.bytes.size } + ready
+    }
+
+    @Synchronized fun sealCut(plan: CutResources): Int? {
+        if (!coversCut(plan)) return null
+        return seal(allowIncompleteMedia = false)
     }
 
     private fun ordinaryFullRead(spec: DataSpec): Boolean =

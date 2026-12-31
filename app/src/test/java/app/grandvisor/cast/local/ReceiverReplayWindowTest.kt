@@ -823,6 +823,137 @@ class ReceiverReplayWindowTest {
         }
     }
 
+    @Test fun nativeManualCutCanReuseVideoInFlightWhileAQueuedCutStillRequiresEof() = runBlocking {
+        val mpd = manifest(audioFirstMs = 3_000)
+        val cut = ReceiverReplayWindow.AlignedCut(3_000_000L, 3_000_000L, 3_000_000L, 3_000_000L)
+        val video = Uri.parse("https://example.test/v1.m4s")
+        for (allowIncomplete in listOf(true, false)) {
+            val waitingForTail = CompletableDeferred<Unit>()
+            val releaseTail = java.util.concurrent.CountDownLatch(1)
+            val relay = DataSource.Factory {
+                val source = ByteArrayDataSource(byteArrayOf(7, 8))
+                object : DataSource by source {
+                    override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                        if (source.uri != video) return source.read(target, offset, length)
+                        if (offset == 1) {
+                            waitingForTail.complete(Unit)
+                            check(releaseTail.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        }
+                        return source.read(target, offset, minOf(length, 1))
+                    }
+                }
+            }
+            ReceiverReplayStartup(progressiveScope = this) { 0L }.use { cache ->
+                val plan = requireNotNull(cache.planCut(mpd, 0L, cut, 0))
+                val warming = async { cache.prepareCut(plan, relay, 4 * 1024 * 1024, progressiveVideo = true) }
+                val fallbackOpens = java.util.concurrent.atomic.AtomicInteger()
+                val player = cache.factory(DataSource.Factory {
+                    fallbackOpens.incrementAndGet()
+                    ByteArrayDataSource(byteArrayOf(9))
+                }).createDataSource()
+                try {
+                    withTimeout(5_000L) { waitingForTail.await() }
+                    assertFalse(cache.coversCut(plan))
+                    assertNull(cache.sealCut(plan))
+                    cache.seal(allowIncompleteMedia = allowIncomplete)
+                    warming.cancelAndJoin()
+                    assertEquals(if (allowIncomplete) 2L else 1L, player.open(DataSpec.Builder().setUri(video).build()))
+                    val prefix = ByteArray(1)
+                    assertEquals(1, player.read(prefix, 0, 1))
+                    assertArrayEquals(byteArrayOf(if (allowIncomplete) 7 else 9), prefix)
+                    assertEquals(if (allowIncomplete) 0 else 1, fallbackOpens.get())
+                    assertEquals(1L, releaseTail.count)
+                } finally {
+                    releaseTail.countDown()
+                    player.close()
+                    warming.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    @Test fun nativeVideoThatFinishesDuringPreparationCountsTowardAnExactQueuedCut() = runBlocking {
+        val mpd = manifest(audioFirstMs = 3_000)
+        val cut = ReceiverReplayWindow.AlignedCut(3_000_000L, 3_000_000L, 3_000_000L, 3_000_000L)
+        val opened = java.util.concurrent.atomic.AtomicInteger()
+        val relay = DataSource.Factory {
+            opened.incrementAndGet()
+            ByteArrayDataSource(byteArrayOf(7))
+        }
+        ReceiverReplayStartup(progressiveScope = this) { 0L }.use { cache ->
+            val plan = requireNotNull(cache.planCut(mpd, 0L, cut, 0))
+            cache.prepareCut(plan, relay, 4 * 1024 * 1024, progressiveVideo = true)
+            assertTrue(cache.coversCut(plan))
+            assertEquals(4, cache.sealCut(plan))
+            val player = cache.factory(relay).createDataSource()
+            try {
+                assertEquals(1L, player.open(DataSpec.Builder().setUri(Uri.parse("https://example.test/v1.m4s")).build()))
+                assertEquals(4, opened.get())
+                val output = ByteArray(1)
+                assertEquals(1, player.read(output, 0, 1))
+                assertArrayEquals(byteArrayOf(7), output)
+            } finally { player.close() }
+        }
+    }
+
+    @Test fun nativeRetargetWaitsForTheAbandonedRelayReadToRetire() = runBlocking {
+        val mpd = manifest(audioFirstMs = 3_000)
+        val first = ReceiverReplayWindow.AlignedCut(3_000_000L, 3_000_000L, 3_000_000L, 3_000_000L)
+        val next = ReceiverReplayWindow.AlignedCut(6_000_000L, 6_000_000L, 6_000_000L, 6_000_000L)
+        val readingOldTail = CompletableDeferred<Unit>()
+        val retiringOldRead = CompletableDeferred<Unit>()
+        val releaseOldRead = java.util.concurrent.Semaphore(0)
+        val nextRead = CompletableDeferred<Unit>()
+        val relay = DataSource.Factory {
+            val source = ByteArrayDataSource(byteArrayOf(7, 8))
+            object : DataSource by source {
+                override fun open(spec: DataSpec): Long {
+                    if (spec.uri.lastPathSegment == "v2.m4s") nextRead.complete(Unit)
+                    return source.open(spec)
+                }
+
+                override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                    if (source.uri?.lastPathSegment != "v1.m4s") return source.read(target, offset, length)
+                    if (offset > 0) {
+                        readingOldTail.complete(Unit)
+                        java.util.concurrent.CountDownLatch(1).await()
+                    }
+                    return source.read(target, offset, 1)
+                }
+
+                override fun close() {
+                    if (source.uri?.lastPathSegment == "v1.m4s") {
+                        retiringOldRead.complete(Unit)
+                        releaseOldRead.acquireUninterruptibly()
+                    }
+                    source.close()
+                }
+            }
+        }
+        ReceiverReplayStartup(progressiveScope = this) { 0L }.use { cache ->
+            val firstPlan = requireNotNull(cache.planCut(mpd, 0L, first, 0))
+            val nextPlan = requireNotNull(cache.planCut(mpd, 0L, next, 0))
+            val warm = async { cache.prepareCut(firstPlan, relay, 4 * 1024 * 1024, progressiveVideo = true) }
+            try {
+                withTimeout(5_000L) { readingOldTail.await() }
+                warm.cancelAndJoin()
+                withTimeout(5_000L) { retiringOldRead.await() }
+                val retarget = async(start = CoroutineStart.UNDISPATCHED) {
+                    cache.prepareCut(nextPlan, relay, 4 * 1024 * 1024, progressiveVideo = true)
+                }
+                assertNull(kotlinx.coroutines.withTimeoutOrNull(100L) { nextRead.await() })
+                releaseOldRead.release()
+                retarget.await()
+                assertTrue(nextRead.isCompleted)
+                assertTrue(cache.coversCut(nextPlan))
+                assertFalse(cache.coversCut(firstPlan))
+            } finally {
+                releaseOldRead.release()
+                warm.cancelAndJoin()
+            }
+        }
+    }
+
     private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(
         Uri.parse("https://example.test/manifest.mpd"), manifestXml(videoSecond, audioFirstMs).byteInputStream(),
     )

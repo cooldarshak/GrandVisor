@@ -1121,8 +1121,11 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         retireEarlyReplay()
         val factory = relayDataFactory(body, preflight = true)
+        val progressiveScope = lifecycleScope.takeIf {
+            key is PairedArchivePreparationKey || key is PairedReplayPreparationKey && !key.automatic
+        }
         val early = EarlyReplayPreparation(key, owner, current, grant, loadEpoch, timingState.clockEpoch,
-            network, SystemClock.elapsedRealtime(), lifecycleScope.takeIf { key is PairedArchivePreparationKey })
+            network, SystemClock.elapsedRealtime(), progressiveScope)
         earlyReplayPreparation = early
         early.expiry = lifecycleScope.launch {
             delay(ReceiverReplayStartup.MAX_AGE_MS)
@@ -1180,7 +1183,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 } else {
                     val media = relayDataFactory(body, preflight = true, startupMedia = true)
                     early.cutResources = plan
-                    early.cache.prepareCut(plan, media, budget, manifest = Uri.parse(key.url))
+                    early.cache.prepareCut(plan, media, budget, manifest = Uri.parse(key.url), progressiveVideo = !key.automatic)
                     if (DiagnosticLogs.recording && early.cache.coversCut(plan))
                         Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=CUT_STAGED load=${key.playbackId} " +
                             "live=${key.live} protected=${authorization != null} " +
@@ -1488,7 +1491,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             // above the rebuffer floor. Only exact complete cuts are fetched.
                             automaticCamera && ReceiverReplayWindow.automaticCutWindowMs(priorPlayer.totalBufferedDuration) > 0L ||
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
-                        val cache = startup ?: ReceiverReplayStartup()
+                        val cache = startup ?: ReceiverReplayStartup(lifecycleScope.takeIf { !automaticCamera })
                         val moving = !candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f
                         val joint = if (moving) alignedCut(initialTimeline, requestedMs, programme) else null
                         val manualMotion = !automaticCamera && joint != null &&
@@ -1521,7 +1524,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 if (cutPlan != null) {
                                     val motionTransport = relayDataFactory(nextBody, preflight = true, startupMedia = true)
                                     val budget = receiverReplayMotionBudget()
-                                    cache.prepareCut(cutPlan, motionTransport, budget)
+                                    cache.prepareCut(cutPlan, motionTransport, budget, progressiveVideo = !automaticCamera)
                                     if (DiagnosticLogs.recording) {
                                         val resident = cache.coversCut(cutPlan)
                                         Log.i("PitwallReceiver", "CAST_CAMERA_PREPARE owner=PAIRED_RECEIVER live=$liveContinuation " +
@@ -1795,7 +1798,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             cache.coversCut(queuedPlan) &&
                             automaticProgrammeReady() &&
                             queueReplayCut(candidate, nextBody, continuation, reusableTimeline, queuedCut, programme,
-                                cache, leadMs * 1_000L)) {
+                                cache, queuedPlan, leadMs * 1_000L)) {
                             startup = null
                             transferredTimeline = reusableTimeline
                             return@launch
@@ -1856,7 +1859,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                         "The TV's existing playback grant no longer matches the replacement"
                     }
                 }
-                val bytesStaged = startup?.seal() ?: 0
+                val allowIncompleteMedia = replayOrigin == null ||
+                    !automaticCamera && !candidate.explicitlySought && continuation != null &&
+                    programme != null && sameQueuedProgramme(candidateMetadata, continuation.owner, programme) &&
+                    !authorizationStarted && finalGrant === widevine &&
+                    (request == null || retainedGrant?.coversContinuation(request) == true)
+                val bytesStaged = startup?.seal(allowIncompleteMedia = allowIncompleteMedia) ?: 0
                 early?.worker?.cancel()
                 startupJob?.cancel()
                 nextBody.put("time",requested.positionMs/1000.0).put("speed",requested.speed).put("volume",requested.volume)
@@ -2131,7 +2139,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun queueReplayCut(request: PendingReceiverLoad, body: JSONObject, continuation: ReplayContinuation,
                                ready: PreparedReplayTimeline, cut: ReceiverReplayWindow.AlignedCut,
-                               programme: Int, cache: ReceiverReplayStartup, schedulingMarginUs: Long): Boolean {
+                               programme: Int, cache: ReceiverReplayStartup, plan: ReceiverReplayStartup.CutResources,
+                               schedulingMarginUs: Long): Boolean {
         val current = continuation.owner
         val next = body.getJSONObject("metadata").getJSONObject("custom")
         val originUs = ReceiverReplayWindow.programmeOriginUs(next.optJSONObject("pitwallStream")) ?: return false
@@ -2151,6 +2160,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         else null
         val rollback = captureContinuationRollback(request.id, current, resizeBaseline) ?: return false
         val incumbentSource = receiverProgrammeSource ?: return false
+        if (plan.programmeTimeUs != cut.programmeTimeUs) return false
+        val bytes = cache.sealCut(plan) ?: return false
         val original = incumbentSource.itemClip(current.getMediaItemAt(0))
         val candidateSource = ReceiverProgrammeWindows.Source(ready.preflight.source, cut.newWindowStartUs, queued = true)
         val source = requireNotNull(receiverSourceAllocations).source(candidateSource,
@@ -2166,7 +2177,6 @@ class PitwallReceiverActivity : ComponentActivity() {
         val queue = QueuedReplayCut(request, body, continuation, original, rollback, candidateSource, incumbentCut, cut,
             Math.addExact(ready.startUs, cut.newWindowStartUs), originUs, expectedAudio,
             videoDecoderSerial, android.os.SystemClock.elapsedRealtime())
-        val bytes = cache.seal()
         ownReplayStartup(cache, bytes)
         ready.dataFactory.transport = data
         continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()

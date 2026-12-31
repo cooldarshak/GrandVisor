@@ -63,6 +63,8 @@ internal class ReceiverProgressiveRead(
         job.join()
     }
 
+    suspend fun awaitRetirement() = job.join()
+
     fun readyBytes(): Int = lock.withLock { if (closed || failure != null) 0 else available }
 
     fun complete(): Boolean = lock.withLock { !closed && finished && failure == null && available > 0 }
