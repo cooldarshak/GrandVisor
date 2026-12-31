@@ -250,6 +250,61 @@ class F1DashFeedCaptureTest {
         }
     }
 
+    @Test fun nativeCastPrerequisitesReachTheProgrammeAndIncomingCameraInTheFirstWave() = runBlocking<Unit> {
+        val dash = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S" minBufferTime="PT1S">
+            <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+            <Representation id="hevc" width="960" height="540" bandwidth="1000000">
+            <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s" duration="2"/>
+            </Representation></AdaptationSet></Period></MPD>""".toByteArray()
+        val hls = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=960x540," +
+            "CODECS=\"hvc1.1.6.L93.B0\"\nvideo.m3u8\n").toByteArray()
+        val emptyHls = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-ENDLIST\n".toByteArray()
+        for (manifest in listOf("master.m3u8","manifest.mpd")) {
+            for ((mode, mixed) in listOf("replay" to false, "positioned live" to true, "live edge" to true)) {
+                val priority = setOf(0,1,2)
+                val firstWave = java.util.concurrent.CountDownLatch(priority.size)
+                val missed = java.util.concurrent.atomic.AtomicBoolean()
+                val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+                val selected = (0 until 5).map { lane ->
+                    F1DashFeedCapture.Feed("lane-$lane","https://example.test/$lane/$manifest",
+                        preferredHeight = 540.takeIf { mixed && lane == 2 })
+                }
+                val factory = DataSource.Factory {
+                    ByteArrayDataSource { uri ->
+                        val parts = uri.pathSegments
+                        when (parts.last()) {
+                            manifest -> {
+                                val lane = parts.first().toInt()
+                                if (opened.add(lane) && lane in priority) firstWave.countDown()
+                                if (!firstWave.await(4, java.util.concurrent.TimeUnit.SECONDS)) {
+                                    missed.set(true)
+                                    throw IOException("Required lane was outside the first wave")
+                                }
+                                if (manifest.endsWith(".mpd")) dash else hls
+                            }
+                            "video.m3u8" -> emptyHls
+                            else -> byteArrayOf(1, 2, 3, 4)
+                        }
+                    }
+                }
+                val capture = F1ArchiveFeedCapture("test","auth","entitled",dataSourceFactory = factory)
+                try {
+                    val group = "paired-prerequisites"
+                    val snapshot = when (mode) {
+                        "replay" -> capture.captureAtPosition(group, selected, 0L, prerequisiteLanes = priority)
+                        "positioned live" -> capture.captureLiveAtPosition(group, selected, 0L, 0L, prerequisiteLanes = priority)
+                        else -> capture.captureNext(group, selected, prerequisiteLanes = priority)
+                    }
+                    assertFalse("$manifest ($mode): ${snapshot.detail}",missed.get())
+                    assertEquals("$manifest ($mode)",0L,firstWave.count)
+                    assertEquals(0,snapshot.capturedFeeds)
+                } finally {
+                    capture.reset()
+                }
+            }
+        }
+    }
+
     @Test fun htmlResponseIsAnActionablePermanentFailure() = runBlocking {
         val snapshot = capture("<html>Access denied</html>").captureAtPosition("test-html", feeds(), 0)
         assertEquals(false, snapshot.failure?.retryable)

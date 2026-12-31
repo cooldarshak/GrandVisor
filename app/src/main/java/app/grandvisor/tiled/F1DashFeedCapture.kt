@@ -228,7 +228,8 @@ internal class F1DashFeedCapture(
      * overwrite a feed's initialization or process one live segment twice.
      */
     suspend fun captureNext(group: String, feeds: List<Feed>,
-                            published: List<RollingFeedPreparation> = emptyList()): Snapshot = withContext(Dispatchers.IO) {
+                            published: List<RollingFeedPreparation> = emptyList(),
+                            prerequisiteLanes: Set<Int> = emptySet()): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
             "Live protected HEVC composition supports two to eight selected feeds"
@@ -239,7 +240,7 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            withSelected(group, feeds, null, published) { selectedWithIndexes, awaitInitialization ->
+            withSelected(group, feeds, null, published, prerequisiteLanes = prerequisiteLanes) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item -> publishedCandidates(item, recentSegments(item)) }
                 val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs)
@@ -280,7 +281,7 @@ internal class F1DashFeedCapture(
                 )
             }
         } catch (_: PreparedWindowUnavailable) {
-            captureNext(group, feeds)
+            captureNext(group, feeds, prerequisiteLanes = prerequisiteLanes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -308,7 +309,8 @@ internal class F1DashFeedCapture(
         feeds: List<Feed>,
         playbackPositionMs: Long,
         published: List<RollingFeedPreparation> = emptyList(),
-    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, published)
+        prerequisiteLanes: Set<Int> = emptySet(),
+    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, published, prerequisiteLanes = prerequisiteLanes)
 
     internal suspend fun captureFiniteSuccessor(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?,
@@ -323,6 +325,7 @@ internal class F1DashFeedCapture(
     private suspend fun captureArchive(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, published: List<RollingFeedPreparation>,
         successor: SuccessorIndex? = null, exactStartUs: Long? = null,
+        prerequisiteLanes: Set<Int> = emptySet(),
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
@@ -335,7 +338,7 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            withSelected(group, feeds, playbackPositionMs, published, successor) { selectedWithIndexes, awaitInitialization ->
+            withSelected(group, feeds, playbackPositionMs, published, successor, prerequisiteLanes) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item ->
                     val candidates = publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs),
@@ -403,7 +406,7 @@ internal class F1DashFeedCapture(
                 )
             }
         } catch (_: PreparedWindowUnavailable) {
-            captureArchive(group, feeds, playbackPositionMs, emptyList(), successor, exactStartUs)
+            captureArchive(group, feeds, playbackPositionMs, emptyList(), successor, exactStartUs, prerequisiteLanes)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -827,12 +830,13 @@ internal class F1DashFeedCapture(
     private suspend fun <Result> withSelected(
         group: String, feeds: List<Feed>, positionMs: Long?, published: List<RollingFeedPreparation>,
         successor: SuccessorIndex? = null,
+        prerequisiteLanes: Set<Int>,
         capture: suspend (List<LoadedFeed>, suspend () -> Unit) -> Result,
     ): Result = coroutineScope {
         val caps = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
         if (caps.any { it != null && it > maximumVideoHeight })
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
-        val priority = app.grandvisor.CameraDemand.rollingBatch(feeds.size)
+        val priority = prerequisiteLanes.ifEmpty { app.grandvisor.CameraDemand.rollingBatch(feeds.size) }
         suspend fun source(feed: Feed): LoadedFeed {
             val item = takePublished(feed, positionMs, published) ?: loadFeed(feed, positionMs)
             if (successor == null) return item
@@ -860,9 +864,14 @@ internal class F1DashFeedCapture(
         // cannot block discovery of the fifth manifest and delay alignment.
         val requests = Semaphore(4)
         val order = feeds.indices.sortedBy { it !in priority }
+        val reserveBeforeDispatch = common == null && prerequisiteLanes.isNotEmpty()
         val manifests = order.associateWith { i ->
-            async {
+            async(start = if (reserveBeforeDispatch) kotlinx.coroutines.CoroutineStart.UNDISPATCHED
+                else kotlinx.coroutines.CoroutineStart.DEFAULT) {
                 common?.get(i) ?: requests.withPermit {
+                    // Claim the permit in order, then dispatch the blocking work.
+                    // Otherwise the IO scheduler can give it to a later manifest.
+                    if (reserveBeforeDispatch) kotlinx.coroutines.yield()
                     val item = source(feeds[i])
                     selectRepresentation(item, independentRepresentation(group, item))
                 }

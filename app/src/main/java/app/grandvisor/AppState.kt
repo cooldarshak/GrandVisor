@@ -6062,6 +6062,14 @@ class AppState(
                     continueProgramme && it.contentId == contentId && it.live == live &&
                         it.ownsInstalledOffer(audio.feed.sourceStream)
                 }
+                val cameraPrerequisites = priorWithSameProgramme?.takeIf {
+                    it.audioLabel == audio.feed.sourceStream.profileLabel && (cameraEdit != null || director != null)
+                }?.let { prior ->
+                    // Keep the programme and both sides of a Director shot in the first wave.
+                    val added = captureFeeds.indices.filter { captureFeeds[it].label !in prior.sourceLabels }.take(2)
+                    val programme = captureFeeds.indexOfFirst { it.label == prior.audioLabel }
+                    if (added.isEmpty() || programme < 0) emptySet() else added.toSet() + programme
+                }.orEmpty()
                 val factory = published?.transport ?: priorWithSameProgramme?.successorTransport(userAgent, token, entitlement)
                     ?: PlanRMediaTransport.factory(userAgent,
                     mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
@@ -6123,7 +6131,8 @@ class AppState(
                             try {
                                 val probes = if (firstUpdate) published?.probes.orEmpty() else emptyList()
                                 firstUpdate = false
-                                next.update(admittedTarget, preparation = true, published = probes)
+                                next.update(admittedTarget, preparation = true, published = probes,
+                                    prerequisiteLanes = cameraPrerequisites)
                             } finally {
                                 if (generation == castPreparationGeneration)
                                     recordQualityOffers(selected, next.offeredSourceDimensions)

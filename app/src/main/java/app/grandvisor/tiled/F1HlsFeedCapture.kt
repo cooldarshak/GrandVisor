@@ -2170,7 +2170,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     suspend fun captureAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, live: Boolean = false, followLiveEdge: Boolean = true,
                                   growingReference: GrowingHlsClock.Reference? = null,
                                   allowGrowing: Boolean = false,
-                                  published: List<RollingFeedPreparation> = emptyList()): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+                                  published: List<RollingFeedPreparation> = emptyList(),
+                                  prerequisiteLanes: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
         var format: Format? = null
         var stage = "source-manifests"
         val startedMs = android.os.SystemClock.elapsedRealtime()
@@ -2180,6 +2181,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
             bindQualityOwner(group, feeds)
             val urgentLanes=app.grandvisor.CameraDemand.rollingBatch(feeds.size)
+            val metadataPriority = prerequisiteLanes.ifEmpty { urgentLanes }
             stage = "per-feed-hevc-rendition"
             // Protected HLS is not DASH. Its old chooseCommon() discarded the user's
             // independent quality choices before the mixed HEVC composer ever ran.
@@ -2237,7 +2239,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // playlist as soon as its authorized master arrives. Retain the
                 // cross-feed barrier for common quality and for segment alignment.
                 stage = "source-manifests"
-                val independent = if (individual) mapArchiveFeedsBounded(feeds.indices.toList(), priority=urgentLanes) { index ->
+                val independent = if (individual) mapArchiveFeedsBounded(feeds.indices.toList(), priority = metadataPriority) { index ->
                     val offers = runInterruptible { ladder(index) }
                     val offer = chooseIndividual(listOf(offers), heights, maximumHeight, minimumCaptureHeight).single()
                     offer to runInterruptible { playlist(index, offer) }
@@ -2248,7 +2250,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // Alignment and protection still precede any init or media read.
                 val resolved = arrayOfNulls<Pair<Offer,HlsMediaPlaylist>>(feeds.size)
                 val selected = independent?.map { it.first } ?: run {
-                    val ladders = mapArchiveFeedsBounded(feeds.indices.toList(),priority=urgentLanes) { index ->
+                    val ladders = mapArchiveFeedsBounded(feeds.indices.toList(), priority = metadataPriority) { index ->
                         runInterruptible {
                             val ladder = ladder(index)
                             ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {
@@ -2272,7 +2274,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 stage = "video-playlists"
                 val playlists = independent?.map { it.second }
-                    ?: mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
+                    ?: mapArchiveFeedsBounded(selected.indices.toList(), priority = metadataPriority) { i ->
                         resolved[i]?.takeIf { it.first === selected[i] }?.second
                             ?: runInterruptible { playlist(i, selected[i]) }
                     }
@@ -2365,7 +2367,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             stage = "cmaf-init"
             // Init metadata is immutable by rendition; the ConcurrentHashMap cache
             // prevents repeated CMAF parsing when the sliding window advances.
-            val inits = mapArchiveFeedsBounded(selected.indices.toList(),priority=urgentLanes) { i ->
+            val inits = mapArchiveFeedsBounded(selected.indices.toList(), priority = metadataPriority) { i ->
                 runInterruptible { loadInit(selected[i], playlists[i], segments[i]) }
             }
             // In hev1, a valid encrypted HEVC track can carry VPS/SPS/PPS in its

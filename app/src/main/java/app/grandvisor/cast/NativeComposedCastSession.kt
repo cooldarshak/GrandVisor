@@ -256,6 +256,7 @@ internal class NativeComposedCastSession(
         phoneClockMs: Long,
         preparation: Boolean = false,
         published: List<app.grandvisor.tiled.RollingFeedPreparation> = emptyList(),
+        prerequisiteLanes: Set<Int> = emptySet(),
     ): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
       gate.withLock {
         check(!closed)
@@ -277,11 +278,15 @@ internal class NativeComposedCastSession(
         val ahead = if (captured&&!preparation) 12_000 else 0L
         preparingProtectedWindow = preparation && nativeRequested
         val snapshot = try {
-            if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds, published = published)
+            val priority = prerequisiteLanes.takeIf { preparation }.orEmpty()
+            if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds, published = published,
+                prerequisiteLanes = priority)
             else if (live) capture.captureLiveAtPosition(group, feeds,
                 (phoneClockMs - dashClockOffsetMs + ahead).coerceAtLeast(0),
-                (phoneClockMs - hlsClockOffsetMs + ahead).coerceAtLeast(0), published = published)
-            else capture.captureAtPosition(group, feeds, (phoneClockMs + ahead).coerceAtLeast(0), published = published)
+                (phoneClockMs - hlsClockOffsetMs + ahead).coerceAtLeast(0), published = published,
+                prerequisiteLanes = priority)
+            else capture.captureAtPosition(group, feeds, (phoneClockMs + ahead).coerceAtLeast(0), published = published,
+                prerequisiteLanes = priority)
         } finally {
             preparingProtectedWindow = false
         }
