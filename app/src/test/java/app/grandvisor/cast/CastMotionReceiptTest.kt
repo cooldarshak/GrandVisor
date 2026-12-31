@@ -8,6 +8,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun refreshingIdenticalSceneKeepsOnlyTheUnexpiredEvidence() {
+        val scene = VideoScene(1280f,720f,2560,720,2,
+            listOf(VideoWindow(10,1,0f,0f,1280f,720f,0f)))
+        val gate = CastMotionReceipt()
+        val owner = Any()
+        val lanes = motionLanes(scene)
+        val reply = MotionAtlas(scene).addTo(JSONObject().put("playbackId","load").put("layoutRevision",1)
+            .put("visibleWindows",1).put("lanes",lanes).put("firstPtsUs",0).put("nextPtsUs",20000))
+        gate.request(owner,"load",1,1,100L,lanes,scene,8L)
+        assertEquals(20L,gate.receive(owner,"load",reply,120L))
+        gate.request(owner,"load",2,1,1100L,lanes,scene,8L)
+        assertEquals(mapOf(10 to 1),gate.recentSources(owner,"load",8L,1600L))
+        assertNull(gate.receive(owner,"load",reply,1601L))
+        assertNull(gate.recentSources(owner,"load",8L,1601L))
+        assertEquals(502L,gate.receive(owner,"load",reply.put("layoutRevision",2),1602L))
+        assertEquals(mapOf(10 to 1),gate.recentSources(owner,"load",8L,1603L))
+        val moved = scene.copy(windows = scene.windows.map { it.copy(x = 32f, width = 1248f) })
+        gate.request(owner,"load",3,1,1604L,lanes,moved,8L)
+        assertNull(gate.recentSources(owner,"load",8L,1604L))
+        assertEquals(16L,gate.receive(owner,"load",reply.put("layoutRevision",3),1620L))
+        gate.request(owner,"load",4,1,1621L,lanes,moved,9L)
+        assertNull(gate.recentSources(owner,"load",8L,1621L))
+        assertNull(gate.recentSources(owner,"load",9L,1621L))
+    }
+
     @Test fun motionRequiresExactSampledAtlasEvenWhenSourceSizesAndLaneNumbersMatch() {
         val scene = VideoScene(1280f,720f,2560,720,2,
             listOf(VideoWindow(10,1,0f,0f,1280f,720f,0f)))

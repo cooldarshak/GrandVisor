@@ -23619,12 +23619,15 @@ class AppState(
             // its progression or by a draw on the phone that produced it.
             if (castSceneConfirmed && castPlaybackHandedOff && !castRemoteBuffering && playing &&
                 usesLayoutCastReceiver && bakedCastSession == null) {
-                val sources = googleMotionReceipt.recentSources(googleCastSession,googleLoadId,epoch,now)
-                val labels = castRelay?.session?.sourceLabels
-                if (sources != null && labels != null) for (tile in tiles) {
-                    val index = sources[tile.id] ?: continue
-                    if (labels.getOrNull(index) == tile.feed.sourceStream.profileLabel)
-                        tile.channel.racingNumber?.let { submitted.add(it.toString()) }
+                castRelay?.let { relay ->
+                    val owner = googleArchiveSceneSender(relay)
+                    val sources = googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now)
+                    val labels = relay.session.sourceLabels
+                    if (sources != null) for (tile in tiles) {
+                        val index = sources[tile.id] ?: continue
+                        if (labels.getOrNull(index) == tile.feed.sourceStream.profileLabel)
+                            tile.channel.racingNumber?.let { submitted.add(it.toString()) }
+                    }
                 }
             }
         } else {

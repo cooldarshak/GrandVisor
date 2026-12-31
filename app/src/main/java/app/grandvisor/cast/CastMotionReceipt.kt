@@ -9,9 +9,12 @@ import org.json.JSONObject
 internal class CastMotionReceipt {
     private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long,
                                val lanes:String?, val atlas: MotionAtlas?, val coverage: Coverage?)
-    private class Coverage(owner: Any, val load: String, val epoch: Long, val sentMs: Long, scene: VideoScene) {
+    private class Coverage(owner: Any, val load: String, val epoch: Long, val sentMs: Long, private val scene: VideoScene) {
         val session = java.lang.ref.WeakReference(owner)
         val sources = scene.windows.associate { it.id to it.source }
+
+        fun matches(owner: Any, other: Coverage): Boolean =
+            session.get() === owner && load == other.load && epoch == other.epoch && scene == other.scene
     }
     private var observed: Coverage? = null
     // Anchor expiry to dispatch, not packet arrival. A delayed report may
@@ -39,12 +42,17 @@ internal class CastMotionReceipt {
         if (revision<=highWater || load.isBlank() || load.length>80 || windows !in 1..24 || nowMs<0) return
         highWater=revision
         matched = null
-        observed = null
         current = null
         if (sourceScene != null && (sourceScene.windows.size != windows || sourceScene.sources !in 1..24 ||
-                sourceScene.atlasColumns !in 1..sourceScene.sources || motionLanes(sourceScene) != lanes)) return
+                sourceScene.atlasColumns !in 1..sourceScene.sources || motionLanes(sourceScene) != lanes)) {
+            observed = null
+            return
+        }
         val coverage = if (sourceScene != null && coverageEpoch != null)
             Coverage(owner,load,coverageEpoch,nowMs,sourceScene) else null
+        // A refresh of the same scene leaves its previously verified draw
+        // usable until the original expiry. Dispatch alone adds no evidence.
+        observed = observed?.takeIf { coverage != null && it.matches(owner, coverage) }
         current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas),coverage)
     }
 

@@ -4099,6 +4099,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("takePublishedFeeds(contentId, feeds, receiver = false)", state)
         self.assertIn("feeds.mapNotNull { prepared.pool.takeReady(it, now) }", state)
 
+    def test_a11_google_director_coverage_requires_the_adopted_receiver_owner(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        coverage = state.split("private fun recordEventCoverage(", 1)[1].split("private var priorCameraDemand", 1)[0]
+        self.assertIn("usesLayoutCastReceiver && bakedCastSession == null", coverage)
+        self.assertIn("val owner = googleArchiveSceneSender(relay)", coverage)
+        self.assertIn("googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now)", coverage)
+        self.assertIn("labels.getOrNull(index) == tile.feed.sourceStream.profileLabel", coverage)
+
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
         prepared = player.split("internal class PreparedProtectedPlayback(", 1)[1].split(
