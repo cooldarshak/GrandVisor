@@ -216,11 +216,16 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var samePlayerReplayLoad: String? = null
     private var continuationExpectedVideo: Format? = null
     private var samePlayerPreviousAuthorization: ReceiverWidevine? = null
+    private data class QualityResizeBaseline(
+        val decoderSerial: Long, val underruns: Long, val trackEvents: Long, val sinkErrors: Long,
+        val pcm: JSONObject,
+    )
     private class ReceiverContinuationRollback(
         val rejectedLoad: String, val previousBody: JSONObject, val priorScene: VideoScene, val positionMs: Long,
         val clockEpoch: Long, val layoutRevision: Long, val previousFormat: Format, val programmeIndex: Int?,
         val owner: ExoPlayer, val connection: FcastConnection, val grant: ReceiverWidevine?,
         val network: DefaultNetworkEpochReducer.Snapshot,
+        val resizeBaseline: QualityResizeBaseline?,
     ) {
         val previousLoad: String get() = previousBody.getJSONObject("metadata").getJSONObject("custom").getString("playbackId")
         var returning = false
@@ -589,6 +594,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
             .put("pitwallQualityRecovery", 1)
+            .put("pitwallQualityResize", 1)
             .put("pitwallNativeDirectorPreparation", 1)
             .put(FcastProtocol.REPLAY_PREPARATION_CAPABILITY, 1)
             .put("pitwallNativeAtlasLimit", NativeCastFeedLimit.CURRENT)
@@ -944,6 +950,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 "Automatic cameras require a compatible paired programme continuation"
             }
         }
+        val qualityResize = custom?.optBoolean("pitwallQualityResize") == true
+        require(!qualityResize || custom?.optBoolean("pitwallQualityRecovery") == true)
         if (custom?.optBoolean("pitwallQualityRecovery") == true) {
             // A quality cut can only extend the active paired load. Never
             // accept this as a standalone PLAY or a new entitlement request.
@@ -960,7 +968,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 sameQueuedProgramme(custom, incumbent, key.programme) &&
                 old.atlasGeneration != 0L && old.codecFormatId == incumbent.videoFormat?.id &&
                 old.codecFormatId != key.representation && old.sources == next.sources &&
-                old.atlasWidth == next.atlasWidth && old.atlasHeight == next.atlasHeight &&
+                (qualityResize || old.atlasWidth == next.atlasWidth && old.atlasHeight == next.atlasHeight) &&
                 old.windows.size == old.sources && next.windows.size == next.sources &&
                 old.windows.associate { it.id to it.source } == next.windows.associate { it.id to it.source }) {
                 "The current TV programme cannot accept this quality update"
@@ -1621,7 +1629,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
                     replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned) else null
-                require(!qualityRecovery || continuation?.resized == false) {
+                require(!qualityRecovery ||
+                    continuation?.resized == candidateMetadata.optBoolean("pitwallQualityResize")) {
                     "The quality update needs a different decoder configuration"
                 }
                 require(!automaticCamera || continuation != null && automaticProgrammeReady()) {
@@ -1894,7 +1903,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private suspend fun replayContinuation(owner: ExoPlayer, metadata: JSONObject, format: Format, manifest: DashManifest,
                                            authorization: ReceiverWidevine?, speed: Float = owner.playbackParameters.speed,
-                                           continuous: Boolean = metadata.optBoolean("pitwallAutomaticCamera")): ReplayContinuation? {
+                                           continuous: Boolean = metadata.optBoolean("pitwallAutomaticCamera") ||
+                                               metadata.optBoolean("pitwallQualityRecovery")): ReplayContinuation? {
         if (player !== owner || isDirectPlayback() || decoderCount != 1 || samePlayerPreviousAuthorization != null ||
             owner.playerError != null || !renderingReported || receiverSourceAllocations == null) return null
         val fence = sceneCodecCorrelation?.atlasFence ?: return null
@@ -2048,7 +2058,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             widevine?.sessions?.let { sessions -> setDrmSessionManagerProvider { sessions } }
         }.createMediaSource(item)
 
-    private fun captureContinuationRollback(candidateId: String, current: ExoPlayer): ReceiverContinuationRollback? {
+    private fun captureContinuationRollback(candidateId: String, current: ExoPlayer,
+                                            resizeBaseline: QualityResizeBaseline? = null): ReceiverContinuationRollback? {
         val previous = playData ?: return null
         val priorScene = scene ?: return null
         val previousFormat = current.videoFormat ?: return null
@@ -2056,7 +2067,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
         return ReceiverContinuationRollback(candidateId, JSONObject(previous.toString()), priorScene,
             displayedControllerPosition(), timingState.clockEpoch, retainedLayoutRevision, previousFormat, confirmedNativeAudio,
-            current, owner, widevine, network)
+            current, owner, widevine, network, resizeBaseline)
     }
 
     private fun sameQueuedProgramme(next: JSONObject, current: ExoPlayer, programme: Int): Boolean {
@@ -2085,7 +2096,11 @@ class PitwallReceiverActivity : ComponentActivity() {
         val checkedAtNs = System.nanoTime()
         val pcmLead = trace.cutPcmLeadUs(checkedAtNs, runwayUs * 1_000L) ?: return false
         if (pcmLead >= runwayUs) return false
-        val rollback = captureContinuationRollback(request.id, current) ?: return false
+        val qualityResize = next.optBoolean("pitwallQualityResize")
+        val resizeBaseline = if (qualityResize)
+            QualityResizeBaseline(videoDecoderSerial, programmeUnderruns, programmeTrackEvents, programmeSinkErrors, trace.snapshot())
+        else null
+        val rollback = captureContinuationRollback(request.id, current, resizeBaseline) ?: return false
         val incumbentSource = receiverProgrammeSource ?: return false
         val original = incumbentSource.itemClip(current.getMediaItemAt(0))
         val candidateSource = ReceiverProgrammeWindows.Source(ready.preflight.source, cut.newWindowStartUs, queued = true)
@@ -2135,8 +2150,14 @@ class PitwallReceiverActivity : ComponentActivity() {
             (0 until group.length).any { group.isTrackSelected(it) && group.getTrackFormat(it).id == id } }
     }
 
+    private fun matchesQualityResizeBaseline(baseline: QualityResizeBaseline): Boolean =
+        decoderCount == 1 && videoDecoderSerial == baseline.decoderSerial &&
+            programmeUnderruns == baseline.underruns && programmeTrackEvents == baseline.trackEvents &&
+            programmeSinkErrors == baseline.sinkErrors
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun queuedWindowMatches(queue: QueuedReplayCut, window: Timeline.Window): Boolean {
+        if (queue.rollback.resizeBaseline?.let(::matchesQualityResizeBaseline) == false) return false
         val manifest = window.manifest as? DashManifest ?: return false
         val format = runCatching { nativeRelayVideoFormat(manifest) }.getOrNull() ?: return false
         val programme = queue.rollback.programmeIndex ?: return false
@@ -3093,6 +3114,17 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (player?.playbackState != Player.STATE_READY) return
         if (!NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,
                 confirmedNativeAudio, pendingNativeAudio)) return
+        val qualityRollback = continuationRollback?.takeIf { !it.returning && it.rejectedLoad == samePlayerReplayLoad }
+        qualityRollback?.resizeBaseline?.let { baseline ->
+            val after = receiverProgrammeTrace?.snapshot()
+            if (!matchesQualityResizeBaseline(baseline) ||
+                ProgrammeSinkTrace.verdict(baseline.pcm, after) != "ADVANCING" ||
+                after?.optLong("pcmGapsOver20ms") != baseline.pcm.optLong("pcmGapsOver20ms")) {
+                if (!recoverReceiverContinuation("QUALITY_RESIZE_CONTINUITY"))
+                    fail("The TV could not retain the programme through the quality update", playbackId())
+                return
+            }
+        }
         renderingReported = true
         val retainedPlayerLoad = samePlayerReplayLoad
         retainedPlayerLoad?.let { load ->

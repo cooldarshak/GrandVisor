@@ -3776,13 +3776,34 @@ class ProductionWiringTests(unittest.TestCase):
         for guard in ("!tile.channel.hasBroadcastGraphics", "!tile.audible", "!tile.pinned", "!isMainTile(tile)",
                       "!settings.hasQualityOverride(label)"):
             self.assertIn(guard, selector)
-        self.assertIn("incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards)", state)
+        self.assertIn("incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards, localNativeQualityResizeSupported)", state)
         self.assertGreaterEqual(state.count("passiveQualityOnboards(selected) != eligiblePassiveOnboards"), 2)
         self.assertIn("CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)", session)
         self.assertIn("CameraReadPolicy.hasMeasuredUpgrade(current,target", session)
         preparation = state.split("private fun preparePublishedWindows(", 1)[1]
         self.assertIn("CameraReadPolicy.quality(settings.videoQualityForFeed(label)", preparation)
         self.assertIn("incoming.racingNumber != null && !incoming.isDefault,settings.hasQualityOverride(label)", preparation)
+
+    def test_a11_paired_quality_resize_requires_negotiated_adaptation_and_programme_continuity(self):
+        base = "app/src/main/java/app/grandvisor/"
+        state = contents(base + "AppState.kt")
+        receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        envelope = contents(base + "cast/local/ReceiverCodecEnvelope.kt")
+        self.assertIn('localNativeQualityRecoverySupported && body.optInt("pitwallQualityResize") == 1', state)
+        self.assertIn('.put("pitwallQualityResize", 1)', receiver)
+        self.assertIn('require(!qualityResize || custom?.optBoolean("pitwallQualityRecovery") == true)', receiver)
+        self.assertIn('continuation?.resized == candidateMetadata.optBoolean("pitwallQualityResize")', receiver)
+        self.assertIn('metadata.optBoolean("pitwallQualityRecovery")): ReplayContinuation?', receiver)
+        self.assertIn("codedWidth !in 1..width || codedHeight !in 1..height", envelope)
+        self.assertIn("REUSE_RESULT_YES_WITH_FLUSH -> !continuous", envelope)
+        self.assertIn("queueReplayCut(candidate, nextBody, continuation", receiver)
+        self.assertIn('if (qualityRecovery) throw java.io.IOException("No uninterrupted receiver quality cut")', receiver)
+        confirmation = receiver.split("private fun reportRendering()", 1)[1].split("renderingReported = true", 1)[0]
+        self.assertIn("decoderCount == 1 && videoDecoderSerial == baseline.decoderSerial", receiver)
+        self.assertIn("queue.rollback.resizeBaseline?.let(::matchesQualityResizeBaseline) == false", receiver)
+        self.assertIn("!matchesQualityResizeBaseline(baseline)", confirmation)
+        self.assertIn('ProgrammeSinkTrace.verdict(baseline.pcm, after) != "ADVANCING"', confirmation)
+        self.assertIn('recoverReceiverContinuation("QUALITY_RESIZE_CONTINUITY")', confirmation)
 
     def test_a11_rolling_hls_recovery_uses_known_rungs_and_gates_the_retained_crop(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")

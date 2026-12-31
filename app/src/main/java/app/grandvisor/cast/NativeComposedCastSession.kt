@@ -142,15 +142,18 @@ internal class NativeComposedCastSession(
         qualityRecovery = true
     }
 
+    fun changesAtlasSize(next: NativeComposedCastSession): Boolean =
+        width != next.width || height != next.height || codedWidth != next.codedWidth || codedHeight != next.codedHeight
+
     // The candidate has a distinct representation and private relay. Only a
     // measured improvement under the installed policy can request a queued
     // quality cut. A newly advertised ladder is insufficient.
     fun improvesInstalledCrop(next: NativeComposedCastSession, offers: List<PlayInfo>,
-                              eligibleOnboards: Set<String>? = null): Boolean {
+                              eligibleOnboards: Set<String>? = null, allowAtlasResize: Boolean = false): Boolean {
         if (contentId != next.contentId || live != next.live || audioLabel != next.audioLabel ||
             feeds != next.feeds || !matchesQualityRetry(next, offers) || videoRepresentationId == next.videoRepresentationId ||
-            width != next.width || height != next.height || codedWidth != next.codedWidth || codedHeight != next.codedHeight ||
-            geometry == next.geometry) return false
+            (!allowAtlasResize && changesAtlasSize(next)) ||
+            (geometry == next.geometry && !changesAtlasSize(next))) return false
         if (!measuredSizes.keys.containsAll(sourceLabels) || !next.measuredSizes.keys.containsAll(sourceLabels)) return false
         val targets = feeds.mapNotNull { feed ->
             feed.preferredHeight?.takeIf { feed.label != audioLabel &&

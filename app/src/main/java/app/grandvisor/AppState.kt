@@ -1447,6 +1447,7 @@ class AppState(
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
     private var localNativeQualityRecoverySupported = false
+    private var localNativeQualityResizeSupported = false
     private var passiveNativeQualityJob: Job? = null
     private var localNativeDirectorPreparationSupported = false
     private var localNativeAtlasLimit = NativeCastFeedLimit.LEGACY
@@ -3245,6 +3246,7 @@ class AppState(
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
         localNativeQualityRecoverySupported = body.optInt("pitwallQualityRecovery") == 1
+        localNativeQualityResizeSupported = localNativeQualityRecoverySupported && body.optInt("pitwallQualityResize") == 1
         localNativeDirectorPreparationSupported = body.optInt("pitwallNativeDirectorPreparation") == 1
         localNativeAtlasLimit = NativeCastFeedLimit.reported(body.optInt("pitwallNativeAtlasLimit"))
         localOutputHandoffMuteSupported = body.optInt("pitwallOutputHandoffMute") == 1
@@ -5705,6 +5707,7 @@ class AppState(
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
         localNativeQualityRecoverySupported = false
+        localNativeQualityResizeSupported = false
         localNativeDirectorPreparationSupported = false
         localNativeAtlasLimit = NativeCastFeedLimit.LEGACY
         localOutputHandoffMuteSupported = false
@@ -6047,7 +6050,7 @@ class AppState(
                     return@launch
                 }
                 val qualityCut = qualityRetry && director == null && continueProgramme && incumbent != null &&
-                    incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards)
+                    incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards, localNativeQualityResizeSupported)
                 if (passive && !qualityCut) return@launch
                 if (qualityCut) {
                     if (!nativeQualityWindowOpen()) {
@@ -6296,7 +6299,11 @@ class AppState(
         val continuous = custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation")
         if (requireContinuation && !continuous) return null
         if (session.qualityRecovery) {
-            if (!continuous || director != null || !localNativeQualityRecoverySupported) return null
+            if (!continuous || previous == null || director != null || !localNativeQualityRecoverySupported) return null
+            if (previous.changesAtlasSize(session)) {
+                if (!localNativeQualityResizeSupported) return null
+                custom.put("pitwallQualityResize", true)
+            }
             custom.put("pitwallQualityRecovery", true)
         }
         if (director != null) {
