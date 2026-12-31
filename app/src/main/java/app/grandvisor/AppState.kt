@@ -23338,9 +23338,10 @@ class AppState(
         val channels = demanded.take(9)
         programme.feed.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
         val now = android.os.SystemClock.elapsedRealtime()
+        val publishedRoute = isLive || replayManifestOwner()
         val blocked=channels.isNotEmpty() && MediaOriginRecovery.programmeReads.get()>0
         val released=!blocked && directorReadWait!=null
-        if (!blocked) cancelDirectorReadWait()
+        if (!blocked || publishedRoute) cancelDirectorReadWait()
         else if (priorCameraEpoch == hudClockEpoch && channels==priorCameraDemand)
             waitForDirectorRead(programme,channels,now)
         // Coalesce identical 10 Hz timing snapshots, never a new request.
@@ -23353,15 +23354,18 @@ class AppState(
         if (DiagnosticLogs.recording && demanded.size > channels.size) {
             logCameraSpan("A11_DEMAND active=${demanded.size} dispatched=${channels.size} reason=SHORTLIST")
         }
-        if (!isLive && !replayManifestOwner()) selectedInputs.retain { keepInput(it,demanded) }
-        if (blocked) {
+        if (!publishedRoute) selectedInputs.retain { keepInput(it,demanded) }
+        if (blocked && !publishedRoute) {
             // Register the subscribers now. A later idle edge re-evaluates
             // deferred drivers against the advancing programme timeline.
-            if (!isLive && !replayManifestOwner() && settings.cameraLevel >= CameraLevel.COMPRESSED &&
-                a7Job?.isActive != true)
+            if (settings.cameraLevel >= CameraLevel.COMPRESSED && a7Job?.isActive != true)
                 requestCameraInputs(programme.contentId,channels,null,true,"DETECTION")
             waitForDirectorRead(programme,channels,now)
-        } else acquireDirectorDemand(programme,channels)
+        } else {
+            // The shared manifest pool can register or join while the
+            // programme reads. Only opening a new request needs an idle edge.
+            acquireDirectorDemand(programme,channels)
+        }
     }
 
     private fun acquireDirectorDemand(programme:Tile,channels:List<Channel>) {
@@ -24276,6 +24280,7 @@ class AppState(
         if (!current()) return
         fun probeAllowed() = cameraRecovery.level >= CameraLevel.METADATA && resourceCurrent() &&
             directorLiveProgrammeHasReserve() && MediaOriginRecovery.programmeReads.get() == 0
+        val waitForRefill: (() -> Boolean)? = if (urgent) ({ MediaOriginRecovery.programmeReads.get() != 0 }) else null
         suspend fun awaitProbeAdmission(): Boolean {
             if (urgent && MediaOriginRecovery.programmeReads.get() != 0)
                 MediaOriginRecovery.awaitProgrammeIdle()
@@ -24305,7 +24310,8 @@ class AppState(
                     val left = deadline - android.os.SystemClock.elapsedRealtime()
                     if (publishedFeedHandoff !== previous || !previous.authorized() ||
                         !current() || channel !in priorCameraDemand || left <= 0L) return@probe
-                    pool.acquire(scope,feed,left,readPriority,beforeOpen={ awaitProbeAdmission() && current() }) {
+                    pool.acquire(scope,feed,left,readPriority,beforeOpen={ awaitProbeAdmission() && current() },
+                        programmeBusy=waitForRefill) {
                         if (publishedFeedHandoff !== previous || !previous.authorized() ||
                             !current() || channel !in priorCameraDemand || !probeAllowed())
                             return@acquire null
@@ -24404,7 +24410,7 @@ class AppState(
                     val left=PickerWarmSelectionPolicy.PICKER_BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-now)
                     return pool.acquire(scope,feed,left,readPriority,beforeOpen={
                         awaitProbeAdmission() && publishedFeedHandoff?.pool===pool
-                    }) {
+                    },programmeBusy=waitForRefill) {
                         if (index>=owners.size && jitterMs>0) {
                             logCameraSpan("A12_JITTER kind=MANIFEST lane=$index ms=$jitterMs")
                             kotlinx.coroutines.delay(jitterMs)

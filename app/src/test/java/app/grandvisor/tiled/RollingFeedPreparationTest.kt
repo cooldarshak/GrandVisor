@@ -309,6 +309,51 @@ class RollingFeedPreparationTest {
         pool.close()
     }
 
+    @Test fun programmeRefillDuringPermitWaitKeepsTheOriginalManifestRequestAndItsSubscribers() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val initiallyAdmitted = CompletableDeferred<Unit>()
+        val deferredForRefill = CompletableDeferred<Unit>()
+        val refillFinished = CompletableDeferred<Unit>()
+        var busy = false
+        var opens = 0
+        val owner = this
+        pool.permits.acquire()
+        val automatic = async {
+            pool.acquire(owner, programme, 2_500L, CameraDecision.ReadPriority.DIRECTOR, beforeOpen = {
+                if (busy) {
+                    deferredForRefill.complete(Unit)
+                    refillFinished.await()
+                } else initiallyAdmitted.complete(Unit)
+                true
+            }, programmeBusy = { busy }) {
+                opens++
+                object : RollingFeedPreparation {
+                    override val window = this@RollingFeedPreparationTest.window
+                    override fun reusable(nowMs: Long) = true
+                    override fun close() = Unit
+                }
+            }
+        }
+        withTimeout(1_000L) { initiallyAdmitted.await() }
+        busy = true
+        pool.permits.release()
+        withTimeout(1_000L) { deferredForRefill.await() }
+        assertEquals(1, pool.permits.availablePermits)
+        assertEquals(0, opens)
+        val manual = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner, programme, 2_000L, CameraDecision.ReadPriority.MANUAL) {
+                error("The same manifest must keep its existing producer")
+            }
+        }
+        busy = false
+        refillFinished.complete(Unit)
+        assertSame(window, automatic.await())
+        assertSame(window, manual.await())
+        assertEquals(1, opens)
+        assertEquals(1, pool.permits.availablePermits)
+        pool.close()
+    }
+
     @Test fun waitingReadsUsePriorityThenDeadlineThenArrivalOrder() = runBlocking<Unit> {
         val permits = PublishedReadPermits(1)
         val opened = mutableListOf<String>()

@@ -248,7 +248,9 @@ internal class PublishedReadPool(limit: Int,
     suspend fun acquire(owner: CoroutineScope, feed: F1DashFeedCapture.Feed,
                         budgetMs: Long, priority: CameraDecision.ReadPriority = CameraDecision.ReadPriority.SPECULATIVE,
                         beforeOpen: (suspend () -> Boolean)? = null,
+                        programmeBusy: (() -> Boolean)? = null,
                         load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
+        require(programmeBusy == null || beforeOpen != null)
         if (closed || budgetMs <= 0 || owner.coroutineContext[Job]?.isActive == false) return null
         currentCoroutineContext().ensureActive()
         val registered = nowMs()
@@ -269,14 +271,23 @@ internal class PublishedReadPool(limit: Int,
                     val completed = withTimeoutOrNull(remaining(registered, budgetMs, nowMs())) {
                         // Only a new producer waits. Exact joins and reusable
                         // offers do not spend a worker or wait for the programme.
-                        // Waiting for a programme read also takes no permit.
-                        if (beforeOpen?.invoke() == false) return@withTimeoutOrNull false
-                        permits.acquire(fresh::order)
-                        try {
-                            if (!closed && pending[key] === fresh &&
-                                remaining(registered, budgetMs, nowMs()) > 0L) result = load()
-                        } finally { permits.release() }
-                        true
+                        // A refill can start while this producer waits for a
+                        // permit. Keep its subscribers and original deadline,
+                        // and await the next idle edge outside the permit.
+                        var dispatched = false
+                        while (!dispatched) {
+                            if (beforeOpen?.invoke() == false) return@withTimeoutOrNull false
+                            permits.acquire(fresh::order)
+                            try {
+                                if (closed || pending[key] !== fresh ||
+                                    remaining(registered, budgetMs, nowMs()) == 0L) return@withTimeoutOrNull false
+                                if (programmeBusy?.invoke() != true) {
+                                    result = load()
+                                    dispatched = true
+                                }
+                            } finally { permits.release() }
+                        }
+                        dispatched
                     }
                     if (completed == true && !closed && pending[key] === fresh) result?.let {
                         currentCoroutineContext().ensureActive()
