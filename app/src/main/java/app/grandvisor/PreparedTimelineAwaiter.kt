@@ -3,6 +3,8 @@ package app.grandvisor
 import androidx.compose.runtime.snapshotFlow
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -20,8 +22,15 @@ internal object PreparedTimelineAwaiter {
     /** A timeline may exist before its origin or live seek range is known.
      * Readiness can also change as playback advances between timeline events.
      * Keep the caller's bounded recheck for those changes. */
-    suspend fun awaitClock(player: Player, budgetMs: Long, recheckMs: Long? = null, ready: () -> Boolean): Boolean {
+    suspend fun awaitClock(
+        player: Player,
+        budgetMs: Long,
+        recheckMs: Long? = null,
+        wakeAtMs: Long? = null,
+        ready: () -> Boolean,
+    ): Boolean {
         require(recheckMs == null || recheckMs > 0)
+        require(wakeAtMs == null || wakeAtMs >= 0)
         if (ready()) return true
         if (budgetMs <= 0) return false
         val wake = EventChannel<Unit>(EventChannel.CONFLATED)
@@ -33,13 +42,25 @@ internal object PreparedTimelineAwaiter {
                     events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) ||
                     events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
                     events.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
+                    events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED) ||
                     events.contains(Player.EVENT_IS_LOADING_CHANGED) ||
                     events.contains(Player.EVENT_RENDERED_FIRST_FRAME) ||
                     events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) wake.trySend(Unit)
             }
         }
         player.addListener(listener)
+        var positionMessage: PlayerMessage? = null
         return try {
+            if (wakeAtMs != null && player is ExoPlayer && !ready() &&
+                player.currentMediaItemIndex in 0 until player.currentTimeline.windowCount) {
+                // Media3 owns the advancing clock. Its message can wake a
+                // deferred handoff, but the caller still verifies position and
+                // lease before it changes any playback state.
+                positionMessage = player.createMessage { _, _ -> wake.trySend(Unit) }
+                    .setLooper(player.applicationLooper)
+                    .setPosition(player.currentMediaItemIndex, wakeAtMs)
+                    .send()
+            }
             withTimeoutOrNull(budgetMs) {
                 while (!ready()) {
                     player.playerError?.let { throw IOException("Programme clock unavailable", it) }
@@ -50,6 +71,7 @@ internal object PreparedTimelineAwaiter {
                 true
             } ?: ready()
         } finally {
+            positionMessage?.cancel()
             player.removeListener(listener)
             wake.close()
         }

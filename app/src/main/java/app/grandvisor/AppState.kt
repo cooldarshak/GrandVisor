@@ -16602,15 +16602,30 @@ class AppState(
                             // remains visible during all offer/proof work.
                             // Freeze only at the actual ownership transition, so the
                             // prepared fragment and the first decoder request agree.
-                            val boundaryWait=traceActionStage(PlanAActionTrace.Stage.CLOCK) {
-                                val at = programmeClockFeed.player.currentPosition.coerceAtLeast(0L)
-                                if (reconfigureTcl && session.tryRetainCachedHandoffAt(at)) 0L
-                                else session.readyHandoffBoundaryWaitMs(app.grandvisor.tiled.ArchiveStartupClock(
-                                    at, playbackSpeed, playing && programmeClockFeed.player.isPlaying))
-                            }
-                            if(boundaryWait>0){
-                                kotlinx.coroutines.delay(boundaryWait)
+                            val handoffClock = programmeClockFeed.player
+                            fun validateHandoffClock() {
                                 validateSelection()
+                                if (programmeClockFeed.playerOrNull !== handoffClock)
+                                    throw kotlinx.coroutines.CancellationException("Archive handoff clock changed")
+                            }
+                            suspend fun awaitHandoffProgress(targetMs: Long, budgetMs: Long) {
+                                val speed = handoffClock.playbackParameters.speed
+                                PreparedTimelineAwaiter.awaitClock(handoffClock, budgetMs, wakeAtMs = targetMs) {
+                                    validateHandoffClock()
+                                    val position = handoffClock.currentPosition.coerceAtLeast(0L)
+                                    !playing || !handoffClock.isPlaying || speed != handoffClock.playbackParameters.speed ||
+                                        position >= targetMs || session.tryRetainCachedHandoffAt(position)
+                                }
+                                validateHandoffClock()
+                            }
+                            suspend fun awaitCachedBoundary(at: Long) {
+                                val boundary = session.readyHandoffBoundary(app.grandvisor.tiled.ArchiveStartupClock(
+                                    at, playbackSpeed, playing && handoffClock.isPlaying)) ?: return
+                                awaitHandoffProgress(boundary.positionMs, boundary.waitMs)
+                            }
+                            traceActionStage(PlanAActionTrace.Stage.CLOCK) {
+                                val at = handoffClock.currentPosition.coerceAtLeast(0L)
+                                if (!reconfigureTcl || !session.tryRetainCachedHandoffAt(at)) awaitCachedBoundary(at)
                             }
                             // S-25: acquire the exact replacement lease while the old clock
                             // is still advancing. Bounded retries may cross a group boundary;
@@ -16621,8 +16636,8 @@ class AppState(
                             var readyPosition: Long? = null
                             var lastPreparedTarget: Long? = null
                             while (attempts < 4 && readyPosition == null) {
-                                validateSelection()
-                                val target = programmeClockFeed.player.currentPosition.coerceAtLeast(0L)
+                                validateHandoffClock()
+                                val target = handoffClock.currentPosition.coerceAtLeast(0L)
                                 if (session.tryRetainCachedHandoffAt(target)) {
                                     readyPosition = target
                                     break
@@ -16633,7 +16648,7 @@ class AppState(
                                 // at most two groups forward from measured preparation time.
                                 val forecast = session.predictedHandoffPositionMs(
                                     app.grandvisor.tiled.ArchiveStartupClock(target, playbackSpeed,
-                                        playing && programmeClockFeed.player.isPlaying))
+                                        playing && handoffClock.isPlaying))
                                 // If the old player stalled before an already-pinned forecast,
                                 // prepare its actual playhead instead of spending all retries
                                 // re-pinning the same future fragment in a few milliseconds.
@@ -16646,39 +16661,33 @@ class AppState(
                                     }
                                     true
                                 } ?: false
-                                validateSelection()
+                                validateHandoffClock()
                                 if (!completed) break
                                 // If the forecast arrived slightly early, keep the old
                                 // picture moving and recheck its actual position. Never
                                 // jump to the predicted timestamp to make a lease match.
-                                var observed = programmeClockFeed.player.currentPosition.coerceAtLeast(0L)
+                                var observed = handoffClock.currentPosition.coerceAtLeast(0L)
                                 while (!session.tryRetainCachedHandoffAt(observed) &&
-                                    predictedTarget > observed && playing && programmeClockFeed.player.isPlaying &&
+                                    predictedTarget > observed && playing && handoffClock.isPlaying &&
                                     session.hasRetainedHandoffAt(predictedTarget)) {
                                     val budget = prepareStarted + 30_000L - android.os.SystemClock.elapsedRealtime()
                                     if (budget <= 0L) break
                                     val waitMs = ((predictedTarget - observed) / playbackSpeed.coerceAtLeast(0.5f))
                                         .toLong().coerceIn(1L, 250L)
-                                    kotlinx.coroutines.delay(minOf(waitMs, budget))
-                                    validateSelection()
-                                    val next = programmeClockFeed.player.currentPosition.coerceAtLeast(0L)
-                                    if (next <= observed) break
-                                    observed = next
+                                    awaitHandoffProgress(predictedTarget, minOf(waitMs, budget))
+                                    val previous = observed
+                                    observed = handoffClock.currentPosition.coerceAtLeast(0L)
+                                    if (observed <= previous) break
                                 }
                                 if (session.tryRetainCachedHandoffAt(observed)) readyPosition = observed
-                                else {
-                                    val wait = session.readyHandoffBoundaryWaitMs(
-                                        app.grandvisor.tiled.ArchiveStartupClock(observed, playbackSpeed,
-                                            playing && programmeClockFeed.player.isPlaying))
-                                    if (wait > 0L) kotlinx.coroutines.delay(wait)
-                                }
+                                else awaitCachedBoundary(observed)
                             }
                             val exactTarget = readyPosition ?: throw IOException("Replacement fragment not ready at moving playback position")
-                            validateSelection()
+                            validateHandoffClock()
                             check(session.hasRetainedHandoffAt(exactTarget)) { "Prepared handoff lease expired" }
                             exactTarget
                             }
-                            val livePosition = programmeClockFeed.player.currentPosition.coerceAtLeast(0L)
+                            val livePosition = handoffClock.currentPosition.coerceAtLeast(0L)
                             if (compatibleHostHandoff(session) && session.tryRetainCachedHandoffAt(livePosition)) {
                                 preparedHandoffPosition = livePosition
                                 session.startupStage("HANDOFF_LEASE_CONFIRMED")

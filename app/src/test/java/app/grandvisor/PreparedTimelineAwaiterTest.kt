@@ -3,9 +3,12 @@ package app.grandvisor
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.source.SilenceMediaSource
+import java.lang.reflect.Proxy
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,6 +44,43 @@ class PreparedTimelineAwaiterTest {
     @Test fun emptyRequiredSetNeverCertifiesTimeline() = runBlocking {
         assertFalse(PreparedTimelineAwaiter.await(emptyList(), 50, { true }, "empty"))
     }
+
+    @Test fun mediaPositionMessageWakesHandoffAndIsRetiredOnCancellation() = runBlocking {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+        try {
+            player.setMediaSource(SilenceMediaSource.Factory().setDurationUs(10_000_000).createMediaSource())
+            var message: PlayerMessage? = null
+            val clock = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
+                if (method.name == "createMessage") {
+                    PlayerMessage({ message = it }, args!![0] as PlayerMessage.Target, player.currentTimeline,
+                        player.currentMediaItemIndex, Clock.DEFAULT, player.applicationLooper)
+                } else method.invoke(player, *(args ?: emptyArray()))
+            } as ExoPlayer
+            var verified = false
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+                PreparedTimelineAwaiter.awaitClock(clock, 5000L, wakeAtMs = 1000L) { verified }
+            }
+            val armed = checkNotNull(message)
+            assertEquals(1000L, armed.positionMs)
+            armed.target.handleMessage(armed.type, armed.payload)
+            yield()
+            assertFalse(waiting.isCompleted)
+            waiting.cancelAndJoin()
+            assertTrue(armed.isCanceled)
+
+            val next = async(start = CoroutineStart.UNDISPATCHED) {
+                PreparedTimelineAwaiter.awaitClock(clock, 5000L, wakeAtMs = 2000L) { verified }
+            }
+            val nextMessage = checkNotNull(message)
+            assertEquals(2000L, nextMessage.positionMs)
+            verified = true
+            nextMessage.target.handleMessage(nextMessage.type, nextMessage.payload)
+            assertTrue(withTimeout(1500L) { next.await() })
+            assertTrue(nextMessage.isCanceled)
+            assertFalse(player.playWhenReady)
+        } finally { player.release() }
+    }
+
     @Test fun actualSilentCandidateWaitsForTimelineAndCannotCommitSupersededOwner()=runBlocking {
         val player=ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
         try {

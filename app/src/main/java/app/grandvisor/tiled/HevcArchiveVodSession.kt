@@ -786,14 +786,17 @@ internal class HevcArchiveVodSession(
         }
     }
 
-    internal fun readyHandoffBoundaryWaitMs(clock:ArchiveStartupClock):Long{
+    internal data class ReadyHandoffBoundary(val positionMs: Long, val waitMs: Long)
+
+    internal fun readyHandoffBoundary(clock:ArchiveStartupClock):ReadyHandoffBoundary?{
         val positionUs=ArchiveTimelineSearch.msToUs(clock.positionMs)
         val current=segmentAt(positionUs)
-        val next=groups.getOrNull(current+1)?:return 0L
+        val next=groups.getOrNull(current+1)?:return null
         val remaining=(next.startUs-positionUs+999L)/1000L
         return synchronized(cacheLock){
-            if(closed)0L else archiveHandoffBoundaryWaitMs(remaining,clock.speed,clock.advancing,
+            val wait = if(closed)0L else archiveHandoffBoundaryWaitMs(remaining,clock.speed,clock.advancing,
                 cache.contains(current),cache.contains(current+1),startupProbeProducerMs)
+            if (wait > 0L) ReadyHandoffBoundary((next.startUs + 999L) / 1000L, wait) else null
         }
     }
     internal fun startupStage(stage: String) {
