@@ -76,10 +76,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
 
     internal fun claimBitrateRetry(proof: app.grandvisor.CastQualitySnapshot): Boolean {
         if (!needsBitrateSample || installedQuality?.sameAuthority(proof) != true) return false
-        val fence = videoFence.snapshot()
-        return fence.generation == 0L && fence.verifiedEndUs > 0L &&
-            fence.verifiedEndUs == fence.admittedEndUs && fence.verifiedEndUs == fence.servedEndUs &&
-            fence.servedGroup == fence.admittedGroup && fence.admittedGroup + 1 in 1 until session.segmentCount &&
+        return videoFence.nextVerifiedCut(session.segmentCount) != null &&
             passiveClaimed.compareAndSet(false, true)
     }
 
@@ -93,46 +90,63 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                                             current: () -> Boolean = { true },
                                             eligibleOnboards: Set<String>? = null): Boolean {
         val authority = installedQuality ?: return false
-        val expected = videoFence.snapshot()
-        val boundary = expected.verifiedEndUs
-        val target = expected.admittedGroup + 1
-        if (stopped.get() || !metadataReady || expected.generation != 0L ||
-            boundary <= 0L || boundary != expected.admittedEndUs || boundary != expected.servedEndUs ||
-            expected.servedGroup != expected.admittedGroup || target !in 1 until session.segmentCount ||
-            !authority.sameAuthority(proof) || !current()) return false
-        // Own the pin outside runInterruptible so prompt cancellation during
-        // dispatch back to the sender cannot orphan either resource.
-        var pending: Successor? = null
+        val sizes = candidate.actualSourceDimensions
+        val changed = authority.changedChoices(proof,sizes) ?: return false
+        if (changed.isNotEmpty() && (eligibleOnboards != null || session.clockLabel in changed)) return false
+        val upgradeLanes = eligibleOnboards ?: changed.takeIf { it.isNotEmpty() }
+        fun valid() = current() && authority.changedChoices(proof,sizes) == changed
+        if (stopped.get() || !metadataReady || videoFence.nextVerifiedCut(session.segmentCount) == null ||
+            !valid()) return false
         try {
-            runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
-                if (!session.relayBitrateImproves(candidate, programmeLabel, target, boundary, eligibleOnboards) ||
-                    stopped.get() || videoFence.snapshot() !== expected) return@runInterruptible
-                val parent = candidate.segmentLease(target)
+            // The receiver keeps reading while we validate the archive.
+            // Snapshot the actual cut only after this work has finished.
+            val compatible = runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                session.relayBitrateImproves(candidate, programmeLabel, upgradeLanes)
+            }
+            if (!compatible) return false
+            repeat(2) {
+                if (stopped.get() || !metadataReady || !valid()) return false
+                val expected = videoFence.nextVerifiedCut(session.segmentCount) ?: return false
+                val boundary = expected.verifiedEndUs
+                val target = expected.admittedGroup + 1
+                // Own the pin even if cancellation arrives while returning to the caller.
+                var pending: Successor? = null
                 try {
-                    val end = Math.addExact(boundary, candidate.probeGroupDurationUs(target) ?: return@runInterruptible)
-                    if (candidate.verifiedParentEndUs(target, parent) != end) return@runInterruptible
-                    pending = Successor(candidate, candidate.acquireLease(), target, parent)
+                    runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                        if (!session.relayCutCompatible(candidate, target, boundary) ||
+                            stopped.get() || videoFence.snapshot() !== expected) return@runInterruptible
+                        val parent = candidate.segmentLease(target)
+                        try {
+                            val duration = candidate.probeGroupDurationUs(target) ?: return@runInterruptible
+                            if (videoFence.snapshot() !== expected ||
+                                candidate.verifiedParentEndUs(target,parent) != Math.addExact(boundary,duration))
+                                return@runInterruptible
+                            pending = Successor(candidate, candidate.acquireLease(), target, parent)
+                        } finally {
+                            if (pending == null) parent.close()
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (!valid()) return false
+                    val prepared = pending
+                    if (prepared != null && synchronized(publicationLock) {
+                        !stopped.get() && metadataReady && videoFence.reserve(expected,boundary,target,1L) {
+                            successor = prepared
+                            pending = null
+                        }
+                    }) return true
+                    // Spend the remaining attempt only on a freshly verified cut.
+                    if (videoFence.snapshot() === expected) return false
                 } finally {
-                    if (pending == null) parent.close()
+                    pending?.close()
                 }
             }
-            val prepared = pending ?: return false
-            currentCoroutineContext().ensureActive()
-            if (!current() || !authority.sameAuthority(proof)) return false
-            return synchronized(publicationLock) {
-                if (stopped.get() || !metadataReady) return@synchronized false
-                videoFence.reserve(expected, boundary, target, 1L) {
-                    successor = prepared
-                    pending = null
-                }
-            }
+            return false
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             return false
-        } finally {
-            pending?.close()
         }
     }
 

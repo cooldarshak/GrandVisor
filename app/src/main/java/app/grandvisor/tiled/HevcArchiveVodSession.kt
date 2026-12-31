@@ -2627,15 +2627,12 @@ internal class HevcArchiveVodSession(
      * playlists or initialization. Only a declared bitrate improvement within
      * that exact geometry is eligible. Check all seekable parents on IO. */
     internal fun relayBitrateImproves(next: HevcArchiveVodSession, programme: String,
-                                     target: Int, boundaryUs: Long,
                                      eligibleOnboards: Set<String>?): Boolean {
         if (this === next || next.owners.get() != 1 || next.baseReleased.get() ||
             !adaptiveVideoEligible || !next.adaptiveVideoEligible ||
             clockLabel != next.clockLabel || clockLabel !in sourceLabels || programme !in sourceLabels ||
             sourceLabels != next.sourceLabels || actualSourceDimensions != next.actualSourceDimensions ||
-            atlasRows != next.atlasRows || timescale <= 0 || presentationOffsetTicks == null ||
-            !samePeriodAsPrevious(target) || !next.samePeriodAsPrevious(target) ||
-            groups[target].startUs != boundaryUs || groups[target-1].let { it.startUs + it.durationUs } != boundaryUs)
+            atlasRows != next.atlasRows || timescale <= 0 || presentationOffsetTicks == null)
             return false
         // A passive retry can upgrade only an eligible onboard. Preserve the
         // exact compressed source resources on every other lane.
@@ -2665,6 +2662,13 @@ internal class HevcArchiveVodSession(
         next.checkRelayTimeline(0L)
         return true
     }
+
+    /** Verify the current, still-unopened parent after the archive-wide checks. */
+    internal fun relayCutCompatible(next: HevcArchiveVodSession, target: Int, boundaryUs: Long): Boolean =
+        target in 1 until groups.size && target < next.groups.size &&
+            samePeriodAsPrevious(target) && next.samePeriodAsPrevious(target) &&
+            groups[target].startUs == boundaryUs &&
+            groups[target - 1].let { it.startUs + it.durationUs } == boundaryUs
 
     /** The baked receiver keeps its fixed stream. Only the selected silent
      * camera may change in the sender's adaptive decoder. */

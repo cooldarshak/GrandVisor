@@ -228,14 +228,33 @@ internal class CastQualitySnapshot(
     private val choices = choices.toList()
     private val owners = offers.map { java.lang.ref.WeakReference(it) }
 
-    fun sameAuthority(next: CastQualitySnapshot): Boolean =
-        choices == next.choices && labels.isNotEmpty() && labels.size == labels.distinct().size &&
-            choices.size == labels.size && content == next.content && commentary == next.commentary && programme == next.programme && programme in labels &&
+    private fun samePlayback(next: CastQualitySnapshot): Boolean =
+        labels.isNotEmpty() && labels.size == labels.distinct().size &&
+            choices.size == labels.size && next.choices.size == labels.size &&
+            content == next.content && commentary == next.commentary && programme == next.programme && programme in labels &&
             labels == next.labels && owners.size == labels.size && next.owners.size == labels.size &&
             owners.indices.all { index ->
                 val owner = owners[index].get()
                 owner != null && owner === next.owners[index].get()
             }
+
+    fun sameAuthority(next: CastQualitySnapshot): Boolean = choices == next.choices && samePlayback(next)
+
+    /** An explicit onboard quality request can keep this load only when
+     * its verified picture already fits the new quality cap. */
+    fun changedChoices(next: CastQualitySnapshot, sizes: Map<String,Pair<Int,Int>>): Set<String>? {
+        if (!samePlayback(next)) return null
+        val changed = linkedSetOf<String>()
+        for (index in labels.indices) {
+            if (choices[index] == next.choices[index]) continue
+            val label = labels[index]
+            val height = sizes[label]?.second?.takeIf { it > 0 } ?: return null
+            val cap = next.choices[index].targetHeight
+            if (label == programme || cap > 0 && height > cap) return null
+            changed.add(label)
+        }
+        return changed
+    }
 
     fun retainInstalled(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
                   candidate: Map<String,Pair<Int,Int>>): Boolean =

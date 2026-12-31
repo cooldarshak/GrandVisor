@@ -18,6 +18,13 @@ internal class RelayVideoFence {
 
     @Synchronized fun snapshot(): Snapshot = high
 
+    @Synchronized fun nextVerifiedCut(segmentCount: Int): Snapshot? =
+        high.takeIf { verifiedFrontier() && it.admittedGroup + 1 in 1 until segmentCount }
+
+    private fun verifiedFrontier() = firstSuccessorGroup < 0 && high.verifiedEndUs > 0 &&
+        high.servedGroup == high.admittedGroup && verifiedGroup == high.admittedGroup &&
+        high.verifiedEndUs == high.admittedEndUs && high.verifiedEndUs == high.servedEndUs
+
     /** Even HEAD, invalid ranges and failed writes may expose old metadata
      * or bytes. Select the owner before acquiring a lease. A retry or seek
      * must resolve to the same owner for the entire lifetime of this URL. */
@@ -34,11 +41,9 @@ internal class RelayVideoFence {
      * reenter this fence, acquire another lock or perform preparation. */
     @Synchronized fun reserve(expected: Snapshot, verifiedBoundaryUs: Long, targetGroup: Int,
                               generation: Long, install: () -> Unit = {}): Boolean {
-        if (expected !== high || firstSuccessorGroup >= 0 || generation <= 0L ||
+        if (expected !== high || !verifiedFrontier() || generation <= 0L ||
             targetGroup <= 0 || targetGroup - 1 != high.admittedGroup ||
-            high.servedGroup != high.admittedGroup || verifiedGroup != high.admittedGroup ||
-            verifiedBoundaryUs <= 0L || verifiedBoundaryUs != high.admittedEndUs ||
-            verifiedBoundaryUs != high.servedEndUs || verifiedBoundaryUs != high.verifiedEndUs) return false
+            verifiedBoundaryUs != high.verifiedEndUs) return false
         val published = high.copy(generation = generation)
         install()
         firstSuccessorGroup = targetGroup

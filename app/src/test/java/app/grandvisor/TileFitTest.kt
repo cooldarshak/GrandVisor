@@ -23,6 +23,24 @@ class TileFitTest {
         assertEquals(false,keep(actual=sizes + ("driver" to (960 to 540))))
     }
 
+    @Test fun aFixedRelayCanConsiderOnlyAnOwnedOnboardChoiceThatFitsItsCap() {
+        val owners = listOf(Any(), Any())
+        val labels = listOf("main", "driver")
+        fun policy(main: VideoQuality, driver: VideoQuality, audio: String = "main",
+                   sources: List<Any> = owners) =
+            CastQualitySnapshot(1,audio,labels,listOf(main,driver),sources,"en")
+        val active = policy(VideoQuality.AUTO,VideoQuality.AUTO)
+        val sizes = mapOf("main" to (1920 to 1080), "driver" to (960 to 540))
+        val compatible = policy(VideoQuality.AUTO,VideoQuality.P540)
+        assertEquals(setOf("driver"),active.changedChoices(compatible,sizes))
+        assertEquals(emptySet<String>(),active.changedChoices(active,sizes))
+        assertEquals(null,active.changedChoices(compatible,emptyMap()))
+        assertEquals(null,active.changedChoices(policy(VideoQuality.AUTO,VideoQuality.P360),sizes))
+        assertEquals(null,active.changedChoices(policy(VideoQuality.P1080,VideoQuality.AUTO),sizes))
+        assertEquals(null,active.changedChoices(policy(VideoQuality.AUTO,VideoQuality.P540,audio = "driver"),sizes))
+        assertEquals(null,active.changedChoices(policy(VideoQuality.AUTO,VideoQuality.P540,sources = owners.reversed()),sizes))
+    }
+
     @org.junit.Test fun onlyIdenticalVerifiedManualFallbackSkipsReload() {
         val sizes = mapOf("main" to (1280 to 720))
         fun skip(q:VideoQuality, proposal:Map<String,Pair<Int,Int>> = sizes) =

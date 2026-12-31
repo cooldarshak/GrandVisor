@@ -2126,7 +2126,8 @@ class ProductionWiringTests(unittest.TestCase):
         app=contents("app/src/main/java/app/grandvisor/AppState.kt")
         relay=app.split("private fun applyFullSceneCast(",1)[1].split("private fun startBaked",1)[0]
         proof=relay.index("priorQualityRelay.keepsQuality")
-        for fence in ("castRelay === priorQualityRelay","previousGoogleLoad == googleLoadId",
+        for fence in ("castRelay === priorQualityRelay","priorGoogleQualityLoad == googleLoadId",
+                      "googleCastLoadedUrl == relay.googleCastMediaUrl",
                       "previousPairedArchive == localLoadId","googleCastSession === originalGoogleSession"):
             self.assertIn(fence,relay[:proof])
         for action in ("SceneCastRelay(session,", "loadGoogleCastMedia(", "loadLocalCastMedia("):
@@ -4378,8 +4379,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("relay.tryImproveBitrate(candidate, proof, ::current, eligibleOnboards)", retry)
         self.assertIn("priorQualityRelay.tryImproveBitrate(session, qualityProof, ::sameQualityLoad)", sender)
         relay = contents(base + "cast/SceneCastRelay.kt")
-        self.assertLess(relay.index("relayBitrateImproves(candidate, programmeLabel, target, boundary, eligibleOnboards)"),
-                        relay.index("videoFence.reserve(expected, boundary, target, 1L)"))
+        retry_cut = relay.split("internal suspend fun tryImproveBitrate(", 1)[1].split("private var releaseFailed", 1)[0]
+        self.assertLess(retry_cut.index("relayBitrateImproves(candidate, programmeLabel, upgradeLanes)"),
+                        retry_cut.index("val expected = videoFence.nextVerifiedCut(session.segmentCount)"))
+        self.assertLess(retry_cut.index("session.relayCutCompatible(candidate, target, boundary)"),
+                        retry_cut.index("videoFence.reserve(expected,boundary,target,1L)"))
+        self.assertIn("if (videoFence.snapshot() === expected) return false", retry_cut)
+        quality_load = sender.split("if (priorQualityRelay != null) {", 1)[1].split(
+            "// An autonomous receiver", 1)[0]
+        self.assertIn("if (!sameQualityLoad()) throw", quality_load)
+        self.assertIn("Playback continues at the current quality.", quality_load)
+        self.assertTrue(quality_load.strip().endswith("return@launch\n                }"))
+        self.assertIn("ProtectedArchiveBackendRequired && priorQualityRelay == null", sender)
         archive = contents(base + "tiled/HevcArchiveVodSession.kt")
         check = archive.split("internal fun relayBitrateImproves(", 1)[1].split("private fun sameSpliceMedia(", 1)[0]
         self.assertIn("label == programme || label == clockLabel || label !in eligibleOnboards", check)

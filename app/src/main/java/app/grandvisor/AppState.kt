@@ -4745,6 +4745,11 @@ class AppState(
         val outputBlock = CastRecoveryPolicy.googleOutputBlock(
             verifiedClear, liveSources, castTiles.any(::showsCastProtection), sourcePlan.mayContainClearArchive,
         )
+        if (outputBlock != null && qualityReplacement && castRelay != null && castPlaybackHandedOff && castSceneConfirmed) {
+            castStatus = "The requested quality is unavailable in this TV session. Playback continues at the current quality."
+            message = castStatus
+            return
+        }
         // Never infer encrypted VIDEO from a licence URL alone. For a replay,
         // independently inspect the authorized HLS rendition first, if one exists.
         if (localChosen && outputBlock != null) {
@@ -4779,7 +4784,13 @@ class AppState(
         val incumbentArchiveRelay = castRelay?.takeIf { previousPairedArchive != null || previousGoogleLoad != null }
         val incumbentArchiveEpoch = hudClockEpoch
         val archiveContent = castTiles.first().contentId
-        val priorQualityRelay = castRelay?.takeIf { qualityReplacement && (previousPairedArchive != null || previousGoogleLoad != null) }
+        val priorGoogleQualityLoad = googleLoadId.takeIf {
+            !usingLocalReceiver && it.isNotBlank() && castPlaybackHandedOff && castSceneConfirmed
+        }
+        val priorQualityRelay = castRelay?.takeIf { relay ->
+            qualityReplacement && (previousPairedArchive != null ||
+                priorGoogleQualityLoad != null && googleCastLoadedUrl == relay.googleCastMediaUrl)
+        }
         val archiveOffers = castTiles.map { it.feed.sourceStream }
         val archiveCommentary = settings.commentary
         val qualityProof = CastQualitySnapshot(archiveContent, requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
@@ -4867,8 +4878,9 @@ class AppState(
                 fun sameQualityLoad() = ownsPreparation() && castRelay === priorQualityRelay &&
                     castPlaybackHandedOff && castSceneConfirmed && !castRemoteBuffering &&
                     (if (usingLocalReceiver) previousPairedArchive == localLoadId
-                     else previousGoogleLoad == googleLoadId && googleCastSession === originalGoogleSession)
-                if (priorQualityRelay != null && sameQualityLoad()) {
+                     else priorGoogleQualityLoad == googleLoadId && googleCastSession === originalGoogleSession)
+                if (priorQualityRelay != null) {
+                    if (!sameQualityLoad()) throw kotlinx.coroutines.CancellationException("Cast quality owner changed")
                     // The active relay retains the candidate lease on success.
                     // No change to programme audio, URL, crop map or receiver load.
                     if (session !== priorQualityRelay.session &&
@@ -4887,11 +4899,10 @@ class AppState(
                             "maxServedGroup=${fence.servedGroup} maxServedEndUs=${fence.servedEndUs} " +
                             "maxVerifiedEndUs=${fence.verifiedEndUs} evidence=TRANSFER_ONLY")
                     }
-                    if (retainInstalled) {
-                        castStatus = "The TV source quality is unchanged. Playback continues."
-                        message = castStatus
-                        return@launch
-                    }
+                    castStatus = if (retainInstalled) "The TV source quality is unchanged. Playback continues."
+                    else "This TV quality change requires a new Cast session. Playback continues at the current quality."
+                    message = castStatus
+                    return@launch
                 }
                 // An autonomous receiver cannot remove an unsafe lane from a
                 // published MPD. Check before releasing the playing owner.
@@ -4987,7 +4998,8 @@ class AppState(
                 castResources.closeArchiveSession(relay)
                 if (cancelled.message != "Cast session ended during setup") throw cancelled
             } catch (error: Exception) {
-                if (error is app.grandvisor.tiled.ProtectedArchiveBackendRequired && ownsPreparation() && localChosen && localWidevineSupported) {
+                if (error is app.grandvisor.tiled.ProtectedArchiveBackendRequired && priorQualityRelay == null &&
+                    ownsPreparation() && localChosen && localWidevineSupported) {
                     castResources.closeArchiveSession(relay); castBusy = false
                     if (castTiles.size == 1) prepareDirectCast(castTiles.single()) else prepareNativeComposedCast(castTiles)
                     return@launch
