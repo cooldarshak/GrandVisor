@@ -188,8 +188,8 @@ internal class FcastConnection(
      * Skip it on backlog. Even if another writer wins the race, a failed
      * optional sample never disconnects the programme. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun tryPlaybackSample(body: JSONObject): Boolean = !closed.get() && outgoing.isEmpty &&
-        enqueueControl(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, body))))
+    fun tryPlaybackSample(body: () -> JSONObject): Boolean = !closed.get() && outgoing.isEmpty &&
+        enqueueControl(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, body()))))
 
     fun observeReplayPreparationCapability(initialBody: JSONObject) {
         replayPreparationSupported = secureSession != null &&

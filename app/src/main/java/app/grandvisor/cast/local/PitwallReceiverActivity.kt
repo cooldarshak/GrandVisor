@@ -3206,9 +3206,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                         current.currentMediaItem?.mediaId != load || decoderCount != 1) return@withTimeoutOrNull
                     lastLatch = frame.latchNs
                     if (pairedDraw?.first !== model || !current.isPlaying || frame.formatId != atlas.codecFormatId ||
-                        frame.ptsUs < 0L || current.totalBufferedDuration < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS ||
+                        frame.ptsUs < 0L ||
                         (firstPts >= 0L && frame.ptsUs - firstPts < 40_000L)) continue
-                    publishPlayback(sampleOnly = true)
+                    if (!publishPlayback(sampleOnly = true)) continue
                     if (firstPts >= 0L) return@withTimeoutOrNull
                     firstPts = frame.ptsUs
                 }
@@ -3414,17 +3414,19 @@ class PitwallReceiverActivity : ComponentActivity() {
         player?.playWhenReady = playing
     }
 
-    private fun sendPlayback() = publishPlayback(sampleOnly = false)
+    private fun sendPlayback() { publishPlayback(sampleOnly = false) }
 
-    private fun publishPlayback(sampleOnly: Boolean) {
-        if (!approved) return
-        if (!sampleOnly) receiverMemorySnapshot?.invoke()
-        earlyReplayPreparation?.let { early ->
-            if (!ownsEarlyReplay(early) || early.incumbent.playbackState != Player.STATE_READY ||
-                early.incumbent.totalBufferedDuration < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) retireEarlyReplay()
+    private fun publishPlayback(sampleOnly: Boolean): Boolean {
+        if (!approved) return false
+        if (!sampleOnly) {
+            receiverMemorySnapshot?.invoke()
+            earlyReplayPreparation?.let { early ->
+                if (!ownsEarlyReplay(early) || early.incumbent.playbackState != Player.STATE_READY ||
+                    early.incumbent.totalBufferedDuration < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) retireEarlyReplay()
+            }
         }
         pendingAuthorization?.let{pendingLoad->
-            if (sampleOnly) return
+            if (sampleOnly) return false
             val incumbent = retainedLoadRollback?.owner?.takeIf { player === it }
             if (incumbent?.playWhenReady == true && optionalReplayWarmup?.isActive == true) {
                 val bufferedMs = incumbent.totalBufferedDuration
@@ -3434,7 +3436,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             val requested=pendingLoad.snapshot()
             // No old-player duration, wall clock, captions, codec metadata,
             // or rendering acknowledgement may be reported for this load.
-            connection?.send(FcastProtocol.PLAYBACK_UPDATE,JSONObject()
+            return connection?.send(FcastProtocol.PLAYBACK_UPDATE,JSONObject()
                 .put("generationTime",System.currentTimeMillis())
                 .put("playbackId",pendingLoad.id)
                 .put("state",if(requested.playing)1 else 2)
@@ -3456,14 +3458,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 .put("buffering", buffering))
                         }
                     }
-                })
-            return
+                }) == true
         }
         val current = player
         if (!sampleOnly && current != null) reportOutputHandoffAlignment(current)
         val preparing = loadingRequested || pendingReplayPositionMs != null
         val positionMs = controllerPosition().coerceAtLeast(0L)
-        val statusPacket = JSONObject().put("generationTime", System.currentTimeMillis())
+        fun statusPacket() = JSONObject().put("generationTime", System.currentTimeMillis())
             .put("playbackId", playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty())
             .put("clockEpoch", timingState.clockEpoch)
             .put("state", if (preparing) if (desiredPlaying) 1 else 2 else if (!active || current?.playbackState == Player.STATE_ENDED) 0 else if (current?.playWhenReady == true) 1 else 2)
@@ -3553,12 +3554,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
             }
-        if (sampleOnly) {
-            connection?.tryPlaybackSample(statusPacket)
-            return
-        }
-        connection?.send(FcastProtocol.PLAYBACK_UPDATE, statusPacket)
+        if (sampleOnly) return connection?.tryPlaybackSample(::statusPacket) == true
+        val sent = connection?.send(FcastProtocol.PLAYBACK_UPDATE, statusPacket()) == true
         connection?.send(FcastProtocol.VOLUME_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis()).put("volume", current?.volume ?: 1f))
+        return sent
     }
 
     private fun cancelOptionalReplayWarmup(reason: String, bufferedMs: Long? = null) {

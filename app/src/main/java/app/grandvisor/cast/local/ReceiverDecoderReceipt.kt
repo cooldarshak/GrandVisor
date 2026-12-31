@@ -14,12 +14,14 @@ internal class ReceiverProgrammeWindow {
     private var advancing = false
     private var healthy = false
     private var provenLanes: String? = null
+    private var firstDrawAt: Long? = null
 
     fun reset() {
         last = null
         advancing = false
         healthy = false
         provenLanes = null
+        firstDrawAt = null
     }
 
     /** Return the first sender arrival only for a new advancing pair. */
@@ -49,13 +51,19 @@ internal class ReceiverProgrammeWindow {
         advancing = true
         if (sample.revision != null && sample.revision == before.revision &&
             sample.frameGeneration != null && sample.frameGeneration == before.frameGeneration &&
-            sample.lanes == before.lanes) provenLanes = sample.lanes
+            sample.lanes != null && sample.lanes == before.lanes) {
+            provenLanes = sample.lanes
+            firstDrawAt = before.at
+        }
         healthy = before.audible && sample.audible && sample.underruns >= 0 && sample.underruns == before.underruns &&
             sample.errors >= 0 && sample.errors == before.errors && sample.tracks >= 0 && sample.tracks == before.tracks
         return before.at
     }
 
     fun matchesScene(lanes: String) = provenLanes == lanes
+    fun sceneStart(owner: Any, load: String, epoch: Long, now: Long, lanes: String): Long? =
+        firstDrawAt.takeIf { current(owner,load,epoch,now,requireAudio = false) && matchesScene(lanes) }
+
     fun containsLane(window: Int, source: Int): Boolean {
         val lanes = provenLanes ?: return false
         val key = "$window:$source"

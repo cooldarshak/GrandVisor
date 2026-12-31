@@ -82,8 +82,8 @@ internal class PairedCameraReplacement(val publication: CameraPublication, priva
                 window: app.grandvisor.cast.local.ReceiverProgrammeWindow,
                 atMs: Long, atNs: Long): Long? {
         val request = publication.request
-        if (!publication.matches(request.content, epoch, selected, receiver) || !window.matchesScene(lanes) ||
-            !window.current(receiver, load, 0L, atMs, requireAudio = false)) return null
+        if (!publication.matches(request.content, epoch, selected, receiver) ||
+            window.sceneStart(receiver, load, 0L, atMs, lanes) == null) return null
         return publication.receive(load, revision, atNs)
     }
 }

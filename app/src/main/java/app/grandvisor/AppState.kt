@@ -3604,18 +3604,21 @@ class AppState(
                             val nativeSample = body.optJSONObject("programmeSample")
                             if (nativeDrawPeer != null)
                                 pairedNativeDraws.observe(nativeDrawPeer,receipt,at,nativeSample)
-                            val firstAt = programmePeer?.let { peer ->
-                                pairedProgramme.observe(peer,receipt,at,nativeSample)
-                            }
+                            if (programmePeer != null) pairedProgramme.observe(programmePeer,receipt,at,nativeSample)
                             if (archivePeer != null)
                                 pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))
-                            if (firstAt != null && programmePeer != null)
-                                confirmPairedCameraReplacement(programmePeer, at, receivedNs)
-                            val directed = nativeDirectorScene
-                            if (firstAt != null && directed != null && !directed.presented &&
-                                pairedProgramme.matchesScene(directed.motionLanes) && nativeDirectorSceneCurrent(directed,at) &&
-                                directed.exposure.motion(at,null,firstAt,receivedNs=receivedNs)) {
-                                recordPairedDirectorMotion(directed,null,at)
+                            if (nativeDrawPeer != null) {
+                                // Camera attribution has its own draw proof. Programme
+                                // reserve still controls the admission of another edit.
+                                confirmPairedCameraReplacement(nativeDrawPeer, at, receivedNs)
+                                val directed = nativeDirectorScene
+                                if (directed != null && !directed.retained && !directed.presented &&
+                                    nativeDirectorSceneCurrent(directed,at)) {
+                                    val firstDraw = pairedNativeDraws.sceneStart(nativeDrawPeer,localLoadId,
+                                        castTimingEpoch,at,directed.motionLanes)
+                                    if (firstDraw != null && directed.exposure.motion(at,null,firstDraw,receivedNs=receivedNs))
+                                        recordPairedDirectorMotion(directed,null,at)
+                                }
                             }
                             localReceiverDecoderReceipt = receipt to at
                             A12ReceiverControl.paired(localConnection,receipt,at,body)
@@ -4845,6 +4848,8 @@ class AppState(
                             autoBandwidthBps = compositionBandwidthBudget(selectedQualities),
                             primaryProgramme = requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
                             startupContext = context,
+                            initialThermalStatus = if (!castPlaybackHandedOff && !qualityReplacement)
+                                archiveWorkThermalStatus else -1,
                             relayProbePosition = relayProbePosition,
                         ).also {
                             ownedSession = it
@@ -13045,7 +13050,7 @@ class AppState(
             pairedCameraReplacement = null
             return
         }
-        val elapsed = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },pairedProgramme,atMs,atNs) ?: return
+        val elapsed = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },pairedNativeDraws,atMs,atNs) ?: return
         pairedCameraReplacement = null
         if (cameraBinding === pending.publication) cameraBinding = null
         if (DiagnosticLogs.recording) logCameraSpan("A11_PAIRED_CAMERA_REPLACEMENT " +

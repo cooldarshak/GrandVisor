@@ -3137,10 +3137,16 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("matchesPublishedLanes(layout, session.sourceLabels)", load)
         self.assertLess(load.index('put("pitwallCameraMotion"'), load.index("link.sendPlaybackLoad("))
         self.assertIn("cameraEdit.dispatch(nextLoadId, revision, System.nanoTime())", load)
-        self.assertIn("if (firstAt != null && programmePeer != null)", sender)
+        receipt = sender.split("val nativeDrawPeer = ", 1)[1].split("if (sampleWallBase", 1)[0]
+        self.assertLess(receipt.index("pairedNativeDraws.observe("),
+                        receipt.index("confirmPairedCameraReplacement(nativeDrawPeer, at, receivedNs)"))
+        binding = sender.split("private fun confirmPairedCameraReplacement(", 1)[1].split(
+            "private fun matchingReceiverPublication(", 1)[0]
+        self.assertIn("tiles.map { it.channel },pairedNativeDraws,atMs,atNs", binding)
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
         self.assertIn('custom?.optBoolean("pitwallCameraMotion") == true)) sampleCameraStart(model)', receiver)
         self.assertIn("frame.formatId != atlas.codecFormatId", receiver)
+        self.assertIn("initialThermalStatus = if (!castPlaybackHandedOff && !qualityReplacement)", archive)
 
     def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
@@ -4224,7 +4230,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("preparedDirector.replacementLoadId == renderedId", sender)
         self.assertIn("preparedDirector.ownsIntent()", sender)
         proof = sender.split("val nativeDrawPeer = localConnection?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
-        self.assertLess(proof.index("pairedProgramme.matchesScene("), proof.index("recordPairedDirectorMotion(directed,null,at)"))
+        self.assertLess(proof.index("pairedNativeDraws.sceneStart("), proof.index("recordPairedDirectorMotion(directed,null,at)"))
+        self.assertIn("directed.exposure.motion(at,null,firstDraw,receivedNs=receivedNs)", proof)
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        sample = receiver.split("private fun sampleCameraStart(", 1)[1].split("private fun reportContinuationAudio(", 1)[0]
+        self.assertNotIn("totalBufferedDuration", sample)
+        self.assertLess(sample.index("if (!publishPlayback(sampleOnly = true)) continue"),
+                        sample.index("firstPts = frame.ptsUs"))
+        status = receiver.split("private fun publishPlayback(", 1)[1].split("pendingAuthorization?.let", 1)[0]
+        self.assertRegex(status, r"(?s)if \(!sampleOnly\) \{.*retireEarlyReplay\(\).*\n        }")
 
     def test_camera_delivery_is_independent_of_transport_and_metering(self):
         base = "app/src/main/java/app/grandvisor/"
@@ -4336,7 +4350,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('put(if (archiveDraw) "archiveDrawSample" else "programmeSample"', receiver)
         self.assertIn('pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))', sender)
         self.assertIn('val nativeSample = body.optJSONObject("programmeSample")', sender)
-        self.assertIn("pairedProgramme.observe(peer,receipt,at,nativeSample)", sender)
+        self.assertIn("if (programmePeer != null) pairedProgramme.observe(programmePeer,receipt,at,nativeSample)", sender)
         self.assertIn("pairedArchiveDraws.current(peer,localLoadId,castTimingEpoch,now,requireAudio = false)", sender)
         self.assertIn("pairedArchiveDraws.containsLane(tile.id,index)", sender)
 
@@ -4348,7 +4362,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("(bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", receipt)
         self.assertIn("if (nativeDrawPeer == null || decoded == null) pairedNativeDraws.reset()", receipt)
         self.assertIn("pairedNativeDraws.observe(nativeDrawPeer,receipt,at,nativeSample)", receipt)
-        self.assertIn("pairedProgramme.observe(peer,receipt,at,nativeSample)", receipt)
+        self.assertIn("if (programmePeer != null) pairedProgramme.observe(programmePeer,receipt,at,nativeSample)", receipt)
         self.assertIn("pairedNativeDraws.current(localConnection,localLoadId,castTimingEpoch,now,requireAudio = false)", coverage)
         self.assertIn("pairedNativeDraws.containsLane(window,index)", coverage)
         self.assertNotIn("pairedNativeDraws", sender.split("private fun pairedAdvancing(", 1)[1].split("\n\n", 1)[0])

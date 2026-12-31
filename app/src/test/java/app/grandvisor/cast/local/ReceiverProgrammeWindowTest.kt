@@ -48,9 +48,16 @@ class ReceiverProgrammeWindowTest {
             .put("sinkErrors",-1).put("trackEvents",-1).put("sourceRevision",6)
             .put("frameGeneration",4).put("lanes","1:0,2:1")
         assertNull(window.observe(owner,start,1000L,draw(200_000L)))
+        assertNull(window.sceneStart(owner,"load",5L,1000L,"1:0,2:1"))
         assertEquals(1000L,window.observe(owner,next,1040L,draw(240_000L)))
         assertTrue(window.current(owner,"load",5L,1040L,requireAudio = false))
         assertTrue(window.containsLane(2,1))
+        assertEquals(1000L,window.sceneStart(owner,"load",5L,1040L,"1:0,2:1"))
+        assertNull(window.sceneStart(owner,"load",5L,1040L,"1:0,2:2"))
+        assertNull(window.sceneStart(owner,"other",5L,1040L,"1:0,2:1"))
+        assertNull(window.sceneStart(owner,"load",6L,1040L,"1:0,2:1"))
+        assertNull(window.sceneStart(Any(),"load",5L,1040L,"1:0,2:1"))
+        assertNull(window.sceneStart(owner,"load",5L,2541L,"1:0,2:1"))
         assertFalse(window.current(owner,"load",5L,1040L,requireAudio = true))
     }
 
