@@ -117,7 +117,8 @@ internal class NativeComposedCastSession(
 
     /** At most one candidate for this installed programme. A successful
      * successor inherits the spent budget, including after a rollback. */
-    fun claimQualityRecovery(offers: List<PlayInfo>, heights: List<Int>, commentary: String): Boolean {
+    fun claimQualityRecovery(offers: List<PlayInfo>, heights: List<Int>, commentary: String,
+                             eligibleOnboards: Set<String>): Boolean {
         if (attemptedRecovery || closed || !ready || language != commentary ||
             !preparationNetwork.known || sourceAuthority.network() != preparationNetwork ||
             offers.size != feeds.size || heights.size != feeds.size || feeds.indices.any { i ->
@@ -128,8 +129,8 @@ internal class NativeComposedCastSession(
         if (feeds.none { feed ->
                 val target = feed.preferredHeight ?: return@none false
                 val current = actual[feed.label] ?: return@none false
-                feed.label != audioLabel && current.second < target &&
-                    available[feed.label].orEmpty().any { it.first >= current.first && it.second == target }
+                feed.label in eligibleOnboards && feed.label != audioLabel &&
+                    NativeCastQualityRecovery.hasAdvertisedUpgrade(current,target,available[feed.label].orEmpty())
             }) return false
         attemptedRecovery = true
         return true
@@ -143,24 +144,18 @@ internal class NativeComposedCastSession(
     // The candidate has a distinct representation and private relay. Only a
     // measured improvement under the installed policy can request a queued
     // quality cut. A newly advertised ladder is insufficient.
-    fun improvesInstalledCrop(next: NativeComposedCastSession, offers: List<PlayInfo>): Boolean {
+    fun improvesInstalledCrop(next: NativeComposedCastSession, offers: List<PlayInfo>,
+                              eligibleOnboards: Set<String>? = null): Boolean {
         if (contentId != next.contentId || live != next.live || audioLabel != next.audioLabel ||
             feeds != next.feeds || !matchesQualityRetry(next, offers) || videoRepresentationId == next.videoRepresentationId ||
             width != next.width || height != next.height || codedWidth != next.codedWidth || codedHeight != next.codedHeight ||
             geometry == next.geometry) return false
-        val before = measuredSizes
-        val after = next.measuredSizes
-        var improved = false
-        for (feed in feeds) {
-            val prior = before[feed.label] ?: return false
-            val candidate = after[feed.label] ?: return false
-            if (candidate == prior) continue
-            val requested = feed.preferredHeight ?: return false
-            if (candidate.first < prior.first || candidate.second <= prior.second ||
-                candidate.second > requested || feed.label == audioLabel) return false
-            improved = true
-        }
-        return improved
+        if (!measuredSizes.keys.containsAll(sourceLabels) || !next.measuredSizes.keys.containsAll(sourceLabels)) return false
+        val targets = feeds.mapNotNull { feed ->
+            feed.preferredHeight?.takeIf { feed.label != audioLabel &&
+                (eligibleOnboards == null || feed.label in eligibleOnboards) }?.let { feed.label to it }
+        }.toMap()
+        return NativeCastQualityRecovery.improvesOnly(measuredSizes,next.measuredSizes,targets)
     }
 
     fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =

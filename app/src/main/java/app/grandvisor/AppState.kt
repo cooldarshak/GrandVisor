@@ -5734,8 +5734,9 @@ class AppState(
         val passive = passiveOwner != null
         val displacedRecovery = if (passive) null else passiveNativeQualityJob?.also { it.cancel() }
         val layoutRevision = castLayoutRevision.value
+        val eligiblePassiveOnboards = if (passive) nativePassiveQualityOnboards(selected) else null
         if (passive && (!qualityRetry || director != null || targetMs != null || liveEdge ||
-                nativeComposedCast !== passiveOwner || !nativeQualityWindowOpen())) return
+                nativeComposedCast !== passiveOwner || !nativeQualityWindowOpen() || eligiblePassiveOnboards.isNullOrEmpty())) return
         if (selected.any { it.feed.isDescriptorOnly }) {
             message = "Wait for the selected feeds to finish preparing before casting."
             return
@@ -5862,7 +5863,8 @@ class AppState(
                     if (localConnection !== connection || generation != castPreparationGeneration ||
                         cameraEdit != null && matchingReceiverSelection(CameraPlaybackOwner.GRANDVISOR_CAST) !== cameraEdit ||
                         passive && (castBusy || !nativeQualityWindowOpen() || layoutRevision != castLayoutRevision.value ||
-                            incumbent?.audioLabel != audio.feed.sourceStream.profileLabel) ||
+                            incumbent?.audioLabel != audio.feed.sourceStream.profileLabel ||
+                            nativePassiveQualityOnboards(selected) != eligiblePassiveOnboards) ||
                         auth != AuthState.SIGNED_IN || api !== account || account.ascendon != token || account.entitlement != entitlement ||
                         sessions[contentId] !== sessionAuthorization || !playOfferEpoch.owns(offerEpoch) || DefaultNetworkEpoch.snapshot() != network ||
                         incumbent != null && (nativeComposedCast !== incumbent || !castSceneConfirmed || localLoadId != incumbentLoad ||
@@ -5957,7 +5959,7 @@ class AppState(
                     return@launch
                 }
                 val qualityCut = qualityRetry && director == null && continueProgramme && incumbent != null &&
-                    incumbent.improvesInstalledCrop(next, streams)
+                    incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards)
                 if (passive && !qualityCut) return@launch
                 if (qualityCut) {
                     if (!nativeQualityWindowOpen()) {
@@ -5966,6 +5968,13 @@ class AppState(
                             message = castStatus
                         }
                         return@launch
+                    }
+                    if (passive && DiagnosticLogs.recording) {
+                        val before = requireNotNull(incumbent).actualSourceDimensions
+                        val after = next.actualSourceDimensions
+                        val changes = after.filter { (label, size) -> before[label] != size }
+                        android.util.Log.i("PitwallCast", "CAST_ONBOARD_QUALITY_CANDIDATE load=$incumbentLoad " +
+                            "before=${before.filterKeys { it in changes }} after=$changes scope=VALIDATED_SOURCE")
                     }
                     next.markQualityRecovery()
                 }
@@ -5989,6 +5998,7 @@ class AppState(
                             nativeComposedCast === next && localLoadId == nextLoadId) {
                             val stale = selection != tiles.map { it.id to it.feed } ||
                                 selected.indices.any { selected[it].feed.sourceStream !== streams[it] } ||
+                                passive && nativePassiveQualityOnboards(selected) != eligiblePassiveOnboards ||
                                 localCastSelection() != pending.requested || sourceQualities() != selectedQualities ||
                                 settings.commentary != qualityCommentary || castQualityRestartPending ||
                                 pendingNativeCastControl != null || !playing || playbackSpeed != 1f ||
@@ -6049,6 +6059,14 @@ class AppState(
         pairedProgramme.current(localConnection,localLoadId,castTimingEpoch,
             android.os.SystemClock.elapsedRealtime(),requireAudio = true)
 
+    private fun nativePassiveQualityOnboards(selected: List<Tile>): Set<String> =
+        selected.mapNotNullTo(mutableSetOf()) { tile ->
+            val label = tile.feed.sourceStream.profileLabel
+            label.takeIf { tile.channel.racingNumber != null && !tile.channel.isDefault &&
+                !tile.channel.hasBroadcastGraphics && !tile.audible && !tile.pinned && !isMainTile(tile) &&
+                !settings.hasQualityOverride(label) }
+        }
+
     private fun startNativeCastPump(session: app.grandvisor.cast.NativeComposedCastSession,
                                     selected: List<Tile>, initialPositionMs: Long,
                                     restoring: Boolean = false) {
@@ -6083,7 +6101,8 @@ class AppState(
                             if (!castBusy && nativeQualityWindowOpen() && selected == tiles &&
                                 selected.none { it.feed.isDescriptorOnly || it.channel.channelId == null } &&
                                 session.claimQualityRecovery(selected.map { it.feed.sourceStream },
-                                    selected.map { qualityFor(it).targetHeight }, settings.commentary)) {
+                                    selected.map { qualityFor(it).targetHeight }, settings.commentary,
+                                    nativePassiveQualityOnboards(selected))) {
                                 // Optional preparation must never reach the programme pump's STOP handler.
                                 try {
                                     prepareNativeComposedCast(selected.toList(), qualityRetry = true, passiveOwner = session)
@@ -24657,10 +24676,13 @@ class AppState(
             streams.map { it.profileLabel }.distinct().size != streams.size) return
         // Match the on-board ceiling used by the actual edit. A global
         // high programme preference does not select a high camera rendition.
-        fun targetHeight(index:Int, label:String):Int? =
-            if (index>=owners.size && channels[index-owners.size].racingNumber!=null &&
-                !settings.hasQualityOverride(label)) 540
-            else requestedFeedQuality(label).targetHeight.takeIf { it>0 }
+        fun targetHeight(index:Int, label:String):Int? {
+            val incoming = channels.getOrNull(index-owners.size)
+            return (if (incoming == null) requestedFeedQuality(label, programme.contentId)
+            else CameraReadPolicy.quality(settings.videoQualityForFeed(label),
+                incoming.racingNumber != null && !incoming.isDefault,settings.hasQualityOverride(label)))
+                .targetHeight.takeIf { it > 0 }
+        }
         val feeds = streams.mapIndexed { index,stream -> F1DashFeedCapture.Feed(stream.profileLabel,stream.url,
             targetHeight(index,stream.profileLabel)) }
         fun resourceCurrent() = auth == AuthState.SIGNED_IN && api === principal && api.hasMultiview &&
