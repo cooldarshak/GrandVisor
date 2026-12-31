@@ -3177,8 +3177,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
             })
         val custom = playData?.optJSONObject("metadata")?.optJSONObject("custom")
-        if (model != null && nativeProgrammeAudio && (custom?.optBoolean("pitwallAutomaticCamera") == true ||
-                custom?.optBoolean("pitwallCameraMotion") == true)) sampleCameraStart(model)
+        val requestedCameraMotion = custom?.optBoolean("pitwallCameraMotion") == true
+        val archiveCameraMotion = requestedCameraMotion && custom?.has("pitwallClearArchive") == true &&
+            !secureOutput && !isDirectPlayback() && !isBakedPlayback()
+        if (model != null && (archiveCameraMotion ||
+                nativeProgrammeAudio && (custom?.optBoolean("pitwallAutomaticCamera") == true || requestedCameraMotion)))
+            sampleCameraStart(model)
     }
 
     /** Two actual post-render submissions can precede the one-second

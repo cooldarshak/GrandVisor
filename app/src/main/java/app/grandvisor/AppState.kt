@@ -3605,12 +3605,13 @@ class AppState(
                             if (nativeDrawPeer != null)
                                 pairedNativeDraws.observe(nativeDrawPeer,receipt,at,nativeSample)
                             if (programmePeer != null) pairedProgramme.observe(programmePeer,receipt,at,nativeSample)
-                            if (archivePeer != null)
+                            if (archivePeer != null) {
                                 pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))
+                                confirmPairedCameraReplacement(archivePeer, pairedArchiveDraws, at, receivedNs)
+                            }
+                            if (nativeDrawPeer != null)
+                                confirmPairedCameraReplacement(nativeDrawPeer, pairedNativeDraws, at, receivedNs)
                             if (nativeDrawPeer != null && canContinueNative) {
-                                // Camera attribution has its own draw proof. Programme
-                                // reserve still controls the admission of another edit.
-                                confirmPairedCameraReplacement(nativeDrawPeer, at, receivedNs)
                                 val directed = nativeDirectorScene
                                 if (directed != null && !directed.retained && !directed.presented &&
                                     nativeDirectorSceneCurrent(directed,at)) {
@@ -3723,14 +3724,28 @@ class AppState(
     private fun loadLocalCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay, scene: VideoScene, nextLoadId: String,
         previousLoadId: String?, content: Long, programme: Int?,
+        cameraEdit: CameraPublication?,
     ) {
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val time = castFramePositionMs.coerceAtLeast(0L)
         val holdAudio = !castPlaybackHandedOff
         val body = pairedArchiveLoadBody(relay, scene, time, nextLoadId, previousLoadId, content, programme)
-        if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
+        val publication = cameraEdit?.takeIf {
+            link.secureSession != null && previousLoadId == localLoadId && programme != null &&
+                pendingReceiverCameraAddition(CameraPlaybackOwner.GRANDVISOR_CAST) === it &&
+                matchesPublishedLanes(scene, relay.session.sourceLabels)
+        }
+        val revision = publication?.let { ++retainedLayoutSerial }
+        if (revision != null) body.getJSONObject("metadata").getJSONObject("custom").put("pitwallCameraMotion", true)
+        fun send() = link.sendPlaybackLoad(body, playing, preserveOnBackpressure = publication != null)
+        val sent = if (publication != null && revision != null)
+            publication.dispatchTo(nextLoadId, revision, System.nanoTime(), ::send)
+        else send()
+        if (!sent) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))
         beginLocalCastLoad(nextLoadId, holdAudio)
+        if (publication != null && revision != null)
+            trackPairedCameraReplacement(publication, nextLoadId, revision, scene)
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${relay.diagnosticRelayId} route=PITWALL_ARCHIVE")
         castSceneConfirmed = false
         remoteCastClock.update(time, playing, playbackSpeed, relay.session.durationUs / 1000)
@@ -4786,8 +4801,6 @@ class AppState(
             !usingLocalReceiver && usesLayoutCastReceiver && castPlaybackHandedOff && castSceneConfirmed &&
                 castRelay != null && it.isNotBlank()
         }
-        val cameraEdit = if (previousGoogleLoad != null && !qualityReplacement)
-            pendingReceiverCameraAddition(CameraPlaybackOwner.GOOGLE_CAST) else null
         val pairedLoadId = java.util.UUID.randomUUID().toString()
         val previousPairedArchive = localLoadId.takeIf {
             usingLocalReceiver && castPlaybackHandedOff && castSceneConfirmed && castRelay != null && it.isNotBlank()
@@ -4807,11 +4820,11 @@ class AppState(
         val qualityProof = CastQualitySnapshot(archiveContent, requestedProgramme ?: clockTile.feed.sourceStream.profileLabel,
             archiveOffers.map { it.profileLabel }, selectedQualities, archiveOffers, archiveCommentary)
         val relayRoute = if (usingLocalReceiver) CameraPlaybackOwner.GRANDVISOR_CAST else CameraPlaybackOwner.GOOGLE_CAST
-        val relayCameraEdit = incumbentArchiveRelay?.takeIf { !qualityReplacement &&
+        val cameraEdit = if (incumbentArchiveRelay != null && !qualityReplacement)
+            pendingReceiverCameraAddition(relayRoute) else null
+        val relayCameraLabels = incumbentArchiveRelay?.takeIf { cameraEdit != null &&
             it.session.clockLabel == clockTile.feed.sourceStream.profileLabel
-        }?.let { pendingReceiverCameraAddition(relayRoute) }
-        val relayCameraLabels = if (relayCameraEdit == null) emptySet()
-            else incumbentArchiveRelay?.addedArchiveLabels(qualityProof).orEmpty()
+        }?.addedArchiveLabels(qualityProof).orEmpty()
         val archiveProgramme = castTiles.singleOrNull { it.audible }?.channel?.channelId
         castBusy = true; castStatus = "Preparing ${castTiles.size} feed${if (castTiles.size == 1) "" else "s"} for the TV…"
         message = castStatus
@@ -4821,11 +4834,19 @@ class AppState(
             castCoordinator.noteSelectionAttempt(it, archiveContent, localCastSelection().toSet(),
                 android.os.SystemClock.elapsedRealtime())
         }
+        fun ownsArchiveIncumbent(): Boolean {
+            if (incumbentArchiveRelay == null) return true
+            if (castRelay !== incumbentArchiveRelay || hudClockEpoch != incumbentArchiveEpoch ||
+                !castPlaybackHandedOff || !castSceneConfirmed) return false
+            return if (usingLocalReceiver) localLoadId == previousPairedArchive && localConnection === originalConnection
+            else googleLoadId == previousGoogleLoad && googleCastSession === originalGoogleSession &&
+                ownedGoogleRemoteClient() === originalGoogleReceiver
+        }
         fun ownsPreparation():Boolean=
             generation==castPreparationGeneration&&tiles.map{it.id to it.feed}==sourceOwners&&
-                (cameraEdit == null || matchingReceiverSelection(CameraPlaybackOwner.GOOGLE_CAST) === cameraEdit) &&
-                (!qualityReplacement || settings.commentary == archiveCommentary &&
-                    castTiles.indices.all { castTiles[it].feed.sourceStream === archiveOffers[it] }) &&
+                (cameraEdit == null || matchingReceiverSelection(relayRoute) === cameraEdit) &&
+                settings.commentary == archiveCommentary &&
+                (!qualityReplacement || castTiles.indices.all { castTiles[it].feed.sourceStream === archiveOffers[it] }) &&
                 castTiles.associate{it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight}==requestedHeights&&
                 castTiles.firstOrNull{it.audible}?.feed?.sourceStream?.profileLabel==requestedProgramme&&
                 (if(usingLocalReceiver)localChosen&&localReady&&originalConnection!=null&&localConnection===originalConnection
@@ -4835,7 +4856,9 @@ class AppState(
             var ownedSession: app.grandvisor.tiled.HevcArchiveVodSession? = null
             var pairedPreparationSent = false
             var pairedLoadSent = false
+            val retirementWatch = watchCameraPreparation(cameraEdit?.request)
             try {
+                coroutineContext.ensureActive()
                 val expectedLabels = selection.map { it.second }.toSet()
                 val activeComposition = (singleDecoderScenePlayer?.archiveSessionForCast() ?: castRelay?.session)
                     ?.takeIf { installed -> installed.sourceLabels.toSet() == expectedLabels &&
@@ -4849,17 +4872,10 @@ class AppState(
                     throw IOException("The installed replay changed. The wireless picture is still playing. Retry Cast.")
                 }
                 val session = activeComposition ?: run {
-                    val relayProbePosition: (suspend () -> Long)? = incumbentArchiveRelay?.let { incumbent ->
+                    val relayProbePosition: (suspend () -> Long)? = incumbentArchiveRelay?.let {
                         {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                                val matchingLoad = if (usingLocalReceiver) localLoadId == previousPairedArchive
-                                    else googleLoadId == previousGoogleLoad && googleCastSession === originalGoogleSession &&
-                                        ownedGoogleRemoteClient() === originalGoogleReceiver
-                                val matchingEdit = relayCameraLabels.isEmpty() ||
-                                    matchingReceiverSelection(relayRoute) === relayCameraEdit && settings.commentary == archiveCommentary
-                                if (!matchingLoad || !ownsPreparation() || castRelay !== incumbent ||
-                                    !matchingEdit || hudClockEpoch != incumbentArchiveEpoch ||
-                                    !castPlaybackHandedOff || !castSceneConfirmed)
+                                if (!ownsPreparation() || !ownsArchiveIncumbent())
                                     throw kotlinx.coroutines.CancellationException("Cast probe owner changed")
                                 castFramePositionMs.coerceAtLeast(0L)
                             }
@@ -4873,7 +4889,7 @@ class AppState(
                             castFramePositionMs.coerceAtLeast(0),
                             clockTile.feed.sourceStream.profileLabel,
                             preferredHeight = castQuality?.targetHeight?.takeIf { it > 0 } ?: 720,
-                            commentary = settings.commentary,
+                            commentary = archiveCommentary,
                             minimumHeight = 0,
                             preferredHeights = captureHeights,
                             autoBandwidthBps = compositionBandwidthBudget(selectedQualities),
@@ -4925,57 +4941,63 @@ class AppState(
                     message = castStatus
                     return@launch
                 }
-                // An autonomous receiver cannot remove an unsafe lane from a
-                // published MPD. Check before releasing the playing owner.
                 val relayPosition = castFramePositionMs
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    session.checkRelayTimeline(relayPosition)
-                }
-                if (!ownsPreparation()) throw kotlinx.coroutines.CancellationException("Stale cast timeline")
-                // The receiver consumes the same validated CMAF bytes. Reuse
-                // the active owner rather than create a competing native arena.
-                session.configureNativeBudget(context)
-                if (settings.nativeRustStitching) {
-                    val previous = singleDecoderScenePlayer?.archiveSceneSession
-                    if (previous !== session) previous?.disableNativeClear("CAST_OWNER_TRANSFER", true)
-                    session.configureNativeClear(context)
-                } else session.disableNativeClear("USER_DISABLED", false)
-                android.util.Log.i("PitwallCast", "CAST_SOURCE_QUALITY actual=${session.sourceDisplayWidth}x${session.sourceDisplayHeight} feeds=${session.sourceLabels.size} atlas=${session.width}x${session.height} decoderMode=$decoderMode layoutReceiver=$usesLayoutCastReceiver")
-                val address = if (localChosen) originalConnection?.socket?.localAddress
-                    ?.takeIf { it is java.net.Inet4Address && !it.isLoopbackAddress && !it.isAnyLocalAddress }
-                    ?.hostAddress ?: throw IOException("No address for the paired receiver.")
-                else castSenderAddress(googleCastSession?.castDevice?.inetAddress)
+                val validationStartedNs = System.nanoTime()
                 val factory = PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
                 val layout = kotlinx.coroutines.coroutineScope {
+                    // An autonomous receiver cannot remove an unsafe lane after
+                    // publication. Audit the tail concurrently with audio and
+                    // layout, then require all three before exposing playback.
+                    val timelineReady = async {
+                        kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                            session.checkRelayTimeline(relayPosition)
+                        }
+                        System.nanoTime()
+                    }
                     val audioReady = async {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            val programme = requestedProgramme ?: session.clockLabel
-                            session.awaitProgramme(programme)
+                        val address = if (usingLocalReceiver) originalConnection?.socket?.localAddress
+                            ?.takeIf { it is java.net.Inet4Address && !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                            ?.hostAddress ?: throw IOException("No address for the paired receiver.")
+                        else castSenderAddress(originalGoogleSession?.castDevice?.inetAddress)
+                        val programme = requestedProgramme ?: session.clockLabel
+                        session.awaitProgramme(programme)
+                        kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
                             relay = app.grandvisor.cast.SceneCastRelay(session, app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
                                 peer = if (usingLocalReceiver) originalConnection?.socket?.inetAddress else null,
                                 tls = if (usingLocalReceiver) requireNotNull(originalConnection?.secureSession) else null,
                                 programmeLabel = programme, installedQuality = qualityProof)
                             requireNotNull(relay).validateAudio()
                         }
+                        val finishedNs = System.nanoTime()
+                        timelineReady.await()
                         if (originalConnection?.canPrepareReplay == true && previousPairedArchive != null &&
-                            previousPairedArchive == localLoadId && archiveProgramme != null && ownsPreparation()) {
+                            archiveProgramme != null && ownsPreparation() && ownsArchiveIncumbent()) {
                             val body = pairedArchiveLoadBody(requireNotNull(relay), null, castFramePositionMs.coerceAtLeast(0L),
                                 pairedLoadId, previousPairedArchive, archiveContent, archiveProgramme)
                             pairedPreparationSent = originalConnection.sendReplayPreparation(body)
                         }
+                        finishedNs
                     }
                     val scene = if (usingLocalReceiver || usesLayoutCastReceiver) awaitCastLayout { castVideoScene(session) } else null
                     val archiveQuality = if (!usingLocalReceiver && scene != null)
                         googleArchiveQualityDescriptor(scene,session,requestedProgramme ?: session.clockLabel,googleTimingNegotiation)
                     else null
                     if (scene != null && previousGoogleLoad != null && previousGoogleLoad == googleLoadId &&
-                        originalGoogleSession != null && originalGoogleSession === googleCastSession && ownsPreparation()) {
+                        originalGoogleSession != null && ownsPreparation() && ownsArchiveIncumbent()) {
                         val message = JSONObject().put("type", "prepareArchiveLayout").put("previousId", previousGoogleLoad)
                             .put("playbackId", pairedLoadId).put("scene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
                         archiveQuality?.let { message.put("pitwallArchiveOnboards",it) }
                         runCatching { originalGoogleSession.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, message.toString()) }
                     }
-                    audioReady.await()
+                    val layoutReadyNs = System.nanoTime()
+                    val validatedTimelineNs = timelineReady.await()
+                    val validatedAudioNs = audioReady.await()
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
+                        "CAST_ARCHIVE_VALIDATION paired=$usingLocalReceiver " +
+                            "timelineMs=${(validatedTimelineNs-validationStartedNs)/1_000_000L} " +
+                            "audioMs=${(validatedAudioNs-validationStartedNs)/1_000_000L} " +
+                            "layoutMs=${(layoutReadyNs-validationStartedNs)/1_000_000L} " +
+                            "elapsedMs=${(System.nanoTime()-validationStartedNs)/1_000_000L}")
                     scene
                 }
                 val stillConnected = if (usingLocalReceiver) {
@@ -4989,13 +5011,24 @@ class AppState(
                 if (castTiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel != requestedProgramme) {
                     throw kotlinx.coroutines.CancellationException("Cast programme changed during setup")
                 }
-                if(!ownsPreparation())throw kotlinx.coroutines.CancellationException("Cast source owner changed")
+                if (!ownsPreparation() || !ownsArchiveIncumbent())
+                    throw kotlinx.coroutines.CancellationException("Cast source owner changed")
                 if (castTiles.associate { it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight } != requestedHeights)
                     throw kotlinx.coroutines.CancellationException("Cast source quality changed during preparation")
                 castResources.ensureReplacementCapacity()
+                // Retain the incumbent until all prerequisites and authority
+                // checks have passed. The prepared relay still owns no output.
+                session.configureNativeBudget(context)
+                if (settings.nativeRustStitching) {
+                    val previous = singleDecoderScenePlayer?.archiveSceneSession
+                    if (previous !== session) previous?.disableNativeClear("CAST_OWNER_TRANSFER", true)
+                    session.configureNativeClear(context)
+                } else session.disableNativeClear("USER_DISABLED", false)
+                android.util.Log.i("PitwallCast", "CAST_SOURCE_QUALITY actual=${session.sourceDisplayWidth}x${session.sourceDisplayHeight} feeds=${session.sourceLabels.size} atlas=${session.width}x${session.height} decoderMode=$decoderMode layoutReceiver=$usesLayoutCastReceiver")
+                retirementWatch?.cancel()
                 if (localChosen) {
                     loadLocalCastMedia(requireNotNull(relay), requireNotNull(layout), pairedLoadId,
-                        previousPairedArchive, archiveContent, archiveProgramme)
+                        previousPairedArchive, archiveContent, archiveProgramme, cameraEdit = cameraEdit)
                     pairedLoadSent = true
                 }
                 castResources.retireBaked()
@@ -5035,6 +5068,7 @@ class AppState(
                     message = castStatus
                 }
             } finally {
+                retirementWatch?.cancel()
                 if (pairedPreparationSent && !pairedLoadSent && previousPairedArchive != null)
                     originalConnection?.cancelReplayPreparation(previousPairedArchive, pairedLoadId)
                 ownedSession?.close()
@@ -6052,7 +6086,9 @@ class AppState(
             var owned: app.grandvisor.cast.NativeComposedCastSession? = null
             var receiverPreparationSent = false
             var receiverLoadSent = false
+            val retirementWatch = watchCameraPreparation(director?.publication?.request ?: cameraEdit?.request)
             try {
+                coroutineContext.ensureActive()
                 // A user or Director edit takes the preparation slot immediately.
                 // Let the cancelled producer return its private capture before
                 // consuming another composition slot.
@@ -6208,7 +6244,9 @@ class AppState(
                     }
                     next.markQualityRecovery()
                 }
+                validateCastSelection()
                 castResources.ensureReplacementCapacity()
+                retirementWatch?.cancel()
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
                     continueProgramme = continueProgramme, director = director, nextLoadId = nextLoadId, cameraEdit = cameraEdit)
                 receiverLoadSent = true
@@ -6261,6 +6299,7 @@ class AppState(
                     android.util.Log.w("PitwallCast", DiagnosticRedaction.redact(error.stackTraceToString()))
                 }
             } finally {
+                retirementWatch?.cancel()
                 if (passiveNativeQualityJob === coroutineContext[Job]) passiveNativeQualityJob = null
                 if (receiverPreparationSent && !receiverLoadSent)
                     connection.cancelReplayPreparation(incumbentLoad, nextLoadId)
@@ -6487,11 +6526,8 @@ class AppState(
         if (!sent) throw IOException("TV playback load was not accepted")
         retainedLocalLoad = retained
         beginLocalCastLoad(nextLoadId, holdAudio)
-        if (measureCamera && cameraEdit != null && revision != null) {
-            pairedCameraReplacement = PairedCameraReplacement(cameraEdit,nextLoadId,revision,
-                app.grandvisor.cast.motionLanes(layout))
-            expirePublication(cameraEdit, 15_001L, revision, remote = true)
-        }
+        if (measureCamera && cameraEdit != null && revision != null)
+            trackPairedCameraReplacement(cameraEdit, nextLoadId, revision, layout)
         if (director != null) {
             director.replacementLoadId = nextLoadId
             director.replacementRevision = revision
@@ -13159,14 +13195,30 @@ class AppState(
             !binding.request.layoutOnly && binding.request.requiredMask != 0L && binding.needsDispatch()
         }
 
-    private fun confirmPairedCameraReplacement(peer: Any, atMs: Long, atNs: Long) {
+    private fun CoroutineScope.watchCameraPreparation(request: CameraDecision.Request?): Job? {
+        if (request == null) return null
+        val preparation = requireNotNull(coroutineContext[Job])
+        return launch(start = CoroutineStart.UNDISPATCHED) {
+            request.awaitRetirement()
+            preparation.cancel(kotlinx.coroutines.CancellationException("Cast camera request retired"))
+        }
+    }
+
+    private fun trackPairedCameraReplacement(publication: CameraPublication, load: String, revision: Long,
+                                             scene: VideoScene) {
+        pairedCameraReplacement = PairedCameraReplacement(publication, load, revision, app.grandvisor.cast.motionLanes(scene))
+        expirePublication(publication, 15_001L, revision, remote = true)
+    }
+
+    private fun confirmPairedCameraReplacement(peer: Any, draws: app.grandvisor.cast.local.ReceiverProgrammeWindow,
+                                               atMs: Long, atNs: Long) {
         val pending = pairedCameraReplacement ?: return
         if (matchingReceiverSelection(CameraPlaybackOwner.GRANDVISOR_CAST) !== pending.publication) {
             pending.publication.retire()
             pairedCameraReplacement = null
             return
         }
-        val elapsed = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },pairedNativeDraws,atMs,atNs) ?: return
+        val elapsed = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },draws,atMs,atNs) ?: return
         pairedCameraReplacement = null
         if (cameraBinding === pending.publication) cameraBinding = null
         if (DiagnosticLogs.recording) logCameraSpan("A11_PAIRED_CAMERA_REPLACEMENT " +

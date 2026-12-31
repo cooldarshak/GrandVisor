@@ -386,7 +386,10 @@ internal class HevcArchiveVodSession(
         if (sourceInputs.size < 2) return
         val anchor = timelineAnchor
         val first = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
-        for (number in first..groups.lastIndex) checkTimelineGroup(number, anchor, "RELAY")
+        for (number in first..groups.lastIndex) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Cast timeline validation cancelled")
+            checkTimelineGroup(number, anchor, "RELAY")
+        }
     }
 
     private fun checkTimelineGroup(number: Int, anchor: Int, stage: String) {

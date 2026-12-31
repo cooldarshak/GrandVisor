@@ -822,6 +822,14 @@ class F1HlsFeedCaptureTest {
                 assertEquals(2, network.requested.count { it.endsWith("/later.mp4") })
                 assertEquals(2, network.requested.count { it.endsWith("/s1.m4s") })
                 assertTrue(network.requested.none { it.endsWith("/init.mp4") || it.endsWith("/s0.m4s") })
+                val cancelled = try {
+                    Thread.currentThread().interrupt()
+                    runCatching { session.checkRelayTimeline(1_100L) }.exceptionOrNull()
+                } finally {
+                    Thread.interrupted()
+                }
+                assertTrue(cancelled is java.io.InterruptedIOException)
+                // Cancelling a validation does not invalidate the installed media.
                 session.checkRelayTimeline(1_100L)
             }
         } finally { capture.reset() }

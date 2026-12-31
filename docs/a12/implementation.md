@@ -240,6 +240,14 @@ The 12/13 and 4/9 entries above describe earlier revisions. All thirteen A11 fol
 * A12 07a, 07c and 07i use af6b2c7, 7bf2c82 and 68d9577. A picker edit rebases against exact retained offers. Rolling and remote publications use their own revision identity. A layout may share an incumbent edit, but never displaces an active manual transfer. A receiver callback cannot be counted as a local frame.
 * A12 07e–f use af6b2c7 and 841dc15. Record the exact dispatch, accepted prefix lengths, parent and final cut for indexed clear playback. No prefix credit for an unsupported live, protected or receiver reader. A failed early offer must keep the full read available. Keep the original 07b, d, g and h safeguards on authorization, subscriber ownership, renderer fences and shadow comparisons.
 
+### Cast preparation and publication after #215
+
+Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.
+
+The clear relay uses one Rust camera request for acquisition and publication. Paired native preparation also listens for request retirement, including automatic Director requests. Superseding the request cancels only pending preparation. A paired clear archive LOAD can register its exact scene with the original request and ask for two advancing draws without waiting for the periodic receiver status. The receipt matches the new load, decoder counters, frame generation and lane mapping. It supplies picture submission evidence. Programme audio continuity still requires separate sink evidence.
+
+This advances A12 07a and 07i. The fixed Google Cast relay geometry transition, receiver-owned cold automatic publication, and shared entry and progressive delivery on the remaining protected, live and receiver paths still need work or route qualification.
+
 | A12.5 stage | Code to exercise | Required evidence |
 |---|---|---|
 | 01 | 32e2341, 841dc15 and fc31bbc | Reordered exports, loss counters and independent HUD controls per owner |

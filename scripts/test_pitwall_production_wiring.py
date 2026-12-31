@@ -3132,12 +3132,15 @@ class ProductionWiringTests(unittest.TestCase):
         sender = contents(base + "AppState.kt")
         archive = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun prepareBakedCast(", 1)[0]
         native = sender.split("private fun prepareNativeComposedCast(", 1)[1].split("private fun nativeQualityWindowOpen(", 1)[0]
-        for preparation, route, start in ((archive, "GOOGLE_CAST", "F1ArchiveFeedCapture("),
-                                          (native, "GRANDVISOR_CAST", "NativeComposedCastSession(")):
-            self.assertLess(preparation.index(f"pendingReceiverCameraAddition(CameraPlaybackOwner.{route})"),
+        self.assertIn("val relayRoute = if (usingLocalReceiver) CameraPlaybackOwner.GRANDVISOR_CAST else CameraPlaybackOwner.GOOGLE_CAST", archive)
+        for preparation, route, start in ((archive, "relayRoute", "F1ArchiveFeedCapture("),
+                                          (native, "CameraPlaybackOwner.GRANDVISOR_CAST", "NativeComposedCastSession(")):
+            self.assertLess(preparation.index(f"pendingReceiverCameraAddition({route})"),
                             preparation.index(start))
-            self.assertIn(f"matchingReceiverSelection(CameraPlaybackOwner.{route})", preparation)
+            self.assertIn(f"matchingReceiverSelection({route})", preparation)
             self.assertIn("cameraEdit = cameraEdit", preparation)
+            self.assertLess(preparation.index("watchCameraPreparation("), preparation.index(start))
+            self.assertIn("retirementWatch?.cancel()", preparation)
         load = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
         self.assertIn("matchesPublishedLanes(layout, session.sourceLabels)", load)
         self.assertLess(load.index('put("pitwallCameraMotion"'), load.index("link.sendPlaybackLoad("))
@@ -3146,14 +3149,34 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("link.sendPlaybackLoad(body,playing,preserveOnBackpressure = continuationEdit)", load)
         receipt = sender.split("val nativeDrawPeer = ", 1)[1].split("if (sampleWallBase", 1)[0]
         self.assertLess(receipt.index("pairedNativeDraws.observe("),
-                        receipt.index("confirmPairedCameraReplacement(nativeDrawPeer, at, receivedNs)"))
+                        receipt.index("confirmPairedCameraReplacement(nativeDrawPeer, pairedNativeDraws, at, receivedNs)"))
+        self.assertLess(receipt.index("pairedArchiveDraws.observe("),
+                        receipt.index("confirmPairedCameraReplacement(archivePeer, pairedArchiveDraws, at, receivedNs)"))
         binding = sender.split("private fun confirmPairedCameraReplacement(", 1)[1].split(
             "private fun matchingReceiverPublication(", 1)[0]
-        self.assertIn("tiles.map { it.channel },pairedNativeDraws,atMs,atNs", binding)
+        self.assertIn("tiles.map { it.channel },draws,atMs,atNs", binding)
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
-        self.assertIn('custom?.optBoolean("pitwallCameraMotion") == true)) sampleCameraStart(model)', receiver)
+        self.assertIn('val requestedCameraMotion = custom?.optBoolean("pitwallCameraMotion") == true', receiver)
+        self.assertIn('requestedCameraMotion && custom?.has("pitwallClearArchive") == true', receiver)
+        self.assertIn("sampleCameraStart(model)", receiver)
         self.assertIn("frame.formatId != atlas.codecFormatId", receiver)
         self.assertIn("initialThermalStatus = if (!castPlaybackHandedOff && !qualityReplacement)", archive)
+
+    def test_cast_archive_load_waits_for_concurrent_validation_and_correlates_the_new_load(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        archive = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun prepareBakedCast(", 1)[0]
+        self.assertLess(archive.index("val timelineReady = async"), archive.index("val audioReady = async"))
+        self.assertLess(archive.index("requireNotNull(relay).validateAudio()"), archive.index("timelineReady.await()"))
+        self.assertLess(archive.index("val scene = if (usingLocalReceiver"), archive.index("val validatedAudioNs = audioReady.await()"))
+        self.assertLess(archive.index("val validatedTimelineNs = timelineReady.await()"),
+                        archive.index("loadLocalCastMedia(requireNotNull(relay)"))
+        self.assertLess(archive.index("val validatedAudioNs = audioReady.await()"),
+                        archive.index("loadGoogleCastMedia(requireNotNull(relay)"))
+        load = sender.split("private fun loadLocalCastMedia(", 1)[1].split("private fun retainedLoad(", 1)[0]
+        self.assertIn("matchesPublishedLanes(scene, relay.session.sourceLabels)", load)
+        self.assertIn("preserveOnBackpressure = publication != null", load)
+        self.assertLess(load.index("publication.dispatchTo"), load.index("beginLocalCastLoad"))
+        self.assertLess(load.index("beginLocalCastLoad"), load.index("trackPairedCameraReplacement"))
 
     def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
@@ -4420,7 +4443,7 @@ class ProductionWiringTests(unittest.TestCase):
                         retry_cut.index("videoFence.reserve(expected,boundary,target,1L)"))
         self.assertIn("if (videoFence.snapshot() === expected) return false", retry_cut)
         quality_load = sender.split("if (priorQualityRelay != null) {", 1)[1].split(
-            "// An autonomous receiver", 1)[0]
+            "val relayPosition = castFramePositionMs", 1)[0]
         self.assertIn("if (!sameQualityLoad()) throw", quality_load)
         self.assertIn("Playback continues at the current quality.", quality_load)
         self.assertTrue(quality_load.strip().endswith("return@launch\n                }"))
