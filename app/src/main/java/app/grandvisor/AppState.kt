@@ -1293,7 +1293,6 @@ class AppState(
         set(value) { castResources.preparationJob = value }
     private val castCoordinator = app.grandvisor.cast.CastSessionCoordinator()
     private val castPreparationGeneration get() = castCoordinator.preparation
-    private var castRetryAfter = 0L
     private var pendingNativeCastControl:Job?=null
     private var castQualityRestartJob: Job? = null
     private var castQualityRestartPending by mutableStateOf(false)
@@ -1874,6 +1873,7 @@ class AppState(
                 googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
                 handOffCastPlayback(remote.approximateStreamPosition, remote.streamDuration)
                 if (!usesLayoutCastReceiver) castSceneConfirmed = true
+                castSceneWake.value++
             }
             if (!castPlaybackHandedOff) return
             if (googleHasPlayed && remote.mediaStatus?.playerState == com.google.android.gms.cast.MediaStatus.PLAYER_STATE_IDLE) {
@@ -4656,7 +4656,11 @@ class AppState(
         castBusy = true; castStatus = "Preparing ${castTiles.size} feed${if (castTiles.size == 1) "" else "s"} for the TV…"
         message = castStatus
         val generation = castCoordinator.beginPreparation()
-        castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000L
+        val destination = if (usingLocalReceiver) originalConnection else originalGoogleSession
+        destination?.let {
+            castCoordinator.noteSelectionAttempt(it, archiveContent, localCastSelection().toSet(),
+                android.os.SystemClock.elapsedRealtime())
+        }
         fun ownsPreparation():Boolean=
             generation==castPreparationGeneration&&tiles.map{it.id to it.feed}==sourceOwners&&
                 (!qualityReplacement || settings.commentary == archiveCommentary &&
@@ -4866,6 +4870,7 @@ class AppState(
                 ownedSession?.close()
                 if (generation == castPreparationGeneration) {
                     castBusy = false; castPreparationJob = null
+                    castSceneWake.value++
                     if (!castingActive && !castPlaybackHandedOff && settings.nativeRustStitching &&
                         (relay == null || castRelay !== relay))
                         singleDecoderScenePlayer?.archiveSceneSession?.configureNativeClear(context)
@@ -5629,6 +5634,8 @@ class AppState(
         val body = JSONObject().put("container", "application/dash+xml")
             .put("time", target / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
+        castCoordinator.noteSelectionAttempt(link, tile.contentId,
+            setOf(Triple(tile.id, state.label, tile.audible)), android.os.SystemClock.elapsedRealtime())
         if (!link.sendPlaybackLoad(body, playing)) { message = "TV rejected playback load."; return }
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Direct(state))
         castResources.retireBaked()
@@ -5653,7 +5660,7 @@ class AppState(
             var previous: VideoScene? = null
             val pulse = app.grandvisor.cast.CastScenePulse { android.os.SystemClock.elapsedRealtime() }
             try { while (directCast === state) {
-                val layoutAtStart = castLayoutRevision.value
+                val wakeAtStart = castSceneWake.value
                 if (tiles.size != 1 || tiles.singleOrNull()?.feed?.sourceStream?.profileLabel != state.label) {
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 } else if (castSceneConfirmed) {
@@ -5662,7 +5669,7 @@ class AppState(
                     }
                 }
                 if (pulse.timingDue(100L)) timingWorker.request()
-                pulse.await(castLayoutRevision, layoutAtStart)
+                pulse.await(castSceneWake, wakeAtStart)
             } } finally { timingWorker.cancel() }
         }
     }
@@ -5798,7 +5805,10 @@ class AppState(
             message = castStatus
         }
         val generation = if (passive) castPreparationGeneration else castCoordinator.beginPreparation()
-        if (!passive) castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
+        val attemptedFeeds = (selected.map { Triple(it.id, it.feed.sourceStream.profileLabel, it.audible) } +
+            extra.map { Triple(it.id, it.offer.profileLabel, false) }).toSet()
+        if (!passive) castCoordinator.noteSelectionAttempt(connection, contentId, attemptedFeeds,
+            android.os.SystemClock.elapsedRealtime())
         val preparation = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var owned: app.grandvisor.cast.NativeComposedCastSession? = null
             var receiverPreparationSent = false
@@ -5940,7 +5950,8 @@ class AppState(
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
                     continueProgramme = continueProgramme, director = director, nextLoadId = nextLoadId)
                 receiverLoadSent = true
-                if (passive) castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
+                if (passive) castCoordinator.noteSelectionAttempt(connection, contentId, attemptedFeeds,
+                    android.os.SystemClock.elapsedRealtime())
                 castResources.retireBaked()
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
@@ -5997,7 +6008,10 @@ class AppState(
                     nativeDirectorPreflight = null
                     nativeDirectorRetryAtMs = android.os.SystemClock.elapsedRealtime() + SmartDirector.COOLDOWN_MS
                 }
-                if (!passive && generation == castPreparationGeneration) { castBusy = false; castPreparationJob = null }
+                if (!passive && generation == castPreparationGeneration) {
+                    castBusy = false; castPreparationJob = null
+                    castSceneWake.value++
+                }
             }
         }
         if (passive) passiveNativeQualityJob = preparation else castPreparationJob = preparation
@@ -6635,9 +6649,15 @@ class AppState(
         }
     }
 
-    private fun canReplaceCastSelection(): Boolean = castSceneConfirmed && !castBusy &&
-        android.os.SystemClock.elapsedRealtime() >= castRetryAfter &&
-        (!localChosen || rejectedLocalSelection == null || rejectedLocalSelection != localCastSelection())
+    private fun canReplaceCastSelection(): Boolean {
+        if (!castSceneConfirmed || castBusy || castReplacementPending) return false
+        val receiver = receiverIdentity() ?: return false
+        val content = tiles.firstOrNull()?.contentId ?: return false
+        val selection = localCastSelection()
+        if (localChosen && rejectedLocalSelection == selection) return false
+        return castCoordinator.canPrepareSelection(receiver, content, selection.toSet(),
+            android.os.SystemClock.elapsedRealtime())
+    }
 
     val castFramePositionMs: Long get() = if (castPlaybackHandedOff) remoteCastClock.positionMs() else leaderTile()?.feed?.player?.currentPosition ?: 0L
 

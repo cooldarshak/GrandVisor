@@ -3118,6 +3118,22 @@ class ProductionWiringTests(unittest.TestCase):
         listener = sender.split('"layoutMoving" -> if (!localChosen && googleCastSession === session', 1)[1]
         self.assertLess(listener.index("googleMotionReceipt.receive(session,googleLoadId"), listener.index("googleArchiveLoad = true"))
 
+    def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        check = sender.split("private fun canReplaceCastSelection()", 1)[1].split("val castFramePositionMs", 1)[0]
+        self.assertNotIn("castRetryAfter", sender)
+        self.assertLess(check.index("!castSceneConfirmed || castBusy || castReplacementPending"),
+                        check.index("castCoordinator.canPrepareSelection("))
+        self.assertIn("rejectedLocalSelection == selection", check)
+        for start, end in (("applyFullSceneCast", "prepareBakedCast"),
+                           ("prepareDirectCast", "startDirectCastSceneUpdates"),
+                           ("prepareNativeComposedCast", "nativeQualityWindowOpen")):
+            with self.subTest(start=start):
+                route = sender.split(f"private fun {start}(", 1)[1].split(f"private fun {end}(", 1)[0]
+                self.assertIn("castCoordinator.noteSelectionAttempt(", route)
+        direct = sender.split("private fun startDirectCastSceneUpdates(", 1)[1].split("private fun directCastScene(", 1)[0]
+        self.assertIn("pulse.await(castSceneWake, wakeAtStart)", direct)
+
     def test_google_route_chooser_does_not_stop_the_working_destination(self):
         base = "app/src/main/java/app/grandvisor/"
         button = contents(base + "cast/GoogleCastPlayerButton.kt")

@@ -18,6 +18,21 @@ internal class CastSessionCoordinator {
         private set
     private var startingGoogleSession: Any? = null
     private var waitingForAudioHandoff = false
+    private data class SelectionAttempt(val receiver: Any, val content: Long,
+                                        val feeds: Set<Triple<Int, String, Boolean>>, val startedMs: Long)
+    private var selectionAttempt: SelectionAttempt? = null
+
+    // Suppress an automatic repeat of the same preparation. A changed
+    // lineup must still pass the caller's media retirement and receiver gates.
+    fun noteSelectionAttempt(receiver: Any, content: Long, feeds: Set<Triple<Int, String, Boolean>>, nowMs: Long) {
+        selectionAttempt = SelectionAttempt(receiver, content, feeds.toSet(), nowMs)
+    }
+
+    fun canPrepareSelection(receiver: Any, content: Long, feeds: Set<Triple<Int, String, Boolean>>, nowMs: Long): Boolean {
+        val previous = selectionAttempt ?: return true
+        return previous.receiver !== receiver || previous.content != content || previous.feeds != feeds ||
+            nowMs - previous.startedMs >= 5_000L
+    }
 
     fun localReceiverVolume(muted: Boolean): Int = if (muted || waitingForAudioHandoff) 0 else 1
 
@@ -58,6 +73,7 @@ internal class CastSessionCoordinator {
     }
 
     fun endLoad() {
+        selectionAttempt = null
         playbackId = ""
         clockEpoch = 0L
         waitingForAudioHandoff = false

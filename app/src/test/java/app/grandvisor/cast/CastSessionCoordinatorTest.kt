@@ -4,6 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastSessionCoordinatorTest {
+    @Test fun selectionRetryWindowDoesNotDelayAChangedLineupOrReceiver() {
+        val coordinator = CastSessionCoordinator()
+        val receiver = Any()
+        val start = 1_000L
+        val programme = Triple(1, "programme", true)
+        val driver = Triple(2, "driver", false)
+        val original = linkedSetOf(programme, driver)
+        coordinator.noteSelectionAttempt(receiver, 10L, original, start)
+
+        assertFalse(coordinator.canPrepareSelection(receiver, 10L, linkedSetOf(driver, programme), start + 100L))
+        val newLineup = setOf(programme, driver, Triple(3, "another driver", false))
+        assertTrue(coordinator.canPrepareSelection(receiver, 10L, newLineup, start + 100L))
+        assertTrue(coordinator.canPrepareSelection(receiver, 10L, setOf(programme), start + 100L))
+        assertTrue(coordinator.canPrepareSelection(receiver, 10L,
+            setOf(programme.copy(third = false), driver.copy(third = true)), start + 100L))
+        assertTrue(coordinator.canPrepareSelection(Any(), 10L, original, start + 100L))
+        assertTrue(coordinator.canPrepareSelection(receiver, 20L, original, start + 100L))
+
+        assertFalse(coordinator.canPrepareSelection(receiver, 10L, original, start + 4_999L))
+        assertTrue(coordinator.canPrepareSelection(receiver, 10L, original, start + 5_000L))
+        coordinator.noteSelectionAttempt(receiver, 10L, newLineup, start + 5_000L)
+        assertFalse(coordinator.canPrepareSelection(receiver, 10L, newLineup, start + 5_100L))
+        coordinator.endLoad()
+        assertTrue(coordinator.canPrepareSelection(receiver, 10L, newLineup, start + 5_100L))
+    }
+
     @Test fun onlyTheCurrentFirstPictureReleasesHeldReceiverAudio() {
         val owner = CastSessionCoordinator()
         owner.beginConnection()
