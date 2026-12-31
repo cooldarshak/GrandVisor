@@ -3,6 +3,7 @@ package app.grandvisor.tiled
 import app.grandvisor.LayoutMode
 import app.grandvisor.allowsArchiveCameraEdit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
@@ -346,6 +347,48 @@ class ArchiveCameraChangeTest {
                 "DISCARDED", "SHORT_MARGIN" -> listOf(249)
                 else -> listOf(248, 249)
             }, loads)
+        }
+    }
+
+    @Test fun localPredecessorCanFinishAtItsExactUnreadStartWithoutALaterCut() = runBlocking<Unit> {
+        val prior = group(248)
+        val fallback = group(249)
+        val position = prior.startUs / 1_000L - 1_200L
+        for (scenario in listOf("UNREAD", "CONSUMED", "RESERVED", "REMOVED")) {
+            val observedStart = CompletableDeferred<Unit>()
+            val loads = mutableListOf<Int>()
+            val outcomes = mutableListOf<String>()
+            var proved = false
+            val result = ArchiveCameraChange.prepare(
+                next = { floor -> if (proved && floor <= prior.group) prior else fallback },
+                speed = 1f, current = {}, initialGroup = fallback.group, positionMs = { position },
+                firstLocalCut = { prior },
+                localStartQueued = { spec ->
+                    ArchiveCameraChange.queuedLocalStart(spec, position, speed = 1f,
+                        readUs = if (scenario == "CONSUMED") prior.startUs else prior.startUs - 200_000L,
+                        reservedThroughUs = if (scenario == "RESERVED") prior.startUs else -1L,
+                        starts = if (scenario == "REMOVED") emptyList() else listOf(prior.startUs)).also {
+                        if (it) observedStart.complete(Unit)
+                    }
+                },
+                load = { spec ->
+                    loads.add(spec.group)
+                    if (spec == prior) {
+                        observedStart.await()
+                        proved = true
+                    }
+                    true
+                },
+            ) { outcome, _, _ -> outcomes.add(outcome) }
+            if (scenario == "UNREAD") {
+                assertEquals(prior, result)
+                assertEquals(listOf(prior.group), loads)
+                assertEquals(listOf("READY"), outcomes)
+            } else {
+                assertEquals(fallback, result)
+                assertEquals(listOf(prior.group, fallback.group), loads)
+                assertEquals(listOf("BOUNDARY_MOVED", "READY"), outcomes)
+            }
         }
     }
 

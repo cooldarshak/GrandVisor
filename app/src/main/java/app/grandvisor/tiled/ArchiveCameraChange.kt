@@ -653,6 +653,13 @@ internal object ArchiveCameraChange {
         return spec.startUs > positionUs && spec.startUs - positionUs > leadUs
     }
 
+    /** The incumbent can keep a local predecessor check alive. The candidate
+     * must independently prove this entry before the final selection. */
+    fun queuedLocalStart(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float,
+                         readUs: Long, reservedThroughUs: Long, starts: List<Long>): Boolean =
+        spec.adaptive && readUs >= 0 && spec.startUs > reservedThroughUs &&
+            spec.startUs in starts && unread(spec.startUs, readUs) && canArmAt(spec, positionMs, speed)
+
     fun preparationMs(durationUs: Long, speed: Float): Long {
         require(speed.isFinite() && speed > 0 && durationUs > 0)
         return (durationUs / (speed.toDouble() * 1000)).toLong().coerceIn(MIN_ADAPTIVE_PREPARATION_MS, 6_000L)
@@ -726,6 +733,7 @@ internal object ArchiveCameraChange {
         programmeReserveMs: () -> Long = { -1L },
         singleMissingReadMs: (Int) -> Long? = { null },
         firstLocalCut: (suspend (Int) -> ArchiveVideoSplice.Spec<T>?)? = null,
+        localStartQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
         current()
@@ -802,10 +810,12 @@ internal object ArchiveCameraChange {
                 if (!spec.adaptive) load(spec)
                 else loadWhileAdmissible(spec, {
                     val observed = next(minimum)
-                    // Before the replacement is indexed, next() cannot prove an
-                    // internal cut. Keep its producer alive only while the queue
-                    // has a future cut. The post-load next() must verify BOTH.
-                    if (observed?.group != spec.group && laterCutQueued(spec)) spec else observed
+                    // A local predecessor can still prove the exact queued
+                    // start. This does not admit a cold read or change its
+                    // forecast. The post-load next() must verify both inputs.
+                    if (observed?.group != spec.group &&
+                        (laterCutQueued(spec) || spec === local && spec.group < initialGroup && localStartQueued(spec)))
+                        spec else observed
                 }, current, load)
             }
             current()

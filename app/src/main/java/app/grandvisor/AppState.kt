@@ -15088,8 +15088,8 @@ class AppState(
                 earliest.group == probe && earliest.progressiveEpoch == null &&
                 host.player.totalBufferedDuration >= 8_000L) {
                 earlierLocal = graph.firstLocalCut(candidate, { host.player.currentPosition }, retained, speed,
-                    probe - 1, { host.player.totalBufferedDuration })?.takeIf {
-                    it.group == probe - 1 && it.startUs < earliest.startUs
+                    probe - 1, { host.player.totalBufferedDuration }, predecessorOnly = true)?.takeIf {
+                    it.startUs < earliest.startUs
                 }
                 current()
                 if (host.archiveVideoGraph !== graph || host.player.playbackParameters.speed != speed)
@@ -15134,6 +15134,12 @@ class AppState(
                     graph.firstLocalCut(candidate, { host.player.currentPosition }, retained, speed, minimum,
                         { host.player.totalBufferedDuration }, allowForwardRead = discardedGroup == null &&
                             !host.recoveringProgramme && !host.buffering && MediaOriginRecovery.programmeReads.get() == 0)
+            },
+            localStartQueued = { target ->
+                val queue = graph.currentQueue()
+                app.grandvisor.tiled.ArchiveCameraChange.queuedLocalStart(target, host.player.currentPosition, speed,
+                    graph.rendererReadUs, graph.localVideoSplice.reservedThroughUs,
+                    if (target.internalCut) queue.cuts else queue.parents)
             },
             next = { minimumGroup ->
                 graph.nextSplice(candidate, host.player.currentPosition, retained, speed, minimumGroup)

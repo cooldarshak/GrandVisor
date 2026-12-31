@@ -3235,6 +3235,7 @@ internal class HevcArchiveVodSession(
     internal suspend fun firstLocalCut(
         next: HevcArchiveVodSession, positionMs: () -> Long, retainedSlots: Set<Int>,
         speed: Float, minimumGroup: Int, bufferedMs: () -> Long, allowForwardRead: Boolean = false,
+        predecessorOnly: Boolean = false,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (!adaptiveVideoEligible || !next.adaptiveVideoEligible ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
@@ -3263,6 +3264,7 @@ internal class HevcArchiveVodSession(
             group.startUs + group.durationUs, retainedSlots, adaptive = true) }
         val first = earlierParent ?: hint(queue, position) ?: return null
         val group = first.group
+        if (predecessorOnly && group != minimumGroup) return null
         if (next.failedCameraProbe == group) return null
         val epoch = next.productionEpoch
         if (!first.internalCut) {
