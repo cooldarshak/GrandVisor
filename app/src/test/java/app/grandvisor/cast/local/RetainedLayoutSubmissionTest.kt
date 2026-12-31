@@ -7,6 +7,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RetainedLayoutSubmissionTest {
+    @Test fun changingTheSelectionOrLoadImmediatelyEndsTheReceiptWait() {
+        val edit = RetainedLayoutSubmission("incumbent", 7L, 2)
+        fun wait(load: String, sameSelection: Boolean, nowMs: Long) =
+            edit.waitState(load, sameSelection, 1000L, nowMs, 650L)
+        assertEquals(RetainedLayoutSubmission.Wait.CURRENT, wait("incumbent", true, 1000L))
+        assertEquals(RetainedLayoutSubmission.Wait.CURRENT, wait("incumbent", true, 1649L))
+        assertEquals(RetainedLayoutSubmission.Wait.SUPERSEDED, wait("incumbent", false, 1001L))
+        assertEquals(RetainedLayoutSubmission.Wait.SUPERSEDED, wait("replacement", true, 1001L))
+        assertEquals(RetainedLayoutSubmission.Wait.EXPIRED, wait("incumbent", true, 1650L))
+        assertEquals(RetainedLayoutSubmission.Wait.EXPIRED, wait("incumbent", true, 999L))
+    }
+
     @Test fun swappedFormatCannotCompleteMotionForAnotherInstalledSource() {
         val scene = app.grandvisor.scene.VideoScene(800f,450f,800,450,1,
             listOf(app.grandvisor.scene.VideoWindow(0,0,0f,0f,800f,450f,1f)))

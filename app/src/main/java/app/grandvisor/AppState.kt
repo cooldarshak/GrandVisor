@@ -1341,6 +1341,7 @@ class AppState(
         val submission: RetainedLayoutSubmission,
         val sentAtMs: Long,
         val scene: VideoScene,
+        val selection: List<Triple<Int, String, Boolean>>,
         val directorScene: NativeDirectorScene? = null,
     )
     private data class RetainedCastUndo(
@@ -1353,6 +1354,29 @@ class AppState(
     private val pairedMotionReceipt = app.grandvisor.cast.CastMotionReceipt()
     private val googleMotionReceipt = app.grandvisor.cast.CastMotionReceipt()
     private var pendingRetainedLayout: PendingRetainedLayout? = null
+    private fun retainedLayoutWait(pending: PendingRetainedLayout, now: Long): RetainedLayoutSubmission.Wait =
+        pending.submission.waitState(localLoadId,
+            pending.session === nativeComposedCast && pending.connection === localConnection &&
+                pending.selection == localCastSelection() && castSceneConfirmed &&
+                tiles.all { it.contentId == pending.session.contentId && pending.session.ownsInstalledOffer(it.feed.sourceStream) } &&
+                (pending.directorScene == null || nativeDirectorScene === pending.directorScene &&
+                    nativeDirectorSceneCurrent(pending.directorScene, now)),
+            pending.sentAtMs, now, CAST_RETAINED_LAYOUT_RECEIPT_MS)
+
+    private fun retireRetainedLayout(pending: PendingRetainedLayout, wait: RetainedLayoutSubmission.Wait, now: Long) {
+        if (pendingRetainedLayout !== pending || wait == RetainedLayoutSubmission.Wait.CURRENT) return
+        if (pairedMotionReceipt.cancelPending(pending.submission.revision)) {
+            if (wait == RetainedLayoutSubmission.Wait.EXPIRED)
+                cameraBinding?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
+            else cameraBinding?.cancelDispatch(pending.submission.playbackId, pending.submission.revision)
+        }
+        pendingRetainedLayout = null
+        if (pending.directorScene != null && nativeDirectorScene === pending.directorScene) {
+            nativeDirectorScene = null
+            if (wait == RetainedLayoutSubmission.Wait.EXPIRED) nativeDirectorRetryAtMs = now + SmartDirector.COOLDOWN_MS
+        }
+        android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT_RECEIPT_RETIRED revision=${pending.submission.revision} reason=$wait")
+    }
     private var retainedCastUndo: RetainedCastUndo? = null
     private var localOvertakesSupported = false
     private var localWidevineSupported = false
@@ -3163,8 +3187,13 @@ class AppState(
                         if (receipt != pending.submission || pending.connection !== localConnection ||
                             pending.session !== nativeComposedCast || !castCoordinator.accepts(receipt.playbackId) ||
                             !castSceneConfirmed) return
-                        pendingRetainedLayout = null
                         val now = android.os.SystemClock.elapsedRealtime()
+                        val wait = retainedLayoutWait(pending, now)
+                        if (wait != RetainedLayoutSubmission.Wait.CURRENT) {
+                            retireRetainedLayout(pending, wait, now)
+                            return
+                        }
+                        pendingRetainedLayout = null
                         val elapsed = now - pending.sentAtMs
                         pending.directorScene?.let { directed ->
                             if (nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now) &&
@@ -6163,6 +6192,10 @@ class AppState(
             val pulse = app.grandvisor.cast.CastScenePulse { android.os.SystemClock.elapsedRealtime() }
             try { while (nativeComposedCast === session) {
                 val layoutAtStart = castLayoutRevision.value
+                pendingRetainedLayout?.let { pending ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    retireRetainedLayout(pending, retainedLayoutWait(pending, now), now)
+                }
                 val installedOffers = tiles.isNotEmpty() && tiles.all {
                     it.contentId == session.contentId && session.ownsInstalledOffer(it.feed.sourceStream)
                 }
@@ -6201,7 +6234,8 @@ class AppState(
                                         android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(model), sourceScene = model)
                                 } else pairedMotionReceipt.cancel()
                                 pendingRetainedLayout = if (receipt != null && connection != null)
-                                    PendingRetainedLayout(session, connection, receipt, android.os.SystemClock.elapsedRealtime(), model, directed) else null
+                                    PendingRetainedLayout(session, connection, receipt, android.os.SystemClock.elapsedRealtime(),
+                                        model, localCastSelection(), directed) else null
                                 if (changesVisibility && DiagnosticLogs.recording)
                                     android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT load=$localLoadId " +
                                         "visible=${model.windows.size} installed=${model.sources}")
@@ -6215,19 +6249,8 @@ class AppState(
                 // over teardown, with a fixed fallback if its receipt is lost.
                 val pending = pendingRetainedLayout
                 val now = android.os.SystemClock.elapsedRealtime()
-                val awaitingLayout = pending != null && pending.session === session &&
-                    pending.connection === localConnection && pending.submission.playbackId == localLoadId &&
-                    now - pending.sentAtMs < CAST_RETAINED_LAYOUT_RECEIPT_MS
-                if (!awaitingLayout && pending != null && pending.session === session) {
-                    if (pairedMotionReceipt.cancelPending(pending.submission.revision))
-                        cameraBinding?.cancelDispatch(pending.submission.playbackId,pending.submission.revision)
-                    pendingRetainedLayout = null
-                    if (pending.directorScene != null) {
-                        if (nativeDirectorScene === pending.directorScene) nativeDirectorScene = null
-                        nativeDirectorRetryAtMs = now + SmartDirector.COOLDOWN_MS
-                    }
-                    android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT_RECEIPT_EXPIRED revision=${pending.submission.revision}")
-                }
+                val awaitingLayout = pending != null
+                pending?.let { pulse.wakeAt(it.sentAtMs + CAST_RETAINED_LAYOUT_RECEIPT_MS) }
                 val undo = retainedCastUndo
                 val keepForUndo = undo != null && undo.session === session && undo.playbackId == localLoadId &&
                     installedOffers && sameProgramme && !sameSelection &&

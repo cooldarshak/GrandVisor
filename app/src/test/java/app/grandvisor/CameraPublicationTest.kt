@@ -43,6 +43,23 @@ class CameraPublicationTest {
         assertFalse(pub.dispatch("load",3,now+70))
     }
 
+    @Test fun expiredLayoutCannotExtendItsWaitOrRetireANewerDispatch() {
+        val d = CameraDecision { _,_ -> -1 }
+        val now = System.nanoTime()
+        assertTrue(d.begin(11,7,now,3,route=CameraPlaybackOwner.GRANDVISOR_CAST))
+        val pub = CameraPublication(requireNotNull(d.current(11,7)),listOf(Channel("Car",2)),Any())
+        assertTrue(pub.dispatch("load",1,now+10))
+        assertTrue(pub.dispatch("load",2,now+20))
+        pub.expireDispatch("load",1)
+        pub.expireDispatch("prior-load",2)
+        assertTrue(pub.request.current())
+        pub.expireDispatch("load",2)
+        assertFalse(pub.request.current())
+        assertFalse(pub.needsDispatch())
+        assertFalse(pub.dispatch("load",3,now+30))
+        assertNull(pub.receive("load",2,now+40))
+    }
+
     @Test fun lateSendFailureCannotCancelNewRevision() {
         val gate = CastMotionReceipt()
         val receiver = Any()

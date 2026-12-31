@@ -3787,8 +3787,10 @@ class ProductionWiringTests(unittest.TestCase):
         sender = contents(base + "AppState.kt")
         received = sender.split('action == "retainedLayoutSubmitted"', 1)[1].split('action == "nativeAudioResult"', 1)[0]
         self.assertLess(received.index("receipt != pending.submission"), received.index("pendingRetainedLayout = null"))
+        self.assertLess(received.index("retainedLayoutWait(pending, now)"), received.index("pendingRetainedLayout = null"))
         queue = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
         self.assertIn("session.ownsInstalledOffer(it.feed.sourceStream)", queue)
+        self.assertLess(queue.index("retireRetainedLayout(pending,"), queue.index("val installedOffers"))
         self.assertIn("!awaitingLayout && !keepForUndo && canReplaceCastSelection()", queue)
 
     def test_paired_smart_director_projects_only_acknowledged_authorized_windows(self):
@@ -3809,7 +3811,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("installedScene = continuation.model", receiver)
         self.assertIn('put("programmeSample",JSONObject()', receiver)
         self.assertIn('body.optJSONObject("programmeSample")', sender)
-        self.assertIn("if (nativeDirectorScene === pending.directorScene) nativeDirectorScene = null", publisher)
+        self.assertIn("retireRetainedLayout(pending, retainedLayoutWait(pending, now), now)", publisher)
+        retire = sender.split("private fun retireRetainedLayout(", 1)[1].split("private var retainedCastUndo", 1)[0]
+        self.assertIn("if (pending.directorScene != null && nativeDirectorScene === pending.directorScene)", retire)
+        self.assertIn("nativeDirectorScene = null", retire)
 
     def test_camera_delivery_is_independent_of_transport_and_metering(self):
         base = "app/src/main/java/app/grandvisor/"

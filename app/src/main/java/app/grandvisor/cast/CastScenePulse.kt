@@ -15,6 +15,9 @@ internal class CastScenePulse(private val clock: () -> Long) {
     // Only timers consulted on this iteration participate in its wait.
     // Direct routes have no refresh, and a missing scene cannot be refreshed.
     private var otherDeadline = Long.MAX_VALUE
+    fun wakeAt(deadlineMs: Long) {
+        otherDeadline = minOf(otherDeadline, deadlineMs)
+    }
     fun timingDue(period: Long): Boolean {
         val now = clock()
         if (now < nextTiming) return false
@@ -25,13 +28,13 @@ internal class CastScenePulse(private val clock: () -> Long) {
         val now = clock()
         val due = now >= nextRefresh
         if (due) nextRefresh = now + periodMs
-        otherDeadline = minOf(otherDeadline, nextRefresh)
+        wakeAt(nextRefresh)
         return due
     }
     fun warningDue(): Boolean {
         if (!warningPending) return false
         if (clock() - started < 15000L) {
-            otherDeadline = minOf(otherDeadline, started + 15000L)
+            wakeAt(started + 15000L)
             return false
         }
         warningPending = false

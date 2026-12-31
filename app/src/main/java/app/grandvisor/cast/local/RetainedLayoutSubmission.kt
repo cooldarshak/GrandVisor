@@ -17,6 +17,16 @@ internal data class RetainedLayoutSubmission(val playbackId: String, val revisio
         .put("layoutRevision", revision)
         .put("visibleWindows", visibleWindows)
 
+    enum class Wait { CURRENT, SUPERSEDED, EXPIRED }
+
+    /** The grace period belongs to the exact scene and receiver load sent. */
+    fun waitState(activeLoad: String, sameOwnerAndSelection: Boolean,
+                  sentAtMs: Long, nowMs: Long, timeoutMs: Long): Wait = when {
+        activeLoad != playbackId || !sameOwnerAndSelection -> Wait.SUPERSEDED
+        sentAtMs < 0L || nowMs < sentAtMs || nowMs - sentAtMs >= timeoutMs -> Wait.EXPIRED
+        else -> Wait.CURRENT
+    }
+
     companion object {
         fun revision(message: JSONObject): Long? = when (val value = message.opt("layoutRevision")) {
             is Int -> value.toLong().takeIf { it > 0 }

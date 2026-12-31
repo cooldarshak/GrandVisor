@@ -28,6 +28,13 @@ internal class CameraPublication(
         loadId = ""
     }
 
+    /** The retained-layout grace has already elapsed. A receipt probe for
+     * this intent must not start another wait for the same layout. */
+    fun expireDispatch(load: String, version: Long) {
+        if (complete || revision != version || load != loadId) return
+        if (request.retireRevision(version, remote = true)) complete = true
+    }
+
     fun dispatch(load: String, version: Long, nowNs: Long): Boolean {
         if (complete || !request.current() || load.isBlank() || version <= revision || nowNs < request.signal) return false
         if (revision > 0 && load != loadId) return false
