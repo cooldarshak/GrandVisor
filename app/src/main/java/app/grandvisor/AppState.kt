@@ -1495,6 +1495,13 @@ class AppState(
     private val googleReserveRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val pairedClockRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val castLayoutRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    // Receiver progress can unblock a sender without changing geometry or
+    // invalidating a local picture receipt or in-flight quality check.
+    private val castSceneWake = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    private fun advanceCastLayout() {
+        castLayoutRevision.value++
+        castSceneWake.value++
+    }
     private var castRemoteBuffering = false
     private var localReceiverDecoderReceipt: Pair<app.grandvisor.cast.local.ReceiverDecoderReceipt,Long>? = null
     private var googleHasPlayed by mutableStateOf(false)
@@ -1815,6 +1822,7 @@ class AppState(
             if (usesLayoutCastReceiver && !castSceneConfirmed &&
                 app.grandvisor.cast.CastRecoveryPolicy.matchesRenderingAck(googleLoadId, googleRenderingAckId)) {
                 castSceneConfirmed = true
+                castSceneWake.value++
                 castStatus = "TV receiver is rendering the phone video layout."
                 message = castStatus
             }
@@ -3254,6 +3262,7 @@ class AppState(
                         } else null
                         android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT_CONFIRMED load=${receipt.playbackId} " +
                             "revision=${receipt.revision} visible=${receipt.visibleWindows} elapsedMs=$elapsed physicalPresentation=NOT_MEASURED")
+                        castSceneWake.value++
                         return
                     }
                     if (action == "nativeAudioResult") {
@@ -3361,6 +3370,7 @@ class AppState(
                     retainedLocalLoad = null
                     rejectedLocalSelection = null
                     localLoadWatchdog?.cancel(); localLoadWatchdog = null
+                    val firstConfirmation = !castSceneConfirmed
                     castSceneConfirmed = true
                     reconnectingDirect = null
                     val preparedDirector = nativeDirectorPreflight
@@ -3394,6 +3404,7 @@ class AppState(
                     val wanted = tiles.firstOrNull { it.audible }
                     if (native != null && wanted != null && wanted.feed.sourceStream.profileLabel != native.audioLabel)
                         setAudio(wanted)
+                    if (firstConfirmation) castSceneWake.value++
                 }
                 protocol.PLAYBACK_UPDATE -> if (localReady && body != null) {
                     val packetId = if (body.has("playbackId")) body.optString("playbackId") else null
@@ -6224,7 +6235,7 @@ class AppState(
             var previous: VideoScene? = null
             val pulse = app.grandvisor.cast.CastScenePulse { android.os.SystemClock.elapsedRealtime() }
             try { while (nativeComposedCast === session) {
-                val layoutAtStart = castLayoutRevision.value
+                val wakeAtStart = castSceneWake.value
                 pendingRetainedLayout?.let { pending ->
                     val now = android.os.SystemClock.elapsedRealtime()
                     retireRetainedLayout(pending, retainedLayoutWait(pending, now), now)
@@ -6294,7 +6305,7 @@ class AppState(
                 if ((!sameSelection || !sameProgramme) && !awaitingLayout && !keepForUndo && canReplaceCastSelection())
                     prepareFullSceneCast(true)
                 if (pulse.timingDue(100L)) publishLocalCastTiming(timing, session.contentId)
-                pulse.await(castLayoutRevision, layoutAtStart)
+                pulse.await(castSceneWake, wakeAtStart)
             } } finally { timing.close() }
         }
     }
@@ -6431,7 +6442,7 @@ class AppState(
                 }
             }
             try { while (castRelay === relay) {
-                val layoutAtStart = castLayoutRevision.value
+                val wakeAtStart = castSceneWake.value
                 val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
                 val programmeChanged = programme in relay.session.audioUris && programme != relay.programmeLabel
                 if (programmeChanged || tiles.map { it.feed.sourceStream.profileLabel }.toSet() != relay.session.sourceLabels.toSet()) {
@@ -6466,10 +6477,16 @@ class AppState(
                             // Install before registering the callback, which can run inline.
                             last = scene
                             fun failed() {
-                                if (retry == null && castRelay === relay && googleCastSession === sender &&
+                                if (retry == null && !localChosen && castRelay === relay && googleCastSession === sender &&
                                     googleLoadId == load && googleMotionReceipt.cancelPending(revision)) {
-                                    cameraBinding?.cancelDispatch(load, revision)
                                     last = null
+                                    val binding = cameraBinding
+                                    if (binding?.cancelDispatch(load, revision) == true &&
+                                        binding.takeEarlyRetry(System.nanoTime())) {
+                                        if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
+                                            "CAST_SCENE_EARLY_RETRY route=GOOGLE revision=$revision")
+                                        castSceneWake.value++
+                                    }
                                 }
                             }
                             try {
@@ -6493,7 +6510,7 @@ class AppState(
                     castStatus = "TV has not confirmed layout rendering. Check the TV receiver screen and retry casting."
                     message = castStatus
                 }
-                pulse.await(castLayoutRevision, layoutAtStart)
+                pulse.await(castSceneWake, wakeAtStart)
             } } finally {
                 recovery.cancel()
                 timing.close()
@@ -13326,7 +13343,7 @@ class AppState(
         cameraBinding = cameraDecisions.current(contentId,hudClockEpoch)?.let {
             CameraPublication(it, channels, receiver)
         }
-        if (castPlaybackHandedOff) castLayoutRevision.value++
+        if (castPlaybackHandedOff) advanceCastLayout()
         singleDecoderScenePlayer?.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
         // A new tap can beat the 200 ms trace finalizer after frames already
         // arrived. Preserve that evidence instead of classifying a completed edit as cancelled.
@@ -21860,7 +21877,7 @@ class AppState(
         set(value) {
             if (directedCastLayout === value) return
             directedCastLayout = value
-            castLayoutRevision.value++
+            advanceCastLayout()
         }
     private var nativeDirectorRetryAtMs = 0L
     internal var directorCoverageNotice by mutableStateOf<String?>(null)
@@ -25954,7 +25971,7 @@ class AppState(
                 pendingLayoutSignal = null
                 bindSolvedLayout(signal,castLayoutRevision.value+1L)
             }
-            castLayoutRevision.value++
+            advanceCastLayout()
             if (beforeMap != null) {
                 val after = activeMapPanel.let { Area(it.x, it.y, it.w, it.h) }
                 if (after != beforeMap) android.util.Log.i("PitwallLayout",

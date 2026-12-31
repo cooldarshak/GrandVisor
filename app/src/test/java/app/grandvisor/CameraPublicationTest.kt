@@ -108,6 +108,33 @@ class CameraPublicationTest {
         }
     }
 
+    @Test fun onlyOneFailedSendWakesTheSenderWithinTheOriginalCameraDeadline() {
+        val decision = CameraDecision { _, _ -> -1 }
+        val signal = System.nanoTime() - 1_000_000L
+        val channels = listOf(Channel("Car",2))
+        assertTrue(decision.begin(11,7,signal,3,route=CameraPlaybackOwner.GOOGLE_CAST))
+        val request = requireNotNull(decision.current(11,7))
+        val publication = CameraPublication(request, channels, Any())
+        assertFalse(publication.takeEarlyRetry(signal+5))
+        assertTrue(publication.dispatch("load",1,signal+10))
+        assertFalse(publication.cancelDispatch("superseded load",1))
+        assertFalse(publication.takeEarlyRetry(signal+15))
+        assertTrue(publication.cancelDispatch("load",1))
+        assertFalse(publication.takeEarlyRetry(signal+9))
+        assertTrue(publication.takeEarlyRetry(signal+20))
+        assertTrue(publication.dispatch("load",2,signal+30))
+        assertTrue(publication.cancelDispatch("load",2))
+        assertFalse(publication.takeEarlyRetry(signal+40))
+        assertTrue(publication.needsDispatch())
+
+        assertTrue(decision.begin(11,7,signal,3,route=CameraPlaybackOwner.GOOGLE_CAST))
+        val late = CameraPublication(requireNotNull(decision.current(11,7)), channels, Any())
+        assertTrue(late.dispatch("load",3,signal+50))
+        assertTrue(late.cancelDispatch("load",3))
+        assertFalse(late.takeEarlyRetry(late.request.deadline))
+        assertTrue(late.needsDispatch())
+    }
+
     @Test fun wakeBeforeOrDuringWaitNeverAdvancesWarningOrTelemetry() = runBlocking {
         var now = 10L
         val pulse = CastScenePulse { now }

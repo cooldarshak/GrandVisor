@@ -14,6 +14,7 @@ internal class CameraPublication(
     private var loadId = ""
     private var pending = false
     private var complete = false
+    private var earlyRetryUsed = false
 
     fun matches(content: Long, epoch: Long, selected: List<Channel>, receiver: Any?): Boolean =
         request.current() && request.content == content && request.epoch == epoch &&
@@ -22,9 +23,19 @@ internal class CameraPublication(
 
     fun needsDispatch() = !complete && !pending && request.current()
 
-    fun cancelDispatch(load: String, version: Long) {
-        if (complete || !pending || revision != version || load != loadId) return
-        if (request.withdrawRevision(version, remote = true)) pending = false
+    fun cancelDispatch(load: String, version: Long): Boolean {
+        if (complete || !pending || revision != version || load != loadId) return false
+        if (!request.withdrawRevision(version, remote = true)) return false
+        pending = false
+        return true
+    }
+
+    // Only the first confirmed send failure may wake the sender ahead of
+    // its normal cadence. A repeated failure still gets the ordinary retry.
+    fun takeEarlyRetry(nowNs: Long): Boolean {
+        if (!needsDispatch() || revision <= 0 || earlyRetryUsed || nowNs !in sentNs until request.deadline) return false
+        earlyRetryUsed = true
+        return true
     }
 
     /** The retained-layout grace has already elapsed. A receipt probe for

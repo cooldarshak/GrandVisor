@@ -399,6 +399,8 @@ class A11RegressionTest(unittest.TestCase):
                 "A11_SUBMISSION trace=1 cutUs=12 epoch=55 outcome=SUPERSEDED",
                 "A11_SUBMISSION trace=2 cutUs=50 epoch=null outcome=MOVING_REQUESTED_ATLAS",
                 "A11_WORKER driver=4 state=GRANTED elapsedMs=17",
+                "CAST_SCENE_EARLY_RETRY route=GOOGLE revision=15",
+                "CAST_SCENE_EARLY_RETRY route=GOOGLE revision=-1",
                 "=== CONTEXT FROM PRIOR SEGMENTS",
                 "A11_SUBMISSION trace=2 cutUs=50 epoch=null outcome=MOVING_REQUESTED_ATLAS"]
         counts = report(rows)["deliveryLogCounts"]
@@ -407,3 +409,5 @@ class A11RegressionTest(unittest.TestCase):
         self.assertNotIn("progressiveMovingAtlas", counts)
         self.assertEqual(1, counts["ordinaryMovingAtlas"])
         self.assertEqual(1, counts["workerGranted"])
+        self.assertEqual(1, counts["googleSceneEarlyRetries"])
+        self.assertNotIn("receiverDrawIntervals", counts)

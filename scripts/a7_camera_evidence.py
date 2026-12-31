@@ -416,6 +416,8 @@ def report(source):
             stages["receiverDrawIntervals"] += 1
             if re.search(r"\b(?:(?:drops|underruns)=[1-9]\d*|sameDecoder=false|audioEnabled=false)\b", line):
                 stages["receiverDrawWarnings"] += 1
+        if re.search(r"\bCAST_SCENE_EARLY_RETRY route=GOOGLE revision=[1-9]\d{0,18}(?:\s|$)", line):
+            stages["googleSceneEarlyRetries"] += 1
         if "A11_WORKER " in line:
             status = re.search(r"\bstate=(WAITING|GRANTED|DEFERRED|DUPLICATE|FAILED|CANCELLED|TIMEOUT|RETURNED)\b", line)
             if status:
