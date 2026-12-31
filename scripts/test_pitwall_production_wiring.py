@@ -1407,7 +1407,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("host.hasRenderedFirstFrame",admissible)
         self.assertIn("survivor.feed.sourceStream.profileLabel in atlas.sourceLabels",admissible)
         batch=state.split("fun applyPickedFeedBatch(",1)[1].split("private fun startArchiveSingleDecoderComposition(",1)[0]
-        self.assertIn("startWithVideo=false",batch)
+        self.assertIn("newArchiveEditFeed(contentId, stream, start, prospectiveKeepHost)",batch)
         self.assertIn("it.playerOrNull?.playWhenReady=false",batch)
         self.assertLess(batch.index("configureStagedPlaybackOwner(feed,register)"),batch.index("trackDeferredSource(it,contentId,channel)"))
         self.assertIn("it.setAudible(false)",batch)
@@ -1433,7 +1433,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("remaining.channel==channel&&!castingActive&&!castBusy&&!castPlaybackHandedOff",remove)
         self.assertLess(remove.index("if (stillSingle() && playOfferEpoch.owns(ticket) && api === owner"),remove.index("sessions.remove(remaining.contentId)"))
         self.assertIn("if (it !== directPreview", add)
-        self.assertIn("deferClearOrdinaryPrepare=deferOrdinaryClearSource(keepFiniteHost,stream)",add)
+        self.assertIn("newArchiveEditFeed(contentId, stream, startAt ?: C.TIME_UNSET, keepFiniteHost)",add)
         self.assertIn("feed.playerOrNull?.playWhenReady=false",add)
         switch = state.split("fun switchFeed(", 1)[1].split("fun chooseLayout(", 1)[0]
         self.assertIn("if (singleDecoderSceneActive || protectedRollingSceneActive)", switch)
@@ -1447,7 +1447,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (!captureOwnsPicker) pickerArchive?.close()", completion)
         self.assertIn("tile.channel==requestedChannel", switch)
         self.assertIn("startWithVideo = false", switch)
-        self.assertLess(switch.index("val feed = preloaded ?: newFeed("), switch.index("restoreCompositionForSelection("))
+        self.assertLess(switch.index("val feed = preloaded ?: newArchiveEditFeed("),
+                        switch.index("restoreCompositionForSelection("))
         verified_preload = switch.split("val verifiedPreload =", 1)[1].split("val old = requestedOwner", 1)[0]
         self.assertIn("it.stream == stream && it.prepared && it.valid() && tiles.size == 1", verified_preload)
         self.assertIn("!singleDecoderSceneActive && !protectedRollingSceneActive", verified_preload)
@@ -1608,6 +1609,27 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('restoreDeferredOrdinaryRoute("rolling playback")',state)
         self.assertIn('restoreDeferredOrdinaryRoute("Cast",routeCurrent=',state)
 
+    def test_retained_clear_camera_edits_admit_descriptors_without_creating_parked_players(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        policy = state.split("private fun deferOrdinaryClearSource(", 1)[1].split(
+            "private val directorAndroidOutput", 1)[0]
+        self.assertIn("keepHost && singleDecoderSceneActive && !protectedRollingSceneActive", policy)
+        self.assertIn("stream.licenseUrl == null", policy)
+        factory = state.split("private fun newArchiveEditFeed(", 1)[1].split("private fun makeFeed(", 1)[0]
+        self.assertIn("startWithVideo = false", factory)
+        self.assertIn("deferOrdinaryClearSource(keepFiniteHost, stream)", factory)
+        self.assertIn("deferClearOrdinaryPrepare = defer, installedProjection = defer", factory)
+        for call in (
+            "newArchiveEditFeed(contentId, stream, start, prospectiveKeepHost)",
+            "newArchiveEditFeed(contentId, stream, startAt ?: C.TIME_UNSET, keepFiniteHost)",
+            "preloaded ?: newArchiveEditFeed(tile.contentId, stream, start, keepFiniteHost)",
+        ):
+            self.assertIn(call, state)
+        projection = state.split("private fun projectFiniteArchiveSelection(", 1)[1].split(
+            "private fun currentCameraRetirement(", 1)[0]
+        self.assertIn("installedProjection = adaptive)", projection)
+        self.assertIn("trackDeferredSource(feed, contentId, hidden.channel)", projection)
+
     def test_plan_r_batch_picker_and_rolling_controls(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
         picker = state.split("fun watchPicked(",1)[1].split("fun applyPickedFeedBatch(",1)[0]
@@ -1621,7 +1643,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(batch.index('if(!ready)throw IOException("Replacement timelines are not ready; previous playback retained")'),batch.index("restoreCompositionForSelection("))
         self.assertIn("origin==candidate.windowStartMs()",batch)
         self.assertIn("if(!currentBatch())throw kotlinx.coroutines.CancellationException",batch)
-        self.assertIn("startWithVideo=false",batch)
+        self.assertIn("newArchiveEditFeed(contentId, stream, start, prospectiveKeepHost)",batch)
         self.assertLess(batch.index("tile.feed.release()"),batch.index("tile.feed = replacement.second"))
         self.assertIn("currentSelection()",batch)
         self.assertIn("if (isLive) C.TIME_UNSET else castFramePositionMs.coerceAtLeast(0L)",batch)

@@ -14167,7 +14167,7 @@ class AppState(
         try {
             restored.forEach { hidden ->
                 val feed = newFeed(hidden.offer, startWithVideo = false, deferClearOrdinaryPrepare = true,
-                    installedProjection = adaptive && !controlledPlaybackExperiment)
+                    installedProjection = adaptive)
                 staged += Tile(hidden.id, contentId, hidden.channel, feed)
                 trackDeferredSource(feed, contentId, hidden.channel)
                 feed.setAudible(false)
@@ -14941,9 +14941,7 @@ class AppState(
             val deferredReplacements = linkedMapOf<Tile,Pair<Channel,PlayInfo>>()
             val deferredAdds = mutableListOf<Pair<Channel,PlayInfo>>()
             fun stage(channel:Channel, stream:PlayInfo, register:(FeedPlayer)->Unit):FeedPlayer {
-                val feed = newFeed(stream,start,startWithVideo=false,
-                    preferFastStart=contentId in knownArchiveContentIds,
-                    deferClearOrdinaryPrepare=deferOrdinaryClearSource(prospectiveKeepHost,stream))
+                val feed = newArchiveEditFeed(contentId, stream, start, prospectiveKeepHost)
                 return configureStagedPlaybackOwner(feed,register) {
                     trackDeferredSource(it,contentId,channel)
                     it.playerOrNull?.playWhenReady=false
@@ -15067,9 +15065,8 @@ class AppState(
                         }
                     }
                 }
-                // Tile currently requires a FeedPlayer. Materialize idle shells
-                // only after the incumbent and exact selection were rechecked;
-                // never open their source manifests on this retained route.
+                // Attach the authorized source descriptors only after the
+                // incumbent and exact selection were rechecked.
                 if (!currentSelection()) throw kotlinx.coroutines.CancellationException("Batch selection superseded")
                 deferredReplacements.forEach { (tile, offer) ->
                     stage(offer.first,offer.second) { staged[tile] = offer.first to it }
@@ -20675,9 +20672,8 @@ class AppState(
             }
             // Prepare new owners before revoking an already rendered decoder.
             if(preparingSingle&&!first){
-                fun stage(stream:PlayInfo):FeedPlayer=newFeed(stream,startAt?:C.TIME_UNSET,
-                    startWithVideo=false,preferFastStart=contentId in knownArchiveContentIds,
-                    deferClearOrdinaryPrepare=deferOrdinaryClearSource(keepFiniteHost,stream))
+                fun stage(stream: PlayInfo): FeedPlayer =
+                    newArchiveEditFeed(contentId, stream, startAt ?: C.TIME_UNSET, keepFiniteHost)
                 streams.forEach{(channel,stream)->
                     val feed=stage(stream)
                     staged[channel]=feed
@@ -20938,6 +20934,16 @@ class AppState(
             deferClearOrdinaryPrepare = deferClearOrdinaryPrepare, concreteOwner = concreteOwner,
             installedProjection = installedProjection, avcStandbyPreparing = avcStandbyPreparing)
         return configureNewPlaybackOwner(feed, { it.release() }) { it.setBaseSpeed(playbackSpeed) }
+    }
+
+    private fun newArchiveEditFeed(contentId: Long, stream: PlayInfo, startMs: Long,
+                                   keepFiniteHost: Boolean): FeedPlayer {
+        // The verified clear atlas supplies the picture. A source descriptor
+        // can later materialize through the authorized handoff if needed.
+        val defer = deferOrdinaryClearSource(keepFiniteHost, stream)
+        return newFeed(stream, startMs, startWithVideo = false,
+            preferFastStart = contentId in knownArchiveContentIds,
+            deferClearOrdinaryPrepare = defer, installedProjection = defer)
     }
 
     private fun makeFeed(stream: PlayInfo, startMs: Long, startWithVideo: Boolean, preferFastStart: Boolean = false,
@@ -25502,9 +25508,7 @@ class AppState(
             }
             if (preloaded == null) directCandidate?.close()
             else actionTrace?.directPreloadConsumed()
-            val feed = preloaded ?: newFeed(stream, start, startWithVideo = false,
-                preferFastStart = tile.contentId in knownArchiveContentIds,
-                deferClearOrdinaryPrepare=deferOrdinaryClearSource(keepFiniteHost,stream))
+            val feed = preloaded ?: newArchiveEditFeed(tile.contentId, stream, start, keepFiniteHost)
             try {
                 trackDeferredSource(feed, tile.contentId, channel)
                 if (preloaded != null) feed.setBaseSpeed(playbackSpeed)
