@@ -21,7 +21,9 @@ import app.grandvisor.MediaMemoryAccounting
 import app.grandvisor.tiled.CmafHttpReader
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
@@ -57,10 +59,13 @@ internal class ReceiverManifestSignal {
  * decryption. A stale or mismatched read uses the normal network loader. */
 @OptIn(UnstableApi::class)
 internal class ReceiverReplayStartup(
+    private val progressiveScope: CoroutineScope? = null,
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) : AutoCloseable {
     private data class Entry(val bytes: ByteArray, val expiresAtMs: Long)
     private val staged = LinkedHashMap<Uri, Entry>()
+    private var mediaRead: ReceiverProgressiveRead? = null
+    private var mediaExpiresAtMs = 0L
     private val motion = Mutex()
     private var accepting = true
     private var closed = false
@@ -160,8 +165,29 @@ internal class ReceiverReplayStartup(
         val video = startup.video
         if (video != null && videoFactory != null) launch {
             val bodyLimit = videoBudget().coerceIn(0, MAX_MOTION_BYTES) - playlistBytes - AUDIO_BYTES - VIDEO_INIT_BYTES
-            if (bodyLimit > 0) runInterruptible(Dispatchers.IO) {
-                fill(listOf(video), SharedMotionBudget(videoFactory, bodyLimit), bodyLimit)
+            if (bodyLimit > 0) stageArchiveVideo(video, videoFactory, bodyLimit)
+        }
+    }
+
+    private suspend fun stageArchiveVideo(uri: Uri, factory: DataSource.Factory, limit: Int) {
+        val scope = progressiveScope
+        if (scope == null) {
+            runInterruptible(Dispatchers.IO) { fill(listOf(uri), SharedMotionBudget(factory, limit), limit) }
+            return
+        }
+        val read = synchronized(this) {
+            if (!mayStage(uri) || mediaRead != null) return
+            mediaExpiresAtMs = now() + MAX_AGE_MS
+            ReceiverProgressiveRead(uri, factory, limit, scope).also { mediaRead = it }
+        }
+        try {
+            read.stage()
+        } finally {
+            synchronized(this) {
+                if (mediaRead === read && accepting && !read.complete()) {
+                    mediaRead = null
+                    read.close()
+                }
             }
         }
     }
@@ -416,6 +442,7 @@ internal class ReceiverReplayStartup(
     }
 
     @Synchronized fun resident(uri: Uri): Boolean {
+        if (now() < mediaExpiresAtMs && mediaRead?.let { it.uri == uri && it.complete() } == true) return true
         val entry = staged[uri] ?: return false
         if (!closed && now() < entry.expiresAtMs) return true
         staged.remove(uri)
@@ -434,15 +461,32 @@ internal class ReceiverReplayStartup(
 
     @Synchronized fun seal(): Int {
         accepting = false
-        return staged.values.sumOf { it.bytes.size }
+        val ready = if (now() < mediaExpiresAtMs) mediaRead?.readyBytes() ?: 0 else 0
+        if (ready == 0) {
+            mediaRead?.close()
+            mediaRead = null
+        }
+        return staged.values.sumOf { it.bytes.size } + ready
     }
 
+    private fun ordinaryFullRead(spec: DataSpec): Boolean =
+        spec.httpMethod == DataSpec.HTTP_METHOD_GET && spec.httpBody == null &&
+            spec.position == 0L && spec.length == C.LENGTH_UNSET.toLong() && spec.httpRequestHeaders.isEmpty()
+
     @Synchronized private fun claim(spec: DataSpec): ByteArray? {
-        if (closed || spec.httpMethod != DataSpec.HTTP_METHOD_GET || spec.httpBody != null ||
-            spec.position != 0L || spec.length != C.LENGTH_UNSET.toLong() || spec.httpRequestHeaders.isNotEmpty()) return null
+        if (closed || !ordinaryFullRead(spec)) return null
         val entry = staged.remove(spec.uri) ?: return null
         if (now() < entry.expiresAtMs) return entry.bytes
         release(entry.bytes)
+        return null
+    }
+
+    @Synchronized private fun claimMedia(spec: DataSpec): ReceiverProgressiveRead? {
+        if (closed || accepting || spec.uriPositionOffset != 0L || !ordinaryFullRead(spec)) return null
+        val read = mediaRead?.takeIf { it.uri == spec.uri } ?: return null
+        mediaRead = null
+        if (now() < mediaExpiresAtMs && read.readyBytes() > 0) return read
+        read.close()
         return null
     }
 
@@ -464,6 +508,20 @@ internal class ReceiverReplayStartup(
                 val bytes = claim(dataSpec)
                 payload = bytes
                 return try {
+                    if (bytes == null) claimMedia(dataSpec)?.let { read ->
+                        val next = read.playerSource()
+                        owner = next
+                        listeners.forEach(next::addTransferListener)
+                        val length = try { next.open(dataSpec) } catch (_: IOException) {
+                            owner = null
+                            next.close()
+                            null
+                        }
+                        if (length != null) {
+                            onPreparedRead(dataSpec.uri)
+                            return length
+                        }
+                    }
                     val next = if (bytes == null) network.createDataSource() else ByteArrayDataSource(bytes)
                     owner = next
                     listeners.forEach(next::addTransferListener)
@@ -492,6 +550,8 @@ internal class ReceiverReplayStartup(
 
     @Synchronized override fun close() {
         closed = true
+        mediaRead?.close()
+        mediaRead = null
         staged.values.forEach { release(it.bytes) }
         staged.clear()
     }

@@ -269,8 +269,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         val clockEpoch: Long,
         val network: DefaultNetworkEpochReducer.Snapshot,
         val startedMs: Long,
+        progressiveScope: kotlinx.coroutines.CoroutineScope?,
     ) : AutoCloseable {
-        val cache = ReceiverReplayStartup()
+        val cache = ReceiverReplayStartup(progressiveScope)
         val manifest = ReceiverManifestSignal()
         var cutResources: ReceiverReplayStartup.CutResources? = null
         var worker: Job? = null
@@ -1121,7 +1122,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         retireEarlyReplay()
         val factory = relayDataFactory(body, preflight = true)
         val early = EarlyReplayPreparation(key, owner, current, grant, loadEpoch, timingState.clockEpoch,
-            network, SystemClock.elapsedRealtime())
+            network, SystemClock.elapsedRealtime(), lifecycleScope.takeIf { key is PairedArchivePreparationKey })
         earlyReplayPreparation = early
         early.expiry = lifecycleScope.launch {
             delay(ReceiverReplayStartup.MAX_AGE_MS)

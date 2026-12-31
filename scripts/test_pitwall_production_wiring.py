@@ -3191,6 +3191,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(commit.index("early?.worker?.cancel()"), commit.index("stopPlayback()"))
         self.assertNotIn("early?.worker?.join", commit)
         self.assertIn("step=VIDEO_USED", receiver)
+        self.assertIn("lifecycleScope.takeIf { key is PairedArchivePreparationKey }", receiver)
+        cache = contents(base + "ReceiverReplayStartup.kt")
+        self.assertIn("spec.uriPositionOffset != 0L || !ordinaryFullRead(spec)", cache)
+        self.assertIn("now() < mediaExpiresAtMs && read.readyBytes() > 0", cache)
+        transfer = contents(base + "ReceiverProgressiveRead.kt")
+        self.assertIn("source.uri != uri || length !in 1L..byteLimit.toLong()", transfer)
+        self.assertIn("available < bytes.size && !reportedEarly", transfer)
 
     def test_paired_native_preflight_reuses_only_the_exact_authorized_joint_cut(self):
         base = "app/src/main/java/app/grandvisor/cast/local/"

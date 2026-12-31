@@ -8,9 +8,15 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -220,6 +226,155 @@ class ReceiverReplayWindowTest {
             "#EXT-X-KEY:METHOD=AES-128,URI=\"private-key\"\n#EXTINF")
         ReceiverReplayStartup { 0L }.use { cache -> assertNull(cache.prepareArchiveHls(entry, factory) { 1_920L }) }
         assertFalse(opened.contains("private-key"))
+    }
+
+    @Test fun pairedArchivePlaysTheSameRelayResponseBeforeItsTailArrives() = runBlocking {
+        val video = Uri.parse("https://example.test/relay/s-1.m4s")
+        val media = byteArrayOf(11, 22, 33, 44, 55, 66)
+        val waitingForTail = CompletableDeferred<Unit>()
+        val releaseTail = java.util.concurrent.CountDownLatch(1)
+        val networkOpens = java.util.concurrent.atomic.AtomicInteger()
+        val preflight = DataSource.Factory {
+            val source = ByteArrayDataSource(media)
+            object : DataSource by source {
+                override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                    if (offset == 3) {
+                        waitingForTail.complete(Unit)
+                        check(releaseTail.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    return source.read(target, offset, if (offset == 0) minOf(length, 3) else length)
+                }
+            }
+        }
+        val network = DataSource.Factory {
+            networkOpens.incrementAndGet()
+            ByteArrayDataSource(media)
+        }
+        ReceiverReplayStartup(progressiveScope = this) { 0L }.use { cache ->
+            val warming = async {
+                cache.prepareArchiveResources(ReceiverReplayStartup.ArchiveStartup(emptySet(), video), preflight, preflight) {
+                    2 * 1024 * 1024
+                }
+            }
+            val player = cache.factory(network).createDataSource()
+            val spec = DataSpec.Builder().setUri(video).build()
+            try {
+                withTimeout(5_000L) { waitingForTail.await() }
+                assertFalse(cache.resident(video))
+                assertEquals(3, cache.seal())
+                warming.cancelAndJoin()
+                cache.factory(network).createDataSource().let { other ->
+                    try { other.open(spec.subrange(1)) } finally { other.close() }
+                }
+                assertEquals(6L, player.open(spec))
+                assertEquals(video, player.uri)
+                val output = ByteArray(6)
+                assertEquals(3, withTimeout(2_000L) {
+                    runInterruptible(Dispatchers.IO) { player.read(output, 0, output.size) }
+                })
+                assertEquals(1L, releaseTail.count)
+                assertEquals(1, networkOpens.get())
+                // Closing the unclaimed cache cannot close the current loader.
+                cache.close()
+                releaseTail.countDown()
+                withTimeout(2_000L) {
+                    runInterruptible(Dispatchers.IO) {
+                        assertEquals(3, player.read(output, 3, 3))
+                        assertEquals(C.RESULT_END_OF_INPUT, player.read(ByteArray(1), 0, 1))
+                    }
+                }
+                assertArrayEquals(media, output)
+                assertEquals(1, networkOpens.get())
+            } finally {
+                releaseTail.countDown()
+                player.close()
+                warming.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun pairedArchiveFallsBackWhenThePreparedResponseHasNoBytesAtLoad() = runBlocking {
+        val video = Uri.parse("https://example.test/relay/s-1.m4s")
+        val started = CompletableDeferred<Unit>()
+        val releaseRead = java.util.concurrent.CountDownLatch(1)
+        val preflightClosed = CompletableDeferred<Unit>()
+        val preflight = DataSource.Factory {
+            val source = ByteArrayDataSource(byteArrayOf(1))
+            object : DataSource by source {
+                override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                    started.complete(Unit)
+                    check(releaseRead.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    return source.read(target, offset, length)
+                }
+
+                override fun close() {
+                    source.close()
+                    preflightClosed.complete(Unit)
+                }
+            }
+        }
+        ReceiverReplayStartup(progressiveScope = this) { 0L }.use { cache ->
+            val warming = async {
+                cache.prepareArchiveResources(ReceiverReplayStartup.ArchiveStartup(emptySet(), video), preflight, preflight) {
+                    2 * 1024 * 1024
+                }
+            }
+            val player = cache.factory(DataSource.Factory { ByteArrayDataSource(byteArrayOf(2)) }).createDataSource()
+            try {
+                withTimeout(5_000L) { started.await() }
+                assertEquals(0, cache.seal())
+                assertEquals(1L, player.open(DataSpec.Builder().setUri(video).build()))
+                val output = ByteArray(1)
+                assertEquals(1, player.read(output, 0, 1))
+                assertArrayEquals(byteArrayOf(2), output)
+                withTimeout(2_000L) { preflightClosed.await() }
+            } finally {
+                releaseRead.countDown()
+                player.close()
+                warming.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun anAdoptedRelayResponseReportsATruncatedTailInsteadOfCleanEof() = runBlocking {
+        val video = Uri.parse("https://example.test/relay/s-1.m4s")
+        val waiting = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val network = DataSource.Factory {
+            val source = ByteArrayDataSource(byteArrayOf(7))
+            object : DataSource by source {
+                override fun open(spec: DataSpec): Long {
+                    source.open(spec)
+                    return 2L
+                }
+
+                override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                    if (offset > 0) {
+                        waiting.complete(Unit)
+                        check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    return source.read(target, offset, length)
+                }
+            }
+        }
+        ReceiverProgressiveRead(video, network, 1_024, this).use { transfer ->
+            val warm = async { transfer.stage() }
+            val player = transfer.playerSource()
+            try {
+                withTimeout(5_000L) { waiting.await() }
+                assertEquals(2L, player.open(DataSpec.Builder().setUri(video).build()))
+                assertEquals(1, player.read(ByteArray(1), 0, 1))
+                release.countDown()
+                val failure = withTimeout(2_000L) {
+                    runInterruptible(Dispatchers.IO) { runCatching { player.read(ByteArray(1), 0, 1) }.exceptionOrNull() }
+                }
+                assertTrue(failure is java.io.EOFException)
+            } finally {
+                release.countDown()
+                player.close()
+                warm.cancelAndJoin()
+            }
+        }
     }
 
     @Test fun preparesOneManifestAndOnlyTheExactProgrammeInitializersBeforeFinalPlayback() = runBlocking {
