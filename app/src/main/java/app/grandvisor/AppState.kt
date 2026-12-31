@@ -4,6 +4,7 @@ import app.grandvisor.tiled.ArchiveCameraChange.Block as CameraBlock
 
 import app.grandvisor.cast.LocalCastMedia
 import app.grandvisor.cast.CastRecoveryPolicy
+import app.grandvisor.cast.CastTimingWorker
 import app.grandvisor.cast.local.ExternalPresentationOutput
 import app.grandvisor.cast.local.RetainedLayoutSubmission
 import app.grandvisor.scene.VideoScene
@@ -5567,6 +5568,9 @@ class AppState(
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
             val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val timingWorker = CastTimingWorker(this, timing::close) {
+                publishLocalCastTiming(timing, state.contentId) { directCast === state }
+            }
             var previous: VideoScene? = null
             val pulse = app.grandvisor.cast.CastScenePulse { android.os.SystemClock.elapsedRealtime() }
             try { while (directCast === state) {
@@ -5578,9 +5582,9 @@ class AppState(
                         if (model != previous && sendLocalCastScene(model)) previous = model
                     }
                 }
-                if (pulse.timingDue(100L)) publishLocalCastTiming(timing, state.contentId)
+                if (pulse.timingDue(100L)) timingWorker.request()
                 pulse.await(castLayoutRevision, layoutAtStart)
-            } } finally { timing.close() }
+            } } finally { timingWorker.cancel() }
         }
     }
     private fun directCastScene(state: app.grandvisor.cast.DirectCastRoute): VideoScene? {
@@ -6131,21 +6135,24 @@ class AppState(
         return app.grandvisor.cast.CastMapCoverage.sampleWindowStart(estimated, advancing, playbackSpeed)
     }
 
-    private suspend fun publishLocalCastTiming(timing: app.grandvisor.cast.CastTimingPublisher, contentId: Long?) {
-        if (!localChosen || !localTimingSupported || !castSceneConfirmed || leaderTile()?.contentId != contentId) return
+    private suspend fun publishLocalCastTiming(timing: app.grandvisor.cast.CastTimingPublisher, contentId: Long?,
+                                               ownsRoute: () -> Boolean) {
+        val id = localLoadId
+        val connection = localConnection ?: return
+        fun current() = ownsRoute() && id == localLoadId && connection === localConnection && localChosen &&
+            localTimingSupported && castSceneConfirmed && leaderTile()?.contentId == contentId
+        if (!current()) return
         runCatching {
             if (castPlaybackHandedOff && bakedCastSession == null && (mapMode != MapMode.OFF || towerOpen)) {
-                castTimingClockProbe.request(localLoadId, castTimingEpoch)?.let { request ->
-                    localConnection?.sendOptionalClock(request)
+                castTimingClockProbe.request(id, castTimingEpoch)?.let { request ->
+                    connection.sendOptionalClock(request)
                 }
             }
-            val id=localLoadId
-            val connection=localConnection
             val packets = timing.messages(id, localMapPredictionSteps, localOvertakesSupported)
-            if(id!=localLoadId||connection!==localConnection||!localChosen||!castSceneConfirmed){
+            if (!current()) {
                 timing.requestFullRefresh();return
             }
-            if (connection?.sendTimingBatch(packets) != true) timing.requestFullRefresh()
+            if (!connection.sendTimingBatch(packets)) timing.requestFullRefresh()
         }.onFailure {
             if(it is kotlinx.coroutines.CancellationException)throw it
             // Encoding/chunking can fail after the publisher advanced its
@@ -6158,11 +6165,14 @@ class AppState(
 
     /** One ordered optional batch in flight. Do not queue an unbounded CAF
      * backlog if the remote message channel is slower than timing sampling. */
-    private suspend fun publishGoogleCastTiming(timing: app.grandvisor.cast.CastTimingPublisher, contentId: Long?) {
+    private suspend fun publishGoogleCastTiming(timing: app.grandvisor.cast.CastTimingPublisher, contentId: Long?,
+                                                ownsRoute: () -> Boolean) {
         val id = googleTimingLoadId ?: return
         val session = googleCastSession ?: return
-        if (id != googleLoadId || localChosen || googleLoading || !castSceneConfirmed ||
-            leaderTile()?.contentId != contentId || ownedGoogleRemoteClient() == null) return
+        fun current() = ownsRoute() && id == googleLoadId && id == googleTimingLoadId && session === googleCastSession &&
+            !localChosen && !googleLoading && castSceneConfirmed && leaderTile()?.contentId == contentId &&
+            ownedGoogleRemoteClient() != null
+        if (!current()) return
         if (!googleTimingCandidate()) {
             failGoogleCastLoad("The selected overlay mode is not supported by this TV timing candidate. Playback returned to this device.")
             return
@@ -6175,8 +6185,11 @@ class AppState(
         }
         val packets = try { timing.messages(id, app.grandvisor.cast.CastTimingProtocol.MAX_PREDICTION_STEPS, googleTimingNegotiation.overtakes) }
         catch (failure: Exception) { if(failure is kotlinx.coroutines.CancellationException)throw failure; timing.requestFullRefresh(); return }
-        if (packets.isEmpty() || id!=googleLoadId || googleCastSession!==session ||
-            googleTimingLoadId!=id || localChosen || googleLoading || !castSceneConfirmed) return
+        if (packets.isEmpty()) return
+        if (!current()) {
+            timing.requestFullRefresh()
+            return
+        }
         val serial = ++googleTimingSendSerial
         val epoch=googleTimingEpoch
         val sequence=timing.lastIssuedSequence
@@ -6231,6 +6244,9 @@ class AppState(
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
             val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val timingWorker = CastTimingWorker(this, timing::close) {
+                publishLocalCastTiming(timing, session.contentId) { nativeComposedCast === session }
+            }
             val installedLabels = session.sourceLabels.toSet()
             var previous: VideoScene? = null
             val pulse = app.grandvisor.cast.CastScenePulse { android.os.SystemClock.elapsedRealtime() }
@@ -6304,9 +6320,9 @@ class AppState(
                     now >= retentionPressureUntilMs
                 if ((!sameSelection || !sameProgramme) && !awaitingLayout && !keepForUndo && canReplaceCastSelection())
                     prepareFullSceneCast(true)
-                if (pulse.timingDue(100L)) publishLocalCastTiming(timing, session.contentId)
+                if (pulse.timingDue(100L)) timingWorker.request()
                 pulse.await(castSceneWake, wakeAtStart)
-            } } finally { timing.close() }
+            } } finally { timingWorker.cancel() }
         }
     }
 
@@ -6425,6 +6441,10 @@ class AppState(
         castSceneJob = scope.launch {
             var last: VideoScene? = null
             val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val timingWorker = CastTimingWorker(this, timing::close) {
+                if (localChosen) publishLocalCastTiming(timing, contentId) { castRelay === relay }
+                else publishGoogleCastTiming(timing, contentId) { castRelay === relay }
+            }
             val pulse = app.grandvisor.cast.CastScenePulse { android.os.SystemClock.elapsedRealtime() }
             val recovery = launch {
                 try {
@@ -6503,8 +6523,7 @@ class AppState(
                     }
                 }
                 if (pulse.timingDue(if (localChosen && localTimingSupported || googleTimingLoadId != null) 100L else 500L)) {
-                    publishLocalCastTiming(timing, contentId)
-                    publishGoogleCastTiming(timing, contentId)
+                    timingWorker.request()
                 }
                 if (pulse.warningDue() && !castSceneConfirmed) {
                     castStatus = "TV has not confirmed layout rendering. Check the TV receiver screen and retry casting."
@@ -6513,7 +6532,7 @@ class AppState(
                 pulse.await(castSceneWake, wakeAtStart)
             } } finally {
                 recovery.cancel()
-                timing.close()
+                timingWorker.cancel()
             }
         }
     }

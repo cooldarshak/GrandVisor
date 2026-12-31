@@ -1,7 +1,11 @@
 package app.grandvisor.cast
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
@@ -40,11 +44,41 @@ internal class CastScenePulse(private val clock: () -> Long) {
         warningPending = false
         return true
     }
-    suspend fun await(revisions: MutableStateFlow<Long>, before: Long) {
+    suspend fun await(revisions: MutableStateFlow<Long>, before: Long): Boolean {
         // Conflate edits already queued on the main looper and never run the
         // player/receiver loop recursively inside a layout or Compose setter.
         val remaining = (minOf(nextTiming, otherDeadline) - clock()).coerceIn(1L, 500L)
         otherDeadline = Long.MAX_VALUE
-        if (withTimeoutOrNull(remaining) { revisions.first { it != before } } != null) yield()
+        val changed = withTimeoutOrNull(remaining) { revisions.first { it != before } } != null
+        if (changed) yield()
+        return changed
     }
+}
+
+/** A scene owns one optional timing sample and at most one pending request.
+ * A request captures the current timing state when it runs. The scene can
+ * publish controls while sampling suspends, and cancellation drains the
+ * worker before closing the sampler it owns. */
+internal class CastTimingWorker(
+    owner: CoroutineScope,
+    release: () -> Unit,
+    sample: suspend () -> Unit,
+) {
+    private val requests = Channel<Unit>(Channel.CONFLATED)
+    private val job = owner.launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            for (request in requests) {
+                // Sending the signal can resume this worker on the main
+                // looper. Give the scene loop control before sampling.
+                yield()
+                sample()
+            }
+        } finally {
+            requests.cancel()
+            release()
+        }
+    }
+
+    fun request() { requests.trySend(Unit) }
+    fun cancel() { job.cancel() }
 }

@@ -2,6 +2,7 @@ package app.grandvisor
 
 import app.grandvisor.cast.CastMotionReceipt
 import app.grandvisor.cast.CastScenePulse
+import app.grandvisor.cast.CastTimingWorker
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
@@ -141,9 +142,12 @@ class CameraPublicationTest {
         val changes = MutableStateFlow(0L)
         assertTrue(pulse.timingDue(500))
         assertTrue(pulse.refreshDue())
-        val waiting = launch(start=CoroutineStart.UNDISPATCHED) { pulse.await(changes,0L) }
+        val waiting = async(start=CoroutineStart.UNDISPATCHED) { pulse.await(changes,0L) }
         changes.value++
-        withTimeout(400) { waiting.join(); pulse.await(changes,0L) }
+        withTimeout(2_000L) {
+            assertTrue(waiting.await())
+            assertTrue(pulse.await(changes,0L))
+        }
         repeat(300) {
             assertFalse(pulse.refreshDue())
             assertFalse(pulse.timingDue(500))
@@ -155,5 +159,70 @@ class CameraPublicationTest {
         assertTrue(pulse.refreshDue())
         assertTrue(pulse.warningDue())
         assertFalse(pulse.warningDue())
+    }
+
+    @Test fun sceneWakesWhileTimingSamplingIsSuspendedAndWaitingTicksCoalesce() = runBlocking {
+        val first = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val unexpected = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        var samples = 0
+        val worker = CastTimingWorker(this, { closed.complete(Unit) }) {
+            when (++samples) {
+                1 -> { first.complete(Unit); finishFirst.await() }
+                2 -> second.complete(Unit)
+                else -> unexpected.complete(Unit)
+            }
+        }
+        try {
+            worker.request()
+            withTimeout(1_000L) { first.await() }
+            val revisions = MutableStateFlow(0L)
+            val pulse = CastScenePulse { 0L }
+            pulse.timingDue(5_000L)
+            val scene = async(start = CoroutineStart.UNDISPATCHED) { pulse.await(revisions, 0L) }
+            repeat(32) { worker.request() }
+            revisions.value++
+            withTimeout(2_000L) { assertTrue(scene.await()) }
+            assertFalse(finishFirst.isCompleted)
+            assertEquals(1, samples)
+            finishFirst.complete(Unit)
+            withTimeout(1_000L) { second.await() }
+            assertNull(withTimeoutOrNull(100L) { unexpected.await() })
+        } finally {
+            worker.cancel()
+        }
+        withTimeout(1_000L) { closed.await() }
+    }
+
+    @Test fun retiredSceneClosesItsTimingSamplerAfterTheActiveSampleDrains() = runBlocking {
+        val sampling = CompletableDeferred<Unit>()
+        val drained = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        val worker = CastTimingWorker(this, { closed.complete(Unit) }) {
+            sampling.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) {
+                    cancelled.complete(Unit)
+                    drained.await()
+                }
+            }
+        }
+        try {
+            worker.request()
+            withTimeout(1_000L) { sampling.await() }
+            worker.request()
+            worker.cancel()
+            withTimeout(1_000L) { cancelled.await() }
+            assertFalse(closed.isCompleted)
+        } finally {
+            drained.complete(Unit)
+            worker.cancel()
+        }
+        withTimeout(1_000L) { closed.await() }
     }
 }
