@@ -354,6 +354,45 @@ class RollingFeedPreparationTest {
         pool.close()
     }
 
+    @Test fun newRefillAfterIdleWakeCannotOpenOrExtendAnExpiredManifestRequest() = runBlocking<Unit> {
+        var now = 1_000L
+        val pool = PublishedReadPool(1) { now }
+        val priorRead = CompletableDeferred<Unit>()
+        val followingRead = CompletableDeferred<Unit>()
+        val waitingAgain = CompletableDeferred<Unit>()
+        var busy = true
+        var waits = 0
+        val owner = this
+        val request = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner, programme, 2_500L, beforeOpen = {
+                if (waits++ == 0) {
+                    priorRead.await()
+                    // Simulate another read starting before the idle
+                    // notification returns through the admission callback.
+                    busy = true
+                } else {
+                    waitingAgain.complete(Unit)
+                    followingRead.await()
+                }
+                true
+            }, programmeBusy = { busy }) {
+                error("A producer cannot open after its original deadline")
+            }
+        }
+        busy = false
+        priorRead.complete(Unit)
+        withTimeout(1_000L) { waitingAgain.await() }
+        assertEquals(1, pool.permits.availablePermits)
+        now = 3_500L
+        busy = false
+        followingRead.complete(Unit)
+        assertNull(request.await())
+        assertEquals(2, waits)
+        assertTrue(pool.ready.isEmpty())
+        assertEquals(1, pool.permits.availablePermits)
+        pool.close()
+    }
+
     @Test fun waitingReadsUsePriorityThenDeadlineThenArrivalOrder() = runBlocking<Unit> {
         val permits = PublishedReadPermits(1)
         val opened = mutableListOf<String>()

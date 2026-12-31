@@ -24278,13 +24278,18 @@ class AppState(
                 settings.directorMode == DirectorMode.AUTO && shot.view in settings.directorViews)
         fun current() = authorized() && owners == tiles.map { it.id to it.feed }
         if (!current()) return
-        fun probeAllowed() = cameraRecovery.level >= CameraLevel.METADATA && resourceCurrent() &&
-            directorLiveProgrammeHasReserve() && MediaOriginRecovery.programmeReads.get() == 0
+        fun eligibleToProbe() = cameraRecovery.level >= CameraLevel.METADATA && resourceCurrent() &&
+            directorLiveProgrammeHasReserve()
+        fun probeAllowed() = eligibleToProbe() && MediaOriginRecovery.programmeReads.get() == 0
         val waitForRefill: (() -> Boolean)? = if (urgent) ({ MediaOriginRecovery.programmeReads.get() != 0 }) else null
         suspend fun awaitProbeAdmission(): Boolean {
-            if (urgent && MediaOriginRecovery.programmeReads.get() != 0)
-                MediaOriginRecovery.awaitProgrammeIdle()
-            return probeAllowed()
+            if (!urgent) return probeAllowed()
+            if (!eligibleToProbe()) return false
+            MediaOriginRecovery.awaitProgrammeIdle()
+            // An idle notification can race the next refill. The permit
+            // owner rechecks the read count and can wait again. Only a
+            // lost playback or authorization gate retires the request here.
+            return eligibleToProbe()
         }
         val previous=publishedFeedHandoff?.takeIf {
             it.content==programme.contentId && it.receiver==receiver &&
@@ -24408,13 +24413,15 @@ class AppState(
                     }
                     val feed=feeds[index]
                     val left=PickerWarmSelectionPolicy.PICKER_BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-now)
+                    var jitterPending = index >= owners.size && jitterMs > 0L
                     return pool.acquire(scope,feed,left,readPriority,beforeOpen={
-                        awaitProbeAdmission() && publishedFeedHandoff?.pool===pool
-                    },programmeBusy=waitForRefill) {
-                        if (index>=owners.size && jitterMs>0) {
+                        if (jitterPending) {
+                            jitterPending = false
                             logCameraSpan("A12_JITTER kind=MANIFEST lane=$index ms=$jitterMs")
                             kotlinx.coroutines.delay(jitterMs)
                         }
+                        awaitProbeAdmission() && publishedFeedHandoff?.pool===pool
+                    },programmeBusy=waitForRefill) {
                         if (!probeAllowed() || publishedFeedHandoff?.pool!==pool)
                             return@acquire null
                         val capture=F1ArchiveFeedCapture(userAgent,token,entitlement,dataSourceFactory=transport,
