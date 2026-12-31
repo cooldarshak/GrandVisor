@@ -257,9 +257,18 @@ class F1DashFeedCaptureTest {
     }
 
     @Test fun exactPublishedDynamicMediaCanOpenWhileInitIsPendingButCannotPublish() = runBlocking {
+        assertMediaOverlapsInit(replay = false)
+    }
+
+    @Test fun finiteReplayAdoptsProbeAndOpensExplicitFragmentWhileInitIsPendingButCannotPublish() = runBlocking {
+        assertMediaOverlapsInit(replay = true)
+    }
+
+    private suspend fun assertMediaOverlapsInit(replay: Boolean) {
         val start = java.time.Instant.now().minusSeconds(60)
-        val manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
-            availabilityStartTime="$start" minBufferTime="PT1S" minimumUpdatePeriod="PT1S">
+        val presentation = if (replay) "type=\"static\" mediaPresentationDuration=\"PT12S\""
+            else "type=\"dynamic\" availabilityStartTime=\"$start\" minimumUpdatePeriod=\"PT1S\""
+        val manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" $presentation minBufferTime="PT1S">
             <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
             <Representation id="hevc" width="960" height="540" bandwidth="1000000">
             <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s">
@@ -267,6 +276,7 @@ class F1DashFeedCaptureTest {
             </SegmentTemplate></Representation></AdaptationSet></Period></MPD>""".toByteArray()
         val initOpened = java.util.concurrent.CountDownLatch(1)
         val mediaOpened = java.util.concurrent.CountDownLatch(1)
+        val manifestReads = java.util.concurrent.atomic.AtomicInteger()
         val body = java.nio.ByteBuffer.allocate(16).putInt(8).put("moof".toByteArray())
             .putInt(8).put("mdat".toByteArray()).array()
         val factory = DataSource.Factory {
@@ -284,7 +294,10 @@ class F1DashFeedCaptureTest {
                             mediaOpened.countDown()
                             body
                         }
-                        else -> manifest
+                        else -> {
+                            manifestReads.incrementAndGet()
+                            manifest
+                        }
                     }
                     active = ByteArrayDataSource(bytes)
                     return active.open(spec)
@@ -292,20 +305,33 @@ class F1DashFeedCaptureTest {
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
                     active.read(buffer, offset, length)
                 override fun getUri() = active.uri
+                override fun getResponseHeaders() = mapOf("Cache-Control" to listOf("max-age=30"))
                 override fun close() { if (::active.isInitialized) active.close() }
             }
         }
-        val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+        val authority = RollingFeedAuthority("test", "auth", "entitled", factory) {
+            app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, true, 1)
+        }
+        val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory,
+            rollingAuthority = authority)
+        val published = mutableListOf<RollingFeedPreparation>()
+        val group = if (replay) "finite-explicit" else "dynamic"
         try {
             // More lanes than init workers. Media must not need an init
             // worker to finish before every rendition can align.
             val selected = (1..5).map { F1DashFeedCapture.Feed("channel-$it", "https://example.test/f$it.mpd") }
-            val snapshot = capture.captureNext("dynamic", selected)
+            if (replay) selected.forEach { published += requireNotNull(capture.preparePublishedFeed(it, replay = true)) }
+            val snapshot = if (replay) capture.captureAtPosition(group, selected, 10_000, published)
+                else capture.captureNext(group, selected)
+            assertEquals(selected.size, manifestReads.get())
             assertEquals(0L, mediaOpened.count)
             assertNotNull(snapshot.detail, snapshot.failure)
             assertEquals(0, snapshot.capturedFeeds)
-            assertNull(ProtectedHevcLiveComposition.latestOutputVersion("dynamic"))
-        } finally { capture.reset() }
+            assertNull(ProtectedHevcLiveComposition.latestOutputVersion(group))
+        } finally {
+            published.forEach { it.close() }
+            capture.reset()
+        }
     }
 
     @Test fun networkReadCanRetryWithoutLeakingItsSignedUrl() = runBlocking {

@@ -337,10 +337,14 @@ internal class F1DashFeedCapture(
                         failure = if (previous == null) CaptureFailure("Fragment alignment failure at the current archive position", false) else null,
                     )
 
-                val overlap = isPublishedAlignment(selectedWithIndexes, aligned)
-                if (!overlap && selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
+                val publishedAlignment = isPublishedAlignment(selectedWithIndexes, aligned)
+                val finiteAlignment = isFiniteReplayAlignment(selectedWithIndexes, aligned)
+                if (!publishedAlignment && !finiteAlignment && selectedWithIndexes.any { it.prepared })
+                    throw PreparedWindowUnavailable()
                 val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = true,
-                    waitForInitialization = awaitInitialization, overlapInitialization = overlap)
+                    waitForInitialization = awaitInitialization,
+                    overlapInitialization = publishedAlignment ||
+                        finiteAlignment && selectedWithIndexes.all { it.index.isExplicit })
                 ProtectedHevcLiveComposition.rejectionReason(group)?.let {
                     throw PermanentCaptureException("HEVC/CMAF composition rejected: $it")
                 }
@@ -918,12 +922,9 @@ internal class F1DashFeedCapture(
         if (manual != null && manual > maximumVideoHeight) return null
         val size = chooseCommonHevcSize(listOf(loaded), manual) ?: return null
         val selected = loaded.representationFor(size.first, size.second)
-        val window = if (replay) {
-            if (loaded.manifest.dynamic || loaded.manifest.getPeriodCount()!=1 ||
-                loaded.period.startMs != 0L || loaded.manifest.durationMs <= 0L) return null
-            PublishedMediaWindow(0L,loaded.manifest.durationMs)
-        } else PublishedMediaWindow.dash(loaded.manifest,loaded.periodIndex,
-            selected.index ?: return null,System.currentTimeMillis()) ?: return null
+        val window = (if (replay) finiteReplayWindow(loaded)
+            else PublishedMediaWindow.dash(loaded.manifest, loaded.periodIndex,
+                selected.index ?: return null, System.currentTimeMillis())) ?: return null
         val prepared = loaded.takeIf { expiry > android.os.SystemClock.elapsedRealtime() &&
             network.known && network == rollingAuthority.network() }
         return PublishedInput(window, if (replay) 0L else loaded.manifest.availabilityStartTimeMs,
@@ -947,7 +948,7 @@ internal class F1DashFeedCapture(
         return null
     }
 
-    /** Only fully published dynamic segments can stage media before init. */
+    /** Dynamic media may open early only after the exact segment is fully published. */
     private fun isPublishedAlignment(feeds: List<LoadedFeed>, aligned: List<SegmentCandidate>): Boolean {
         val now = System.currentTimeMillis()
         return feeds.indices.all { i ->
@@ -962,6 +963,27 @@ internal class F1DashFeedCapture(
             ?: return candidates
         return candidates.filter { isPublished(feed, it, window) }
     }
+
+    private fun finiteReplayWindow(feed: LoadedFeed): PublishedMediaWindow? {
+        if (feed.manifest.dynamic || feed.manifest.periodCount != 1 || feed.period.startMs != 0L ||
+            feed.manifest.durationMs <= 0L || feed.periodDurationUs <= 0L) return null
+        return PublishedMediaWindow(0L, feed.manifest.durationMs)
+    }
+
+    /** Validate the exact selected rendition against its finite index, including adopted manifests. */
+    private fun isFiniteReplayAlignment(feeds: List<LoadedFeed>, aligned: List<SegmentCandidate>): Boolean =
+        feeds.indices.all { i ->
+            val feed = feeds[i]
+            val segment = aligned[i]
+            finiteReplayWindow(feed) ?: return@all false
+            val count = feed.index.getSegmentCount(feed.periodDurationUs)
+            val first = feed.index.firstSegmentNum
+            if (count <= 0L || segment.number < first || segment.number - first >= count) return@all false
+            val startUs = feed.index.getTimeUs(segment.number)
+            val durationUs = feed.index.getDurationUs(segment.number, feed.periodDurationUs)
+            startUs == segment.absoluteStartUs && startUs in 0 until feed.periodDurationUs &&
+                durationUs in 1..(feed.periodDurationUs - startUs)
+        }
 
     private fun isPublished(feed: LoadedFeed, selected: SegmentCandidate, window: PublishedMediaWindow): Boolean {
         val start = Math.addExact(feed.manifest.availabilityStartTimeMs, selected.absoluteStartUs / 1000L)
