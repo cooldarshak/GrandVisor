@@ -311,6 +311,60 @@ class F1DashFeedCaptureTest {
         assertTrue(snapshot.detail.orEmpty().contains("not a DASH manifest"))
     }
 
+    @Test fun localProtectedEditsPrioritizeTheRetainedProgrammeAndActualIncomingLanes() = runBlocking<Unit> {
+        val labels = (0..6).map { "lane-$it" }
+        val installed = listOf("lane-0", "lane-1", "lane-2", "replaced-a", "replaced-b", "lane-5", "lane-6")
+        val priority = app.grandvisor.CameraDemand.rollingEditPrerequisites(installed, labels, "lane-2")
+        assertEquals(setOf(2, 3, 4), priority)
+        assertTrue(app.grandvisor.CameraDemand.rollingEditPrerequisites(labels, labels, "lane-2").isEmpty())
+        assertTrue(app.grandvisor.CameraDemand.rollingEditPrerequisites(installed, labels, "lane-3").isEmpty())
+
+        val mpd = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+            <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hvc1.1.6.L93.B0">
+            <Representation id="hevc" width="960" height="540" bandwidth="1000000">
+            <SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number${'$'}.m4s" duration="2"/>
+            </Representation></AdaptationSet></Period></MPD>""".encodeToByteArray()
+        val hls = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=960x540," +
+            "CODECS=\"hvc1.1.6.L93.B0\"\nvideo.m3u8\n").encodeToByteArray()
+        val clock = app.grandvisor.cast.CastLiveProgrammeClock(1_700_000_000_000L, 0, 0)
+        for (manifest in listOf("manifest.mpd", "master.m3u8")) for (mode in listOf("replay", "positioned live", "live edge")) {
+            val firstWave = java.util.concurrent.CountDownLatch(priority.size)
+            val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+            val missed = java.util.concurrent.atomic.AtomicBoolean()
+            val selected = labels.mapIndexed { lane, label ->
+                F1DashFeedCapture.Feed(label, "https://example.test/$lane/$manifest",
+                    preferredHeight = 540.takeIf { mode != "replay" && lane == 3 })
+            }
+            val factory = DataSource.Factory {
+                ByteArrayDataSource { uri -> when (uri.lastPathSegment) {
+                    manifest -> {
+                        val lane = uri.pathSegments.first().toInt()
+                        if (opened.add(lane) && lane in priority) firstWave.countDown()
+                        if (!firstWave.await(4, java.util.concurrent.TimeUnit.SECONDS)) {
+                            missed.set(true)
+                            throw IOException("The actual camera lanes missed the first wave")
+                        }
+                        if (manifest.endsWith(".mpd")) mpd else hls
+                    }
+                    "video.m3u8" -> "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-ENDLIST\n".encodeToByteArray()
+                    else -> ByteArray(0)
+                } }
+            }
+            val capture = F1ArchiveFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            try {
+                val group = "local-prerequisites"
+                val snapshot = when (mode) {
+                    "replay" -> capture.captureAtPosition(group, selected, 0L, prerequisiteLanes = priority)
+                    "positioned live" -> capture.captureLiveProgramme(group, selected, clock, 0L, prerequisiteLanes = priority)
+                    else -> capture.captureNext(group, selected, prerequisiteLanes = priority)
+                }
+                assertFalse("$manifest mode $mode: ${snapshot.detail}", missed.get())
+                assertEquals(0L, firstWave.count)
+                assertEquals(0, snapshot.capturedFeeds)
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun exactPublishedDynamicMediaCanOpenWhileInitIsPendingButCannotPublish() = runBlocking {
         assertMediaOverlapsInit(replay = false)
     }

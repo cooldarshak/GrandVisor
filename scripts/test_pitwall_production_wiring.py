@@ -2158,7 +2158,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("previousFiniteFeed?.archiveSceneSession === previousFiniteSession",rolling)
         self.assertIn("val captureClockMs = clockPositionOrNull(captureClock)",rolling)
         self.assertIn("val observedClockMs = clockPositionOrNull(preflightClock())",rolling)
-        self.assertLess(rolling.index("if (captureClockMs == null)"), rolling.index("captureProgramme(captureClockMs)"))
+        self.assertLess(rolling.index("if (captureClockMs == null)"), rolling.index("captureProgramme(captureClockMs,"))
         self.assertLess(rolling.index("if (observedClockMs == null)"), rolling.index("ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs"))
         release=rolling.split("releaseSources = {",1)[1].split("replaceHost = {",1)[0]
         self.assertIn("!ownsFiniteFallback() && playing && !browsing && clock.isPlaying",release)
@@ -3942,7 +3942,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tryMeasuredRollingSuffix(host.feed", attempt)
         self.assertNotIn("replaceRollingAtlas(", attempt)
         self.assertLess(pump.index("if (recoverLiveEdgeQuality()) continue"),
-                        pump.index("capture.captureNext(group, feeds, published=probes)"))
+                        pump.index("capture.captureNext(group, feeds, published = probes,"))
         self.assertIn("if (alternate != null) {", pump)
         self.assertIn("check(!geometryChanged && next.startUs <= expected && next.endUs > expected)", pump)
         self.assertIn("segment.absoluteStartUs == startUs", capture)
@@ -4628,6 +4628,17 @@ class ProductionWiringTests(unittest.TestCase):
             publish = attempt.index("rollingTileBinding, " + binding + ", localPublication)")
             self.assertLess(capture, ownership)
             self.assertLess(ownership, publish)
+
+    def test_local_protected_preflight_prioritizes_the_retained_programme_and_incoming_lanes(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
+            "private fun startRealF1DashCapture(", 1)[0]
+        live = sender.split("private fun startRealF1DashCapture(", 1)[1]
+        self.assertIn("CameraDemand.rollingEditPrerequisites(installed.sourceLabels, labels, audioMaster.feed.sourceStream.profileLabel)", replay)
+        self.assertIn("captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)", replay)
+        self.assertIn("captureProgramme(programmePosition)", replay)
+        self.assertIn("CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme)", live)
+        self.assertIn("prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites", live)
 
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"

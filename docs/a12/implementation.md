@@ -244,6 +244,10 @@ The 12/13 and 4/9 entries above describe earlier revisions. All thirteen A11 fol
 
 A finite clear replay edit can recheck its selected camera body when the programme releases its last upstream read. The wake targets the exact waiting camera and metadata batch, including while camera initialization is pending. It runs once per edit and uses the existing selected-body worker, reserve, thermal, session and timeline checks. Active sink recovery still suppresses the optional read. Metadata completion and the normal foreground probe remain available if this wake cannot admit the body. The host test holds that initialization until the camera body opens and verifies that the programme releases its simulated transport slot first. This checks request ordering on the local replay path. Protected replay and live playback still require their own evidence.
 
+### Local protected acquisition
+
+When a local protected edit retains the installed programme and video owner, preflight prioritizes the actual programme lane and up to two incoming lanes. The priority applies to the existing DASH and HLS prerequisite workers for replay, positioned live, and live-edge capture. It ends at installation. The existing authorization, alignment, memory and decoder checks still control publication. The host fixture holds the first wave of requests and requires the selected lanes to start even when the programme and both incoming cameras are in the middle of the layout. This verifies prerequisite order. Cold-add timing, physical continuity and the one-decoder result require device evidence.
+
 ### Cast preparation and publication after #215
 
 Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.

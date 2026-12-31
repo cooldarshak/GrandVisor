@@ -21,6 +21,13 @@ internal object CameraDemand {
         return if (count>4) setOf(0,count-2,count-1) else emptySet()
     }
 
+    fun rollingEditPrerequisites(installed: List<String>, selected: List<String>, programme: String): Set<Int> {
+        val programmeLane = selected.indexOf(programme)
+        if (programmeLane < 0 || programme !in installed) return emptySet()
+        val incoming = selected.indices.filter { selected[it] !in installed }.take(2)
+        return if (incoming.isEmpty()) emptySet() else incoming.toSet() + programmeLane
+    }
+
     // Foreground requests can use one slot during replenishment. Keep
     // two seconds beyond the player floor and never borrow at low memory.
     fun requestedSlots(reserve: Long, constrained: Boolean, preparing: Int): Int {

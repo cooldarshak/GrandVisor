@@ -246,8 +246,10 @@ internal class F1ArchiveFeedCapture(
         clock: app.grandvisor.cast.CastLiveProgrammeClock,
         positionMs: Long,
         published: List<RollingFeedPreparation> = emptyList(),
+        prerequisiteLanes: Set<Int> = emptySet(),
     ): F1DashFeedCapture.Snapshot {
-        val snapshot = captureLiveAtPosition(group, feeds, clock.dashPosition(positionMs), clock.hlsPosition(positionMs), published)
+        val snapshot = captureLiveAtPosition(group, feeds, clock.dashPosition(positionMs), clock.hlsPosition(positionMs),
+            published, prerequisiteLanes)
         val protocol = snapshot.actualManifests.values.toSet().singleOrNull() ?: return snapshot.copy(outputTiming = null)
         val sourceWindow = if (protocol == ManifestProtocol.DASH) dashOutputTiming(group, snapshot) else snapshot.outputTiming
         return snapshot.copy(outputTiming = sourceWindow?.let { clock.windowOnProgrammeClock(it, protocol) })

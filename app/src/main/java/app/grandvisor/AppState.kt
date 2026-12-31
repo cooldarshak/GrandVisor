@@ -18277,15 +18277,25 @@ class AppState(
             recoveryPriority = if (wirelessPreparation || retainedRolling || previousFiniteHost != null || audioMaster.feed.playerOrNull?.isPlaying == true)
                 OriginRecoveryPriority.PREPARATION
                 else OriginRecoveryPriority.PROGRAMME)
+        // A protected edit may replace a feed in the middle of the layout.
+        // Rank the actual incoming sources and the retained programme before opening prerequisites.
+        val localPrerequisites = protectedRollingScene?.takeIf {
+            retainedRolling && !wirelessPreparation && !castingActive && !castPlaybackHandedOff &&
+                it.descriptor.owner === host.feed && protectedCompositionAudioMaster === audioMaster
+        }?.let { installed ->
+            CameraDemand.rollingEditPrerequisites(installed.sourceLabels, labels, audioMaster.feed.sourceStream.profileLabel)
+        }.orEmpty()
         var claimedPublishedFeeds = false
-        suspend fun captureProgramme(positionMs: Long): F1DashFeedCapture.Snapshot {
+        suspend fun captureProgramme(positionMs: Long, prerequisiteLanes: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot {
             val probes = if (claimedPublishedFeeds) emptyList()
                 else takePublishedFeeds(contentId, feeds, receiver = false)?.probes.orEmpty()
             claimedPublishedFeeds = true
             try {
                 return if (liveProgrammeClock == null) capture.captureAtPosition(group, feeds, positionMs,
-                    growingReference = growingReference(), allowGrowing = true, published = probes)
-                else capture.captureLiveProgramme(group, feeds, liveProgrammeClock, positionMs, published = probes)
+                    growingReference = growingReference(), allowGrowing = true, published = probes,
+                    prerequisiteLanes = prerequisiteLanes)
+                else capture.captureLiveProgramme(group, feeds, liveProgrammeClock, positionMs, published = probes,
+                    prerequisiteLanes = prerequisiteLanes)
             } finally {
                 probes.forEach { it.close() }
             }
@@ -18657,7 +18667,7 @@ class AppState(
                             }
                             val captureStarted = android.os.SystemClock.elapsedRealtime()
                             val clockWasPlaying = captureClock.isPlaying
-                            val snapshot = captureProgramme(captureClockMs)
+                            val snapshot = captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)
                             validateSelection()
                             // A resumed archive/remote seek can update Media3 directly.
                             // Never keep following the old HLS segment sequence for 30s.
@@ -19676,6 +19686,11 @@ class AppState(
         val retainedFeed=retainedHost?.feed
         val retainedAudioFeed=retainedAudio?.feed
         val overlap = retainLive && playbackWork.canRefreshInstalled() && hasProtectedCaptureSlot()
+        val localPrerequisites = if (overlap && previousScene != null && retainedAudio != null) {
+            labels.getOrNull(selectedTiles.indexOf(retainedAudio))?.let { programme ->
+                CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme)
+            }.orEmpty()
+        } else emptySet()
         if (qualityRefresh && (!overlap || retainedOutput==null || labels!=previousScene?.sourceLabels ||
                 !liveSelectionSharesOffer(contentId,selectedTiles.map { it.feed.sourceStream }))) return
         if (directorEdit != null && (!overlap || !directorEdit.admission.canStart() ||
@@ -19933,7 +19948,8 @@ class AppState(
                 val alternate = cropProducer
                 val writerGroup = alternate?.group ?: group
                 val snapshot = try {
-                    if (alternate == null) capture.captureNext(group, feeds, published=probes)
+                    if (alternate == null) capture.captureNext(group, feeds, published = probes,
+                        prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites)
                     else {
                         val nextUs = requireNotNull(publication.installedTiming).endUs
                         alternate.read(feeds, nextUs / 1000L, null, requireNotNull(cropClock), nextUs)
