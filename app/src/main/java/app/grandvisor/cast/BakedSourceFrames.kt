@@ -16,3 +16,28 @@ internal class BakedSourceFrames(val sourceRevision: Long, private val samples: 
         return first.windows.filter { (id, label) -> next.windows[id] == label }.takeIf { it.isNotEmpty() }
     }
 }
+
+/** Only frames already published by the relay can support a refreshed receipt. */
+internal class BakedPublishedMotion {
+    private val history = ArrayDeque<CastMotionReceipt.BakedWindow>()
+
+    fun record(window: CastMotionReceipt.BakedWindow) {
+        if (window.frames == null) return
+        // The 20-second playlist fits even when every fragment is only 800 ms.
+        if (history.size == 32) history.removeFirst()
+        history.addLast(window)
+    }
+
+    fun clear() = history.clear()
+
+    fun near(positionUtcMs: Long, sourceRevision: Long): CastMotionReceipt.BakedWindow? {
+        // Prefer two pictures in the current segment. Near an edge, use
+        // the following advertised segment rather than racing its last frame.
+        val match = history.firstOrNull { window ->
+            window.frames?.sourceRevision == sourceRevision &&
+                window.endUtcMs - positionUtcMs >= 200L &&
+                window.targetUtcMs - positionUtcMs <= 750L
+        } ?: return null
+        return match.copy(targetUtcMs = maxOf(match.targetUtcMs,positionUtcMs - 200L))
+    }
+}

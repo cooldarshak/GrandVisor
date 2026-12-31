@@ -173,7 +173,7 @@ internal class BakedCastLiveSession(
                         val firstAttributedPts = if (marker != null && receiverRendering && sourceRevision != null)
                             ready.video.firstOrNull { it.ptsUs >= marker && it.ptsUs in sourceFrames }?.ptsUs
                         else null
-                        val proof = if (marker != null && receiverRendering && sourceRevision != null && sourceFrames.isNotEmpty()) {
+                        val proof = if (receiverRendering && sourceRevision != null && sourceFrames.isNotEmpty()) {
                             val start = requireNotNull(publishedVideoStartUs)
                             val timed = ready.video.map { sample ->
                                 val proof = sourceFrames[sample.ptsUs]
@@ -182,8 +182,19 @@ internal class BakedCastLiveSession(
                             }
                             BakedSourceFrames(sourceRevision,timed).takeIf { timed.count { it.sourcePtsUs != null } >= 2 }
                         } else null
+                        if (proof != null) {
+                            val start = requireNotNull(publishedVideoStartUs)
+                            val first = ready.video.first { it.ptsUs in sourceFrames }.ptsUs
+                            val end = ready.video.first().ptsUs + ready.durationUs
+                            publishedMotion.record(CastMotionReceipt.BakedWindow(clockId,
+                                absoluteOriginMs + (first - start) / 1_000L,
+                                absoluteOriginMs + (end - start) / 1_000L, proof,
+                                transportZeroUtcUs = absoluteOriginMs * 1_000L - start))
+                        }
+                        val layoutProof = proof?.takeIf { marker != null &&
+                            ready.video.count { sample -> sample.ptsUs >= marker && sample.ptsUs in sourceFrames } >= 2 }
                         sourceFrames.keys.removeAll { it <= ready.video.last().ptsUs }
-                        if (marker != null && proof == null && !attributionProbeCarried && receiverRendering &&
+                        if (marker != null && layoutProof == null && !attributionProbeCarried && receiverRendering &&
                             sourceRevision != null && encodedWindows.isNotEmpty()) {
                             // A camera cut can land on the last encoded frame.
                             // Keep collecting through one more advertised GOP.
@@ -194,12 +205,12 @@ internal class BakedCastLiveSession(
                             targetUs = null
                             attributionProbeCarried = false
                         }
-                        val target = if (proof != null) firstAttributedPts else marker
+                        val target = if (layoutProof != null) firstAttributedPts else marker
                         target?.takeIf { receiverRendering && ready.video.any { sample -> sample.ptsUs == it } }?.let {
                             val startUs = requireNotNull(publishedVideoStartUs)
-                            val targetUtc = absoluteOriginMs + (it - startUs + if (proof == null) 999L else 0L) / 1000L
+                            val targetUtc = absoluteOriginMs + (it - startUs + if (layoutProof == null) 999L else 0L) / 1000L
                             val endUtc = absoluteOriginMs + (ready.video.first().ptsUs + ready.durationUs - startUs) / 1000L
-                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc,proof,
+                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc,layoutProof,
                                 transportZeroUtcUs = absoluteOriginMs * 1_000L - startUs) else null
                         }
                     }
@@ -287,6 +298,7 @@ internal class BakedCastLiveSession(
     private var encodedWindows = emptyMap<Int, String>()
     private data class SourceFrame(val ptsUs: Long, val windows: Map<Int, String>)
     private val sourceFrames = linkedMapOf<Long, SourceFrame>()
+    private val publishedMotion = BakedPublishedMotion()
     private var targetUs: Long? = null
     private var attributionProbeCarried = false
     @Volatile internal var onLayoutTarget: ((CastMotionReceipt.BakedWindow) -> Unit)? = null
@@ -306,6 +318,7 @@ internal class BakedCastLiveSession(
         // A delayed encoder output can have the old slot map, even when the
         // same codec and playback item carry the new camera.
         sourceFrames.clear()
+        publishedMotion.clear()
         encodedScene = null
         encodedWindows = emptyMap()
         targetUs = null
@@ -332,9 +345,15 @@ internal class BakedCastLiveSession(
             attributionProbeCarried = false
         }
         val sampled = draw?.sourcePtsUs ?: return
-        if (targetUs == null || !receiverRendering || stopped || encodedWindows.isEmpty()) return
+        if (!receiverRendering || stopped || encodedWindows.isEmpty()) return
         if (sourceFrames.size >= 384) sourceFrames.remove(sourceFrames.keys.first())
         sourceFrames[ptsUs] = SourceFrame(sampled, encodedWindows)
+    }
+
+    @Synchronized internal fun publishedMotionNear(positionMs: Long): CastMotionReceipt.BakedWindow? {
+        if (!receiverRendering || stopped || positionMs !in 0L..604_800_000L) return null
+        val atlas = attributionAtlas ?: return null
+        return publishedMotion.near(absoluteOriginMs + positionMs,atlas.sourceRevision)
     }
 
     /** GL encoder callback: validate/transfer and signal only, never mux or publish. */
@@ -371,6 +390,8 @@ internal class BakedCastLiveSession(
             if (stopped || (captureFailure && captureRetiring)) return
             stopped = true
             pending.clear()
+            sourceFrames.clear()
+            publishedMotion.clear()
             publishRequests.close()
             val canDrain = orderlyQuotaRefusal && playable
             if (!firstSegment.isCompleted) firstSegment.completeExceptionally(IllegalStateException(reason))
@@ -420,6 +441,8 @@ internal class BakedCastLiveSession(
             stopped = true
             if (!firstSegment.isCompleted) firstSegment.cancel()
             pending.clear()
+            sourceFrames.clear()
+            publishedMotion.clear()
             publishRequests.close()
         }
         hls.revokeServing()

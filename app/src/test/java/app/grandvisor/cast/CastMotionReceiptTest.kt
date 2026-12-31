@@ -8,6 +8,57 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun bakedCoverageRefreshPreservesRecentProofAndRejectsLateOrSupersededDraws() {
+        val gate = CastMotionReceipt()
+        val owner = Any()
+        val origin = 1_700_000_000_000L
+        val labels = mapOf(2 to "camera-a")
+        fun window(offset: Long, revision: Long = 3L): CastMotionReceipt.BakedWindow {
+            val start = origin + offset
+            val frames = BakedSourceFrames(revision,listOf(
+                BakedSourceFrames.Sample(start * 1_000L,10_000L,labels),
+                BakedSourceFrames.Sample((start + 40L) * 1_000L,50_000L,labels)))
+            return CastMotionReceipt.BakedWindow("baked",start,start + 2_000L,frames)
+        }
+        fun packet(revision: Long, at: Long) = JSONObject().put("playbackId","load")
+            .put("layoutRevision",revision).put("visibleWindows",1L).put("bakedClockId","baked")
+            .put("firstPtsUs",0L).put("nextPtsUs",40_000L)
+            .put("firstUtcUs",at * 1_000L).put("nextUtcUs",(at + 40L) * 1_000L)
+
+        gate.request(owner,"load",1L,1,100L,coverageEpoch = 2L,baked = window(0L))
+        assertFalse(gate.requestBakedRefresh(owner,"load",2L,2L,300L,origin,window(0L),false))
+        assertEquals(200L,gate.receive(owner,"load",packet(1L,origin),300L))
+        assertTrue(gate.requestBakedRefresh(owner,"load",3L,2L,1_000L,origin + 2_000L,window(2_000L),false))
+        assertEquals(labels,gate.recentBakedSources(owner,"load",2L,3L,1_500L))
+        assertFalse(gate.requestBakedRefresh(owner,"load",4L,2L,1_500L,origin + 2_100L,window(2_000L),false))
+        assertNull(gate.receive(owner,"load",packet(3L,origin + 2_000L),2_251L))
+        assertNull(gate.recentBakedSources(owner,"load",2L,3L,2_251L))
+        assertTrue(gate.requestBakedRefresh(owner,"load",5L,2L,2_251L,origin + 4_000L,window(4_000L),false))
+        assertNull(gate.receive(owner,"load",packet(3L,origin + 2_000L),2_300L))
+        assertEquals(99L,gate.receive(owner,"load",packet(5L,origin + 4_000L),2_350L))
+        assertEquals(labels,gate.recentBakedSources(owner,"load",2L,3L,2_350L))
+        assertTrue(gate.requestBakedRefresh(owner,"load",6L,2L,3_001L,origin + 6_000L,window(6_000L,4L),false))
+        assertNull(gate.recentBakedSources(owner,"load",2L,3L,3_010L))
+    }
+
+    @Test fun publishedBakedMotionUsesTheReceiverPositionAndTheInstalledSourceRevision() {
+        val history = BakedPublishedMotion()
+        val origin = 1_700_000_000_000L
+        for (group in 0L..32L) {
+            val start = origin + group * 2_000L
+            history.record(CastMotionReceipt.BakedWindow("baked",start,start + 2_000L,
+                BakedSourceFrames(3L,emptyList())))
+        }
+        val playhead = origin + 7_000L
+        assertEquals(playhead - 200L,history.near(playhead,3L)?.targetUtcMs)
+        assertEquals(origin + 8_000L,history.near(origin + 7_900L,3L)?.targetUtcMs)
+        assertNull(history.near(playhead,4L))
+        assertNull(history.near(origin,3L))
+        assertNull(history.near(origin + 66_000L,3L))
+        history.clear()
+        assertNull(history.near(playhead,3L))
+    }
+
     @Test fun pairedBakedSurfaceUsesTheSenderTransportClockAndRequiresOneDecoder() {
         val owner = Any()
         val gate = CastMotionReceipt()

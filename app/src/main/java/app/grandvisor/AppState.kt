@@ -1738,6 +1738,10 @@ class AppState(
         private var lastRequestMs: Long? = null
         private var previousStandardSample: Sample? = null
 
+        fun owns(owner: com.google.android.gms.cast.framework.CastSession, load: String,
+                 media: app.grandvisor.cast.BakedCastLiveSession): Boolean =
+            session === owner && loadId == load && producer === media
+
         fun send() {
             if (request != null && lastRequestMs?.let {
                     android.os.SystemClock.elapsedRealtime() - it <= CAST_EXTERNAL_HANDOFF_DRIFT_MS
@@ -3330,7 +3334,7 @@ class AppState(
                             castCoordinator.accepts(localLoadId) &&
                             body.optLong("clockEpoch", -1L) == castTimingEpoch) {
                             pairedMotionReceipt.receive(peer,localLoadId,body,android.os.SystemClock.elapsedRealtime())?.let {
-                                if (DiagnosticLogs.recording)
+                                if (DiagnosticLogs.recording && !pairedMotionReceipt.isBakedRefresh(body.optLong("layoutRevision")))
                                     logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$it route=PAIRED scope=SURFACE_SUBMISSION")
                             }
                         }
@@ -3570,7 +3574,10 @@ class AppState(
                     lastPairedPlaybackClock = if (packetId == localLoadId && state in 1..2 && !body.optBoolean("buffering", true))
                         PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(), sampleWallBase, bufferedMs)
                     else null
-                    if (previousClockEpoch != castTimingEpoch) castTimingClockProbe.invalidate()
+                    if (previousClockEpoch != castTimingEpoch) {
+                        castTimingClockProbe.invalidate()
+                        if (bakedCastSession != null) pairedMotionReceipt.cancel()
+                    }
                     val nativeDrawPeer = localConnection?.takeIf {
                         packetId == localLoadId && state == 1 && !body.optBoolean("buffering",true) &&
                             canDirectPairedAtlas()
@@ -4426,6 +4433,7 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
+                            if (googleMotionReceipt.isBakedRefresh(event.optLong("layoutRevision"))) return@let
                             if (bakedCastSession == null) {
                                 recordReceiverMotion(it,event,googleMotionReceipt,receivedNs,googleArchiveLoad = true)
                             } else if (DiagnosticLogs.recording && googleBakedClockLoadId == googleLoadId) {
@@ -4440,6 +4448,10 @@ class AppState(
                         val probe = pairedDestinationTransfer?.bakedClockProbe ?:
                             (externalArchiveHandoff?.origin as? ExternalArchiveOrigin.Baked)?.clockProbe
                         probe?.takeIf { it.session === session }?.accept(event)
+                        bakedDirectorClock?.takeIf { clock -> bakedCastSession?.let {
+                            bakedDirectorClockEpoch == hudClockEpoch && confirmedBakedReceiver(it) &&
+                                clock.owns(session,googleLoadId,it)
+                        } == true }?.accept(event)
                     }
                     "clockReply" -> if(googleTimingLoadId==googleLoadId) {
                         googleTimingClockProbe.accept(event,googleLoadId,googleTimingEpoch)
@@ -5087,17 +5099,7 @@ class AppState(
                     val sender = googleCastSession
                     if (bakedCastSession === next && localChosen) sendPairedBakedSurfaceProbe(next,window)
                     else if (confirmedBakedReceiver(next) && usesLayoutCastReceiver &&
-                        sender != null && googleBakedClockLoadId == googleLoadId) {
-                        val revision = ++retainedLayoutSerial
-                        googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime(),
-                            coverageEpoch = hudClockEpoch, baked = window)
-                        runCatching {
-                            sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
-                                JSONObject().put("type","bakedMotionProbe").put("playbackId",googleLoadId)
-                                    .put("layoutRevision",revision).put("clockId",window.clockId)
-                                    .put("targetUtcMs",window.targetUtcMs).put("endUtcMs",window.endUtcMs).toString())
-                        }
-                    }
+                        sender != null && googleBakedClockLoadId == googleLoadId) sendGoogleBakedProbe(sender,window)
                 }
                 host.player.volume = 0f // AAC is supplied independently to the receiver.
                 radioPlayer?.pause()
@@ -5168,20 +5170,42 @@ class AppState(
             castSceneConfirmed && session.receiverRendering
 
     private fun sendPairedBakedSurfaceProbe(session: app.grandvisor.cast.BakedCastLiveSession,
-                                           window: app.grandvisor.cast.CastMotionReceipt.BakedWindow) {
+                                           window: app.grandvisor.cast.CastMotionReceipt.BakedWindow,
+                                           playheadUtcMs: Long? = null) {
         val peer = localConnection?.takeIf { it.secureSession != null } ?: return
         val zero = window.transportZeroUtcUs ?: return
         val load = localLoadId
         if (!localChosen || !localBakedSurfaceReceiptSupported || !confirmedBakedReceiver(session) ||
             !castCoordinator.accepts(load) || !playing || castRemoteBuffering) return
         val revision = ++retainedLayoutSerial
-        pairedMotionReceipt.request(peer,load,revision,1,android.os.SystemClock.elapsedRealtime(),
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (playheadUtcMs == null) pairedMotionReceipt.request(peer,load,revision,1,now,
             coverageEpoch = hudClockEpoch, baked = window, surfaceSubmission = true)
+        else if (!pairedMotionReceipt.requestBakedRefresh(peer,load,revision,hudClockEpoch,now,
+                playheadUtcMs,window,surfaceSubmission = true)) return
         if (!peer.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,JSONObject()
             .put("action","bakedSurfaceProbe").put("playbackId",load).put("clockId",window.clockId)
             .put("layoutRevision",revision).put("clockEpoch",castTimingEpoch)
             .put("startPtsUs",(window.targetUtcMs * 1_000L - zero).coerceAtLeast(0L))
             .put("endPtsUs",window.endUtcMs * 1_000L - zero))) pairedMotionReceipt.cancelPending(revision)
+    }
+
+    private fun sendGoogleBakedProbe(sender: com.google.android.gms.cast.framework.CastSession,
+                                     window: app.grandvisor.cast.CastMotionReceipt.BakedWindow, playheadUtcMs: Long? = null) {
+        val load = googleLoadId
+        val revision = ++retainedLayoutSerial
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (playheadUtcMs == null) googleMotionReceipt.request(sender,load,revision,1,now,
+            coverageEpoch = hudClockEpoch,baked = window)
+        else if (!googleMotionReceipt.requestBakedRefresh(sender,load,revision,hudClockEpoch,now,
+                playheadUtcMs,window,surfaceSubmission = false)) return
+        runCatching {
+            sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
+                JSONObject().put("type","bakedMotionProbe").put("playbackId",load)
+                    .put("layoutRevision",revision).put("clockId",window.clockId)
+                    .put("targetUtcMs",window.targetUtcMs).put("endUtcMs",window.endUtcMs).toString())
+                .setResultCallback { result -> if (!result.status.isSuccess) googleMotionReceipt.cancelPending(revision) }
+        }.onFailure { googleMotionReceipt.cancelPending(revision) }
     }
 
     private fun loadLocalBakedCast(session: app.grandvisor.cast.BakedCastLiveSession) {
@@ -5635,6 +5659,7 @@ class AppState(
         remoteCaptionTracks = emptyList()
         remoteDirectQualityOffers = emptyList(); remoteDirectActual = null; remoteDirectRequested = null
         googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
+        bakedDirectorClock = null
         googleLoading = false; googleHasPlayed = false
         castBusy = false
         if (keepBaked == null) bakedCastSession?.receiverRendering = false
@@ -23887,6 +23912,22 @@ class AppState(
     private data class GoogleDirectorSample(val owner: DirectorEventCoverage.ReceiverOwner,
                                             val epoch: Long, val observedAtMs: Long)
     private var googleDirectorSample: GoogleDirectorSample? = null
+    private var bakedDirectorClock: BakedGoogleClockProbe? = null
+    private var bakedDirectorClockEpoch = Long.MIN_VALUE
+
+    private fun sampleGoogleBakedDirector(sender: com.google.android.gms.cast.framework.CastSession,
+                                          baked: app.grandvisor.cast.BakedCastLiveSession, epoch: Long) {
+        val load = googleLoadId
+        val clock = bakedDirectorClock?.takeIf { bakedDirectorClockEpoch == epoch && it.owns(sender,load,baked) }
+            ?: BakedGoogleClockProbe(sender,load,baked,registeredReceiver = true).also {
+                bakedDirectorClock = it
+                bakedDirectorClockEpoch = epoch
+            }
+        runCatching { clock.requestFresh(750L) }
+        val position = clock.position(advancing = true,speed = playbackSpeed) ?: return
+        val window = baked.publishedMotionNear(position) ?: return
+        sendGoogleBakedProbe(sender,window,baked.absoluteOriginMs + position)
+    }
 
     private fun recordEventCoverage(epoch: Long, utc: Long, shots: List<DirectorShot>, pits: DirectorPitFrame?) {
         val route = cameraOutput()
@@ -23894,6 +23935,12 @@ class AppState(
         val now = android.os.SystemClock.elapsedRealtime()
         var evidence = DirectorEventCoverage.Evidence.OBSERVE_ONLY
         var receiver: DirectorEventCoverage.ReceiverOwner? = null
+        val keys = shots.mapTo(linkedSetOf()) { DirectorEventCoverage.Key(it.view,it.utc,it.drivers) }
+        if (directorPitEnabled() && pits != null) for (visit in pits.visits) {
+            if (!pits.hasExited(visit)) keys.add(DirectorEventCoverage.Key(DirectorView.PIT_STOPS,visit.enteredUtc,listOf(visit.driver)))
+        }
+        val refreshBaked = keys.isNotEmpty() && playing && !castRemoteBuffering
+        var samplingGoogleBaked = false
         if (route.route == CameraOutput.Route.GRANDVISOR) {
             if (canDirectPairedAtlas()) localConnection?.let {
                 receiver = DirectorEventCoverage.ReceiverOwner(it, localLoadId)
@@ -23916,11 +23963,18 @@ class AppState(
             if (receiver == null && castSceneConfirmed) {
                 val archive = castRelay
                 val peer = localConnection?.takeIf { it.secureSession != null }
-                val bakedAtlas = bakedCastSession?.takeIf(::confirmedBakedReceiver)?.attributionAtlas
-                if (peer != null && castCoordinator.accepts(localLoadId) && localBakedSurfaceReceiptSupported && bakedAtlas != null &&
+                val baked = bakedCastSession?.takeIf(::confirmedBakedReceiver)
+                val bakedAtlas = baked?.attributionAtlas
+                if (peer != null && castCoordinator.accepts(localLoadId) && localBakedSurfaceReceiptSupported &&
+                    baked != null && bakedAtlas != null &&
                     singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas) {
                     receiver = DirectorEventCoverage.ReceiverOwner(peer,localLoadId)
                     evidence = DirectorEventCoverage.Evidence.RECEIVER_SURFACE_SUBMISSION
+                    if (refreshBaked) pairedBakedPosition(localLoadId,advancing = true,speed = playbackSpeed)?.let { position ->
+                        baked.publishedMotionNear(position)?.let { window ->
+                            sendPairedBakedSurfaceProbe(baked,window,baked.absoluteOriginMs + position)
+                        }
+                    }
                     val sources = if (playing && !castRemoteBuffering)
                         pairedMotionReceipt.recentBakedSources(peer,localLoadId,epoch,bakedAtlas.sourceRevision,now)
                     else null
@@ -23952,6 +24006,10 @@ class AppState(
                 if (owner != null) {
                     receiver = DirectorEventCoverage.ReceiverOwner(owner, googleLoadId)
                     evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
+                    if (refreshBaked && baked != null) {
+                        samplingGoogleBaked = true
+                        sampleGoogleBakedDirector(owner,baked,epoch)
+                    }
                     val sources = if (playing && !castRemoteBuffering)
                         googleMotionReceipt.recentBakedSources(owner,googleLoadId,epoch,bakedAtlas.sourceRevision,now) else null
                     if (sources != null) for (tile in tiles) {
@@ -23995,10 +24053,7 @@ class AppState(
                 if (shown) submitted.add(driver)
             }
         }
-        val keys = shots.mapTo(linkedSetOf()) { DirectorEventCoverage.Key(it.view,it.utc,it.drivers) }
-        if (directorPitEnabled() && pits != null) for (visit in pits.visits) {
-            if (!pits.hasExited(visit)) keys.add(DirectorEventCoverage.Key(DirectorView.PIT_STOPS,visit.enteredUtc,listOf(visit.driver)))
-        }
+        if (!samplingGoogleBaked) bakedDirectorClock = null
         val nextGoogleSample = receiver?.takeIf { route.route == CameraOutput.Route.GOOGLE &&
             bakedCastSession == null && keys.isNotEmpty() }
             ?.let { GoogleDirectorSample(it, epoch, now) }

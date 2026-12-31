@@ -22,9 +22,12 @@ internal class CastMotionReceipt {
     }
     private var observed: Coverage? = null
     private data class BakedCoverage(val owner: java.lang.ref.WeakReference<Any>, val load: String,
-                                     val epoch: Long, val sourceRevision: Long, val atMs: Long,
+                                     val epoch: Long, val clockId: String, val sourceRevision: Long, val atMs: Long,
                                      val windows: Map<Int, String>)
     private var observedBaked: BakedCoverage? = null
+    private data class BakedRefresh(val owner: java.lang.ref.WeakReference<Any>, val load: String,
+                                    val epoch: Long, val revision: Long, val atMs: Long)
+    private var bakedRefresh: BakedRefresh? = null
     // Anchor expiry to dispatch, not packet arrival. A delayed report may
     // complete a diagnostic trace without proving current Director coverage.
     @Synchronized fun recentSources(owner: Any?, load: String, epoch: Long, now: Long): Map<Int, Int>? =
@@ -79,6 +82,28 @@ internal class CastMotionReceipt {
             coverageEpoch?.takeIf { baked?.frames != null },surfaceSubmission)
     }
 
+    @Synchronized fun requestBakedRefresh(owner: Any, load: String, revision: Long, epoch: Long, nowMs: Long,
+                                           playheadUtcMs: Long, window: BakedWindow, surfaceSubmission: Boolean): Boolean {
+        val frames = window.frames ?: return false
+        if (revision <= highWater) return false
+        val last = bakedRefresh
+        if (last?.owner?.get() === owner && last.load == load && last.epoch == epoch && nowMs-last.atMs in 0L until 750L)
+            return false
+        val inFlight = current
+        if (inFlight?.owner === owner && inFlight.load == load && inFlight.bakedEpoch == epoch &&
+            inFlight.baked?.let { it.clockId == window.clockId && playheadUtcMs < it.endUtcMs + 200L } == true &&
+            nowMs-inFlight.sentMs in 0L..(if (inFlight.revision == last?.revision) 1_250L else 15_000L)) return false
+        val previous = observedBaked
+        request(owner,load,revision,1,nowMs,coverageEpoch = epoch,baked = window,surfaceSubmission = surfaceSubmission)
+        if (current?.revision != revision) return false
+        observedBaked = previous?.takeIf { it.owner.get() === owner && it.load == load && it.epoch == epoch &&
+            it.clockId == window.clockId && it.sourceRevision == frames.sourceRevision && nowMs-it.atMs in 0L..1_500L }
+        bakedRefresh = BakedRefresh(java.lang.ref.WeakReference(owner),load,epoch,revision,nowMs)
+        return true
+    }
+
+    @Synchronized fun isBakedRefresh(revision: Long): Boolean = bakedRefresh?.revision == revision
+
     // An unchanged retransmission must not restart the sender stopwatch or
     // bind a late sample to a newer trial. The original load owns the retry.
     @Synchronized fun retryRevision(owner: Any, load: String, nowMs: Long): Long? =
@@ -90,7 +115,7 @@ internal class CastMotionReceipt {
         return true
     }
 
-    @Synchronized fun cancel() { current = null; matched = null; observed = null; observedBaked = null }
+    @Synchronized fun cancel() { current = null; matched = null; observed = null; observedBaked = null; bakedRefresh = null }
     @Synchronized fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
         val wanted = current ?: return null
         fun number(key: String) = when (val value = packet.opt(key)) {
@@ -101,7 +126,8 @@ internal class CastMotionReceipt {
         val first = number("firstPtsUs")
         val last = number("nextPtsUs")
         if (nowMs<wanted.sentMs) return null
-        if (nowMs-wanted.sentMs>15_000L) { current=null; return null }
+        val deadline = if (wanted.revision == bakedRefresh?.revision) 1_250L else 15_000L
+        if (nowMs-wanted.sentMs>deadline) { current=null; return null }
         if (wanted.lanes!=null && packet.opt("lanes")!=wanted.lanes) return null
         if (owner !== wanted.owner || wanted.load != load || packet.opt("playbackId") != load ||
             number("layoutRevision") != wanted.revision || number("visibleWindows") != wanted.windows.toLong() ||
@@ -132,7 +158,7 @@ internal class CastMotionReceipt {
                 val earliestDraw = ReceiverSpan.parse(packet, nowMs-wanted.sentMs)?.let {
                     nowMs - (it.residualNs + 999_999L) / 1_000_000L
                 } ?: wanted.sentMs
-                observedBaked = BakedCoverage(java.lang.ref.WeakReference(owner),load,epoch,frames.sourceRevision,
+                observedBaked = BakedCoverage(java.lang.ref.WeakReference(owner),load,epoch,window.clockId,frames.sourceRevision,
                     earliestDraw,lanes)
             }
         }

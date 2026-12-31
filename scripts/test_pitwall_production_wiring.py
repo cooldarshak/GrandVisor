@@ -4060,7 +4060,25 @@ class ProductionWiringTests(unittest.TestCase):
         probe = sender.split("private fun sendPairedBakedSurfaceProbe", 1)[1].split("private fun loadLocalBakedCast", 1)[0]
         self.assertIn("confirmedBakedReceiver(session)", probe)
         coverage = sender.split("private fun recordEventCoverage", 1)[1].split("private var priorCameraDemand", 1)[0]
-        self.assertEqual(2, coverage.count("takeIf(::confirmedBakedReceiver)?.attributionAtlas"))
+        self.assertEqual(2, coverage.count("takeIf(::confirmedBakedReceiver)"))
+        self.assertIn("singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas", coverage)
+
+    def test_a11_baked_director_refresh_uses_published_frames_and_the_active_receiver_clock(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        relay = contents(base + "cast/BakedCastLiveSession.kt")
+        self.assertLess(relay.index("hls.append(ready.orderedSamples(), ready.durationUs)"),
+                        relay.index("publishedMotion.record("))
+        self.assertIn("publishedMotion.clear()", relay)
+        self.assertIn("publishedMotion.near(absoluteOriginMs + positionMs,atlas.sourceRevision)", relay)
+        coverage = sender.split("private fun sampleGoogleBakedDirector", 1)[1].split("private var priorCameraDemand", 1)[0]
+        self.assertIn("clock.position(advancing = true,speed = playbackSpeed)", coverage)
+        self.assertIn("pairedBakedPosition(localLoadId,advancing = true,speed = playbackSpeed)", coverage)
+        self.assertIn("keys.isNotEmpty() && playing && !castRemoteBuffering", coverage)
+        self.assertIn("sendPairedBakedSurfaceProbe(baked,window,baked.absoluteOriginMs + position)", coverage)
+        self.assertIn("sendGoogleBakedProbe(sender,window,baked.absoluteOriginMs + position)", coverage)
+        self.assertIn("scope=COMPOSITE_DRAW", sender)
+        self.assertIn('isBakedRefresh(event.optLong("layoutRevision"))', sender)
 
     def test_consolidated_memory_ownership_and_regression_paths(self):
         base = "app/src/main/java/app/grandvisor/"
