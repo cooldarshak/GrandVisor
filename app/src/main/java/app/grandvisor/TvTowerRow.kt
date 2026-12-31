@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
@@ -145,25 +147,28 @@ internal fun TvTowerRow(
     widthCache: TowerTextWidthCache, television: Boolean, bakedOwned: Boolean,
     onClick: () -> Unit,
 ) {
-    val text = if(renderContent) {
-        // A tower sample can be republished while this driver's fields stay identical. Keep the
-        // formatted text, synthesized strip cells and accessibility description across those draws.
-        // The worker normally provided the complete row. Bypass the fallback's
-        // list synthesis, vararg keys and trace section on every speed update.
-        val content = preparedText ?: run {
+    val text = when {
+        !renderContent -> null
+        preparedText != null -> {
+            // The tower worker reuses the same instance for equal visible rows.
+            remember { mutableStateOf(preparedText, referentialEqualityPolicy()) }.apply {
+                value = preparedText
+            }
+        }
+        else -> {
             val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
                 List(3, state::towerSector)
             }
-            remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
+            val content = remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
                 state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
-                kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
+                kmh, gear, speedUnit, sectorsForDraw, showPitInLast) {
                 Trace.beginSection("PitwallTowerTextPrepare")
                 try { TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
                 finally { Trace.endSection() }
             }
+            rememberUpdatedState(content)
         }
-        rememberUpdatedState(content)
-    } else null
+    }
     TowerRowSurface(driver, number, state, tyre, highlight, rowHeight, drawProbe, rowOffscreen,
         onVisualInteraction, sampleMediaTimeMs, drawClock, stripeSlot, widthCache, television, bakedOwned,
         onClick, text)
@@ -348,11 +353,12 @@ internal class TowerVisibleTextCache(private val maxRows: Int = 32, private val 
             TowerRowText(name, lap, input.bestLap?.ifBlank { "–" } ?: "–", position,
                 input.ahead ?: "–", input.leader ?: "–", gearText, speed, sectors, input.positionChange)
         }
-        rows[number] = Prepared(input, text)
+        val published = previous?.text?.takeIf { it == text } ?: text
+        rows[number] = Prepared(input, published)
         while (rows.size > maxRows) {
             val iterator = rows.entries.iterator(); iterator.next(); iterator.remove()
         }
-        return text
+        return published
     }
 }
 

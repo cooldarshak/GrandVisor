@@ -25,7 +25,9 @@ class DiagnosticAppendQueueTest {
         assertTrue(q.offer("b"))
         assertEquals(0, encoded)
         assertTrue(q.drain(1).lines.isEmpty())
-        assertEquals(listOf("a","snapshot","b"),q.drain(2,true).lines)
+        val drained = q.drain(2, true)
+        assertEquals(listOf("a", "snapshot", "b"), drained.lines)
+        assertEquals(1L, drained.rejected)
         assertEquals(1,encoded)
         assertFalse(q.offerFinished { "closed" })
     }

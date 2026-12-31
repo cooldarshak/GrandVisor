@@ -42,6 +42,21 @@ class TowerRowTextTest {
     }
 
 
+    @Test fun publishesTheSameRowWhenRawTimingChangesToTheSameVisibleText() {
+        val state = CardState(position = 1, sectors = emptyList(), lapSectors = emptyList(),
+            runningMs = null, lastLap = null, gap = null, inPit = false)
+        val cache = TowerVisibleTextCache()
+        cache.beginFrame()
+        val first = cache.prepare("1", "VER", state, 200, 8, Settings.KMH, null)
+        cache.endFrame()
+        cache.beginFrame()
+        val visuallyEqual = cache.prepare("1", "VER", state.copy(ahead = "–"), 200, 8, Settings.KMH, null)
+        org.junit.Assert.assertSame(first, visuallyEqual)
+        val changed = cache.prepare("1", "VER", state.copy(ahead = "+0.348"), 200, 8, Settings.KMH, null)
+        org.junit.Assert.assertNotSame(first, changed)
+        assertEquals("+0.348", changed.interval)
+    }
+
     @Test fun preparesStableVisualAndAccessibilityTextWithoutChangingSpeedUnits() {
         val state = CardState(position = 1, sectors = listOf(null, null, null),
             lapSectors = listOf(null, null, null), runningMs = null, lastLap = null,

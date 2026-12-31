@@ -304,6 +304,39 @@ class PlanA401Test {
         assertEquals(1, incoming.getInt("issued"))
     }
 
+    @Test fun videoRequestSummaryUsesIntentTimeAndExcludesUnissuedAndDroppedReads() {
+        var time = 0L
+        val timing = A4SwitchTiming(time) { time }
+        val earlier = timing.Read(A4SwitchTiming.Role.VIDEO, lane = 3)
+        time = 10_000_000L
+        val later = timing.Read(A4SwitchTiming.Role.VIDEO, lane = 3)
+        time = 50_000_000L
+        later.finish(bytes = 100, requestId = 2, invoked = 2, firstBody = 7)
+        time = 60_000_000L
+        earlier.finish(bytes = null, requestId = 1, invoked = 4)
+        timing.metadataHit(A4SwitchTiming.Role.VIDEO, lane = 1)
+        timing.metadataJoined(A4SwitchTiming.Role.VIDEO, waitMs = 5, lane = 2)
+        repeat(60) { timing.Read(A4SwitchTiming.Role.VIDEO, lane = 4).finish(bytes = null) }
+        timing.Read(A4SwitchTiming.Role.VIDEO, lane = 5)
+            .finish(bytes = 10, requestId = 3, invoked = 0, firstBody = 1)
+
+        val snapshot = timing.snapshot()
+        assertEquals(1, snapshot.getInt("dropped"))
+        val summary = snapshot.getJSONObject("videoRequestEvidence")
+        val lanes = summary.getJSONObject("byLane")
+        assertEquals(1, lanes.length())
+        for (result in listOf(summary, lanes.getJSONObject("3"))) {
+            assertEquals(2, result.getInt("issued"))
+            assertEquals(1, result.getInt("completed"))
+            assertEquals(1, result.getInt("incomplete"))
+            assertEquals(0.0, result.getDouble("firstReadFromIntentMs"), 0.0)
+            assertEquals(4L, result.getLong("firstReadAdmissionToDispatchMs"))
+            assertTrue(result.isNull("firstRequestToBodyMs"))
+            assertEquals(50.0, result.getDouble("firstCompleteFromIntentMs"), 0.0)
+            assertEquals(17.0, result.getDouble("firstByteFromIntentMs"), 0.0)
+        }
+    }
+
     @Test fun switchTimingPreservesParallelReadsAndBothArmAttemptsWithoutScoringAnUnobservedFrame() {
         var time = 11_000_000L
         val trace = A4SwitchTiming(time) { time }

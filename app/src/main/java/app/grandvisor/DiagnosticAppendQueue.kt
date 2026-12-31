@@ -34,7 +34,10 @@ internal class DiagnosticAppendQueue(
      * before taking ownership so deferred records cannot bypass the cap. */
     @Synchronized fun offerFinished(encode: () -> String): Boolean {
         if (generation == null) return false
-        if (lines.size >= maxEntries || 64 * 1024 > maxChars - chars) return false
+        if (lines.size >= maxEntries || 64 * 1024 > maxChars - chars) {
+            rejected++
+            return false
+        }
         lines.addLast(Pending(encode=encode))
         chars += 64 * 1024
         return true

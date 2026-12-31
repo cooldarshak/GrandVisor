@@ -27,6 +27,42 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
     private val missed = ArrayList<JSONObject>()
     private val moved = ArrayList<JSONObject>()
     private val boundaries = ArrayList<JSONObject>()
+    private val videoRequests = VideoRequests()
+    private val requestsByLane = LinkedHashMap<Int, VideoRequests>()
+
+    // Update bounded counters when the read records are accepted. Finalizing
+    // a camera edit on Main need not filter, group or scan all the JSON rows.
+    private class VideoRequests {
+        private var issued = 0
+        private var completed = 0
+        private var firstRead = Double.POSITIVE_INFINITY
+        private var firstComplete = Double.POSITIVE_INFINITY
+        private var firstByte = Double.POSITIVE_INFINITY
+        private var firstDispatch = -1L
+        private var firstResponse: Long? = null
+
+        fun record(begin: Double, end: Double?, dispatch: Long, response: Long?) {
+            issued++
+            if (end != null) {
+                completed++
+                firstComplete = minOf(firstComplete, end)
+            }
+            if (begin < firstRead) {
+                firstRead = begin
+                firstDispatch = dispatch
+                firstResponse = response
+            }
+            if (response != null) firstByte = minOf(firstByte, begin + dispatch + response)
+        }
+
+        fun snapshot() = JSONObject().put("issued", issued).put("completed", completed)
+            .put("incomplete", issued - completed)
+            .put("firstReadFromIntentMs", firstRead.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("firstReadAdmissionToDispatchMs", firstDispatch.takeIf { it >= 0L } ?: JSONObject.NULL)
+            .put("firstRequestToBodyMs", firstResponse ?: JSONObject.NULL)
+            .put("firstCompleteFromIntentMs", firstComplete.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            .put("firstByteFromIntentMs", firstByte.takeIf { it.isFinite() } ?: JSONObject.NULL)
+    }
 
     enum class AvcReject {
         NO_OVERLAP_BUDGET, WORKER_BUSY, PROGRAMME_CHANGED, METADATA_PENDING, STALE_SELECTION,
@@ -279,7 +315,20 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
                     }
                 }
             }
-            add(reads,64,item)
+            synchronized(this@A4SwitchTiming) {
+                if (reads.size >= 64) {
+                    dropped++
+                    return
+                }
+                reads.add(item)
+                if (role == Role.VIDEO && requestId > 0L && invoked >= 0L) {
+                    val body = if (firstBody >= invoked) firstBody - invoked else null
+                    val completedAt = if (bytes != null) end else null
+                    videoRequests.record(begin, completedAt, invoked, body)
+                    if (lane != null && lane >= 0) requestsByLane.getOrPut(lane) { VideoRequests() }
+                        .record(begin, completedAt, invoked, body)
+                }
+            }
         }
     }
 
@@ -364,27 +413,9 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
     /** Cumulative milestones measured from intent. Use a separate transfer
      * count so a zero-I/O projection cannot become a zero-ms network sample. */
     private fun videoRequestEvidence(): JSONObject {
-        val transfers = reads.filter { it.optString("role") == "VIDEO" && it.has("requestId") && it.has("beforeUpstreamMs") }
-        // The first completed response can belong to the incumbent.
-        // Expose each lane without inferring identity from arrival order.
-        fun summary(transfers: List<JSONObject>): JSONObject {
-            val completed = transfers.filter { it.optBoolean("completed") }
-            val firstRequest = transfers.minByOrNull { it.getDouble("beginMs") }
-            return JSONObject().put("issued", transfers.size).put("completed", completed.size)
-                .put("incomplete", transfers.size - completed.size)
-                .put("firstReadFromIntentMs", firstRequest?.optDouble("beginMs") ?: JSONObject.NULL)
-                .put("firstReadAdmissionToDispatchMs", firstRequest?.optLong("beforeUpstreamMs") ?: JSONObject.NULL)
-                .put("firstRequestToBodyMs", firstRequest?.takeIf { it.has("upstreamToFirstByteMs") }
-                    ?.optLong("upstreamToFirstByteMs") ?: JSONObject.NULL)
-                .put("firstCompleteFromIntentMs", completed.minOfOrNull { it.getDouble("endMs") } ?: JSONObject.NULL)
-                .put("firstByteFromIntentMs", transfers.filter { it.has("upstreamToFirstByteMs") }
-                    .minOfOrNull { it.getDouble("beginMs") + it.getLong("beforeUpstreamMs") +
-                        it.getLong("upstreamToFirstByteMs") } ?: JSONObject.NULL)
-        }
         val lanes = JSONObject()
-        transfers.filter { it.optInt("lane", -1) >= 0 }.groupBy { it.getInt("lane") }
-            .forEach { (lane, rows) -> lanes.put(lane.toString(), summary(rows)) }
-        return summary(transfers).put("scope", "ALL_VIDEO_LANES").put("byLane", lanes)
+        requestsByLane.forEach { (lane, summary) -> lanes.put(lane.toString(), summary.snapshot()) }
+        return videoRequests.snapshot().put("scope", "ALL_VIDEO_LANES").put("byLane", lanes)
             .put("firstVerifiedGroupFromIntentMs", groups.minOfOrNull { it.getDouble("readyMs") } ?: JSONObject.NULL)
     }
 
