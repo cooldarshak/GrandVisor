@@ -3103,7 +3103,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(scene_loop.index("observeReceiverRevision("), scene_loop.index("sender.sendMessage("))
         binding = sender.split("private fun matchingReceiverPublication(", 1)[1].split("private fun matchesPublishedLanes(", 1)[0]
         self.assertIn("if (localChosen) castSceneConfirmed", binding)
-        self.assertIn("sender != null && sender === receiver", binding)
+        self.assertIn("googleArchiveSceneSender(relay) === receiver", binding)
+
+    def test_google_camera_load_requests_initial_motion_before_remote_status(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        load = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
+        self.assertIn("replacingLoad != null && replacingLoad == googleLoadId", load)
+        self.assertIn("matchesPublishedLanes(it, relay.session.sourceLabels)", load)
+        self.assertIn("!binding.request.layoutOnly && binding.request.requiredMask != 0L", load)
+        self.assertLess(load.index("observeReceiverRevision("), load.index("googleMotionReceipt.request("))
+        self.assertLess(load.index("googleMotionReceipt.request("), load.index('put("pitwallMotionRevision"'))
+        self.assertLess(load.index('put("pitwallMotionRevision"'), load.index("client.load("))
+        self.assertIn("initialGoogleScene = initialMotionScene.takeIf { initialRevision != null }", load)
+        listener = sender.split('"layoutMoving" -> if (!localChosen && googleCastSession === session', 1)[1]
+        self.assertLess(listener.index("googleMotionReceipt.receive(session,googleLoadId"), listener.index("googleArchiveLoad = true"))
 
     def test_google_route_chooser_does_not_stop_the_working_destination(self):
         base = "app/src/main/java/app/grandvisor/"

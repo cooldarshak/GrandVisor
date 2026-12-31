@@ -4316,7 +4316,7 @@ class AppState(
                 when (event.optString("type")) {
                     "layoutMoving" -> if (!localChosen && googleCastSession === session && usesLayoutCastReceiver) {
                         googleMotionReceipt.receive(session,googleLoadId,event,android.os.SystemClock.elapsedRealtime())?.let {
-                            recordReceiverMotion(it,event,googleMotionReceipt,receivedNs)
+                            recordReceiverMotion(it,event,googleMotionReceipt,receivedNs,googleArchiveLoad = true)
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
                     }
@@ -4836,7 +4836,8 @@ class AppState(
                 if (localChosen) {
                     castStatus = "Waiting for the TV's first rendered frame…"; message = castStatus
                     startCastSceneUpdates(requireNotNull(relay))
-                } else loadGoogleCastMedia(requireNotNull(relay), layout, nextLoadId = pairedLoadId)
+                } else loadGoogleCastMedia(requireNotNull(relay), layout, nextLoadId = pairedLoadId,
+                    replacingLoad = previousGoogleLoad)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 if (relay != null && castRelay === relay) releaseCastRelay()
                 castResources.closeArchiveSession(relay)
@@ -5104,6 +5105,7 @@ class AppState(
         relay: app.grandvisor.cast.SceneCastRelay,
         layoutScene: VideoScene? = if (usesLayoutCastReceiver) castVideoScene(relay.session) else null,
         nextLoadId: String = java.util.UUID.randomUUID().toString(),
+        replacingLoad: String? = null,
     ) {
         val client = googleCastRemoteClient ?: return
         val timingDescriptor = if (googleTimingCandidate())
@@ -5137,27 +5139,45 @@ class AppState(
             putString(com.google.android.gms.cast.MediaMetadata.KEY_SUBTITLE, "${relay.session.sourceLabels.size} F1 feeds · one HEVC stream")
         }
         val presentationTransfer = googlePresentationTransfer
+        val initialMotionScene = layoutScene?.takeIf { replacingLoad != null && replacingLoad == googleLoadId &&
+            presentationTransfer == null && usesLayoutCastReceiver && castSceneConfirmed && playing &&
+            matchingReceiverSelection(CameraPlaybackOwner.GOOGLE_CAST)?.let { binding ->
+                !binding.request.layoutOnly && binding.request.requiredMask != 0L && binding.needsDispatch()
+            } == true &&
+            matchesPublishedLanes(it, relay.session.sourceLabels) }
         clearGoogleTimingLoad()
         googleLoadId = nextLoadId
         googleSceneAdoptedLoad = null
         if (timingDescriptor != null) googleTimingLoadId = googleLoadId
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
+        googleCastLoadedUrl = url
+        castSceneConfirmed = false
+        googleLoading = true; googleHasPlayed = false
+        val loadId = googleLoadId
+        val initialRevision = initialMotionScene?.let { scene ->
+            val revision = ++retainedLayoutSerial
+            if (observeReceiverRevision(revision, scene.windows.size, scene, relay.session.sourceLabels,
+                    googleArchiveLoad = true)) {
+                googleCastSession?.let { sender ->
+                    googleMotionReceipt.request(sender,loadId,revision,scene.windows.size,
+                        android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(scene),scene,hudClockEpoch)
+                }
+                revision
+            } else null
+        }
         val media = com.google.android.gms.cast.MediaInfo.Builder(url)
             .setContentType("application/x-mpegURL")
             .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_BUFFERED)
             .setMetadata(metadata)
             .setCustomData(JSONObject().apply {
                 if (encodedLayout != null) put("pitwallScene", encodedLayout)
+                if (initialRevision != null) put("pitwallMotionRevision", initialRevision)
                 if (timingDescriptor != null) put("pitwallTiming", timingDescriptor)
                 if (presentationTransfer != null && usesLayoutCastReceiver) put("pitwallOutputHandoff", true)
                 put("playbackId", googleLoadId)
             })
             .build()
-        googleCastLoadedUrl = url
-        castSceneConfirmed = false
-        googleLoading = true; googleHasPlayed = false
-        val loadId = googleLoadId
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$loadId relay=${relay.diagnosticRelayId} route=GOOGLE_ARCHIVE")
         watchGoogleLoad(loadId, if (usesLayoutCastReceiver) "CUSTOM_LAYOUT" else "STANDARD_GRID")
         val startPosition = castFramePositionMs.coerceAtLeast(0L)
@@ -5170,7 +5190,7 @@ class AppState(
                 }
                 googleLoading = false
                 if (result.status.isSuccess) {
-                    startCastSceneUpdates(relay)
+                    startCastSceneUpdates(relay, initialGoogleScene = initialMotionScene.takeIf { initialRevision != null })
                     if (presentationTransfer != null) startGooglePresentationTransfer(presentationTransfer, client, relay, loadId)
                     else googleRemoteCallback.onStatusUpdated()
                     castStatus = if (usesLayoutCastReceiver) {
@@ -6511,11 +6531,12 @@ class AppState(
     }
 
     private fun startCastSceneUpdates(relay: app.grandvisor.cast.SceneCastRelay,
-                                      preparedTiming: app.grandvisor.cast.CastTimingPublisher? = null) {
+                                      preparedTiming: app.grandvisor.cast.CastTimingPublisher? = null,
+                                      initialGoogleScene: VideoScene? = null) {
         castSceneJob?.cancel()
         val contentId = leaderTile()?.contentId
         castSceneJob = scope.launch {
-            var last: VideoScene? = null
+            var last = initialGoogleScene
             val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             val timingWorker = CastTimingWorker(this, timing::close) {
                 if (localChosen) publishLocalCastTiming(timing, contentId) { castRelay === relay }
@@ -12737,19 +12758,25 @@ class AppState(
             tiles.map { it.channel }.toSet() == observation.channels.toSet()
     private var trialRevision = -1L
     private var dispatchedTrial: java.lang.ref.WeakReference<CameraTrial>? = null
-    private fun matchingReceiverPublication(): CameraPublication? {
+    private fun matchingReceiverSelection(route: CameraPlaybackOwner): CameraPublication? {
         val binding = cameraBinding ?: return null
-        val receiver = receiverIdentity()
-        val ready = if (localChosen) castSceneConfirmed else castRelay?.let { relay ->
-            val sender = googleArchiveSceneSender(relay)
-            sender != null && sender === receiver
-        } == true
-        if (!binding.request.current() || !castPlaybackHandedOff || !ready ||
-            receiver == null || binding.request.route != cameraPlaybackOwner(receiver) ||
+        val receiver = receiverIdentity() ?: return null
+        if (!castPlaybackHandedOff || binding.request.route != route || route != cameraPlaybackOwner(receiver) ||
             tiles.any { it.contentId != binding.request.content }) return null
         return binding.takeIf {
             it.matches(it.request.content, hudClockEpoch, tiles.map { tile -> tile.channel }, receiver)
         }
+    }
+
+    private fun matchingReceiverPublication(googleArchiveLoad: Boolean = false): CameraPublication? {
+        val receiver = receiverIdentity() ?: return null
+        val ready = if (localChosen) castSceneConfirmed else castRelay?.let { relay ->
+            googleArchiveSceneSender(relay) === receiver ||
+                (googleArchiveLoad && usesLayoutCastReceiver && googlePresentationTransfer == null &&
+                    googleCastSession?.isConnected == true && googleCastLoadedUrl == relay.googleCastMediaUrl &&
+                    (googleLoading || ownedGoogleRemoteClient() != null))
+        } == true
+        return if (ready) matchingReceiverSelection(cameraPlaybackOwner(receiver)) else null
     }
 
     private fun matchesPublishedLanes(scene: VideoScene, labels: List<String>): Boolean =
@@ -12759,32 +12786,36 @@ class AppState(
         }
 
     private fun observeReceiverRevision(revision:Long, windows:Int, scene: VideoScene? = null,
-                                        labels: List<String>? = null) {
+                                        labels: List<String>? = null, googleArchiveLoad: Boolean = false): Boolean {
         trialRevision = revision
         dispatchedTrial = cameraObservation?.let { java.lang.ref.WeakReference(it) }
         // A baked image has no individually attributable lanes.
+        var dispatched = false
         if (scene != null && labels != null) {
-            if (tiles.size != windows || !matchesPublishedLanes(scene, labels)) return
-            matchingReceiverPublication()?.let { binding ->
-                if (binding.dispatch(if (localChosen) localLoadId else googleLoadId, revision, System.nanoTime()))
+            if (tiles.size != windows || !matchesPublishedLanes(scene, labels)) return false
+            matchingReceiverPublication(googleArchiveLoad)?.let { binding ->
+                dispatched = binding.dispatch(if (localChosen) localLoadId else googleLoadId, revision, System.nanoTime())
+                if (dispatched)
                     expirePublication(binding, 15_001L, revision, remote = true)
             }
         }
-        val pending = receiverObservation ?: return
-        if (selectionTrace === pending.trace && windows == pending.channels.size && receiverMatches(pending)) {
+        val pending = receiverObservation
+        if (pending != null && selectionTrace === pending.trace && windows == pending.channels.size && receiverMatches(pending)) {
             pending.revision = revision
             pending.dispatchNs = System.nanoTime()
             A12Trace.event(pending.trace.id,"receiverSend",pending.dispatchNs,"revision" to revision)
         }
+        return dispatched
     }
 
     private fun recordReceiverMotion(ms:Long, packet: org.json.JSONObject,
-                                     gate: app.grandvisor.cast.CastMotionReceipt, receivedNs:Long) {
+                                     gate: app.grandvisor.cast.CastMotionReceipt, receivedNs:Long,
+                                     googleArchiveLoad: Boolean = false) {
         // Receiver intervals never share the sender's time origin. Keep
         // the residual (transport and callback scheduling) separate.
         val span = app.grandvisor.cast.ReceiverSpan.parse(packet,ms)
         val revision = packet.optLong("layoutRevision",-1L)
-        val binding = matchingReceiverPublication()
+        val binding = matchingReceiverPublication(googleArchiveLoad)
         val boundNs = binding?.receive(packet.optString("playbackId"),revision,receivedNs)
         if (boundNs != null && cameraBinding === binding) cameraBinding = null
         receiverObservation?.let { pending ->

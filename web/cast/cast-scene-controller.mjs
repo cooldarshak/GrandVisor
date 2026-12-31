@@ -39,7 +39,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let playbackId='', contentId='', baked=false, outputHandoff=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
   let preparedLayout=null;
-  let revision=0, pendingMotion=null;
+  let revision=0, pendingMotion=null, loadMotion=null;
   // The receiver budget starts at message ingress. Sender intent time
   // stays on the sender's clock and includes transit in both directions.
   const droppedFrames=()=>{
@@ -66,6 +66,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     pendingMotion={id,count,targetUtcMs,lanes,first:null,accepted,dropped};
   };
   const invalidateMedia=()=>{pendingMotion=null;preparedLayout=null;};
+  const laneNames=scene=>[...scene.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(',');
   let timing=new ReceiverTimingState(), atlas=null;
   const capabilities=new Map();
   const sendObservation=(sender,payload)=>{
@@ -102,6 +103,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     return {scene, geometry:quads(scene)};
   };
   manager.setMessageInterceptor(framework.messages.MessageType.LOAD,request=>{
+    const received=performance.now();
     const data=request.media?.customData;
     const requestedId=typeof data?.playbackId==='string'&&data.playbackId.length<=80?data.playbackId:'';
     try {
@@ -136,6 +138,11 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       // reopen an old edit, answer the same probe or roll back stats IDs.
       const retry=!!id&&id===playbackId&&(request.senderId||null)===sceneSender&&
         (request.media?.contentId??'')===contentId;
+      const firstRevision=data?.pitwallMotionRevision;
+      const nextMotion=!retry&&!isBaked&&!handoff&&id&&id!==playbackId&&request.media?.contentId&&
+        sceneSender&&request.senderId===sceneSender&&adopted()&&
+        Number.isSafeInteger(firstRevision)&&firstRevision>0?
+        {id:firstRevision,accepted:received,count:next.windows.length,lanes:laneNames(next)}:null;
       onScene(next,true,geometry);
       atlas=next;
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
@@ -143,6 +150,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       bakedClockId=clockId??'';
       if(!retry)revision=0;
       pendingMotion=null;
+      loadMotion=nextMotion;
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing=nextTiming;timingAck='';lastResync=-1;lastGoodTiming=-1;
@@ -225,13 +233,18 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(!sameSourceAtlas(atlas,next)||next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);
-        if(data.layoutRevision!==undefined)beginMotion(received,data.layoutRevision,next.windows.length,null,
-          [...next.windows].sort((a,b)=>a.id-b.id).map(w=>w.id+':'+w.source).join(','),dropped);
+        if(data.layoutRevision!==undefined){
+          const lanes=laneNames(next);
+          if(loadMotion?.id===data.layoutRevision&&loadMotion.lanes===lanes)return;
+          loadMotion=null;
+          beginMotion(received,data.layoutRevision,next.windows.length,null,lanes,dropped);
+        }else loadMotion=null;
       }
     } catch(error){report(error.message,event.senderId,playbackId,sourceByWindow.size>0);}
   });
-  manager.addEventListener(framework.events.EventType.ERROR,()=>{invalidateMedia();timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
-  for(const name of ['emptied','ended'])video.addEventListener?.(name,invalidateMedia);
+  manager.addEventListener(framework.events.EventType.ERROR,()=>{loadMotion=null;invalidateMedia();timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
+  video.addEventListener?.('emptied',invalidateMedia);
+  video.addEventListener?.('ended',()=>{loadMotion=null;invalidateMedia();});
   video.addEventListener?.('pause',()=>{
     if(pendingMotion?.receipt)pendingMotion=null;
     else if(pendingMotion)pendingMotion.first=null;
@@ -271,9 +284,23 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     // Only called after a successful draw of a video-frame callback.
     // CAF status, sender ACK, polling and layout-only redraws cannot advance this.
     drawnFrame:(time,submittedAt)=>{
+      if(!loadMotion&&!pendingMotion)return;
+      const observed=performance.now();
+      if(loadMotion){
+        if(loadMotion.id<=revision||observed-loadMotion.accepted>15000||video.ended){
+          loadMotion=null;
+        }else if(adopted()&&!video.seeking&&!video.paused&&video.readyState>=2&&
+          Number.isFinite(time)&&time>=0&&time<=604800&&Number.isFinite(submittedAt)&&
+          submittedAt>=loadMotion.accepted&&submittedAt<=observed&&
+          video.videoWidth===atlas.atlasWidth&&video.videoHeight===atlas.atlasHeight){
+          // LOAD replaces the media element's counters. Draw losses can be
+          // measured only from the first compatible picture of this load.
+          beginMotion(loadMotion.accepted,loadMotion.id,loadMotion.count,null,loadMotion.lanes);
+          loadMotion=null;
+        }
+      }
       const proof=pendingMotion;
       if(!proof)return;
-      const observed=performance.now();
       if(observed<proof.accepted||observed-proof.accepted>15000||!adopted()||video.seeking||video.ended){
         pendingMotion=null;return;
       }

@@ -35,7 +35,8 @@ scheduler.videoFrame();assert.equal(rendered,6);assert.equal(scheduled.size,0);
 assert.equal(videoTicks,2); // Layout and HUD wakes cannot claim a media frame.
 let load,custom,options,accepted,preparedGeometry,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
 let bakedAbsoluteTime=null,bakedSeekableRange=null;
-const video={videoWidth:2560,videoHeight:1472};
+const videoEvents=new Map();
+const video={videoWidth:2560,videoHeight:1472,addEventListener:(type,listener)=>videoEvents.set(type,listener)};
 const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
 const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;},addEventListener:()=>{},
     getMediaInformation:()=>{mediaQueries++;return mediaInfo;},
@@ -442,6 +443,43 @@ drawnFrame(11.30);
 assert.equal(messages.length,beforeMixed+1);
 assert.equal(messages.at(-1).firstPtsUs,11260000);
 assert.deepEqual(messages.at(-1).sampledRects,[[0,0,1280,720],[1280,0,1272,722],[0,736,1264,724],[1280,736,1256,726]]);
+
+// The first proof of a replacement travels with its LOAD. No custom scene
+// request, status or timing acknowledgement is needed to start measuring.
+const keyedLoad=(id,revision,senderId='controller')=>({senderId,media:{contentId:id,customData:{
+  playbackId:id,pitwallScene:moved,pitwallMotionRevision:revision}}});
+const loadMotion=keyedLoad('first-motion',21);
+const layoutReceipts=()=>messages.filter(message=>message.type==='layoutMoving');
+const beforeLoadMotion=layoutReceipts().length;
+assert.equal(load(loadMotion),loadMotion);
+drawnFrame(12);drawnFrame(12.04); // Same-size incumbent is still adopted.
+assert.equal(layoutReceipts().length,beforeLoadMotion);
+videoEvents.get('emptied')?.();
+mediaInfo=loadMotion.media;
+video.seeking=true;videoEvents.get('seeking')?.();
+drawnFrame(12.08);drawnFrame(12.12);
+video.seeking=false;
+drawnFrame(12.16);
+drawnFrame(12.20);
+assert.equal(layoutReceipts().length,beforeLoadMotion+1);
+assert.equal(layoutReceipts().at(-1).layoutRevision,21);
+assert.equal(layoutReceipts().at(-1).firstPtsUs,12160000);
+assert.equal(layoutReceipts().at(-1).nextPtsUs,12200000);
+custom({senderId:'controller',data:{type:'scene',playbackId:'first-motion',layoutRevision:21,scene:moved}});
+assert.equal(load(loadMotion),loadMotion); // CAF retry cannot reopen the same edit.
+drawnFrame(12.24);drawnFrame(12.28);
+const otherLoad=keyedLoad('foreign-motion',22,'different-controller');
+assert.equal(load(otherLoad),otherLoad);
+mediaInfo=otherLoad.media;
+drawnFrame(12.32);drawnFrame(12.36);
+assert.equal(layoutReceipts().length,beforeLoadMotion+1);
+const supersededLoad=keyedLoad('superseded-motion',23,'different-controller');
+assert.equal(load(supersededLoad),supersededLoad);
+mediaInfo=supersededLoad.media;
+custom({senderId:'different-controller',data:{type:'scene',playbackId:'superseded-motion',layoutRevision:24,scene:scene}});
+drawnFrame(12.40);drawnFrame(12.44);
+assert.equal(layoutReceipts().length,beforeLoadMotion+2);
+assert.equal(layoutReceipts().at(-1).layoutRevision,24);
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated
