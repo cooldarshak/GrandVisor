@@ -34,8 +34,12 @@ class ArchiveStartupTimelineTest {
         t.record(0,"MEDIA3_PREPARE_DISPATCHED",120)
         assertNull(t.snapshot(0)["prepareDispatchToRealTimelineMs"])
         t.record(0,"MEDIA3_REAL_MERGED_TIMELINE_CALLBACK",500)
+        t.record(0,"MEDIA3_INIT_OPEN",590)
         t.record(0,"MEDIA3_FIRST_FRAGMENT_READ",600)
         assertEquals(380L,t.snapshot(0)["prepareDispatchToRealTimelineMs"])
+        assertEquals(470L,t.snapshot(0)["prepareDispatchToInitOpenMs"])
+        assertEquals(90L,t.snapshot(0)["realTimelineCallbackToInitOpenMs"])
+        assertEquals(10L,t.snapshot(0)["initOpenToFirstReadMs"])
         assertEquals(100L,t.snapshot(0)["realTimelineToFirstReadMs"])
     }
     @Test fun missingAndReorderedCallbacksRemainUnknown(){

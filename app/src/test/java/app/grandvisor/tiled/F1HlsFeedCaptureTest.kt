@@ -1763,6 +1763,44 @@ seg.m4s
         } finally { session.close(); capture.reset() }
     }
 
+    @Test fun independentlyFittedProgrammeStartsAudioBeforeVideoInitializationFinishes() = runBlocking {
+        val base = "https://media.test/f0"
+        val files = network(1).files.toMutableMap()
+        val master = "$base/master.m3u8"
+        val audio = "$base/en.m3u8"
+        files[master] = files.getValue(master).decodeToString()
+            .replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n")
+            .replace("BANDWIDTH=1000000,", "BANDWIDTH=1000000,AUDIO=\"audio\",").toByteArray()
+        files[audio] = files.getValue("$base/video.m3u8").decodeToString().lineSequence()
+            .filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n").replace(".m4s", ".aac").toByteArray()
+        val preflight = java.util.concurrent.CountDownLatch(2)
+        val network = Network(files)
+        network.beforeOpen = { spec ->
+            if (spec.uri.toString() == audio || spec.uri.toString() == "$base/init.mp4") {
+                preflight.countDown()
+                check(preflight.await(8, java.util.concurrent.TimeUnit.SECONDS)) {
+                    "Programme audio and video initialization were serialized"
+                }
+            }
+        }
+        val capture = F1HlsFeedCapture(network.factory, metadataScope = { "test-session" })
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)!!
+        org.robolectric.Shadows.shadowOf(manager).setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        try {
+            capture.prepareVod(feeds(1), 0, "channel-0", commentary = "en",
+                coldFitOnboards = setOf("channel-0"), initialThermalStatus = 0,
+                startupContext = context).use { session ->
+                assertEquals(audio, session.audioUri.toString())
+                assertEquals(0L, preflight.count)
+                assertEquals(1, network.requested.count { it == audio })
+            }
+        } finally { capture.reset() }
+    }
+
     @Test fun missingSeparateAudioUsesTheSameAuthorizedOfferForMedia3Audio() = runBlocking {
         val network = network(2)
         val capture = F1HlsFeedCapture(network.factory)
