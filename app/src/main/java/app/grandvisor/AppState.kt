@@ -247,6 +247,7 @@ class AppState(
     private var solvedLayout: Pair<Long,CameraPublication>? = null
     private var localRevisionObserver: Job? = null
     private var publicationExpiry: Job? = null
+    private val localCameraReceiptTimeoutMs = 1_440L
 
     // Evidence watchdog only. It must never cancel a feed or block a new edit.
     private fun expirePublication(binding: CameraPublication, afterMs: Long,
@@ -277,7 +278,7 @@ class AppState(
             expirePublication(binding,15_001L)
         } else if (request.stageRevision(revision,remote=false)) {
             solvedLayout = revision to binding
-            expirePublication(binding,1_440L,revision)
+            expirePublication(binding,localCameraReceiptTimeoutMs,revision)
         } else request.retireLayout()
     }
 
@@ -314,7 +315,7 @@ class AppState(
         publicationExpiry?.cancel()
         localRevisionObserver?.cancel()
         localRevisionObserver = scope.launch {
-            kotlinx.coroutines.withTimeoutOrNull(1_440L) {
+            kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) {
                 var after = maxOf(request.signal,correlation.latestSubmittedFrame()?.latchNs ?: 0L)
                 var prior: Long? = null
                 while (owns()) {
@@ -333,6 +334,27 @@ class AppState(
                 }
             }
         }.also { job -> job.invokeOnCompletion { request.retireRevision(revision, remote = false) } }
+    }
+
+    private fun observeCommittedCamera(request:CameraDecision.Request,host:FeedPlayer,
+                                       atlas:app.grandvisor.scene.InstalledAtlasDescriptor,windows:Map<Int,String>) {
+        val correlation = host.sceneCodecCorrelation
+        val watch = correlation.watchCamera(request,atlas,windows)
+        fun clearBinding() {
+            if (!request.current() && cameraBinding?.request === request) cameraBinding = null
+        }
+        if (watch == null) {
+            request.retireSubmission()
+            clearBinding()
+            return
+        }
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try { kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) { watch.await() } }
+            finally {
+                correlation.retireCameraWatch(watch)
+                clearBinding()
+            }
+        }
     }
 
     internal fun onClearSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene) {
@@ -790,7 +812,7 @@ class AppState(
                 selected.isNotEmpty() && selected.all { it.contentId == edit.request.content } &&
                     edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null) &&
                     edit.request.stageRevision(descriptor.sourceRevision, remote=false)
-            }?.also { expirePublication(it, 1_440L, descriptor.sourceRevision) }
+            }?.also { expirePublication(it, localCameraReceiptTimeoutMs, descriptor.sourceRevision) }
         }
         selectionTransitions.publishInstalled(binding)
         return descriptor
@@ -16807,7 +16829,7 @@ class AppState(
                             submittedClearScene=null
                             stableClearScene = null
                             cameraEdit?.takeIf { it.current() }?.let { edit ->
-                                host.feed.sceneCodecCorrelation.watchCamera(edit,atlas,
+                                observeCommittedCamera(edit,host.feed,atlas,
                                     visible.associate { it.id to it.feed.sourceStream.profileLabel })
                             }
                             observeSelectionOwner(host.feed,actionTrace)

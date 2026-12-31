@@ -25,6 +25,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     // physical presentation or passes an A12 experiment.
     private class PendingMotion(val request:app.grandvisor.CameraDecision.Request,
                                 val atlas:InstalledAtlasDescriptor,val windows:Map<Int,String>) {
+        val finished = kotlinx.coroutines.CompletableDeferred<Unit>()
         private var firstNs=0L
         private var generation=-1L
         private var lastPts=-1L
@@ -48,12 +49,28 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             }
             return identity.ptsUs>lastPts && request.finishSubmission(firstNs,swapNs)
         }
+
+        fun retire() {
+            request.retireSubmission()
+            finished.complete(Unit)
+        }
     }
     private val pendingMotion=java.util.concurrent.atomic.AtomicReference<PendingMotion?>()
     @Synchronized fun watchCamera(request:app.grandvisor.CameraDecision.Request,atlas:InstalledAtlasDescriptor,
-                    windows:Map<Int,String>) {
-        if (active && !terminal && request.awaitingMotion() && windows.size in 1..10)
-            pendingMotion.set(PendingMotion(request,atlas,windows.toMap()))
+                    windows:Map<Int,String>): kotlinx.coroutines.Deferred<Unit>? {
+        if (!active || terminal || !request.awaitingMotion() || windows.size !in 1..10) return null
+        pendingMotion.get()?.let { current ->
+            if (current.request === request)
+                return current.finished.takeIf { current.atlas === atlas && current.windows == windows }
+        }
+        val motion = PendingMotion(request,atlas,windows.toMap())
+        pendingMotion.getAndSet(motion)?.retire()
+        return motion.finished
+    }
+
+    fun retireCameraWatch(watch: kotlinx.coroutines.Deferred<Unit>) {
+        val current = pendingMotion.get() ?: return
+        if (current.finished === watch && pendingMotion.compareAndSet(current,null)) current.retire()
     }
     @Volatile internal var selectionTrace: app.grandvisor.SelectionPresentationTrace? = null
     @Volatile internal var exactPresentationObserver: ((FrameIdentity,Long)->Unit)? = null
@@ -286,7 +303,9 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (probe == null && trace == null && motion==null) return
         val identity = frameIdentity(owner,latchNs)
         if (motion!=null && motion.observe(scene,identity,swapNs,owner!=null &&
-                atlasFence.attachedTo(owner,motion.atlas))) pendingMotion.compareAndSet(motion,null)
+                atlasFence.attachedTo(owner,motion.atlas)) && pendingMotion.compareAndSet(motion,null)) {
+            motion.finished.complete(Unit)
+        }
         if (identity != null && scene.codecFormatId != null && identity.formatId != scene.codecFormatId) return
         probe?.observe(scene,surfaceEpoch,swapNs,identity)
         // TextureView has no compositor presentation receipt. Only a successful,
@@ -530,7 +549,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
 
     /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
     @Synchronized fun reset() {
-        pendingMotion.set(null)
+        pendingMotion.getAndSet(null)?.retire()
         if (swapNs > 0L) outputBreaks++
         swapNs = 0L
         gapNs = 0L

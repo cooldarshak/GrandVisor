@@ -1,10 +1,84 @@
 package app.grandvisor.scene
 
+import app.grandvisor.CameraDecision
+import app.grandvisor.CameraPlaybackOwner
 import org.junit.Assert.*
 import org.junit.Test
 import kotlinx.coroutines.*
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun resetAndTimeoutRetireOnlyTheExactCommittedCameraWatch() {
+        val correlation = SceneCodecTimestampCorrelation { 0L }
+        val input = Any()
+        val otherInput = Any()
+        val decision = CameraDecision { _, _ -> -1 }
+        val atlas = InstalledAtlasDescriptor(Any(), listOf("main"), 320, 180, 320, 184,
+            1, 320, 184, 320, 180, emptyList(), 50.0, "programme")
+        fun committed(): CameraDecision.Request {
+            assertTrue(decision.begin(4L, 0L, System.nanoTime(), 3, route = CameraPlaybackOwner.CLEAR_ATLAS))
+            return requireNotNull(decision.current(4L, 0L)).also { it.noteCommit() }
+        }
+        correlation.attach(input)
+        val first = committed()
+        val firstWatch = requireNotNull(correlation.watchCamera(first, atlas, mapOf(1 to "main")))
+        correlation.reset(otherInput)
+        assertFalse(firstWatch.isCompleted)
+        assertTrue(first.current())
+        correlation.reset(input)
+        assertTrue(firstWatch.isCompleted)
+        assertFalse(first.current())
+        assertTrue(correlation.active)
+
+        val replacement = committed()
+        val replacementWatch = requireNotNull(correlation.watchCamera(replacement, atlas, mapOf(1 to "main")))
+        correlation.retireCameraWatch(firstWatch)
+        assertFalse(first.finishSubmission(first.signal, System.nanoTime()))
+        assertFalse(replacementWatch.isCompleted)
+        assertTrue(replacement.current())
+        correlation.retireCameraWatch(replacementWatch)
+        assertTrue(replacementWatch.isCompleted)
+        assertFalse(replacement.current())
+        assertTrue(correlation.active)
+        assertTrue(decision.begin(4L, 0L, System.nanoTime(), 2,
+            route = CameraPlaybackOwner.CLEAR_ATLAS, layoutOnly = true))
+    }
+
+    @Test fun committedCameraWatchEndsAfterTwoExactAdvancingSwaps() {
+        val correlation = SceneCodecTimestampCorrelation { 0L }
+        val input = Any()
+        val decision = CameraDecision { state, event ->
+            if (event[0] == 1L) {
+                state[1] = event[2]
+                state[2] = event[3]
+                state[3] = event[5]
+                state[4] = event[5] + 700_000_000L
+            }
+            0
+        }
+        val atlas = InstalledAtlasDescriptor(Any(), listOf("main"), 320, 180, 320, 184,
+            1, 320, 184, 320, 180, emptyList(), 50.0, "programme")
+        val scene = atlas.scene(320f, 180f, listOf(VideoWindow(1, 0, 0f, 0f, 320f, 180f, 0f)))
+        correlation.atlasFence.install(atlas)
+        correlation.attach(input)
+        assertTrue(correlation.atlasFence.attach(input, atlas.generation))
+        assertTrue(correlation.atlasFence.acknowledgeOutput(input))
+        val start = System.nanoTime() - 100_000_000L
+        assertTrue(decision.begin(4L, 0L, start, 3, route = CameraPlaybackOwner.CLEAR_ATLAS))
+        val request = requireNotNull(decision.current(4L, 0L)).also { it.noteCommit() }
+        val watch = requireNotNull(correlation.watchCamera(request, atlas, mapOf(1 to "main")))
+        for (ptsUs in listOf(1_000L, 2_000L)) {
+            val release = start + ptsUs * 1_000L
+            correlation.onCodecFrame(ptsUs, release, release - 1L, "programme")
+            correlation.onTextureLatched(input, release, release + 1L)
+            correlation.observeSelectionSubmission(scene, 1L, release + 2L, input, release + 1L)
+            assertEquals(ptsUs == 2_000L, watch.isCompleted)
+        }
+        correlation.retireCameraWatch(watch)
+        assertFalse(request.current())
+        assertTrue(correlation.active)
+        assertEquals(true, decision.lastTerminal?.submitted)
+    }
+
     @Test fun submissionRequiresExactLatchAndSurvivesOneDepartingObserver() = runBlocking<Unit> {
         val c = SceneCodecTimestampCorrelation { 10L }
         val owner = Any()

@@ -111,6 +111,13 @@ internal class CameraDecision(
             if (result==0) { freeze(this@Request); active=null }
             result==0
         }
+
+        // This only retires the coordinator's evidence after the reader
+        // committed. The installed atlas and its decoder have separate owners.
+        fun retireSubmission() = synchronized(this@CameraDecision) {
+            if (awaitingMotion()) invalidate()
+        }
+
         fun stageRevision(revision:Long, remote:Boolean, stagedAt:Long = System.nanoTime()):Boolean =
             synchronized(this@CameraDecision) {
                 if (!current() || revision <= 0L || revision <= observedRevision ||
