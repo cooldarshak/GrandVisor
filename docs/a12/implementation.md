@@ -256,6 +256,8 @@ The clear archive relay checks programme audio and captions concurrently for bot
 
 For those clear archive loads, the relay can reuse the exact commentary and caption playlists already staged by archive preparation. The session store checks explicit freshness and the current network and authorization scope. A miss uses the ordinary origin reader. The relay still rewrites and validates the playlist, checks the audio initialization when present and inspects the WebVTT sample before publishing it. `CAST_ARCHIVE_PLAYLIST_REUSE` records cache consumption without recording the origin URL. This extends A12.4 metadata reuse to both clear archive Cast routes. It does not qualify a cold camera body or a protected or live route.
 
+Both clear archive Cast routes can also serve one standalone audio initialization from the bytes read during validation. Reuse requires one AAC track, an initialization-only response, an explicit remaining origin lifetime and the same network and authorization scope. A retained initialization is limited to 256 KiB. A lookup after expiry or a scope change releases it, as does relay retirement. Range requests and other ineligible initializations use the ordinary reader. `CAST_RELAY_FIRST_RESPONSE` with `kind=AUDIO_INIT_REUSED` records a served GET. This measures a skipped origin request for startup audio. First audio at the sink and physical continuity require device evidence.
+
 | A12.5 stage | Code to exercise | Required evidence |
 |---|---|---|
 | 01 | 32e2341, 841dc15 and fc31bbc | Reordered exports, loss counters and independent HUD controls per owner |

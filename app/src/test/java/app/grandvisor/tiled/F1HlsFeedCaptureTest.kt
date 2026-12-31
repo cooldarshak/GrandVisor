@@ -3553,6 +3553,64 @@ unsupported-video.m3u8
         } finally { capture.reset() }
     }
 
+    @Test fun castRelayReusesOnlyTheFreshStandaloneAudioInitialization() = runBlocking {
+        fun box(type: String, payload: ByteArray): ByteArray = ByteBuffer.allocate(8 + payload.size)
+            .putInt(8 + payload.size).put(type.encodeToByteArray()).put(payload).array()
+        val ftyp = box("ftyp", "iso6".encodeToByteArray() + ByteArray(4) + "iso6cmfc".encodeToByteArray())
+        val handler = box("hdlr", ByteArray(8) + "soun".encodeToByteArray() + ByteArray(12))
+        val sample = box("mp4a", ByteArray(28))
+        val descriptions = box("stsd", ByteArray(4) + byteArrayOf(0, 0, 0, 1) + sample)
+        val init = ftyp + box("moov", box("trak", box("mdia", handler + box("minf", box("stbl", descriptions)))))
+        val programme = "https://media.test/f0/en.m3u8"
+        val initializer = "https://media.test/f0/audio-init.mp4"
+
+        for ((cacheControl, range) in listOf("max-age=30" to "", "no-store" to "", "max-age=30" to ",BYTERANGE=\"${init.size}@0\"")) {
+            val files = castArchiveNetwork().files.toMutableMap()
+            val map = "#EXT-X-MAP:URI=\"audio-init.mp4\"$range\n"
+            files[programme] = files.getValue(programme).decodeToString().replaceFirst("#EXTINF:", map + "#EXTINF:").encodeToByteArray()
+            files[initializer] = init
+            val network = Network(files, mapOf("Cache-Control" to listOf(cacheControl)))
+            val capture = F1HlsFeedCapture(network.factory)
+            val scope = java.util.concurrent.atomic.AtomicReference(Any())
+            val reuse = cacheControl != "no-store" && range.isEmpty()
+            fun reads() = network.requested.count { it == initializer }
+            try {
+                capture.prepareVod(feeds(2), 0, "channel-0", commentary = "en").use { session ->
+                    app.grandvisor.cast.SceneCastRelay(session, CmafHttpReader(network.factory), "127.0.0.1", metadataScope = scope::get).use { relay ->
+                        val base = relay.googleCastMediaUrl.substringBeforeLast('/') + "/"
+                        relay.validateAudio()
+                        assertEquals(1, reads())
+                        val manifest = relayRequest(base + "audio.m3u8")
+                        assertEquals(200, manifest.first)
+                        val path = manifest.second.decodeToString().lineSequence().first { it.startsWith("#EXT-X-MAP:") }
+                            .substringAfter("URI=\"").substringBefore('"')
+                        assertTrue(path.matches(Regex("a-[0-9a-f]{24}")))
+                        val address = base + path
+                        val body = relayRequest(address)
+                        assertEquals(200, body.first)
+                        assertArrayEquals(init, body.second)
+                        assertEquals(if (reuse) 1 else 2, reads())
+                        if (reuse) {
+                            val head = relayRequest(address, method = "HEAD")
+                            assertEquals(200, head.first)
+                            assertTrue(head.second.isEmpty())
+                            assertEquals(1, reads())
+
+                            val partial = relayRequest(address, range = "bytes=0-7")
+                            assertEquals(206, partial.first)
+                            assertArrayEquals(init.copyOf(8), partial.second)
+                            assertEquals(2, reads())
+
+                            scope.set(Any())
+                            assertArrayEquals(init, relayRequest(address).second)
+                            assertEquals(3, reads())
+                        }
+                    }
+                }
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun castLeaseKeepsTheEncodedSourceAliveUntilTheLastConsumerStops() = runBlocking {
         val capture = F1HlsFeedCapture(network(2).factory)
         val session = capture.prepareVod(feeds(2), 0, "channel-0")

@@ -1,8 +1,12 @@
 package app.grandvisor.cast
 
 import android.net.Uri
+import android.os.SystemClock
+import app.grandvisor.PlanRMediaTransport
+import app.grandvisor.PlanRProduction
 import app.grandvisor.tiled.ArchiveFragmentLease
 import app.grandvisor.tiled.CmafHttpReader
+import app.grandvisor.tiled.HeapFragmentLease
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -29,7 +33,8 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              private val peer: InetAddress? = null,
                              tls: app.grandvisor.cast.local.PitwallTls.Session? = null,
                              val programmeLabel: String = session.clockLabel,
-                             private val installedQuality: app.grandvisor.CastQualitySnapshot? = null) : AutoCloseable {
+                             private val installedQuality: app.grandvisor.CastQualitySnapshot? = null,
+                             private val metadataScope: () -> Any? = PlanRMediaTransport::metadataCacheScope) : AutoCloseable {
     /** Sender main thread. Tied to the media load that installs these IDs. */
     internal var googleProjection: GoogleArchiveProjection? = null
     internal fun keepsQuality(candidate: app.grandvisor.CastQualitySnapshot,
@@ -194,6 +199,22 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     }
     private val selectedAudio = session.audioUris[programmeLabel]
         ?: session.audioUri.takeIf { programmeLabel == session.clockLabel }
+    private data class AudioInit(val uri: Uri, val scope: Any, val expiresAtMs: Long, val lease: HeapFragmentLease)
+    private data class AudioManifest(val bytes: ByteArray, val resources: Map<String, Uri>, val init: AudioInit?)
+    private var preparedAudioInit: AudioInit? = null // publicationLock
+
+    private fun acquireAudioInit(uri: Uri): HeapFragmentLease? = synchronized(publicationLock) {
+        val prepared = preparedAudioInit ?: return@synchronized null
+        if (stopped.get() || uri != prepared.uri) return@synchronized null
+        if (!PlanRProduction.reuse || prepared.expiresAtMs <= SystemClock.elapsedRealtime() ||
+            prepared.scope != metadataScope()) {
+            preparedAudioInit = null
+            prepared.lease.close()
+            return@synchronized null
+        }
+        prepared.lease.retain()
+    }
+
     private data class CaptionTrack(val index: Int, val masterTag: String, val segments: List<Uri>)
     @Volatile private var captions: List<CaptionTrack> = emptyList()
     init { accepting.execute {
@@ -347,6 +368,13 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                 name.startsWith("a-") -> {
                     val uri = resources[name]
                     if (uri == null) { reply(404, "text/plain", ByteArray(0)); return }
+                    if (headers["range"] == null) acquireAudioInit(uri)?.use { init ->
+                        val output = replyHeaders(200, "application/octet-stream", init.size)
+                        if (request[0] == "GET") init.writeTo(output, 0, init.size)
+                        output.flush()
+                        if (request[0] == "GET") recordFirst("AUDIO_INIT_REUSED", init.size, requestStartedNs)
+                        return
+                    }
                     val range = headers["range"]?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
                     if (headers["range"] != null && range == null) { reply(400, "text/plain", ByteArray(0)); return }
                     val offset = if (range == null) 0L else requireNotNull(range.groupValues[1].toLongOrNull())
@@ -375,23 +403,19 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
             check(!stopped.get())
             if (metadataReady) return@withContext
         }
-        var audioBytes: ByteArray? = null
+        var audioManifest: AudioManifest? = null
         val prepared = linkedMapOf<String, ByteArray>()
         var transferred = false
         try {
             // Keep programme validation and the single caption worker independent.
             // The scope joins both workers before unpublished buffers are cleared.
-            val (preparedResources, verified) = coroutineScope {
-                val audio = async {
-                    runInterruptible {
-                        val (bytes, resources) = prepareAudioManifest()
-                        audioBytes = bytes
-                        resources
-                    }
-                }
+            val verified = coroutineScope {
+                val audio = async { runInterruptible { audioManifest = prepareAudioManifest() } }
                 val captions = async { runInterruptible { prepareCaptions(prepared) } }
-                audio.await() to captions.await()
+                audio.await()
+                captions.await()
             }
+            val audio = checkNotNull(audioManifest)
             // Exact finite archive with immutable session configuration.
             // Publish alongside the validated commentary/caption resources,
             // keeping socket leases and zeroization identical to audio.
@@ -405,15 +429,17 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                 ensureActive()
                 check(!stopped.get())
                 if (metadataReady) return@withContext
-                playlists.publish(prepared + ("audio.m3u8" to checkNotNull(audioBytes)))
+                playlists.publish(prepared + ("audio.m3u8" to audio.bytes))
                 transferred = true
-                resources = preparedResources
+                preparedAudioInit = audio.init
+                resources = audio.resources
                 captions = verified
                 metadataReady = true
             }
         } finally {
             if (!transferred) {
-                audioBytes?.fill(0)
+                audioManifest?.bytes?.fill(0)
+                audioManifest?.init?.lease?.close()
                 prepared.values.forEach { it.fill(0) }
             }
         }
@@ -469,23 +495,14 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
         android.util.Log.i("PitwallCast", "CLEAR_CAPTION_RELAY verified=${verified.size} declared=${offers.size}")
         return verified.toList()
     }
-    private fun prepareAudioManifest(): Pair<ByteArray, Map<String, Uri>> {
+    private fun prepareAudioManifest(): AudioManifest {
         val uri = requireNotNull(selectedAudio) { "No native audio rendition" }
         val preparedResources = linkedMapOf<String, Uri>()
-        val prepared = readSourcePlaylist(uri, "AUDIO") { base, bytes ->
+        return readSourcePlaylist(uri, "AUDIO") { base, bytes ->
             val text = bytes.toString(Charsets.UTF_8)
             require(text.startsWith("#EXTM3U") && text.contains("#EXT-X-ENDLIST"))
             require(text.lineSequence().none { it.startsWith("#EXT-X-KEY:") && it.trim() != "#EXT-X-KEY:METHOD=NONE" } &&
                 !text.contains("#EXT-X-SESSION-KEY")) { "Protected audio needs a protected receiver" }
-            Regex("#EXT-X-MAP:[^\n]*URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)?.let { value ->
-                val init = reader.read(androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), value), 2 * 1024 * 1024).bytes
-                try {
-                    val report = app.grandvisor.tiled.CmafBoxInspector.inspect(init)
-                    require(report.initializationSegmentPresent && report.errors.isEmpty() && report.tracks.isNotEmpty() && report.tracks.none { it.encrypted }) {
-                        "Audio initialization is incompatible with the clear receiver"
-                    }
-                } finally { init.fill(0) }
-            }
             fun local(value: String): String {
                 val resolved = androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), value)
                 val id = "a-" + MessageDigest.getInstance("SHA-256").digest(resolved.toString().toByteArray()).take(12).joinToString("") { "%02x".format(it) }
@@ -495,12 +512,44 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
             val safeTags = listOf("#EXTM3U", "#EXT-X-VERSION:", "#EXT-X-TARGETDURATION:", "#EXT-X-MEDIA-SEQUENCE:",
                 "#EXT-X-DISCONTINUITY-SEQUENCE:", "#EXT-X-PLAYLIST-TYPE:", "#EXT-X-PROGRAM-DATE-TIME:",
                 "#EXT-X-BYTERANGE:", "#EXT-X-MAP:", "#EXTINF:", "#EXT-X-ENDLIST", "#EXT-X-DISCONTINUITY")
-            text.lineSequence().filter { !it.startsWith('#') || safeTags.any(it::startsWith) }.joinToString("\n") { line ->
+            val rewritten = text.lineSequence().filter { !it.startsWith('#') || safeTags.any(it::startsWith) }.joinToString("\n") { line ->
                 if (line.isNotBlank() && !line.startsWith('#')) local(line.trim())
                 else Regex("URI=\"([^\"]+)\"").replace(line) { "URI=\"${local(it.groupValues[1])}\"" }
             }.toByteArray()
+            try {
+                val maps = text.lineSequence().filter { it.startsWith("#EXT-X-MAP:") }
+                val uriAttribute = Regex("URI=\"([^\"]+)\"")
+                val first = maps.firstNotNullOfOrNull { line ->
+                    uriAttribute.find(line)?.let { line to it.groupValues[1] }
+                }
+                val init = first?.let { (line, value) ->
+                    val origin = androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), value)
+                    validateAudioInit(origin, maps.take(2).count() == 1 && !line.contains("BYTERANGE", ignoreCase = true))
+                }
+                AudioManifest(rewritten, preparedResources, init)
+            } catch (failure: Throwable) {
+                rewritten.fill(0)
+                throw failure
+            }
         }
-        return prepared to preparedResources.toMap()
+    }
+
+    private fun validateAudioInit(uri: Uri, standalone: Boolean): AudioInit? {
+        val scope = if (standalone && uri.scheme == "https" && PlanRProduction.reuse) metadataScope() else null
+        val response = reader.read(uri, 2 * 1024 * 1024, cacheMetadata = scope != null)
+        var retained = false
+        try {
+            val report = app.grandvisor.tiled.CmafBoxInspector.inspect(response.bytes)
+            require(report.initializationSegmentPresent && report.errors.isEmpty() && report.tracks.isNotEmpty() && report.tracks.none { it.encrypted }) {
+                "Audio initialization is incompatible with the clear receiver"
+            }
+            val track = report.tracks.singleOrNull()
+            if (scope == null || scope != metadataScope() || response.uri != uri ||
+                response.metadataExpiresAtMs <= SystemClock.elapsedRealtime() || response.bytes.size > MAX_PREPARED_AUDIO_INIT_BYTES ||
+                track?.handler != "soun" || track.sampleEntry != "mp4a" || track.sampleDescriptionCount != 1 ||
+                report.topLevelBoxes != listOf("ftyp", "moov")) return null
+            return AudioInit(uri, scope, response.metadataExpiresAtMs, HeapFragmentLease.take(response.bytes)).also { retained = true }
+        } finally { if (!retained) response.bytes.fill(0) }
     }
 
     override fun close() {
@@ -527,6 +576,8 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
             metadataReady = false
             resources = emptyMap()
             captions = emptyList()
+            steps.run("audio-init-lease") { preparedAudioInit?.lease?.close() }
+            preparedAudioInit = null
             steps.run("playlist-leases") { playlists.close() }
         }
         releaseCompleted.complete(Unit)
@@ -534,5 +585,6 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     companion object {
         private const val HLS = "application/vnd.apple.mpegurl"
         private const val MAX_CAPTION_BYTES = 1024 * 1024
+        private const val MAX_PREPARED_AUDIO_INIT_BYTES = 256 * 1024
     }
 }
