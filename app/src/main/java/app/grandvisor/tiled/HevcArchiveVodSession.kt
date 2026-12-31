@@ -3113,8 +3113,49 @@ internal class HevcArchiveVodSession(
         return true
     }
 
-    /** After an unclaimed switch, a later queued IDR can reuse the same
-     * verified parent. Never read it again or infer a cut from cadence. */
+    /** Keep only the exact indexed parent for an unclaimed retry. A
+     * completed progressive reader can yield its role to the indexed cache,
+     * provided Media3 has never taken ownership of that reader. */
+    private fun retainIndexedRetry(group: Int, cutUs: Long, endUs: Long): Boolean {
+        var retiredReader: ProgressiveCmafLocalRead? = null
+        val retained = synchronized(cacheLock) {
+            if (closed || baseReleased.get() || owners.get() != 1 || committedSeek.get() != null)
+                return@synchronized false
+            val epoch = productionEpoch
+            val resource = progressiveResource.get()?.takeIf { it.number == group && it.epoch == epoch }
+            val reader = if (resource == null) null else coldPrepared.get()?.takeIf {
+                it.readIdentity === resource.readIdentity && localProgressive.get() === it &&
+                    it.preparedTransfer() == ProgressiveCmafLocalRead.PreparedTransfer.VALIDATED_PARENT
+            } ?: return@synchronized false
+            val index = gopIndex[group] ?: return@synchronized false
+            if (index.second.none { it.startUs == cutUs } || index.second.last().endUs != endUs)
+                return@synchronized false
+            if (!holdsIndexedCut(group, cutUs, endUs)) {
+                val lease = try { cache.readLease(group) } catch (_: ArchiveVodMediaException) { null }
+                    ?: return@synchronized false
+                if (verifiedParentEndUs(group, lease) != endUs) {
+                    lease.close()
+                    return@synchronized false
+                }
+                preparedHandoff.install(group, epoch, lease)
+            }
+            if (!holdsIndexedCut(group, cutUs, endUs)) return@synchronized false
+            if (reader != null) {
+                if (!coldPrepared.compareAndSet(reader, null)) return@synchronized false
+                progressiveResource.compareAndSet(resource, null)
+                retiredReader = reader
+            }
+            true
+        }
+        retiredReader?.let { reader ->
+            retireFrameProof(reader.number, reader.epoch)
+            closeLocalProgressive(reader)
+        }
+        return retained
+    }
+
+    /** After an unclaimed switch, select a later unread IDR from the same
+     * verified parent. No network read and no inference from cadence. */
     internal fun retryQueuedCut(
         missed: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionMs: Long, speed: Float,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
@@ -3122,48 +3163,35 @@ internal class HevcArchiveVodSession(
             positionMs < 0 || !missed.source.adaptiveVideoEligible) return null
         val readUs = rendererReadUs
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
-        // A previous early swap may reserve the parent before the clock
-        // reaches it. Retry its later verified IDRs even in that interval.
-        // An unreserved cut still ahead of both clocks has not been missed.
-        val fence = maxOf(localVideoSplice.reservedThroughUs,
-            ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs))
-        if (fence !in missed.startUs until missed.endUs) return null
+        val reservation = localVideoSplice.reservedThroughUs
+        val standardFence = maxOf(reservation, ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs))
+        if (standardFence < missed.startUs) return null
         val group = groups.getOrNull(missed.group) ?: return null
         if (group.startUs + group.durationUs != missed.endUs || missed.startUs < group.startUs) return null
-        // Search the missed parent explicitly, including when the clock still
-        // points at its predecessor. Require both indexes and the exact lease.
-        if (missed.source.actionTrace!=null && CameraCoordinator.enabled(missed.source.actionTrace,Candidate.QUEUE) &&
-            readUs>=0 && speed==1f && missed.source.holdsIndexedParent(missed.group,group.startUs,missed.endUs)) {
-            val reserved=maxOf(missed.startUs,localVideoSplice.reservedThroughUs)
-            val cut=ArchiveCameraChange.indexedCut(queuedCutsUs,missed.source.pieces(missed.group),positionUs,
-                reserved,missed.endUs,speed,true,readUs)
-            // Recheck every ownership observation after locating the exact
-            // lease. A reservation can move while indexing the same parent.
-            if (cut!=null && missed.source.holdsIndexedCut(missed.group,cut,missed.endUs) &&
-                cut in queuedCutsUs && cut>localVideoSplice.reservedThroughUs &&
-                rendererReadUs.let { it>=0 && ArchiveCameraChange.unread(cut,it) })
-                return missed.copy(startUs=cut,internalCut=true,
-                    pinnedIdr=cut-positionUs<=ArchiveCameraChange.queueLeadUs(speed),pinnedParent=false)
-        }
         val starts = missed.source.pieces(missed.group)
         val queued = queuedCutsUs
-        // The first arm and an unclaimed retry have identical ownership
-        // requirements. Never shorten the margin just because a cache read
-        // could succeed. The replacement must already hold this exact index.
-        if (readUs >= 0 && speed == 1f &&
-            missed.source.holdsIndexedParent(missed.group, group.startUs, missed.endUs)) {
-            val near = ArchiveCameraChange.indexedCut(queued, starts, positionUs,
-                missed.startUs, missed.endUs, speed, true, readUs)
-            if (near != null && near <= fence && missed.source.holdsIndexedCut(missed.group, near, missed.endUs) &&
-                near in queuedCutsUs && rendererReadUs.let { it >= 0 && ArchiveCameraChange.unread(near, it) }) {
-                return missed.copy(startUs = near, internalCut = true, pinnedIdr = true, pinnedParent = false)
-            }
+        val minimum = maxOf(missed.startUs, reservation)
+        val pinned = readUs >= 0 && speed == 1f &&
+            missed.source.holdsIndexedParent(missed.group, group.startUs, missed.endUs)
+        val near = if (pinned) ArchiveCameraChange.indexedCut(queued, starts, positionUs,
+            minimum, missed.endUs, speed, true, readUs) else null
+
+        fun eligible(cut: Long) = cut > localVideoSplice.reservedThroughUs &&
+            ArchiveCameraChange.unread(cut, rendererReadUs) && cut in queuedCutsUs
+
+        fun retry(cut: Long, shortLead: Boolean): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+            if (!eligible(cut) || !missed.source.retainIndexedRetry(missed.group, cut, missed.endUs) ||
+                !eligible(cut) || shortLead && rendererReadUs < 0) return null
+            // The previous reader ticket and progressive resource apply only
+            // to the missed cut. The normal arm path binds this exact IDR.
+            return missed.copy(startUs = cut, internalCut = true, pinnedIdr = shortLead,
+                pinnedParent = false, progressiveEpoch = null, lateProgressive = false, entryTransfer = null)
         }
+
+        if (near != null) retry(near, near - positionUs <= ArchiveCameraChange.queueLeadUs(speed))?.let { return it }
         val cut = ArchiveCameraChange.indexedCut(queued, starts,
-            positionUs, fence, missed.endUs, speed, false) ?: return null
-        if (!missed.source.tryRetainCachedHandoffAt((cut + 999L) / 1000L) ||
-            !ArchiveCameraChange.unread(cut, rendererReadUs) || cut !in queuedCutsUs) return null
-        return missed.copy(startUs = cut, internalCut = true, pinnedIdr = false, pinnedParent = false)
+            positionUs, standardFence, missed.endUs, speed, false) ?: return null
+        return retry(cut, false)
     }
 
     /** A long prerequisite or a sidecar refresh can leave the handoff in
@@ -3593,7 +3621,14 @@ internal class HevcArchiveVodSession(
         // sample and makes a real p95 impossible to calculate from exported logs.
         android.util.Log.i("GrandVisorSingleDecoder",
             "ARCHIVE_VOD_REQUEST number=$number cached=$wasCached waitMs=$waitMs epoch=$requestEpoch")
-        trimArchivePressure(number)
+        if (wasCached && !MediaPressurePolicy.process.currentConstrained()) {
+            // An already-owned fragment does not need a fresh allocation
+            // admission. Keep Binder sampling and global trims off its
+            // delivery path. One executing sample is sufficient process-wide.
+            if (nativeBudgetContext != null) pressureWorker.execute {
+                if (!closed && requestEpoch == productionEpoch) trimArchivePressure(number)
+            }
+        } else trimArchivePressure(number)
         scheduleFollowingWarmup(number, requestEpoch)
             if (localEpoch != null && localEpoch != productionEpoch) throw ArchiveWarmupCancelledException()
             return resource
@@ -5611,6 +5646,15 @@ $segments
     }
 
     companion object {
+        private val pressureWorker by lazy {
+            ThreadPoolExecutor(0, 1, 5L, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
+                java.util.concurrent.ThreadFactory { work ->
+                    Thread({
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        work.run()
+                    }, "GrandVisorArchivePressure").apply { isDaemon = true }
+                }, ThreadPoolExecutor.DiscardPolicy())
+        }
         private val proofWorker by lazy {
             ThreadPoolExecutor(0, 1, 5L, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue(),
                 java.util.concurrent.ThreadFactory { work ->

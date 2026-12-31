@@ -2194,6 +2194,8 @@ seg.m4s
                 assertTrue(pinned.pinnedIdr)
                 assertEquals(pinned,root.retryQueuedCut(missed,1620,1f))
                 assertEquals(pinned,root.retryQueuedCut(missed,1694,1f))
+                val streamed = missed.copy(progressiveEpoch = 9L, lateProgressive = true)
+                assertEquals(pinned,root.retryQueuedCut(streamed,1694,1f))
                 assertEquals(3_840_000L,root.retryQueuedCut(missed,1695,1f)?.startUs)
                 assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1.5f)?.startUs)
                 root.rendererReadUs=-1L
