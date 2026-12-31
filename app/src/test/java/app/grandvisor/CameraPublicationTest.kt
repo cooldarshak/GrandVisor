@@ -215,6 +215,20 @@ class CameraPublicationTest {
         assertFalse(pulse.warningDue())
     }
 
+    @Test fun directorObservationRebasesTheLayoutRefreshWithoutMakingTimingDue() {
+        var now = 100L
+        val pulse = CastScenePulse { now }
+        assertTrue(pulse.timingDue(5_000))
+        assertTrue(pulse.refreshDue())
+        now = 300
+        pulse.restartRefresh(1_000L)
+        now = 1_299
+        assertFalse(pulse.refreshDue(1_000L))
+        now = 1_300
+        assertTrue(pulse.refreshDue(1_000L))
+        assertFalse(pulse.timingDue(5_000))
+    }
+
     @Test fun sceneWakesWhileTimingSamplingIsSuspendedAndWaitingTicksCoalesce() = runBlocking {
         val first = CompletableDeferred<Unit>()
         val finishFirst = CompletableDeferred<Unit>()

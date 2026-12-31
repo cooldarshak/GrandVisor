@@ -2008,7 +2008,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("playbackWork.beginRollingRefreshRetirement(captureTicket)",retained)
         self.assertLess(retained.index("publishInstalledRollingScene"),retained.index("priorRetirement?.await()"))
         self.assertNotIn("playWhenReady",retained)
-        self.assertIn("val latestOutputVersion = ProtectedHevcLiveComposition.latestOutputVersion(group)",live)
+        self.assertIn("val writerGroup = alternate?.group ?: group",live)
+        self.assertIn("val latestOutputVersion = ProtectedHevcLiveComposition.latestOutputVersion(writerGroup)",live)
         self.assertIn("preflightDeadline",live)
         self.assertIn("firstFrameDeadline",live)
         self.assertIn("recoverLiveOwner()",live)
@@ -3792,9 +3793,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("protectedActualRenditions == sizes && passiveQualityOnboards(selectedTiles) == eligible", recovery)
         self.assertIn("host.feed.nextRollingSequence(installedRepresentationId) == sequence", recovery)
         self.assertLess(recovery.index("CameraReadPolicy.hasMeasuredUpgrade("), recovery.index("draft.read(feeds,"))
-        self.assertLess(recovery.index("CameraReadPolicy.measuredUpgradesOnly(sizes,after,targets)"),
-                        recovery.index("tryRollingCropChange("))
-        self.assertIn("if (cropProducer !== draft)", recovery)
+        self.assertIn("return tryMeasuredRollingSuffix(", recovery)
+        shared = state.split("private suspend fun tryMeasuredRollingSuffix(", 1)[1].split("private var protectedDirectorSubmission", 1)[0]
+        self.assertLess(shared.index("CameraReadPolicy.measuredUpgradesOnly(cut.sizes,after,cut.targets)"),
+                        shared.index("tryRollingCropChange("))
+        self.assertIn("if (!committed) kotlinx.coroutines.withContext", shared)
+        self.assertNotIn("replaceRollingAtlas(", shared)
         self.assertNotIn("replaceRollingAtlas(", recovery)
 
     def test_a11_finite_dash_recovery_uses_the_existing_timestamp_and_owned_crop(self):
@@ -3824,6 +3828,26 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("exactStartUs?.let(clock::dashSourceTimeUs)", archive)
         self.assertIn("return if (requirePublished) emptyList() else candidates", capture)
         self.assertIn("successor.publicationOriginMs != null && !publishedAlignment", capture)
+
+    def test_a11_live_edge_upgrade_uses_installed_fragment_and_both_buffers(self):
+        base = "app/src/main/java/app/grandvisor/"
+        state = contents(base + "AppState.kt")
+        pump = state.split("private fun startRealF1DashCapture(", 1)[1].split(
+            "private fun showProtectedCompositionPresentation(", 1)[0]
+        attempt = pump.split("suspend fun recoverLiveEdgeQuality(", 1)[1].split("            try{", 1)[0]
+        capture = contents(base + "tiled/F1DashFeedCapture.kt")
+        self.assertIn("liveQualityBudgetMs(sound.totalBufferedDuration, video.totalBufferedDuration)", attempt)
+        self.assertIn("capture.publishedLiveSuccessorOriginMs == origin", attempt)
+        self.assertIn("host.feed.nextRollingSequence(installedRepresentationId) == sequence", attempt)
+        self.assertIn("timing != capture.liveEdgeSuccessorTiming", attempt)
+        self.assertIn("tryMeasuredRollingSuffix(host.feed", attempt)
+        self.assertNotIn("replaceRollingAtlas(", attempt)
+        self.assertLess(pump.index("if (recoverLiveEdgeQuality()) continue"),
+                        pump.index("capture.captureNext(group, feeds, published=probes)"))
+        self.assertIn("if (alternate != null) {", pump)
+        self.assertIn("check(!geometryChanged && next.startUs <= expected && next.endUs > expected)", pump)
+        self.assertIn("segment.absoluteStartUs == startUs", capture)
+        self.assertIn("feed.index.getDurationUs(segment.number, feed.periodDurationUs) == durationUs", capture)
 
     def test_post835_timing_capture_and_tls_regressions(self):
         base = "app/src/main/java/app/grandvisor/"
@@ -4038,7 +4062,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(publisher.index("if (sendLocalCastScene("), publisher.index("bindRetainedDirectorPublication("))
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
         self.assertIn("installedScene = continuation.model", receiver)
-        self.assertIn('put("programmeSample",JSONObject()', receiver)
+        self.assertIn('put(if (archiveDraw) "archiveDrawSample" else "programmeSample",JSONObject()', receiver)
         self.assertIn('body.optJSONObject("programmeSample")', sender)
         self.assertIn("retireRetainedLayout(pending, retainedLayoutWait(pending, now), now)", publisher)
         retire = sender.split("private fun retireRetainedLayout(", 1)[1].split("private var retainedCastUndo", 1)[0]
@@ -4134,6 +4158,42 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val owner = googleArchiveSceneSender(relay)", coverage)
         self.assertIn("googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now)", coverage)
         self.assertIn("labels.getOrNull(index) == tile.feed.sourceStream.profileLabel", coverage)
+        self.assertIn("DirectorEventCoverage.ReceiverOwner(owner, googleLoadId)", coverage)
+        self.assertIn("directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,receiver)", coverage)
+        self.assertIn("r.firstByDriver[driver]?.minus(r.detected)", coverage)
+
+    def test_a11_google_director_receipt_pulse_has_current_event_and_load_owners(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        loop = state.split("private fun startCastSceneUpdates(", 1)[1].split("\n    private fun", 1)[0]
+        self.assertIn("sample.owner.connection === googleSender", loop)
+        self.assertIn("sample.owner.playbackId == googleLoadId && sample.epoch == hudClockEpoch", loop)
+        self.assertIn("elapsedRealtime() - sample.observedAtMs in 0L..1_500L", loop)
+        self.assertIn("val observeNow = directorObserved && !observingDirector", loop)
+        self.assertIn("pulse.restartRefresh(1_000L)", loop)
+        self.assertIn("googleTimingLoadId != null || directorObserved", loop)
+
+    def test_a11_observation_only_ticks_feed_receipts_without_requesting_a_camera(self):
+        base = "app/src/main/java/app/grandvisor/"
+        state = contents(base + "AppState.kt")
+        overlay = contents(base + "OvertakeOverlay.kt")
+        sampled = state.split("internal fun observeDirectorCoverageTick(", 1)[1].split(
+            "private fun applyDirectorCoverageTick(", 1)[0]
+        self.assertIn("else if (observeOnly && director) app.observeDirectorCoverageTick(tick.epoch, tick.utc, shots, pits)", overlay)
+        self.assertIn("if (a12Replay || epoch != hudClockEpoch) return", sampled)
+        self.assertIn("recordEventCoverage(epoch, utc, detected, pits)", sampled)
+        self.assertNotIn("prepareDirectorDemand", sampled)
+        self.assertNotIn("applyDirectorCoverageTick(", sampled)
+
+    def test_a11_paired_archive_lane_proof_stays_separate_from_programme_audio(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        self.assertIn("!nativeProgrammeAudio && !secureOutput", receiver)
+        self.assertIn('put(if (archiveDraw) "archiveDrawSample" else "programmeSample"', receiver)
+        self.assertIn('pairedArchiveDraws.observe(archivePeer,receipt,at,body.optJSONObject("archiveDrawSample"))', sender)
+        self.assertIn('pairedProgramme.observe(peer,receipt,at,body.optJSONObject("programmeSample"))', sender)
+        self.assertIn("pairedArchiveDraws.current(peer,localLoadId,castTimingEpoch,now,requireAudio = false)", sender)
+        self.assertIn("pairedArchiveDraws.containsLane(tile.id,index)", sender)
 
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")

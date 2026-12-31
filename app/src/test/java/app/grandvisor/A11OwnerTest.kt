@@ -43,6 +43,41 @@ class A11OwnerTest {
         }
     }
 
+    @Test fun registeredReceiverTracksEachPredictorLaneAndResetsOnLoadReplacement() {
+        val connection = Any()
+        val output = CameraOutput(CameraOutput.Route.GOOGLE,false,false,true)
+        val replay = DirectorEventCoverage.ReceiverOwner(connection,"load-a")
+        val replacement = DirectorEventCoverage.ReceiverOwner(connection,"load-b")
+        val coverage = DirectorEventCoverage()
+        val event = DirectorEventCoverage.Key(DirectorView.PREDICTOR,100,listOf("16","4"))
+        val ended = mutableListOf<DirectorEventCoverage.Result>()
+        val draw = DirectorEventCoverage.Evidence.RECEIVER_DRAW
+        coverage.sampleOwned(3,output,100,setOf(event),emptySet(),draw,replay,ended::add)
+        coverage.sampleOwned(3,output,250,setOf(event),setOf("16"),draw,replay,ended::add)
+        coverage.sampleOwned(3,output,380,setOf(event),setOf("16","4"),draw,replay,ended::add)
+        coverage.sampleOwned(3,output,450,setOf(event),setOf("4"),draw,replacement,ended::add)
+        coverage.sampleOwned(3,output,600,emptySet(),emptySet(),draw,replacement,ended::add)
+        assertEquals(mapOf("16" to 250L, "4" to 380L), ended[0].firstByDriver)
+        assertEquals(380L, ended[0].first)
+        assertEquals("DISCONTINUITY", ended[0].reason)
+        assertEquals(mapOf("4" to 450L), ended[1].firstByDriver)
+        assertNull(ended[1].first)
+        assertTrue(ended.all { it.evidence == draw })
+    }
+
+    @Test fun compositeAndUnclaimedReceiverObservationsNeverCreditCameraLanes() {
+        val coverage = DirectorEventCoverage()
+        val output = CameraOutput(CameraOutput.Route.GRANDVISOR,true,true,true)
+        val event = DirectorEventCoverage.Key(DirectorView.PREDICTOR,100,listOf("16"))
+        for (scope in listOf(DirectorEventCoverage.Evidence.OBSERVE_ONLY, DirectorEventCoverage.Evidence.RECEIVER_DRAW)) {
+            coverage.sampleOwned(1,output,100,setOf(event),setOf("16"),scope,null) {}
+            coverage.sampleOwned(1,output,200,emptySet(),emptySet(),scope,null) {
+                assertTrue(it.firstByDriver.isEmpty())
+                assertNull(it.first)
+            }
+        }
+    }
+
     @Test fun independentRetriesAcrossAllOwners() {
         for (route in CameraOutput.Route.values()) for (secure in listOf(true,false)) for (live in listOf(true,false)) {
             val output = CameraOutput(route, secure, live, route in listOf(CameraOutput.Route.GRANDVISOR,CameraOutput.Route.GOOGLE))

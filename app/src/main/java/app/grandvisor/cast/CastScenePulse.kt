@@ -35,6 +35,11 @@ internal class CastScenePulse(private val clock: () -> Long) {
         wakeAt(nextRefresh)
         return due
     }
+    // The caller has just requested a fresh receipt for a newly active event.
+    fun restartRefresh(periodMs: Long) {
+        nextRefresh = clock() + periodMs
+        wakeAt(nextRefresh)
+    }
     fun warningDue(): Boolean {
         if (!warningPending) return false
         if (clock() - started < 15000L) {

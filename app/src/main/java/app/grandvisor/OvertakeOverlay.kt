@@ -382,6 +382,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     if (!baked && DiagnosticLogs.recording) app.recordDirectorSignals(tick.epoch,
                         batch?.events?.size ?: 0, moments.size, shots, pits, observeOnly, signals)
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow, pits)
+                    else if (observeOnly && director) app.observeDirectorCoverageTick(tick.epoch, tick.utc, shots, pits)
                     if (observeOnly && director) {
                         val coverageShot = shots.firstOrNull()
                         val pitShot = pits?.visits?.takeIf { it.isNotEmpty() }?.let { visits ->

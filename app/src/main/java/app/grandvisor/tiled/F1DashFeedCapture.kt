@@ -205,6 +205,8 @@ internal class F1DashFeedCapture(
         private set
     internal var publishedLiveSuccessorOriginMs: Long? = null
         private set
+    internal var liveEdgeSuccessorTiming: CmafWindowTiming? = null
+        private set
     private class SuccessorIndex(val publicationOriginMs: Long? = null)
 
     init {
@@ -262,6 +264,10 @@ internal class F1DashFeedCapture(
                 val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = false,
                     waitForInitialization = awaitInitialization, overlapInitialization = overlap)
                 lastCapturedSegmentStartUs = aligned.first().absoluteStartUs
+                liveEdgeSuccessorTiming = if (overlap) exactLiveEdgeTiming(selectedWithIndexes, aligned) else null
+                publishedLiveSuccessorOriginMs = liveEdgeSuccessorTiming?.let {
+                    selectedWithIndexes.first().manifest.availabilityStartTimeMs
+                }
 
                 Snapshot(
                     selectedWidth = chosenSize.first,
@@ -669,6 +675,7 @@ internal class F1DashFeedCapture(
         lastCapturedSegmentStartUs = null
         finiteReplaySuccessorReady = false
         publishedLiveSuccessorOriginMs = null
+        liveEdgeSuccessorTiming = null
         latestWidevinePssh?.fill(0)
         latestWidevinePssh = null
         compositionDispatcher.close()
@@ -1021,6 +1028,20 @@ internal class F1DashFeedCapture(
     private fun sameLiveOrigin(feed: LoadedFeed, originMs: Long): Boolean =
         originMs > 0L && feed.manifest.dynamic && feed.manifest.availabilityStartTimeMs == originMs &&
             feed.manifest.periodCount == 1 && feed.period.startMs == 0L
+
+    private fun exactLiveEdgeTiming(feeds: List<LoadedFeed>, aligned: List<SegmentCandidate>): CmafWindowTiming? {
+        val first = feeds.first()
+        val startUs = aligned.first().absoluteStartUs
+        val durationUs = first.index.getDurationUs(aligned.first().number, first.periodDurationUs)
+        val origin = first.manifest.availabilityStartTimeMs
+        if (durationUs <= 0L || !feeds.indices.all { i ->
+                val feed = feeds[i]
+                val segment = aligned[i]
+                feed.index.isExplicit && sameLiveOrigin(feed, origin) && segment.absoluteStartUs == startUs &&
+                    feed.index.getDurationUs(segment.number, feed.periodDurationUs) == durationUs
+            }) return null
+        return CmafWindowTiming(startUs, Math.addExact(startUs, durationUs))
+    }
 
     private fun finiteReplayWindow(feed: LoadedFeed): PublishedMediaWindow? {
         if (feed.manifest.dynamic || feed.manifest.periodCount != 1 || feed.period.startMs != 0L ||

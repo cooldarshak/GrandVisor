@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveForwardBufferPolicyTest {
+    @Test fun liveQualityUsesTheShorterBufferAndKeepsProgrammeReserve() {
+        assertEquals(0L, app.grandvisor.tiled.ArchiveBufferPolicy.liveQualityBudgetMs(7_000L, 3_999L))
+        assertEquals(500L, app.grandvisor.tiled.ArchiveBufferPolicy.liveQualityBudgetMs(4_500L, 7_000L))
+        assertEquals(600L, app.grandvisor.tiled.ArchiveBufferPolicy.liveQualityBudgetMs(9_000L, 4_600L))
+        assertEquals(3_000L, app.grandvisor.tiled.ArchiveBufferPolicy.liveQualityBudgetMs(60_000L, 60_000L))
+    }
+
     private fun policy(producerMs: Long = 500): ArchiveForwardBufferPolicy =
         ArchiveForwardBufferPolicy().apply {
             val producer = ArchiveForwardBufferPolicy.ProductionWindow()

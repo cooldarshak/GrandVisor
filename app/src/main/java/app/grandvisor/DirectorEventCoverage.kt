@@ -8,14 +8,19 @@ internal data class CameraOutput(val route: Route, val protected: Boolean, val l
  * have a complete set of submitted windows. A pause, seek or missing tick
  * cannot manufacture coverage. Events are scoped to an output and epoch. */
 internal class DirectorEventCoverage {
+    enum class Evidence { LOCAL_SUBMISSION, RECEIVER_DRAW, OBSERVE_ONLY }
+    data class ReceiverOwner(val connection: Any, val playbackId: String)
     data class Key(val view: DirectorView, val utc: Long, val drivers: List<String>)
     data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
                       val togetherMs: Long, val unobservedMs: Long, val reason: String,
-                      val owner: CameraOutput, val epoch: Long, val observedDrivers: Set<String>)
-    private class Visit(val detected: Long, val receiptNs: Long, val owner: CameraOutput, val epoch: Long) {
-        val observed = linkedSetOf<String>()
+                      val owner: CameraOutput, val epoch: Long, val observedDrivers: Set<String>,
+                      val evidence: Evidence, val firstByDriver: Map<String,Long>)
+    private class Visit(val detected: Long, val receiptNs: Long, val owner: CameraOutput, val epoch: Long,
+                        val evidence: Evidence) {
+        val observed = linkedMapOf<String,Long>()
         fun result(key: Key, end: Long, reason: String) =
-            Result(key, detected, end, first, together, missing, reason, owner, epoch, observed.toSet())
+            Result(key, detected, end, first, together, missing, reason, owner, epoch, observed.keys.toSet(),
+                evidence, observed.toMap())
         var first: Long? = null
         var last = detected
         var complete = false
@@ -25,6 +30,8 @@ internal class DirectorEventCoverage {
     private val active = linkedMapOf<Key, Visit>()
     private var epoch = Long.MIN_VALUE
     private var output: CameraOutput? = null
+    private var receiver: ReceiverOwner? = null
+    private var scope: Evidence? = null
 
     // Wall time and replay time have different rates. Use only a matched
     // active event and include the wait for all requested participants.
@@ -49,10 +56,17 @@ internal class DirectorEventCoverage {
     }
 
     fun sample(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>,
-               submitted: Set<String>, report: (Result) -> Unit) {
-        val reset = epoch != clock || output != route || active.values.any { utc < it.last }
+               submitted: Set<String>, report: (Result) -> Unit) =
+        sampleOwned(clock, route, utc, keys, submitted, Evidence.LOCAL_SUBMISSION, null, report)
+
+    fun sampleOwned(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>, submitted: Set<String>,
+                    evidence: Evidence, receiver: ReceiverOwner?, report: (Result) -> Unit) {
+        val reset = epoch != clock || output != route || this.receiver != receiver ||
+            scope != evidence || active.values.any { utc < it.last }
         epoch = clock
         output = route
+        this.receiver = receiver
+        scope = evidence
         val entries = active.iterator()
         while (entries.hasNext()) {
             val (key,visit) = entries.next()
@@ -64,9 +78,11 @@ internal class DirectorEventCoverage {
         }
         for (key in keys) {
             if (key.drivers.isEmpty()) continue
-            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime(),route,clock) }
-            for (driver in key.drivers) if (driver in submitted) visit.observed.add(driver)
-            val complete = submitted.containsAll(key.drivers)
+            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime(),route,clock,evidence) }
+            val qualified = evidence != Evidence.OBSERVE_ONLY &&
+                (evidence != Evidence.RECEIVER_DRAW || receiver != null)
+            if (qualified) for (driver in key.drivers) if (driver in submitted) visit.observed.putIfAbsent(driver,utc)
+            val complete = qualified && submitted.containsAll(key.drivers)
             val delta = utc-visit.last
             if (complete && visit.first == null) visit.first = utc
             if (delta > 1_500L) visit.missing += delta

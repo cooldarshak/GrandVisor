@@ -890,6 +890,13 @@ internal object ArchiveBufferPolicy {
         return (spareMs.toLong()-250L).coerceIn(0L,3_000L)
     }
 
+    /** Live-edge audio and video have different player clocks. Use their
+     * shortest verified buffer at normal speed and keep two rebuffer floors. */
+    fun liveQualityBudgetMs(audioBufferedMs: Long, videoBufferedMs: Long): Long {
+        val floor = 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        return (minOf(audioBufferedMs, videoBufferedMs).coerceAtLeast(0L) - floor).coerceIn(0L, 3_000L)
+    }
+
     // Check the moving clock before interrupting programme audio, then
     // check the exact frozen point again before authorizing decoder release.
     fun freezeCoveredPosition(timing: CmafWindowTiming?, durationMs: Long, minimumLeadUs: Long,

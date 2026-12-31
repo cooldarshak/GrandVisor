@@ -42,6 +42,18 @@ class ReceiverProgrammeWindowTest {
         }
     }
 
+    @Test fun archiveDrawsProveTheLaneWithoutGrantingProgrammeAudioAuthority() {
+        val window = ReceiverProgrammeWindow()
+        fun draw(pts: Long) = sample(pts).put("audible",false).put("dropsAudio",-1)
+            .put("sinkErrors",-1).put("trackEvents",-1).put("sourceRevision",6)
+            .put("frameGeneration",4).put("lanes","1:0,2:1")
+        assertNull(window.observe(owner,start,1000L,draw(200_000L)))
+        assertEquals(1000L,window.observe(owner,next,1040L,draw(240_000L)))
+        assertTrue(window.current(owner,"load",5L,1040L,requireAudio = false))
+        assertTrue(window.containsLane(2,1))
+        assertFalse(window.current(owner,"load",5L,1040L,requireAudio = true))
+    }
+
     @Test fun coldDirectorProofNeedsTwoSamplesOfTheExactSubmittedMapping() {
         fun mapped(pts: Long) = sample(pts).put("sourceRevision",6).put("frameGeneration",4)
             .put("lanes","1:0,2:1")
