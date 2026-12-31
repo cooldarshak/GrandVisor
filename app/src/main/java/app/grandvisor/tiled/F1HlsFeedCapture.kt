@@ -170,7 +170,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null,
                                 private val prepareProtectedPrefixes: () -> Boolean = { false },
                                 private val rollingAuthority: RollingFeedAuthority? = null,
-                                private val rollingSources: RollingSourceHistory? = null) {
+                                private val rollingSources: RollingSourceHistory? = null,
+                                private val shareSelectedPrerequisites: (() -> Boolean)? = null) {
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
     private data class PreparedOffers(
         val offers: List<Offer>, val selected: Offer, val playlist: HlsMediaPlaylist, val expiryMs: Long,
@@ -3006,7 +3007,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (cameraPlaylist && speculativeMetadata && snapshot && finite && acquisitionScope != null &&
                 response.bytes.size in 1..512*1024 && acquisitionScope == metadataScope())
                 finiteReuse?.pickerReads?.stageParent(key, parsed, response.snapshotUntilMs, acquisitionScope)
-            if(finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null || snapshot)){
+            val shared = if (cameraPlaylist && speculativeMetadata && finite && response.uri == uri &&
+                response.bytes.size in 1..512*1024 && acquisitionScope != null && acquisitionScope == metadataScope() &&
+                (response.metadataTtlMs > 0 || snapshot) && shareSelectedPrerequisites?.invoke() == true) {
+                finiteReuse?.publishSelectedPlaylist(key,parsed,if (snapshot) response.snapshotUntilMs else expiresAt,
+                    response.bytes.takeUnless { snapshot },acquisitionScope) == true
+            } else false
+            if(!shared&&finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null || snapshot)){
                 synchronized(pendingFiniteMetadata){
                     if(pendingFiniteMetadata.size<24 && response.bytes.size<=512*1024 &&
                         pendingFiniteMetadata.values.sumOf { it.sourceSize } + response.bytes.size <= 2*1024*1024)

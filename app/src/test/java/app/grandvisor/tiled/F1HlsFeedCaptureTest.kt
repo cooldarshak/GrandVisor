@@ -3867,6 +3867,91 @@ unsupported-video.m3u8
         } finally { session?.close(); capture.reset(); warmer.reset(); cache.clear() }
     }
 
+    @Test fun selectedPlaylistRequiresItsLiveExactParentAndKeepsItsDeadline() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=true) { now }
+        val scope = cache.scope("ua","token","entitlement")
+        val (warm,receipt) = scope.withWarmReceipt()
+        val masterUri = android.net.Uri.parse("https://fixture.test/master.m3u8")
+        val variantUri = android.net.Uri.parse("https://fixture.test/variant.m3u8")
+        val rawMaster = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10000\nvariant.m3u8\n".toByteArray()
+        val rawMedia = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\ns0.m4s\n#EXT-X-ENDLIST\n".toByteArray()
+        val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+        val parent = parser.parse(masterUri,rawMaster.inputStream()) as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        val other = parser.parse(masterUri,rawMaster.inputStream()) as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        val variant = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser(parent,null)
+            .parse(variantUri,rawMedia.inputStream())
+        val masterKey = FiniteArchiveMetadataReuse.PlaylistKey(masterUri.toString(),null)
+        val variantKey = FiniteArchiveMetadataReuse.PlaylistKey(variantUri.toString(),parent)
+        assertFalse(warm.publishSelectedPlaylist(variantKey,variant,300L,null,"wifi"))
+        assertTrue(warm.publishSelectedPlaylist(masterKey,parent,200L,null,"wifi"))
+        assertFalse(warm.publishSelectedPlaylist(variantKey.copy(master=other),variant,300L,null,"wifi"))
+        assertFalse(warm.publishSelectedPlaylist(variantKey,variant,300L,null,"mobile"))
+        assertFalse(warm.publishSelectedPlaylist(variantKey.copy(uri="https://fixture.test/other"),variant,300L,null,"wifi"))
+        assertTrue(warm.publishSelectedPlaylist(variantKey,variant,300L,null,"wifi"))
+        assertEquals(200L,scope.playlistHit(variantKey,networkScope="wifi",requireNetworkScope=true)?.expiresAtMs)
+        assertFalse(warm.publishSelectedPlaylist(masterKey,parent,400L,null,"wifi"))
+        now = 200L
+        assertNull(scope.playlistHit(variantKey,networkScope="wifi",requireNetworkScope=true))
+        receipt.retireReads()
+        assertFalse(warm.publishSelectedPlaylist(masterKey,parent,400L,null,"wifi"))
+        cache.clear()
+    }
+
+    @Test fun acceptedCameraSharesParsedPrerequisitesBeforeItsInitializationCompletes() = runBlocking<Unit> {
+        for (lifetime in listOf(null, "max-age=30", "no-store")) {
+            val headers = lifetime?.let { mapOf("Cache-Control" to listOf(it)) }.orEmpty()
+            val net = Network(network(2).files,headers)
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots=true)
+            val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+            val (warm,receipt) = scope.withWarmReceipt()
+            val networkScope = Any()
+            val warmer = F1HlsFeedCapture(net.factory,finiteReuse=warm,speculativeMetadata=true,
+                metadataScope={networkScope},shareSelectedPrerequisites={true})
+            val foreground = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={networkScope})
+            val selected = feeds(2).last()
+            val variantUri = "https://media.test/f1/video.m3u8"
+            val initUri = "https://media.test/f1/init.mp4"
+            val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = java.util.concurrent.CountDownLatch(1)
+            net.beforeOpen = { spec ->
+                if (spec.uri.toString() == initUri && entered.complete(Unit))
+                    check(release.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            }
+            try {
+                val preparation = async { warmer.warmMetadata(selected,100,540,sharedCamera=true) { true } }
+                kotlinx.coroutines.withTimeout(5_000L) { entered.await() }
+                val key = FiniteArchiveMetadataReuse.PlaylistKey(selected.manifestUrl,null)
+                fun master(network: Any) = scope.playlistHit(key,networkScope=network,
+                    requireNetworkScope=true,includeRaw=false)?.value
+                assertNull(master(Any()))
+                if (lifetime == "no-store") {
+                    assertNull(master(networkScope))
+                } else {
+                    val parent = requireNotNull(master(networkScope)) as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+                    assertNotNull(scope.playlistHit(FiniteArchiveMetadataReuse.PlaylistKey(variantUri,parent),
+                        networkScope=networkScope,requireNetworkScope=true,includeRaw=false))
+                }
+                assertNull(scope.initializationHit(FiniteArchiveMetadataReuse.InitKey(initUri,0,C.LENGTH_UNSET.toLong()),
+                    networkScope=networkScope,requireNetworkScope=true))
+                release.countDown()
+                preparation.await()
+                foreground.prepareVod(feeds(2),100,"channel-0").use { session ->
+                    assertTrue(session.segment(0).isNotEmpty())
+                }
+                val opens = if (lifetime == "no-store") 2 else 1
+                assertEquals(lifetime,opens,net.requested.count { it == selected.manifestUrl })
+                assertEquals(lifetime,opens,net.requested.count { it == variantUri })
+            } finally {
+                release.countDown()
+                foreground.reset()
+                warmer.reset()
+                receipt.retireReads()
+                cache.clear()
+            }
+        }
+    }
+
     @Test fun warmedSourceRemainsUsableWithAdditionalSelectedCameras() = runBlocking {
         val net=Network(network(4).files,mapOf("Cache-Control" to listOf("max-age=30")))
         val cache=FiniteArchiveMetadataReuse()

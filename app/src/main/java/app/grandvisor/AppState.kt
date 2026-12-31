@@ -19997,7 +19997,8 @@ class AppState(
                                 mapOf("ascendontoken" to token,"entitlementtoken" to entitlement)),
                                 OriginRecoveryPriority.PREPARATION)
                             val capture=app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warm,
-                                speculativeMetadata=true,actionTrace=trace)
+                                speculativeMetadata=true,actionTrace=trace,
+                                shareSelectedPrerequisites={ job.isActive && owns() && receipt.isCurrent() })
                             val progress=app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress().apply {
                                 demandLane=lane
                                 selectedRetentionContext=context.applicationContext

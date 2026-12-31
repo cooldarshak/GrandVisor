@@ -1203,6 +1203,30 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberPlaylist(epoch,key,playlist,ttl,warmup,raw,rawScope,null,warmReceipt)
         fun rememberPlaylistUntil(key:PlaylistKey,playlist:HlsPlaylist,expiresAtMs:Long,warmup:Boolean,raw:ByteArray?,rawScope:Any?)=
             owner.rememberPlaylist(epoch,key,playlist,0,warmup,raw,rawScope,expiresAtMs,warmReceipt)
+        // Share only a completed prerequisite from an accepted camera.
+        // A variant must keep its exact parsed master. The consumer still
+        // has to inspect the initialization and prove the selected media.
+        internal fun publishSelectedPlaylist(key: PlaylistKey, playlist: HlsPlaylist,
+                                              expiresAtMs: Long, raw: ByteArray?, network: Any): Boolean =
+            synchronized(owner) {
+                with(owner) {
+                    val receipt = warmReceipt ?: return@synchronized false
+                    if (epoch != generation || !replaySnapshots ||
+                        !receipt.mediaCurrent(mediaEpoch) || receipt.headerLimit != 0 || key.verifiedBody != null ||
+                        key.uri != playlist.baseUri || key.master != null && playlist !is HlsMediaPlaylist ||
+                        playlist is HlsMediaPlaylist && playlist.protectionSchemes != null) return@synchronized false
+                    val now = nowMs()
+                    if (playlists.entries.any { it.key == key && it.value.rawScope == network && it.value.expires > now })
+                        return@synchronized false
+                    val deadline = key.master?.let { parent ->
+                        val origin = (playlists.values.asSequence() + idleLists.values.asSequence()).firstOrNull {
+                            it.value === parent && it.rawScope == network && it.expires > now
+                        } ?: return@synchronized false
+                        minOf(expiresAtMs,origin.expires)
+                    } ?: expiresAtMs
+                    rememberPlaylist(epoch,key,playlist,0L,true,raw,network,deadline,receipt)
+                }
+            }
         /** No HTTP freshness is inferred. Only a fresh full download can
          * address this parse, and its bytes must also match the retained body. */
         fun verifiedParse(key:PlaylistKey, bytes:ByteArray, network:Any):HlsPlaylist? =
