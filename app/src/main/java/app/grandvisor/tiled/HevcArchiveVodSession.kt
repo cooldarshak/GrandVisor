@@ -2639,7 +2639,7 @@ internal class HevcArchiveVodSession(
             return false
         // A passive retry can upgrade only an eligible onboard. Preserve the
         // exact compressed source resources on every other lane.
-        val retainedLanes = if (eligibleOnboards == null) emptyList() else sourceInputs.indices.filter {
+        val retainedLanes = if (eligibleOnboards == null) emptySet() else sourceInputs.indices.filterTo(mutableSetOf()) {
             val label = sourceInputs[it].label
             label == programme || label == clockLabel || label !in eligibleOnboards
         }
@@ -2661,7 +2661,29 @@ internal class HevcArchiveVodSession(
                 left.startTimeUs != right.startTimeUs || left.discontinuitySequence != right.discontinuitySequence ||
                 left.mediaSequence != right.mediaSequence) return false
         }
-        if (!improved || !sameSpliceMedia(next, programme)) return false
+        if (!improved || !sameSpliceMedia(next, programme) || !sourceGroupsMatch(next,retainedLanes)) return false
+        next.checkRelayTimeline(0L)
+        return true
+    }
+
+    /** The baked receiver keeps its fixed stream. Only the selected silent
+     * camera may change in the sender's adaptive decoder. */
+    internal fun preservesBakedUpgradeInputs(next: HevcArchiveVodSession, programme: String, upgraded: String): Boolean {
+        if (this === next || upgraded == programme || upgraded == clockLabel || upgraded !in sourceLabels ||
+            clockLabel != next.clockLabel || sourceLabels != next.sourceLabels ||
+            !adaptiveTimelineMatches(next,programme)) return false
+        val retained = sourceInputs.indices.filterTo(mutableSetOf()) { sourceInputs[it].label != upgraded }
+        if (retained.any { lane ->
+            val before = sourceInputs[lane]
+            val after = next.sourceInputs[lane]
+            before.format == null || before.format != after.format ||
+                !sameRelayResource(before.initializationMap,before.playlist.baseUri,
+                    after.initializationMap,after.playlist.baseUri)
+        }) return false
+        return sourceGroupsMatch(next,retained)
+    }
+
+    private fun sourceGroupsMatch(next: HevcArchiveVodSession, retainedLanes: Set<Int>): Boolean {
         for (number in groups.indices) {
             if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
             for (lane in sourceInputs.indices) {
@@ -2680,7 +2702,6 @@ internal class HevcArchiveVodSession(
                 }
             }
         }
-        next.checkRelayTimeline(0L)
         return true
     }
 

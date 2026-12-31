@@ -3325,8 +3325,9 @@ class AppState(
                     }
                     if (action == "bakedSurfaceMoving") {
                         val peer = localConnection?.takeIf { it.secureSession != null } ?: return
-                        if (localChosen && localBakedSurfaceReceiptSupported && bakedCastSession != null &&
-                            castSceneConfirmed && castCoordinator.accepts(localLoadId) &&
+                        val baked = bakedCastSession ?: return
+                        if (localChosen && localBakedSurfaceReceiptSupported && confirmedBakedReceiver(baked) &&
+                            castCoordinator.accepts(localLoadId) &&
                             body.optLong("clockEpoch", -1L) == castTimingEpoch) {
                             pairedMotionReceipt.receive(peer,localLoadId,body,android.os.SystemClock.elapsedRealtime())?.let {
                                 if (DiagnosticLogs.recording)
@@ -5085,8 +5086,8 @@ class AppState(
                 next.onLayoutTarget = { window ->
                     val sender = googleCastSession
                     if (bakedCastSession === next && localChosen) sendPairedBakedSurfaceProbe(next,window)
-                    else if (bakedCastSession === next && usesLayoutCastReceiver &&
-                        sender != null && googleBakedClockLoadId == googleLoadId && next.receiverRendering) {
+                    else if (confirmedBakedReceiver(next) && usesLayoutCastReceiver &&
+                        sender != null && googleBakedClockLoadId == googleLoadId) {
                         val revision = ++retainedLayoutSerial
                         googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime(),
                             coverageEpoch = hudClockEpoch, baked = window)
@@ -5162,13 +5163,17 @@ class AppState(
                 session.width.toFloat(), session.height.toFloat(), 0f)),
             1, session.width, session.height, session.width, session.height))
 
+    private fun confirmedBakedReceiver(session: app.grandvisor.cast.BakedCastLiveSession): Boolean =
+        bakedCastSession === session && castingActive && !castPlaybackHandedOff &&
+            castSceneConfirmed && session.receiverRendering
+
     private fun sendPairedBakedSurfaceProbe(session: app.grandvisor.cast.BakedCastLiveSession,
                                            window: app.grandvisor.cast.CastMotionReceipt.BakedWindow) {
         val peer = localConnection?.takeIf { it.secureSession != null } ?: return
         val zero = window.transportZeroUtcUs ?: return
         val load = localLoadId
-        if (!localBakedSurfaceReceiptSupported || !castSceneConfirmed || !castPlaybackHandedOff ||
-            !session.receiverRendering || load.isBlank() || !playing || castRemoteBuffering) return
+        if (!localChosen || !localBakedSurfaceReceiptSupported || !confirmedBakedReceiver(session) ||
+            !castCoordinator.accepts(load) || !playing || castRemoteBuffering) return
         val revision = ++retainedLayoutSerial
         pairedMotionReceipt.request(peer,load,revision,1,android.os.SystemClock.elapsedRealtime(),
             coverageEpoch = hudClockEpoch, baked = window, surfaceSubmission = true)
@@ -14698,14 +14703,11 @@ class AppState(
     // A temporary picker, sibling hold or audio recovery defers the upgrade
     // without starting another timer or abandoning it after a picker timeout.
     private fun upgradeVisibleCamera(now: Long): Boolean {
-        val projection = clearProjection ?: return false
-        if (projection.visiblePreviewHeights.isEmpty() || now < projection.nextUpgradeMs ||
-            now - projection.installedAtMs < RetainedArchiveProjection.UNDO_MS ||
-            !planA22SelectionSettled || cameraPublication != null || selectionTransitions.pending != null ||
+        if (!planA22SelectionSettled || cameraPublication != null || selectionTransitions.pending != null ||
             busy || archiveCompositionStarting || qualityRestartPending || benchmarkSeekPending ||
             picker != null || pickerLane != null ||
             directorPendingShot != null || directorCoverageWarm != null || directorWarmIntent != null ||
-            castPlaybackHandedOff || inPip || !cameraRetirementOutputAllowed(projection) ||
+            castPlaybackHandedOff || inPip ||
             controlledPlaybackExperiment || a7Job?.isActive == true || PlanRBenchmarkRequest.running ||
             !playing || mutedAll || isLive || observedActiveVideoDecoders != 1) return false
         val main = tiles.singleOrNull { it.audible } ?: return false
@@ -14713,17 +14715,25 @@ class AppState(
         if (external && !confirmedClearCameraOutput(main.contentId)) return false
         val owner = runningClearProgramme(main.contentId,allowDirectorOutput=external) ?: return false
         val atlas = owner.installedArchiveAtlas ?: return false
-        if (activeClearProjection(atlas) !== projection || stableClearScene?.first !== atlas ||
+        if (stableClearScene?.first !== atlas ||
             owner.buffering || owner.recoveringProgramme || !owner.programmeAudioReady(mutedAll) ||
             owner.player.totalBufferedDuration < PickerPredecode.MIN_BUFFER_MS ||
-            projection.removed.isNotEmpty() || MediaOriginRecovery.preparationReads.get() > 0) return false
+            MediaOriginRecovery.preparationReads.get() > 0) return false
+        val baked = bakedCastSession?.takeIf { castingActive }
+        val projection = if (baked != null) bakedQualityProjection(owner, atlas, baked) else activeClearProjection(atlas)
+        if (projection == null || !cameraRetirementOutputAllowed(projection) ||
+            projection.visiblePreviewHeights.isEmpty() || projection.removed.isNotEmpty() ||
+            now < projection.nextUpgradeMs || now - projection.installedAtMs < RetainedArchiveProjection.UNDO_MS) return false
+        val eligibleBaked = if (baked == null) null else passiveQualityOnboards(tiles) - baked.programmeLabel
         val wanted = projection.visiblePreviewHeights.filter { (label, height) ->
-            label != main.feed.sourceStream.profileLabel && !settings.hasQualityOverride(label) &&
+            (eligibleBaked == null || label in eligibleBaked) &&
+                label != main.feed.sourceStream.profileLabel && !settings.hasQualityOverride(label) &&
                 previewCeiling(label) > height && owner.archiveSceneSession?.actualSourceDimensions?.get(label)?.second == height
         }
         val targets = wanted.mapNotNull { (key, old) ->
             CameraDemand.upgradeHeight(old,owner.archiveSceneSession?.offeredSourceDimensions?.get(key).orEmpty(),
-                previewCeiling(key),tiles.size,projection.upgradeAttempts[key] ?: 0)?.let { key to it }
+                minOf(previewCeiling(key), if (baked != null) projection.directorHeights[key] ?: Int.MAX_VALUE else Int.MAX_VALUE),
+                tiles.size,projection.upgradeAttempts[key] ?: 0)?.let { key to it }
         }.toMap()
         val label = CameraDemand.nextUpgrade(targets,projection.upgradeAttempts) ?: return false
         projection.nextUpgradeMs = now + RetainedArchiveProjection.UNDO_MS
@@ -14734,6 +14744,31 @@ class AppState(
         startArchiveSingleDecoderComposition(main.contentId, preserveProgrammeOnSelection = true,
             upgradePreviews = mapOf(label to wanted.getValue(label)), upgradeHeight = targets.getValue(label))
         return true
+    }
+
+    private fun bakedQualityProjection(owner: FeedPlayer, atlas: app.grandvisor.scene.InstalledAtlasDescriptor,
+                                       baked: app.grandvisor.cast.BakedCastLiveSession): ClearProjection? {
+        val archive = owner.archiveSceneSession ?: return null
+        if (castQualityRestartPending || castReplacementPending || castRemoteBuffering ||
+            !confirmedBakedReceiver(baked) || !archive.adaptiveVideoEligible ||
+            tiles.size < 2 || archive.sourceLabels.size != tiles.size) return null
+        val existing = activeClearProjection(atlas)
+        if (existing?.removed?.isNotEmpty() == true) return null
+        val output = CameraOutputOwner(externalDisplayGeneration,baked.diagnosticRelayId)
+        if (existing?.outputOwner == output) return existing
+        if (!hasVerifiedClearCastScene(tiles) || !selectionMatchesInstalledAtlas(atlas)) return null
+        val directorCaps = existing?.directorHeights.orEmpty()
+        val next = CameraDemand.recoverableBakedPreviews(passiveQualityOnboards(tiles) - baked.programmeLabel - archive.clockLabel,
+            archive.actualSourceDimensions,directorCaps,::previewCeiling)
+        if (next.isEmpty()) return null
+        return ClearProjection(atlas.generation,tiles.map { it.id }.toSet(),System.nanoTime(),emptyList(),
+            outputOwner = output, visiblePreviewHeights = next, directorHeights = directorCaps).also { candidate ->
+            if (existing != null) {
+                candidate.nextUpgradeMs = existing.nextUpgradeMs
+                candidate.upgradeAttempts.putAll(existing.upgradeAttempts.filterKeys { it in next })
+            }
+            clearProjection = candidate
+        }
     }
 
     internal fun updateCameraRecovery() {
@@ -15742,6 +15777,7 @@ class AppState(
         val retainedClearOutput = confirmedClearCameraOutput(contentId)
         val retainedOutputGeneration = externalDisplayGeneration
         val retainedBakedOutput = bakedCastSession
+        val bakedUpgrade = upgradePreviews.keys.singleOrNull()?.takeIf { retainedBakedOutput != null }
         val retainedCastGeneration = castPreparationGeneration
         val retainedCastLoad = if (localChosen) localLoadId else googleLoadId
         val allowClearOutputEdits = directorAdmission != null || retainedClearOutput
@@ -15980,6 +16016,9 @@ class AppState(
                     retainedBakedOutput != null && (castPreparationGeneration != retainedCastGeneration ||
                         (if (localChosen) localLoadId else googleLoadId) != retainedCastLoad)))
                 throw kotlinx.coroutines.CancellationException("Archive camera output changed")
+            if (bakedUpgrade != null && (castQualityRestartPending || castReplacementPending || castRemoteBuffering ||
+                    bakedUpgrade !in passiveQualityOnboards(tiles)))
+                throw kotlinx.coroutines.CancellationException("Baked camera upgrade superseded")
             directorAdmission?.requirePreparationCurrent(directorSpliceArmed)
             if (retainingRollingForClear && !ownsRetainedRolling())
                 throw kotlinx.coroutines.CancellationException("Retained rolling programme changed")
@@ -17016,6 +17055,7 @@ class AppState(
                         // transient route or splice eligibility has changed.
                         // Keep the still-audible incumbent instead of replacing
                         // its decoders, including on a fixed-format TCL.
+                        if (bakedUpgrade != null) throw IOException("Baked camera upgrade has no continuous video cut")
                         val incumbent = host.feed
                         val sameProgramme = preserveProgrammeOnSelection && diagnosticAnchorMs == null &&
                             !bakedQualityReplacement && !qualityChange && previousScene != null &&
@@ -17409,6 +17449,11 @@ class AppState(
                             (requestedProgramme!=session.clockLabel||session.audioUri==null))
                             throw IOException("Selected programme unavailable for finite handoff; previous rolling scene retained")
                         val programme=requestedProgramme.takeIf{it in session.audioUris}?:session.clockLabel
+                        if (bakedUpgrade != null && (programme != retainedBakedOutput?.programmeLabel ||
+                                !kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                                    previousScene?.preservesBakedUpgradeInputs(session,programme,bakedUpgrade) == true
+                                })) throw IOException("Baked camera upgrade changed retained media")
+                        validateSelection()
                         traceActionStage(PlanAActionTrace.Stage.PROGRAMME) { session.awaitProgramme(programme) }
                         validateSelection()
                         if(programme!=(selected.firstOrNull{it.audible}?.feed?.sourceStream?.profileLabel?.takeIf{it in session.audioUris}?:session.clockLabel))
@@ -17535,6 +17580,11 @@ class AppState(
                     kotlinx.coroutines.delay(500L)
                 }
             } catch (backend: app.grandvisor.tiled.ArchiveVodBackendRequired) {
+                if (bakedUpgrade != null) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                        "A7_UPGRADE result=RETAIN_PREVIEW reason=${backend.javaClass.simpleName}")
+                    return@launchCapture
+                }
                 if(reserveAtStartup || reservedReplacement || preserveProgramme){
                     if (reserveAtStartup) {
                         restore()
@@ -23863,11 +23913,11 @@ class AppState(
                     it.session === nativeComposedCast && it.loadId == localLoadId &&
                     pairedNativeDraws.matchesScene(it.motionLanes) }?.let { submitted.addAll(it.sources.keys) }
             }
-            if (receiver == null && castSceneConfirmed && castPlaybackHandedOff) {
+            if (receiver == null && castSceneConfirmed) {
                 val archive = castRelay
                 val peer = localConnection?.takeIf { it.secureSession != null }
-                val bakedAtlas = bakedCastSession?.attributionAtlas
-                if (peer != null && localBakedSurfaceReceiptSupported && bakedAtlas != null &&
+                val bakedAtlas = bakedCastSession?.takeIf(::confirmedBakedReceiver)?.attributionAtlas
+                if (peer != null && castCoordinator.accepts(localLoadId) && localBakedSurfaceReceiptSupported && bakedAtlas != null &&
                     singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas) {
                     receiver = DirectorEventCoverage.ReceiverOwner(peer,localLoadId)
                     evidence = DirectorEventCoverage.Evidence.RECEIVER_SURFACE_SUBMISSION
@@ -23878,7 +23928,7 @@ class AppState(
                         if (sources[tile.id] == tile.feed.sourceStream.profileLabel)
                             tile.channel.racingNumber?.let { submitted.add(it.toString()) }
                     }
-                } else if (archive != null && peer != null) {
+                } else if (castPlaybackHandedOff && archive != null && peer != null) {
                     receiver = DirectorEventCoverage.ReceiverOwner(peer, localLoadId)
                     evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
                     if (playing && !castRemoteBuffering &&
@@ -23894,8 +23944,8 @@ class AppState(
             }
         } else if (route.route == CameraOutput.Route.GOOGLE) {
             val baked = bakedCastSession
-            val bakedAtlas = baked?.attributionAtlas
-            if (castSceneConfirmed && castPlaybackHandedOff && usesLayoutCastReceiver && bakedAtlas != null &&
+            val bakedAtlas = baked?.takeIf(::confirmedBakedReceiver)?.attributionAtlas
+            if (usesLayoutCastReceiver && bakedAtlas != null &&
                 singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas &&
                 googleBakedClockLoadId == googleLoadId && googleHasPlayed) {
                 val owner = googleCastSession?.takeIf { it.isConnected && ownedGoogleRemoteClient() != null }

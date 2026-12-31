@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplayAdditionsTest {
+    @Test fun bakedRecoveryFindsMeasuredLowSourcesAndRespectsDirectorCaps() {
+        val actual = mapOf("programme" to (640 to 360), "manual" to (480 to 270),
+            "automatic" to (640 to 360), "director" to (480 to 270), "ready" to (960 to 540))
+        val eligible = setOf("automatic", "director", "ready", "missing")
+        assertEquals(mapOf("automatic" to 360),
+            CameraDemand.recoverableBakedPreviews(eligible,actual,mapOf("director" to 270)) { 1080 })
+        assertEquals(mapOf("director" to 270),
+            CameraDemand.recoverableBakedPreviews(eligible,actual,mapOf("director" to 360)) { 360 })
+    }
+
     @Test fun retainedDirectorPromotionUsesVerifiedHeightAndRespectsPins() {
         assertTrue(CameraDemand.recoverablePromotion(360,360,540,false))
         assertTrue(CameraDemand.recoverablePromotion(270,270,360,false))

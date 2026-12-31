@@ -178,6 +178,14 @@ internal object CameraDemand {
     fun recoverablePromotion(staged:Int, actual:Int?, ceiling:Int, pinned:Boolean):Boolean =
         !pinned && staged == actual && (staged == 270 || staged == 360) && staged < minOf(540,ceiling)
 
+    fun recoverableBakedPreviews(eligible: Set<String>, actual: Map<String,Pair<Int,Int>>,
+                                 directorCaps: Map<String,Int>, ceiling: (String) -> Int): Map<String,Int> =
+        eligible.mapNotNull { label ->
+            val height = actual[label]?.second ?: return@mapNotNull null
+            val limit = minOf(ceiling(label), directorCaps[label] ?: Int.MAX_VALUE)
+            if (recoverablePromotion(height, height, limit, pinned = false)) label to height else null
+        }.toMap()
+
     // A normal add may fit below its target even without a preview request.
     // Recover only a new onboard with a measured low rendition. Retained
     // inputs, explicit choices and Director caps keep their original owners.

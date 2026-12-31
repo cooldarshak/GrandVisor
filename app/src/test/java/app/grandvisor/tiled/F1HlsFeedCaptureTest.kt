@@ -2505,6 +2505,64 @@ seg.m4s
         return files
     }
 
+    @Test fun bakedCameraUpgradeAcceptsChangedOnboardGeometryButKeepsTheProgrammesExactMedia() = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
+        assumeTrue(dir != null)
+        val high = File(dir!!,"feed_aligned_programme.hevc")
+        val low = File(dir,"feed_aligned_onboard.hevc")
+        val programme = "https://media.test/f0/"
+        val start = "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n"
+        fun fixture(onboard: File, changeProgrammeFragment: Boolean): Network {
+            val files = network(2,samplesPerFragment = 50,annexBFile = high,
+                alternateAnnexBFile = onboard,repeatIndependentGroups = 2).files.toMutableMap()
+            for (lane in 0..1) {
+                val url = "https://media.test/f$lane/video.m3u8"
+                files[url] = files.getValue(url).decodeToString().replace("#EXT-X-MAP:",start + "#EXT-X-MAP:")
+                    .encodeToByteArray()
+            }
+            val master = programme + "master.m3u8"
+            files[master] = files.getValue(master).decodeToString()
+                .replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n")
+                .replace("BANDWIDTH=1000000,", "BANDWIDTH=1000000,AUDIO=\"audio\",").encodeToByteArray()
+            files[programme + "en.m3u8"] = ("#EXTM3U\n#EXT-X-TARGETDURATION:2\n" + start +
+                "#EXTINF:2,\na0.aac\n#EXTINF:2,\na1.aac\n#EXT-X-ENDLIST\n").encodeToByteArray()
+            if (changeProgrammeFragment) {
+                val playlist = programme + "video.m3u8"
+                files[playlist] = files.getValue(playlist).decodeToString().replace("s1.m4s", "new.m4s").encodeToByteArray()
+                files[programme + "new.m4s"] = files.getValue(programme + "s1.m4s")
+            }
+            return Network(files)
+        }
+        val clock = "channel-0"
+        val camera = "channel-1"
+        val initial = F1HlsFeedCapture(fixture(low,false).factory)
+        installFixtureHevcDecoder()
+        try {
+            val installedHeights = mapOf(clock to 540,camera to 270)
+            initial.prepareVod(feeds(2),0,clock,preferredHeight = 540,commentary = "en",
+                preferredHeights = installedHeights, exactHeights = installedHeights).use { root ->
+                assertEquals(270,root.actualSourceDimensions[camera]?.second)
+                for (changed in listOf(false,true)) {
+                    val candidate = F1HlsFeedCapture(fixture(high,changed).factory)
+                    try {
+                        candidate.prepareVod(feeds(2),0,clock,preferredHeight = 540,commentary = "en",
+                            exactHeights = mapOf(clock to 540,camera to 540)).use { next ->
+                            assertEquals(540,next.actualSourceDimensions[camera]?.second)
+                            assertNull(root.adaptiveTimelineBlock(next,clock))
+                            assertEquals(!changed, root.preservesBakedUpgradeInputs(next,clock,camera))
+                            assertFalse(root.preservesBakedUpgradeInputs(next,clock,clock))
+                            assertEquals(root.audioUris[clock],next.audioUris[clock])
+                        }
+                    } finally { candidate.reset() }
+                }
+            }
+        } finally {
+            initial.reset()
+            org.robolectric.shadows.ShadowMediaCodecList.reset()
+            HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
+        }
+    }
+
     @Test fun interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers() = runBlocking<Unit> {
         val files=archiveSwitchInputs()
         for(phase in listOf("BEFORE_CLAIM","AFTER_CLAIM","PARTIAL_READ","AFTER_SUBMISSION")) {

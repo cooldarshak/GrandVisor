@@ -4035,6 +4035,33 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("Evidence.RECEIVER_SURFACE_SUBMISSION", sender)
         self.assertIn("firstUtc = zero + first", receipt)
 
+    def test_a11_baked_recovery_keeps_the_sender_and_receiver_owners(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        quality = sender.split("private fun upgradeVisibleCamera", 1)[1].split("internal fun updateCameraRecovery", 1)[0]
+        self.assertIn("bakedQualityProjection(owner, atlas, baked)", quality)
+        self.assertIn("!confirmedBakedReceiver(baked)", quality)
+        self.assertIn("passiveQualityOnboards(tiles) - baked.programmeLabel - archive.clockLabel", quality)
+        self.assertIn("existing?.removed?.isNotEmpty() == true", quality)
+        archive = contents(base + "tiled/HevcArchiveVodSession.kt")
+        proof = archive.split("internal fun preservesBakedUpgradeInputs", 1)[1].split("private fun sourceGroupsMatch", 1)[0]
+        self.assertIn("!adaptiveTimelineMatches(next,programme)", proof)
+        self.assertIn("before.format != after.format", proof)
+        self.assertIn("return sourceGroupsMatch(next,retained)", proof)
+        startup = sender.split("private fun startArchiveSingleDecoderComposition", 1)[1]
+        preflight = startup.split("beforeRelease = { session ->", 1)[1].split("},\n                )", 1)[0]
+        self.assertIn("previousScene?.preservesBakedUpgradeInputs", preflight)
+        handoff = contents(base + "tiled/ArchiveCompositionStartup.kt")
+        self.assertLess(handoff.index("beforeRelease(prepared)"), handoff.index("releaseSources()"))
+        self.assertLess(startup.index('if (bakedUpgrade != null) throw IOException("Baked camera upgrade has no continuous video cut")'),
+                        startup.index('clearHandoff.beginDecoderRelease()'))
+        owner = sender.split("private fun confirmedBakedReceiver", 1)[1].split("private fun sendPairedBakedSurfaceProbe", 1)[0]
+        self.assertIn("!castPlaybackHandedOff", owner)
+        probe = sender.split("private fun sendPairedBakedSurfaceProbe", 1)[1].split("private fun loadLocalBakedCast", 1)[0]
+        self.assertIn("confirmedBakedReceiver(session)", probe)
+        coverage = sender.split("private fun recordEventCoverage", 1)[1].split("private var priorCameraDemand", 1)[0]
+        self.assertEqual(2, coverage.count("takeIf(::confirmedBakedReceiver)?.attributionAtlas"))
+
     def test_consolidated_memory_ownership_and_regression_paths(self):
         base = "app/src/main/java/app/grandvisor/"
         self.assertIn("MediaMemoryAccounting", contents(base + "ProcessMemoryDiagnostic.kt"))
