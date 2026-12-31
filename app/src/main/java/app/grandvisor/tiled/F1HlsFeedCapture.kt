@@ -858,10 +858,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // initialization during its master wave, even in a uniform grid.
             // Only the unchanged common selection may consume that work.
             val overlapped = java.util.concurrent.ConcurrentHashMap<String,LoadedVod>()
-            // Give the incoming camera a metadata worker early on a moving edit
-            // with reserve. The programme has its own playback connections.
+            // A committed single camera owns the first prerequisite slot even
+            // when programme pressure has shrunk this batch to one worker.
+            // Reordering the batch leaves the programme's own read budget intact.
             val cached = feeds.indices.filterTo(mutableSetOf()) { feeds[it].manifestUrl in resident }
-            val priority = if (incoming.isNotEmpty() && earlyWindow != null &&
+            val selectedFirst = editingReplay && !speculativeMetadata && incoming.size == 1 && earlyWindow != null
+            val priority = if (selectedFirst || incoming.isNotEmpty() && earlyWindow != null &&
                 programmeReserveMs >= 6_000L &&
                 app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0) incoming
             else cached.ifEmpty { incoming }
@@ -870,6 +872,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // worker must not wait for a video response. The parent still
             // owns cancellation, including a superseding edit or seek.
             val overlapOwner = this
+            val clockIndex = feeds.indexOfFirst { it.label == clockLabel }
             fun audioRendition(offer: Offer): Uri? = offer.master?.audios.orEmpty().filter { it.url != null &&
                     (offer.audioGroupId == null || it.groupId == offer.audioGroupId) }
                     .sortedWith(compareByDescending<HlsMultivariantPlaylist.Rendition> { it.format.language == commentary }
@@ -880,11 +883,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val network: Any,
                 val task: kotlinx.coroutines.Deferred<HlsMediaPlaylist?>,
             )
-            // Only the single clock feed can enter this path. Start its
-            // independent playlist as soon as all eligible offers agree.
+            val startupAudioCapacity by lazy {
+                if (feeds.size < 2 || productionContext == null || speculativeMetadata || incumbentLabels.isNotEmpty() ||
+                    competing != 0 || initialThermalStatus !in 0..2) 0
+                else ArchiveNetworkParallelism.measured(productionContext,(startupWorkers + 2).coerceIn(5,8))
+            }
+            // The programme audio playlist is independent of the video map.
+            // In a wider startup, charge the video workers and reserve a
+            // refill connection before adding the required audio request.
             fun startProgrammeAudio(variants: List<Offer>): StartupAudio? {
-                if (feeds.size != 1 || productionContext == null || incumbentLabels.isNotEmpty() ||
-                    speculativeMetadata || variants.firstOrNull()?.feed?.label != clockLabel) return null
+                if (productionContext == null || incumbentLabels.isNotEmpty() || speculativeMetadata ||
+                    primaryProgramme != clockLabel || variants.firstOrNull()?.feed?.label != clockLabel ||
+                    feeds.size > 1 && (startupAudioCapacity < 5 || startupAudioCapacity < startupWorkers + 2)) return null
                 val master = variants.first().master?.takeIf { it.sessionKeyDrmInitData.isEmpty() } ?: return null
                 val uri = ArchiveCameraChange.commonStartupAudio(variants, competing, initialThermalStatus) {
                     if (it.master === master) audioRendition(it) else null
@@ -893,6 +903,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 programmePlaylists?.prefer(uri)
                 val task = overlapOwner.async(Dispatchers.IO) {
                     if (metadataScope() != network) return@async null
+                    if (feeds.size > 1) {
+                        val active = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
+                            app.grandvisor.MediaOriginRecovery.preparationReads.get()
+                        if (maxOf(startupWorkers,active) + 2 > startupAudioCapacity) return@async null
+                    }
                     try {
                         runInterruptible { parse(uri, master) as? HlsMediaPlaylist }
                     } catch (cancelled: CancellationException) {
@@ -927,10 +942,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             val pairCapacity = if (pairHeight != null) ArchiveNetworkParallelism.measured(productionContext,5) else 0
             val editCapacity = if (editingReplay && editNetwork != null && currentReserve != null &&
-                !speculativeMetadata && productionContext != null && competing == 0 &&
-                feeds.size in 3..6 && incoming.isNotEmpty() && programmeReserveMs >= 12_000L &&
-                initialThermalStatus in 0..2) ArchiveNetworkParallelism.measured(productionContext,feeds.size+2)
-                else 0
+                !speculativeMetadata && productionContext != null && initialThermalStatus in 0..2)
+                ArchiveCameraInit.selectedProbeDemand(feeds.size,incoming.size,programmeReserveMs,competing)?.let {
+                    ArchiveNetworkParallelism.measured(productionContext,it)
+                } ?: 0 else 0
             val pairTarget = if (pairCapacity >= 5) kotlinx.coroutines.CompletableDeferred<PickerMediaWindow>() else null
             val programmeTask = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>()
             // The first programme caption playlist depends on its exact
@@ -1139,6 +1154,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     readEarlyCamera(lane, target, index, null, pending = pending,
                                         afterReservation = { pairTarget?.complete(target) },
                                         spareRead = { !limited && slots == 1 && spare() },
+                                        bodyAdmission = if (limited) ({ selected(lane) }) else null,
                                         selectedRetentionContext = productionContext.takeUnless { speculativeMetadata }) {
                                         task?.isActive == true && editNetwork == metadataScope()
                                     }
@@ -1218,8 +1234,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             }
             val offersReadyMs = offersReady.get()
-            val earlyAudio = ladders.singleOrNull()?.audio
-                ?: commonLadders.singleOrNull()?.let(::startProgrammeAudio)
+            val earlyAudio = ladders.getOrNull(clockIndex)?.audio
+                ?: commonLadders.getOrNull(clockIndex)?.let(::startProgrammeAudio)
             var usedStartAudio = false
             val (selected, playlists, inits, probeIndexes, fittedWidth, fittedPositionMs) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.video },
@@ -1250,13 +1266,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             require(playlists.none { it.tags.any { tag -> tag.startsWith("#EXT-X-KEY:") && !tag.contains("METHOD=NONE") } }) {
                 "HLS declares protection but the selected CMAF track is clear"
             }
-            val clockPlaylist = playlists[selected.indexOfFirst { it.feed.label == clockLabel }.coerceAtLeast(0)]
+            val clockPlaylist = playlists[clockIndex.coerceAtLeast(0)]
             // Resolve advertised URIs synchronously, without any network work.
             // The session can prove video while mandatory and optional audio
             // playlist checks run on bounded separate I/O lanes.
             val separateAudio = indexedOffers.associate { (index, offer) -> index to audioRendition(offer) }
             val startAudio = earlyAudio?.takeIf {
-                selected.singleOrNull()?.master === it.master && separateAudio[0] == it.uri &&
+                selected.getOrNull(clockIndex)?.master === it.master && separateAudio[clockIndex] == it.uri &&
                     metadataScope() == it.network
             }
             if (startAudio == null) earlyAudio?.task?.cancel()
@@ -1292,11 +1308,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             if (mandatory) ArchiveProgrammeProofs.Kind.REQUIRED_AUDIO else ArchiveProgrammeProofs.Kind.AUDIO)
                     }
                     if (proof != null && programmeVerified(proof)) {
-                        if (index == 0) startAudio?.task?.cancel()
+                        if (index == clockIndex) startAudio?.task?.cancel()
                         return separate
                     }
                     val audioPlaylist = try {
-                        val early = if (startAudio != null && offer.master === startAudio.master && separate == startAudio.uri &&
+                        val early = if (startAudio != null && index == clockIndex && offer.master === startAudio.master && separate == startAudio.uri &&
                             startAudio.network == metadataScope()) startAudio.task.await()?.takeIf { startAudio.network == metadataScope() }
                         else null
                         if (early != null) usedStartAudio = true

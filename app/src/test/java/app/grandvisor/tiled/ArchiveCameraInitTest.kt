@@ -10,6 +10,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraInitTest {
+    @Test fun aSingleSelectedProbeUsesMeasuredCapacityInBothPairAndWideEdits() {
+        assertEquals(5, ArchiveCameraInit.selectedProbeDemand(2,1,9_551,1))
+        assertEquals(8, ArchiveCameraInit.selectedProbeDemand(9,1,11_203,1))
+        assertEquals(8, ArchiveCameraInit.selectedProbeDemand(10,1,8_825,8))
+        assertNull(ArchiveCameraInit.selectedProbeDemand(10,1,7_999,0))
+        assertNull(ArchiveCameraInit.selectedProbeDemand(10,2,20_000,0))
+        assertNull(ArchiveCameraInit.selectedProbeDemand(5,2,11_999,0))
+        assertTrue(ArchiveCameraInit.extraSelectedRoom(5,2,9_551,1,540,0,0,2,2))
+        assertFalse(ArchiveCameraInit.extraSelectedRoom(4,2,9_551,1,540,0,0,2,2))
+        assertFalse(ArchiveCameraInit.extraSelectedRoom(5,2,9_551,1,540,0,1,2,2))
+        assertFalse(ArchiveCameraInit.extraSelectedRoom(5,2,9_551,1,540,0,0,3,2))
+    }
+
     @Test fun measuredSpareOverlapsOneExactCameraWhileAllFiveMapsRemainBusy() {
         fun room(capacity: Int = 7, reserve: Long = 16_748, incoming: Int = 3, height: Int? = 540,
                  thermal: Int = 0, programme: Int = 0, preparations: Int = 5) =

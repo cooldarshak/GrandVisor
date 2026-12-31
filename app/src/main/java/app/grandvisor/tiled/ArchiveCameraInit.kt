@@ -31,6 +31,15 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
     private var sibling: ArchiveCameraInit<T>? = null
 
     companion object {
+        /** Estimate capacity for a selected body independently of the number
+         * of metadata workers. The admission check still charges active reads. */
+        fun selectedProbeDemand(feeds: Int, incoming: Int, reserveMs: Long, competing: Int): Int? = when {
+            feeds in 2..app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS && incoming == 1 &&
+                reserveMs >= ArchiveCameraChange.METADATA_OVERLAP_MS -> (feeds + 2).coerceIn(5,8)
+            feeds in 3..6 && incoming in 2 until feeds && reserveMs >= 12_000L && competing == 0 -> feeds + 2
+            else -> null
+        }
+
         // A batch of N metadata requests is not a device ceiling. Charge
         // every map slot even when some callbacks have already finished.
         // Grant at most one extra selected body, reserving another slot
@@ -38,7 +47,8 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
         fun extraSelectedRoom(capacity: Int, workers: Int, reserveMs: Long, incoming: Int, height: Int?,
                               thermal: Int, programme: Int, preparations: Int, owned: Int): Boolean =
             capacity in 5..8 && workers in 2..capacity-2 && incoming in 1..workers &&
-                app.grandvisor.CameraDemand.smallCameraRung(height) && reserveMs >= 12_000L &&
+                app.grandvisor.CameraDemand.smallCameraRung(height) &&
+                reserveMs >= (if (incoming == 1) ArchiveCameraChange.METADATA_OVERLAP_MS else 12_000L) &&
                 thermal in 0..2 && programme == 0 && owned in 0..workers && preparations in 0..owned
 
         // Two map requests, one selected camera body, one missing programme

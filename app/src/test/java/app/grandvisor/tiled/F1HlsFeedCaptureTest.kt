@@ -1630,6 +1630,99 @@ seg.m4s
         } finally { capture.reset() }
     }
 
+    @Test fun committedColdCameraGetsTheFirstMetadataSlotWhenIncumbentMastersAreResident() = runBlocking<Unit> {
+        val all = feeds(4)
+        val incumbent = all.dropLast(1)
+        val net = Network(archiveSwitchInputs())
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = cache.scope("ua","account","entitlement")
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse = scope,metadataScope = { "wifi" })
+        try {
+            val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+            for (feed in incumbent) {
+                val uri = Uri.parse(feed.manifestUrl)
+                val master = parser.parse(uri,net.files.getValue(feed.manifestUrl).inputStream())
+                assertTrue(scope.rememberPlaylist(FiniteArchiveMetadataReuse.PlaylistKey(feed.manifestUrl,null),
+                    master,30_000L,rawScope = "wifi"))
+            }
+            capture.prepareVod(all,0,incumbent.first().label,preferredHeight = 128,
+                preferredHeights = mapOf(incumbent.first().label to 128,all.last().label to 540),
+                incumbentLabels = incumbent.mapTo(mutableSetOf()) { it.label },
+                programmeReserveMs = 900L,currentReserve = { 900L },earlyWindow = { null }).use { session ->
+                assertEquals(all.map { it.label },session.sourceLabels)
+                assertEquals(all.last().manifestUrl,net.requested.first())
+                assertEquals(1,net.requested.count { it == all.last().manifestUrl })
+            }
+        } finally { capture.reset(); cache.clear() }
+    }
+
+    @Test fun selectedBodyCanOpenWhileItsInitIsStillBlockedOnAMeasuredPair() = runBlocking<Unit> {
+        val directory = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
+        assumeTrue(directory != null)
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        manager.setIsLowRamDevice(false)
+        manager.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        assumeTrue("A five-connection foreground budget is required",ArchiveNetworkParallelism.measured(context,5) == 5)
+        val high = File(directory!!,"feed_aligned_programme.hevc")
+        val low = File(directory,"feed_aligned_onboard.hevc")
+        val firstUtcUs = java.time.Instant.parse("2026-01-01T00:00:00Z").epochSecond * 1_000_000L
+        val target = F1HlsFeedCapture.PickerMediaWindow(0L,firstUtcUs,2_000_000L)
+        val files = network(2,samplesPerFragment = 50,annexBFile = high,alternateAnnexBFile = low,
+            repeatIndependentGroups = 2).files.mapValues { (name, data) ->
+            if (!name.endsWith("/video.m3u8")) data else data.decodeToString().replace("#EXT-X-MAP:",
+                "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
+        }
+        val net = Network(files)
+        val initOpened = java.util.concurrent.CountDownLatch(1)
+        val bodyOpened = java.util.concurrent.CountDownLatch(1)
+        net.beforeOpen = { spec ->
+            when (spec.uri.path) {
+                "/f1/init.mp4" -> {
+                    initOpened.countDown()
+                    assertTrue("The selected body did not start with init blocked",bodyOpened.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                }
+                "/f1/s0.m4s" -> {
+                    assertTrue(initOpened.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    bodyOpened.countDown()
+                }
+            }
+        }
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = cache.scope("ua","account","entitlement")
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse = scope,metadataScope = { "wifi" })
+        val incumbent = F1HlsFeedCapture(net.factory,finiteReuse = scope,metadataScope = { "wifi" })
+        installFixtureHevcDecoder()
+        try {
+            incumbent.prepareVod(feeds(1),0,"channel-0",preferredHeight = 540).use { session ->
+                session.configureNativeBudget(context)
+                session.prepareHandoffAt(2_000L)
+                assertTrue(scope.pickerBudget() >= app.grandvisor.PickerWarmSelectionPolicy.videoLimit(270) * 2L)
+            }
+            val heights = mapOf("channel-0" to 540,"channel-1" to 270)
+            // Stop at the clock handoff so this JVM fixture checks acquisition
+            // without requiring Android's native decoder.
+            val stopAtHandoff = java.io.IOException("Fixture reached clock handoff")
+            val result = runCatching {
+                capture.prepareVod(feeds(2),0,"channel-0",preferredHeight = 540,preferredHeights = heights,
+                    exactHeights = heights,incumbentLabels = setOf("channel-0"),initialThermalStatus = 0,
+                    programmeReserveMs = 10_000L,currentReserve = { 10_000L },earlyWindow = { target },
+                    startupClock = { throw stopAtHandoff },startupContext = context).close()
+            }
+            assertSame(stopAtHandoff,result.exceptionOrNull())
+            assertEquals(0L,bodyOpened.count)
+        } finally {
+            incumbent.reset()
+            capture.reset()
+            cache.clear()
+            org.robolectric.shadows.ShadowMediaCodecList.reset()
+            HevcArchiveDecoderCapability.invalidateAfterRuntimeRejection()
+        }
+    }
+
     @Test fun independentRenditionsLoadInitWhileAnotherMasterIsStillPending() = runBlocking {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixture is not configured", tileDir != null)
@@ -1836,6 +1929,50 @@ seg.m4s
             assertEquals(1920, session.width)
             assertTrue(network.requested.none { it.contains("CONTENT/PLAY") || it.contains("license") })
         } finally { session.close(); capture.reset() }
+    }
+
+    @Test fun multiviewStartupOpensProgrammeAudioWhileAnotherCamerasInitIsBlocked() = runBlocking<Unit> {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        manager.setIsLowRamDevice(false)
+        manager.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        assumeTrue("A five-connection foreground budget is required",ArchiveNetworkParallelism.measured(context,5) == 5)
+        val selected = feeds(2)
+        val programme = selected.last()
+        val base = "https://media.test/f1/"
+        val otherInit = "https://media.test/f0/init.mp4"
+        val audio = base + "en.m3u8"
+        val files = network(2).files.toMutableMap()
+        files[programme.manifestUrl] = files.getValue(programme.manifestUrl).decodeToString()
+            .replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n")
+            .replace("BANDWIDTH=1000000,", "BANDWIDTH=1000000,AUDIO=\"audio\",").encodeToByteArray()
+        files[audio] = files.getValue(base + "video.m3u8").decodeToString().lineSequence()
+            .filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n").replace(".m4s", ".aac").encodeToByteArray()
+        val opened = java.util.concurrent.CountDownLatch(2)
+        val net = Network(files).apply {
+            beforeOpen = { spec ->
+                if (spec.uri.toString() == otherInit || spec.uri.toString() == audio) {
+                    opened.countDown()
+                    assertTrue("The programme audio waited behind the other camera's init",
+                        opened.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                }
+            }
+        }
+        val capture = F1HlsFeedCapture(net.factory,metadataScope = { "fixture" })
+        try {
+            val stopAtHandoff = java.io.IOException("Fixture reached clock handoff")
+            val result = runCatching {
+                capture.prepareVod(selected,0,programme.label,preferredHeight = 540,commentary = "en",
+                    coldFitOnboards = setOf(selected.first().label),initialThermalStatus = 0,
+                    startupClock = { throw stopAtHandoff },startupContext = context).close()
+            }
+            assertSame(stopAtHandoff,result.exceptionOrNull())
+            assertEquals(1,net.requested.count { it == audio })
+            assertEquals(0L,opened.count)
+        } finally { capture.reset() }
     }
 
     @Test fun silentSecondaryFeedDoesNotBlockTheSelectedFeedsAudio() = runBlocking {
