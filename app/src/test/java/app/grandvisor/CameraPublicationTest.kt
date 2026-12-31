@@ -3,12 +3,47 @@ package app.grandvisor
 import app.grandvisor.cast.CastMotionReceipt
 import app.grandvisor.cast.CastScenePulse
 import app.grandvisor.cast.CastTimingWorker
+import app.grandvisor.cast.local.ReceiverDecoderReceipt
+import app.grandvisor.cast.local.ReceiverProgrammeWindow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class CameraPublicationTest {
+    @Test fun pairedReplacementFinishesOnlyFromMovingLanesOnItsOwnLoad() {
+        val decisions = CameraDecision { _, _ -> -1 }
+        val signal = System.nanoTime() - 1_000_000L
+        val receiver = Any()
+        val channels = listOf(Channel("Program",1), Channel("Car",2))
+        assertTrue(decisions.begin(11,7,signal,3,2,CameraPlaybackOwner.GRANDVISOR_CAST))
+        val request = requireNotNull(decisions.current(11,7))
+        val publication = CameraPublication(request,channels,receiver)
+        assertTrue(publication.dispatch("candidate",3,signal+30))
+        val replacement = PairedCameraReplacement(publication,"candidate",3,"4:0,7:1")
+        val window = ReceiverProgrammeWindow()
+        fun sample(load: String, n: Int, lanes: String) = window.observe(receiver,
+            ReceiverDecoderReceipt(load,0,1,100L+n,1,n,0),100L+n,
+            JSONObject().put("ptsUs",n*40_000L).put("decoderSerial",1).put("breaks",0)
+                .put("sourceRevision",1).put("frameGeneration",1).put("lanes",lanes))
+
+        sample("incumbent",1,"4:0,7:1")
+        sample("incumbent",2,"4:0,7:1")
+        assertNull(replacement.receive(receiver,7,channels,window,102,signal+100))
+        sample("candidate",3,"4:0,7:0")
+        sample("candidate",4,"4:0,7:0")
+        assertNull(replacement.receive(receiver,7,channels,window,104,signal+200))
+        sample("candidate",5,"4:0,7:1")
+        assertNull(replacement.receive(receiver,7,channels,window,105,signal+300))
+        sample("candidate",6,"4:0,7:1")
+        assertNull(replacement.receive(Any(),7,channels,window,106,signal+400))
+        assertNull(replacement.receive(receiver,8,channels,window,106,signal+400))
+        assertEquals(signal+700_000_000L,request.deadline)
+        assertEquals(400L,replacement.receive(receiver,7,channels,window,106,signal+400))
+        assertFalse(request.current())
+    }
+
     @Test fun retiredPreparationCancelsItsUnsentIntentAndKeepsANewerManualEdit() {
         val decisions = CameraDecision { _, _ -> -1 }
         val route = CameraPlaybackOwner.GRANDVISOR_CAST

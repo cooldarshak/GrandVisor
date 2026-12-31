@@ -3110,13 +3110,33 @@ class ProductionWiringTests(unittest.TestCase):
         load = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
         self.assertIn("replacingLoad != null && replacingLoad == googleLoadId", load)
         self.assertIn("matchesPublishedLanes(it, relay.session.sourceLabels)", load)
-        self.assertIn("!binding.request.layoutOnly && binding.request.requiredMask != 0L", load)
+        self.assertIn("pendingReceiverCameraAddition(CameraPlaybackOwner.GOOGLE_CAST) === cameraEdit", load)
         self.assertLess(load.index("observeReceiverRevision("), load.index("googleMotionReceipt.request("))
         self.assertLess(load.index("googleMotionReceipt.request("), load.index('put("pitwallMotionRevision"'))
         self.assertLess(load.index('put("pitwallMotionRevision"'), load.index("client.load("))
         self.assertIn("initialGoogleScene = initialMotionScene.takeIf { initialRevision != null }", load)
         listener = sender.split('"layoutMoving" -> if (!localChosen && googleCastSession === session', 1)[1]
         self.assertLess(listener.index("googleMotionReceipt.receive(session,googleLoadId"), listener.index("googleArchiveLoad = true"))
+
+    def test_cast_cold_replacements_keep_the_camera_request_that_started_preparation(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        archive = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun prepareBakedCast(", 1)[0]
+        native = sender.split("private fun prepareNativeComposedCast(", 1)[1].split("private fun nativeQualityWindowOpen(", 1)[0]
+        for preparation, route, start in ((archive, "GOOGLE_CAST", "F1ArchiveFeedCapture("),
+                                          (native, "GRANDVISOR_CAST", "NativeComposedCastSession(")):
+            self.assertLess(preparation.index(f"pendingReceiverCameraAddition(CameraPlaybackOwner.{route})"),
+                            preparation.index(start))
+            self.assertIn(f"matchingReceiverSelection(CameraPlaybackOwner.{route})", preparation)
+            self.assertIn("cameraEdit = cameraEdit", preparation)
+        load = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
+        self.assertIn("matchesPublishedLanes(layout, session.sourceLabels)", load)
+        self.assertLess(load.index('put("pitwallCameraMotion"'), load.index("link.sendPlaybackLoad("))
+        self.assertIn("cameraEdit.dispatch(nextLoadId, revision, System.nanoTime())", load)
+        self.assertIn("if (firstAt != null && programmePeer != null)", sender)
+        receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        self.assertIn('custom?.optBoolean("pitwallCameraMotion") == true)) sampleCameraStart(model)', receiver)
+        self.assertIn("frame.formatId != atlas.codecFormatId", receiver)
 
     def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

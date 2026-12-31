@@ -3135,14 +3135,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                     put("sourceCrops", CastSceneProtocol.sourceCrops(model))
                 }
             })
-        if (model != null && playData?.optJSONObject("metadata")?.optJSONObject("custom")
-                ?.optBoolean("pitwallAutomaticCamera") == true) sampleDirectorStart(model)
+        val custom = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+        if (model != null && nativeProgrammeAudio && (custom?.optBoolean("pitwallAutomaticCamera") == true ||
+                custom?.optBoolean("pitwallCameraMotion") == true)) sampleCameraStart(model)
     }
 
     /** Two actual post-render submissions can precede the one-second
-     * heartbeat. Observe only this automatic load. No video or audio work
+     * heartbeat. Observe only this camera load. No video or audio work
      * waits for the samples, and dropped telemetry uses the normal heartbeat. */
-    private fun sampleDirectorStart(model: VideoScene) {
+    private fun sampleCameraStart(model: VideoScene) {
         val owner = connection?.takeIf { it.secureSession != null } ?: return
         val current = player ?: return
         val correlation = sceneCodecCorrelation ?: return

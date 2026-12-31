@@ -73,3 +73,17 @@ internal class CameraPublication(
         return nowNs - request.signal
     }
 }
+
+/** A cold paired load must prove its own advancing scene. A renderer ACK
+ * or two samples from the incumbent load cannot settle the selection. */
+internal class PairedCameraReplacement(val publication: CameraPublication, private val load: String,
+                                       private val revision: Long, private val lanes: String) {
+    fun receive(receiver: Any, epoch: Long, selected: List<Channel>,
+                window: app.grandvisor.cast.local.ReceiverProgrammeWindow,
+                atMs: Long, atNs: Long): Long? {
+        val request = publication.request
+        if (!publication.matches(request.content, epoch, selected, receiver) || !window.matchesScene(lanes) ||
+            !window.current(receiver, load, 0L, atMs, requireAudio = false)) return null
+        return publication.receive(load, revision, atNs)
+    }
+}
