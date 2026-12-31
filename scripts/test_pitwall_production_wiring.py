@@ -3033,6 +3033,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ClearCaptionPlaylist.rewrite(", archive)
         self.assertIn("ClearCaptionPlaylist.isWebVtt(bytes)", archive)
 
+    def test_google_archive_scene_wakes_on_adoption_before_handoff_proof(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        owner = sender.split("private fun googleArchiveSceneSender(", 1)[1].split("private fun wakeForAdoptedGoogleSceneLoad(", 1)[0]
+        self.assertIn("googleSceneAdoptedLoad == googleLoadId && ownedGoogleRemoteClient() != null", owner)
+        status = sender.split("val relay = castRelay ?: return\n            val matches =", 1)[1].split("fun openCastPicker(", 1)[0]
+        self.assertLess(status.index("if (!matches)"), status.index("wakeForAdoptedGoogleSceneLoad()"))
+        self.assertLess(status.index("wakeForAdoptedGoogleSceneLoad()"), status.index("canHandOffGoogle("))
+        scene_loop = sender.split("private fun startCastSceneUpdates(", 1)[1].split("private fun canReplaceCastSelection(", 1)[0]
+        self.assertIn("if (localChosen || googleSender != null) castVideoScene(relay.session) else null", scene_loop)
+        self.assertLess(scene_loop.index("observeReceiverRevision("), scene_loop.index("sender.sendMessage("))
+        binding = sender.split("private fun matchingReceiverPublication(", 1)[1].split("private fun matchesPublishedLanes(", 1)[0]
+        self.assertIn("if (localChosen) castSceneConfirmed", binding)
+        self.assertIn("sender != null && sender === receiver", binding)
+
     def test_google_route_chooser_does_not_stop_the_working_destination(self):
         base = "app/src/main/java/app/grandvisor/"
         button = contents(base + "cast/GoogleCastPlayerButton.kt")

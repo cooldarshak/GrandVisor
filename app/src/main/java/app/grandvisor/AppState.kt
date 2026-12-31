@@ -1510,6 +1510,7 @@ class AppState(
     private var localReceiverDecoderReceipt: Pair<app.grandvisor.cast.local.ReceiverDecoderReceipt,Long>? = null
     private var googleHasPlayed by mutableStateOf(false)
     private var googleLoadId = ""
+    private var googleSceneAdoptedLoad: String? = null
     private var googleBakedClockLoadId: String? = null
     private var googleRenderingAckId: String? = null
     private var googleTimingNegotiation = app.grandvisor.cast.GoogleTimingNegotiation()
@@ -1732,6 +1733,20 @@ class AppState(
 
     private fun ownedGoogleRemoteClient() = googleCastRemoteClient?.takeIf(::currentGoogleMediaMatches)
 
+    private fun googleArchiveSceneSender(relay: app.grandvisor.cast.SceneCastRelay): com.google.android.gms.cast.framework.CastSession? =
+        googleCastSession?.takeIf {
+            it.isConnected && !localChosen && usesLayoutCastReceiver && !googleLoading && googlePresentationTransfer == null &&
+                castRelay === relay && googleCastLoadedUrl == relay.googleCastMediaUrl &&
+                googleSceneAdoptedLoad == googleLoadId && ownedGoogleRemoteClient() != null
+        }
+
+    private fun wakeForAdoptedGoogleSceneLoad() {
+        if (usesLayoutCastReceiver && googleSceneAdoptedLoad != googleLoadId) {
+            googleSceneAdoptedLoad = googleLoadId
+            castSceneWake.value++
+        }
+    }
+
     /** A load can finish on the TV after Stop has already closed its relay. */
     private fun stopAbandonedGoogleLoad(client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
                                         url: String, loadId: String) {
@@ -1815,7 +1830,11 @@ class AppState(
             }
             val relay = castRelay ?: return
             val matches = googleCastLoadedUrl == relay.googleCastMediaUrl && currentGoogleMediaMatches(remote)
-            if (!matches) { checkGoogleOwnership(remote); return }
+            if (!matches) {
+                googleSceneAdoptedLoad = null
+                checkGoogleOwnership(remote)
+                return
+            }
             googleOwnershipWatchdog?.cancel(); googleOwnershipWatchdog = null
             if (googlePresentationTransfer != null) {
                 if (app.grandvisor.cast.CastRecoveryPolicy.matchesRenderingAck(googleLoadId, googleRenderingAckId) &&
@@ -1823,6 +1842,10 @@ class AppState(
                 return
             }
             if (applyGoogleOwnedPlaybackSettings(remote)) return
+            // Receiver-side draws can settle the edit before the timing
+            // HUD has acknowledged this load. Playback handoff still needs
+            // its own rendering and timing acknowledgements below.
+            wakeForAdoptedGoogleSceneLoad()
             if (usesLayoutCastReceiver && !castSceneConfirmed &&
                 app.grandvisor.cast.CastRecoveryPolicy.matchesRenderingAck(googleLoadId, googleRenderingAckId)) {
                 castSceneConfirmed = true
@@ -4362,6 +4385,7 @@ class AppState(
 
     private fun activateGoogleCastSession(session: com.google.android.gms.cast.framework.CastSession,
                                           client: com.google.android.gms.cast.framework.media.RemoteMediaClient) {
+        if (googleCastSession !== session || googleCastRemoteClient !== client) googleSceneAdoptedLoad = null
         if (googleCastSession !== session) {
             googleTimingNegotiationJob?.cancel(); googleTimingNegotiationJob = null
             googleTimingNegotiation.reset()
@@ -5085,6 +5109,7 @@ class AppState(
         val presentationTransfer = googlePresentationTransfer
         clearGoogleTimingLoad()
         googleLoadId = nextLoadId
+        googleSceneAdoptedLoad = null
         if (timingDescriptor != null) googleTimingLoadId = googleLoadId
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
@@ -5293,6 +5318,7 @@ class AppState(
                 handOffCastPlayback(client.approximateStreamPosition, client.streamDuration)
                 client.setPlaybackRate(speed.toDouble())
                 applyGoogleOwnedPlaybackSettings(client)
+                wakeForAdoptedGoogleSceneLoad()
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -5421,6 +5447,7 @@ class AppState(
         googleCastLoadedUrl = null
         clearGoogleTimingLoad()
         googleLoadId = ""
+        googleSceneAdoptedLoad = null
         googleBakedClockLoadId = null
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
@@ -6488,10 +6515,11 @@ class AppState(
                     // The old load keeps its own audio and caption URLs until the new load takes over.
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 }
-                val scene = if (localChosen || usesLayoutCastReceiver) castVideoScene(relay.session) else null
+                val googleSender = googleArchiveSceneSender(relay)
+                val scene = if (localChosen || googleSender != null) castVideoScene(relay.session) else null
                 if (scene != null) {
                     val refresh = pulse.refreshDue(if (!localChosen && googleTimingLoadId != null) 1000L else 5000L)
-                    val newDecision = !localChosen && usesLayoutCastReceiver &&
+                    val newDecision = googleSender != null &&
                         matchingReceiverPublication()?.needsDispatch() == true &&
                         matchesPublishedLanes(scene, relay.session.sourceLabels)
                     if (scene != last || refresh || newDecision) {
@@ -6503,7 +6531,7 @@ class AppState(
                             } catch (failure: Exception) {
                                 android.util.Log.w("PitwallCast", "Scene send failed: ${failure.javaClass.simpleName}")
                             }
-                        } else if (usesLayoutCastReceiver) googleCastSession?.let { sender ->
+                        } else googleSender?.let { sender ->
                             val load = googleLoadId
                             val now = android.os.SystemClock.elapsedRealtime()
                             val retry = if (scene == last && !newDecision) googleMotionReceipt.retryRevision(sender,load,now) else null
@@ -12661,7 +12689,11 @@ class AppState(
     private fun matchingReceiverPublication(): CameraPublication? {
         val binding = cameraBinding ?: return null
         val receiver = receiverIdentity()
-        if (!binding.request.current() || !castPlaybackHandedOff || !castSceneConfirmed ||
+        val ready = if (localChosen) castSceneConfirmed else castRelay?.let { relay ->
+            val sender = googleArchiveSceneSender(relay)
+            sender != null && sender === receiver
+        } == true
+        if (!binding.request.current() || !castPlaybackHandedOff || !ready ||
             receiver == null || binding.request.route != cameraPlaybackOwner(receiver) ||
             tiles.any { it.contentId != binding.request.content }) return null
         return binding.takeIf {
