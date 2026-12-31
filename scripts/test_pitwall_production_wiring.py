@@ -3998,8 +3998,20 @@ class ProductionWiringTests(unittest.TestCase):
         underrun = receiver.split("override fun onAudioUnderrun(", 1)[1].split("override fun onAudioPositionAdvancing(", 1)[0]
         self.assertLess(underrun.index("if (owner != null && owner == playbackId())"),
                         underrun.index('cancelOptionalReplayWarmup("AUDIO_UNDERRUN")'))
-        self.assertIn("receiverProgrammeTrace?.recovery?.underrun(SystemClock.elapsedRealtime(), bufferSizeMs)", underrun)
+        self.assertIn("programmeTrace?.recovery?.active(SystemClock.elapsedRealtime()) != false", underrun)
         self.assertIn('cancelOptionalReplayWarmup("PROGRAMME_RESERVE", bufferedMs)', receiver)
+
+    def test_sink_recovery_precedes_analytics_and_yields_optional_renderer_work(self):
+        trace = contents("app/src/main/java/app/grandvisor/ProgrammeSinkTrace.kt")
+        listener = trace.split("override fun setListener(", 1)[1].split("override fun configure(", 1)[0]
+        self.assertLess(listener.index("trace.underrun(id, elapsedRealtimeMs(), bufferSizeMs)"),
+                        listener.index("listener.onUnderrun("))
+        player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
+        underrun = player.split("override fun onAudioUnderrun(", 1)[1].split("override fun onAudioTrackInitialized(", 1)[0]
+        self.assertIn("if (programmeRecovery.active(now))", underrun)
+        self.assertNotIn("programmeRecovery.underrun(", underrun)
+        renderer = contents("app/src/main/java/app/grandvisor/FrameThinning.kt")
+        self.assertIn("!graph.programmeRecovering(elapsedRealtimeUs / 1000L)", renderer)
 
     def test_protected_director_keeps_draft_cameras_out_of_the_installed_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

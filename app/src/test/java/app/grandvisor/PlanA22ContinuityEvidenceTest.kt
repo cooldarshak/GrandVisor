@@ -1,8 +1,57 @@
 package app.grandvisor
+import androidx.media3.exoplayer.audio.AudioSink
+import java.lang.reflect.Proxy
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA22ContinuityEvidenceTest {
+    @Test fun liveSinkSignalsRecoveryBeforeForwardingAndRetiredOutputsCannotArmIt() {
+        val trace = ProgrammeSinkTrace()
+        var now = 1_000L
+        lateinit var input: AudioSink.Listener
+        val events = mutableListOf<Boolean>()
+        val sink = Proxy.newProxyInstance(AudioSink::class.java.classLoader, arrayOf(AudioSink::class.java)) {
+                _, method, args ->
+            if (method.name == "setListener") input = args[0] as AudioSink.Listener
+            null
+        } as AudioSink
+        var capabilityNotifications = 0
+        val listener = object : AudioSink.Listener {
+            override fun onPositionDiscontinuity() = Unit
+            override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) = Unit
+            override fun onAudioCapabilitiesChanged() { capabilityNotifications++ }
+            override fun onUnderrun(bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                assertEquals(96_000, bufferSize)
+                assertEquals(500L, bufferSizeMs)
+                assertEquals(120L, elapsedSinceLastFeedMs)
+                events += trace.recovery.active(now)
+            }
+        }
+
+        val first = ObservedProgrammeSink(sink, trace) { now }
+        first.setListener(listener)
+        val retired = input
+        input.onAudioCapabilitiesChanged()
+        assertEquals(1, capabilityNotifications)
+        input.onUnderrun(96_000, 500L, 120L)
+        first.play()
+        input.onUnderrun(96_000, 500L, 120L)
+        first.pause()
+        now = 3_500L
+        input.onUnderrun(96_000, 500L, 120L)
+        first.play()
+        val replacement = ObservedProgrammeSink(sink, trace) { now }
+        replacement.setListener(listener)
+        replacement.play()
+        retired.onUnderrun(96_000, 500L, 120L)
+        replacement.flush()
+        input.onUnderrun(96_000, 500L, 120L)
+        replacement.release()
+        now = 6_000L
+        input.onUnderrun(96_000, 500L, 120L)
+        assertEquals(listOf(false, true, false, false, true, false), events)
+    }
+
     @Test fun audioRecoveryNeedsCurrentPcmWritesAndOneSinkBufferOfAdvancingClock() {
         val trace = ProgrammeSinkTrace()
         val retired = trace.attach()

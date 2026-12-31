@@ -171,6 +171,7 @@ private class ThinningVideoRenderer(
             val trialUntil = graph?.trialPacingUntilMs ?: 0L
             val untilMs = maxOf(graph?.editReadAheadUntilMs ?: 0L, trialUntil)
             val active = graph != null && untilMs > elapsedRealtimeUs / 1000L &&
+                !graph.programmeRecovering(elapsedRealtimeUs / 1000L) &&
                 !archive.terminal && playbackSpeed == 1f &&
                 state == androidx.media3.exoplayer.Renderer.STATE_STARTED
             // A single render can queue several inputs. Carry the known cut in

@@ -2152,29 +2152,20 @@ class FeedPlayer(
                         "CAMERA_AUDIO_UNDERRUN_PREVIOUS_PERIOD owner=$diagnosticId eventMs=${eventTime.realtimeMs}")
                     return
                 }
-                val graph = archiveVideoGraph
+                val graph = archiveVideoGraph ?: return
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (graph == null) {
-                    // Rolling composition can use a separate audio-only
-                    // programme player. Its sink still governs optional edits.
-                    if (!remotePlaybackSuspended && audioTrackEnabled && avcLease == null &&
-                        (protectedLiveDashSource != null || videoSuppressedByProtectedComposition)) {
-                        programmeRecovery.underrun(now, bufferSizeMs)
-                    }
-                    return
+                // The live sink already protected the programme on the playback looper.
+                // A delayed analytics event must not restart a completed recovery.
+                if (programmeRecovery.active(now)) {
+                    archiveForwardBuffers.endCameraEdit()
+                    graph.editReadAheadUntilMs = 0L
+                    graph.lateEditUntilMs = 0L
                 }
-                programmeRecovery.underrun(now, bufferSizeMs)
-                archiveForwardBuffers.endCameraEdit()
-                graph.editReadAheadUntilMs = 0L
-                graph.lateEditUntilMs = 0L
-                // Protect programme demand independently of the picker pause lease.
-                val reserve = playerOrNull?.totalBufferedDuration ?: 0L
-                graph.protectProgramme(programmeRecovery)
-                archiveSceneSession?.takeUnless { it === graph }?.protectProgramme(programmeRecovery)
                 if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
                     "CAMERA_AUDIO_UNDERRUN owner=$diagnosticId eventMs=${eventTime.realtimeMs} " +
                         "callbackMs=$now bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs " +
-                        "reserveMs=$reserve pacing=${CameraPacing.enabled} pacedRenders=$cameraReadAheadDeferrals")
+                        "reserveMs=${playerOrNull?.totalBufferedDuration ?: 0L} " +
+                        "pacing=${CameraPacing.enabled} pacedRenders=$cameraReadAheadDeferrals")
             }
 
             override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,

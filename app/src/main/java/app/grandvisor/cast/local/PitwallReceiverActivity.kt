@@ -2708,13 +2708,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player !== next) return
                 programmeUnderruns++
                 val owner = playbackOf(eventTime)
-                if (owner != null && owner == playbackId()) {
-                    receiverProgrammeTrace?.recovery?.underrun(SystemClock.elapsedRealtime(), bufferSizeMs)
-                    cancelOptionalReplayWarmup("AUDIO_UNDERRUN")
-                }
-                queuedReplayCut?.takeIf { queued -> owner == queued.rollback.previousLoad &&
-                    next.currentMediaItem?.mediaId == owner }?.let {
-                    abortQueuedReplay(it, "The current programme needed its buffer for playback")
+                // The native atlas sink publishes recovery before this callback is posted.
+                if (programmeTrace?.recovery?.active(SystemClock.elapsedRealtime()) != false) {
+                    if (owner != null && owner == playbackId()) cancelOptionalReplayWarmup("AUDIO_UNDERRUN")
+                    queuedReplayCut?.takeIf { queued -> owner == queued.rollback.previousLoad &&
+                        next.currentMediaItem?.mediaId == owner }?.let {
+                        abortQueuedReplay(it, "The current programme needed its buffer for playback")
+                    }
                 }
                 if (DiagnosticLogs.recording) Log.w("PitwallReceiver", "RECEIVER_REPLAY_AUDIO_UNDERRUN " +
                     "load=${owner.orEmpty()} activeLoad=${playbackId()} candidate=${pendingAuthorization?.id.orEmpty()} " +

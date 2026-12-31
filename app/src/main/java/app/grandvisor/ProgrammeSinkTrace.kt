@@ -12,6 +12,7 @@ import org.json.JSONObject
 internal class ProgrammeSinkTrace {
     val recovery = ProgrammeRecovery()
     private var owner = 0L
+    private var playing = false
     private var acceptedBytes = 0L
     private var positionUs = -1L
     private var sampledNs = -1L
@@ -64,6 +65,7 @@ internal class ProgrammeSinkTrace {
 
     @Synchronized fun attach(): Long {
         owner = serial.incrementAndGet()
+        playing = false
         recovery.resetPcmProof()
         positionUs = -1
         sampledNs = -1
@@ -79,6 +81,15 @@ internal class ProgrammeSinkTrace {
         acceptedBytes = 0
         return owner
     }
+
+    @Synchronized fun play(id: Long) {
+        if (id == owner) playing = true
+    }
+
+    @Synchronized fun underrun(id: Long, nowMs: Long, bufferMs: Long) {
+        if (id == owner && playing) recovery.underrun(nowMs, bufferMs)
+    }
+
     @Synchronized fun position(id: Long, us: Long, now: Long, recoveryMs: Long = -1L) {
         if (id != owner || us < 0) return
         if ((hasPositionBaseline && us < positionUs) || now <= sampledNs) regressions++
@@ -126,6 +137,7 @@ internal class ProgrammeSinkTrace {
     }
     @Synchronized fun pause(id: Long) {
         if (owner != id) return
+        playing = false
         pauses++
         recovery.resetPcmProof()
     }
@@ -133,6 +145,16 @@ internal class ProgrammeSinkTrace {
         if (owner != id) return
         flushes++
         resetMediaClock()
+    }
+
+    @Synchronized fun reset(id: Long) {
+        if (owner != id) return
+        playing = false
+        flush(id)
+    }
+
+    @Synchronized fun release(id: Long) {
+        if (owner == id) playing = false
     }
 
     @Synchronized fun discontinuity(id: Long) {
@@ -157,11 +179,22 @@ internal class ProgrammeSinkTrace {
             Clock(owner, positionUs, acceptedBytes, flushes + regressions + discontinuities)
         else null
 
-    @Synchronized fun snapshot() = JSONObject().put("scope","MEDIA3_SINK_NOT_ACOUSTIC")
-        .put("owner",owner).put("acceptedBytes",acceptedBytes).put("positionUs",positionUs)
-        .put("pcmEdges",pcmEdges).put("pcmGapsOver20ms",gapsOver20ms).put("lastPcmGapUs",lastGapUs)
-        .put("sampledNs",sampledNs).put("lastWriteUs",lastWriteUs).put("pauses",pauses)
-        .put("flushes",flushes).put("discontinuities",discontinuities).put("regressions",regressions)
+    private data class Counters(val owner: Long, val bytes: Long, val position: Long, val sampled: Long,
+                                val lastWrite: Long, val pauses: Long, val flushes: Long, val discontinuities: Long,
+                                val regressions: Long, val pcmEdges: Long, val gaps: Long, val lastGap: Long)
+
+    fun snapshot(): JSONObject {
+        val sample = synchronized(this) {
+            Counters(owner, acceptedBytes, positionUs, sampledNs, lastWriteUs, pauses, flushes,
+                discontinuities, regressions, pcmEdges, gapsOver20ms, lastGapUs)
+        }
+        // JSON allocation on the controller must not hold the sink's write lock.
+        return JSONObject().put("scope", "MEDIA3_SINK_NOT_ACOUSTIC")
+            .put("owner", sample.owner).put("acceptedBytes", sample.bytes).put("positionUs", sample.position)
+            .put("pcmEdges", sample.pcmEdges).put("pcmGapsOver20ms", sample.gaps).put("lastPcmGapUs", sample.lastGap)
+            .put("sampledNs", sample.sampled).put("lastWriteUs", sample.lastWrite).put("pauses", sample.pauses)
+            .put("flushes", sample.flushes).put("discontinuities", sample.discontinuities).put("regressions", sample.regressions)
+    }
 
     companion object {
         private val serial = AtomicLong()
@@ -187,9 +220,36 @@ internal class ProgrammeSinkTrace {
 }
 
 @UnstableApi
-internal class ObservedProgrammeSink(sink: AudioSink, private val trace: ProgrammeSinkTrace) :
-    ForwardingAudioSink(sink) {
+internal class ObservedProgrammeSink(
+    sink: AudioSink,
+    private val trace: ProgrammeSinkTrace,
+    private val elapsedRealtimeMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+) : ForwardingAudioSink(sink) {
     private val id = trace.attach()
+
+    override fun setListener(listener: AudioSink.Listener) {
+        super.setListener(object : AudioSink.Listener by listener {
+            override fun onUnderrun(bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                // Gate optional work before Media3 posts the analytics event to the app looper.
+                trace.underrun(id, elapsedRealtimeMs(), bufferSizeMs)
+                listener.onUnderrun(bufferSize, bufferSizeMs, elapsedSinceLastFeedMs)
+            }
+
+            // Kotlin delegation does not forward Java interface defaults.
+            override fun onPositionAdvancing(playoutStartSystemTimeMs: Long) =
+                listener.onPositionAdvancing(playoutStartSystemTimeMs)
+            override fun onOffloadBufferEmptying() = listener.onOffloadBufferEmptying()
+            override fun onOffloadBufferFull() = listener.onOffloadBufferFull()
+            override fun onAudioSinkError(error: Exception) = listener.onAudioSinkError(error)
+            override fun onAudioCapabilitiesChanged() = listener.onAudioCapabilitiesChanged()
+            override fun onAudioTrackInitialized(config: AudioSink.AudioTrackConfig) =
+                listener.onAudioTrackInitialized(config)
+            override fun onAudioTrackReleased(config: AudioSink.AudioTrackConfig) = listener.onAudioTrackReleased(config)
+            override fun onSilenceSkipped() = listener.onSilenceSkipped()
+            override fun onAudioSessionIdChanged(audioSessionId: Int) = listener.onAudioSessionIdChanged(audioSessionId)
+        })
+    }
+
     override fun configure(config: AudioSink.AudioSinkConfig) {
         super.configure(config)
         val format = config.format
@@ -203,7 +263,7 @@ internal class ObservedProgrammeSink(sink: AudioSink, private val trace: Program
         val recovering = trace.recovery.observingPcm
         if (DiagnosticLogs.recording || trace.checkingCutReadAhead || recovering)
             trace.position(id, position, System.nanoTime(),
-                if (recovering) android.os.SystemClock.elapsedRealtime() else -1L)
+                if (recovering) elapsedRealtimeMs() else -1L)
         return position
     }
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
@@ -214,11 +274,13 @@ internal class ObservedProgrammeSink(sink: AudioSink, private val trace: Program
         val recovering = trace.recovery.observingPcm
         if (DiagnosticLogs.recording || cut || recovering) trace.write(id,buffer.position()-start,presentationTimeUs,
             if (cut) System.nanoTime() else 0L, limit,
-            if (recovering) android.os.SystemClock.elapsedRealtime() else -1L)
+            if (recovering) elapsedRealtimeMs() else -1L)
         return complete
     }
+    override fun play() { trace.play(id); super.play() }
     override fun pause() { trace.pause(id); super.pause() }
     override fun flush() { trace.flush(id); super.flush() }
-    override fun reset() { trace.flush(id); super.reset() }
+    override fun reset() { trace.reset(id); super.reset() }
+    override fun release() { trace.release(id); super.release() }
     override fun handleDiscontinuity() { trace.discontinuity(id); super.handleDiscontinuity() }
 }

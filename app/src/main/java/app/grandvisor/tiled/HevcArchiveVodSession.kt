@@ -763,7 +763,8 @@ internal class HevcArchiveVodSession(
     // Closing an edit reservation must not cancel the owning sink's recovery.
     @Volatile private var programmeRecovery: app.grandvisor.ProgrammeRecovery? = null
     internal fun protectProgramme(recovery: app.grandvisor.ProgrammeRecovery) { programmeRecovery = recovery }
-    private fun programmeRecovering(): Boolean = programmeRecovery?.active(android.os.SystemClock.elapsedRealtime()) == true
+    internal fun programmeRecovering(nowMs: Long = android.os.SystemClock.elapsedRealtime()): Boolean =
+        programmeRecovery?.active(nowMs) == true
 
     private fun optionalDeferred(): Boolean = videoPrefetchRetired || programmeRecovering() ||
         optionalPause.get()?.let {
