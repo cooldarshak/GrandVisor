@@ -3604,6 +3604,10 @@ class ProductionWiringTests(unittest.TestCase):
         audio = contents(base + "cast/CmafCastAudio.kt")
         text = contents(base + "cast/CmafCastText.kt")
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        overlap = native[native.index("val initialVideo = if (parallelism > 1) coroutineScope"):]
+        self.assertLess(overlap.index("runInterruptible { capturePrimary() }"), overlap.index("val video = prepareVideo()"))
+        self.assertLess(overlap.index("val video = prepareVideo()"), overlap.index("programmeAudio.await()"))
+        self.assertLess(overlap.index("programmeAudio.await()"), overlap.index("publication.publish(relay)"))
         self.assertIn("alternate.compatibleWith(primary)", native)
         self.assertIn("track.appendTo(publication", native)
         self.assertIn("textTracks.values.forEach { it.appendTo(publication) }", native)

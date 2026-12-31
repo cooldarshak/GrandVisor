@@ -12,7 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -287,12 +289,11 @@ internal class NativeComposedCastSession(
             }
             val programmes = capture.hlsProgrammes
             val selected = feeds[initialAudioIndex]
-            audio.capture(selected.manifestUrl, sourceUs, live, programmes[selected.label])
             // Initial audio is mandatory. Alternate tracks are independent,
             // but the representation inventory must be frozen before LOAD.
             // Limit concurrency on low-memory senders and do not change a
             // current receiver's track identities during rolling publication.
-            val primary=audio
+            val primary = audio
             // The memory query only affects initial track discovery. Rolling
             // updates already use one lane and do not need another OS sample.
             val headroom = if (captured) null else nativeContext?.let {
@@ -300,6 +301,37 @@ internal class NativeComposedCastSession(
             }
             val parallelism = if (headroom != null && !headroom.lowRam && !headroom.lowMemory &&
                 headroom.available > headroom.threshold && headroom.jvmHeadroom >= 64L * 1024 * 1024) 2 else 1
+            fun capturePrimary() = primary.capture(selected.manifestUrl, sourceUs, live, programmes[selected.label])
+            fun prepareVideo(): ProtectedHevcComposedDashPackageBuilder.Package {
+                val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
+                    clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId,
+                    describeConstantFrameRate = true)
+                packaged = video
+                windowTransferred = true
+                // The detached window's tokens can end once the package retains its own leases.
+                window.fragments.forEach { it.closeRetained() }
+                return video
+            }
+            // Both jobs use the same verified source timestamp. Keep primary audio
+            // ahead of alternate network work and join before publishing the package.
+            val initialVideo = if (parallelism > 1) coroutineScope {
+                val overlapStartNs = System.nanoTime()
+                val programmeAudio = async {
+                    val startedNs = System.nanoTime()
+                    runInterruptible { capturePrimary() }
+                    (System.nanoTime() - startedNs) / 1_000_000L
+                }
+                val packageStartNs = System.nanoTime()
+                val video = prepareVideo()
+                val packageMs = (System.nanoTime() - packageStartNs) / 1_000_000L
+                val audioMs = programmeAudio.await()
+                val joinedMs = (System.nanoTime() - overlapStartNs) / 1_000_000L
+                android.util.Log.i("PitwallCast", "NATIVE_CAST_STARTUP_PACKAGE audioMs=$audioMs videoMs=$packageMs joinedMs=$joinedMs")
+                video
+            } else {
+                capturePrimary()
+                null
+            }
             if(!captured){
                 // Construct all owner records on the coordinator before
                 // launching any work. Session retirement still waits for gate.
@@ -357,14 +389,7 @@ internal class NativeComposedCastSession(
                 val shift=Math.subtractExact(originUs,CmafWindowTiming.ticksToUs(pto,first.timescale))
                 timing.shifted(shift)
             }else null
-            val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
-                clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId,
-                describeConstantFrameRate = true)
-            packaged = video
-            windowTransferred = true
-            // Heap arrays transfer to the package. Its native entries retained
-            // separate leases; the detached window's original tokens end here.
-            window.fragments.forEach { it.closeRetained() }
+            val video = initialVideo ?: prepareVideo()
             val publication = CastDashPublication(video)
             for (track in audioTracks.values) track.appendTo(publication, requireNotNull(sourceStartUs))
             textTracks.values.forEach { it.appendTo(publication) }
