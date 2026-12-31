@@ -3192,6 +3192,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("early?.worker?.join", commit)
         self.assertIn("step=VIDEO_USED", receiver)
 
+    def test_paired_native_preflight_reuses_only_the_exact_authorized_joint_cut(self):
+        base = "app/src/main/java/app/grandvisor/cast/local/"
+        receiver = contents(base + "PitwallReceiverActivity.kt")
+        stage = receiver.split("private fun stageEarlyReplay(", 1)[1].split("private fun adoptEarlyReplay(", 1)[0]
+        self.assertIn("grant?.coversContinuation(authorization) != true", stage)
+        self.assertIn("account.matchesCurrent(this@PitwallReceiverActivity)", stage)
+        self.assertIn("early.cache.planCut(manifest, key.originUs", stage)
+        self.assertLess(stage.rindex("early.manifest.publish()"), stage.index("early.cache.prepareCut("))
+        self.assertIn("earlyReady.cutResources == cutPlan", receiver)
+        self.assertIn("stagedMotion == firstPlan", receiver)
+        self.assertIn("cache.coversCut(queuedPlan) &&", receiver)
+        self.assertIn("retainedGrant?.coversContinuation(request) == true", receiver)
+        cache = contents(base + "ReceiverReplayStartup.kt")
+        self.assertIn("cut.programmeTimeUs - originUs", cache)
+        self.assertIn("index.getTimeUs(number) != periodPositionUs", cache)
+
     def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         check = sender.split("private fun canReplaceCastSelection()", 1)[1].split("val castFramePositionMs", 1)[0]

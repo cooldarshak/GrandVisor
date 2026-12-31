@@ -250,6 +250,8 @@ This advances A12 07a and 07i. The fixed Google Cast relay geometry transition, 
 
 Paired clear archive preflight can now read the single relay video parent covering the receiver's current playhead alongside the initialization maps. The finite clear playlists and existing paired receiver identity scope that read. Ranges, gaps and entries outside the relay directory use ordinary playback. The normal LOAD does not wait for the media read. The receiver seals the cache at commit, cancels unfinished work and consumes only exact completed resources. `VIDEO_STAGED` and `VIDEO_USED` distinguish optional preparation from actual playback reuse. This advances entry preparation for paired clear replay. It supplies no evidence of consumption before parent EOF or of physical continuity.
 
+Paired native Cast preparation can stage the four media resources of an unread joint audio and video cut. Clear and authorized protected loads use the same microsecond boundary when planning the read and checking the queued cut. PREPARE preserves the manifest for LOAD and uses the existing programme reserve. LOAD re-evaluates the candidate's Media3 window and can adopt the running read only when the joint boundary and resource URIs still match. A native cut still needs the current account, renderer, audio and codec checks before publication. `CUT_STAGED` and `CUT_ATTACHED` record separate events. This extends A12 entry preparation to eligible native replay and live continuations on the paired receiver. The receiver still consumes complete media resources, and physical timing remains open.
+
 | A12.5 stage | Code to exercise | Required evidence |
 |---|---|---|
 | 01 | 32e2341, 841dc15 and fc31bbc | Reordered exports, loss counters and independent HUD controls per owner |

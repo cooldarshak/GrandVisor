@@ -625,6 +625,49 @@ class ReceiverReplayWindowTest {
         }
     }
 
+    @Test fun nativePreflightUsesTheExactJointCutAndKeepsTheManifestForLoad() = runBlocking {
+        val mpd = Uri.parse("https://example.test/manifest.mpd")
+        val xml = manifestXml(videoSecond = 3_001, audioFirstMs = 3_000)
+            .replace("d=\"3000\"", "d=\"1\"")
+        val opened = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val factory = DataSource.Factory {
+            var source = ByteArrayDataSource(byteArrayOf(1))
+            object : DataSource by source {
+                override fun open(spec: DataSpec): Long {
+                    val name = requireNotNull(spec.uri.lastPathSegment)
+                    opened.add(name)
+                    source = ByteArrayDataSource(if (name == "manifest.mpd") xml.encodeToByteArray() else byteArrayOf(1))
+                    return source.open(spec)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int) = source.read(buffer, offset, length)
+                override fun getUri(): Uri? = source.uri
+                override fun close() = source.close()
+            }
+        }
+        val originUs = 120_999L
+        val cut = ReceiverReplayWindow.AlignedCut(originUs + 3_000_000L, 3_000_000L, 3_000_000L, 3_000_000L)
+        ReceiverReplayStartup { 0L }.use { cache ->
+            val timeline = requireNotNull(cache.prepareManifest(mpd, factory, 32_768) { true })
+            val exact = requireNotNull(cache.planCut(timeline, originUs, cut, 0))
+            assertNull(cache.planCut(timeline, originUs, cut.copy(programmeTimeUs = cut.programmeTimeUs + 1L), 0))
+            cache.prepareCut(exact, factory, 2 * 1024 * 1024, manifest = mpd)
+            assertEquals(setOf("manifest.mpd", "init.mp4", "audio-init.mp4", "a1.m4s", "v1.m4s"), opened.toSet())
+            assertTrue(cache.resident(mpd))
+            assertTrue(cache.coversCut(exact))
+            assertFalse(cache.coversCut(timeline, originUs / 1_000L, cut.programmePositionMs, 0))
+            val next = requireNotNull(cache.planCut(timeline, originUs, cut.copy(programmeTimeUs = cut.programmeTimeUs + 1_000L), 0))
+            cache.prepareCut(next, factory, 2 * 1024 * 1024, manifest = mpd)
+            assertTrue(cache.resident(mpd))
+            assertFalse(cache.coversCut(exact))
+            assertTrue(cache.coversCut(next))
+            assertEquals(1, opened.count { it == "init.mp4" })
+            assertEquals(1, opened.count { it == "audio-init.mp4" })
+            assertEquals(1, opened.count { it == "manifest.mpd" })
+            assertEquals(1, opened.count { it == "v2.m4s" })
+        }
+    }
+
     private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(
         Uri.parse("https://example.test/manifest.mpd"), manifestXml(videoSecond, audioFirstMs).byteInputStream(),
     )

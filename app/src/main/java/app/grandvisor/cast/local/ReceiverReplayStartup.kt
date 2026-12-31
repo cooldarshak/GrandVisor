@@ -65,6 +65,9 @@ internal class ReceiverReplayStartup(
     private var accepting = true
     private var closed = false
 
+    /** Exact programme boundary and the four relay resources it addresses. */
+    data class CutResources internal constructor(val programmeTimeUs: Long, internal val resources: List<Uri>)
+
     /** Ordinary startup has the same verified resource dependencies as a
      * moving cut. Reuse its three-worker limit and one shared byte ceiling. */
     suspend fun prepare(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
@@ -223,13 +226,16 @@ internal class ReceiverReplayStartup(
     /** A new joint cut may become necessary while the first exact LAN
      * transfer is running. Keep only unexpired, byte-identical resources of
      * this immutable relay offer. Drop obsolete media before reserving more. */
-    @Synchronized private fun retained(resources: List<Uri>, budget: Int): Map<Uri, Int>? {
+    @Synchronized private fun retained(resources: List<Uri>, budget: Int, manifest: Uri?): Map<Uri, Int>? {
         if (!accepting || closed) return null
         val at = now()
-        var remaining = budget
+        val manifestBytes = manifest?.let(staged::get)?.takeIf { at < it.expiresAtMs }?.bytes?.size ?: 0
+        var remaining = budget - manifestBytes
+        if (remaining < 0) return null
         val entries = staged.iterator()
         while (entries.hasNext()) {
             val (uri, entry) = entries.next()
+            if (uri == manifest && at < entry.expiresAtMs) continue
             if (uri !in resources || at >= entry.expiresAtMs || entry.bytes.size > remaining) {
                 entries.remove()
                 release(entry.bytes)
@@ -265,12 +271,31 @@ internal class ReceiverReplayStartup(
     suspend fun prepareMotion(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
                               factory: DataSource.Factory, budget: Int) {
         if (budget !in 1..MAX_MOTION_BYTES) {
-            motion.withLock { retained(emptyList(), 0) }
+            motion.withLock { retained(emptyList(), 0, null) }
             return
         }
         val resources = startupResources(manifest, originMs, positionMs, programme)?.toList() ?: return
+        prepareResources(resources, factory, budget)
+    }
+
+    fun planCut(manifest: DashManifest, originUs: Long, cut: ReceiverReplayWindow.AlignedCut,
+                programme: Int): CutResources? {
+        if (originUs < 0L || cut.programmeTimeUs < originUs || cut.programmeTimeUs > 604_800_000_000L)
+            return null
+        val resources = startupResourcesAt(manifest, cut.programmeTimeUs - originUs, programme, exactCut = true)
+            ?: return null
+        return CutResources(cut.programmeTimeUs, resources.toList())
+    }
+
+    suspend fun prepareCut(plan: CutResources, factory: DataSource.Factory, budget: Int, manifest: Uri? = null) {
+        if (budget !in 1..MAX_MOTION_BYTES) return
+        prepareResources(plan.resources, factory, budget, manifest)
+    }
+
+    private suspend fun prepareResources(resources: List<Uri>, factory: DataSource.Factory,
+                                         budget: Int, manifest: Uri? = null) {
         motion.withLock {
-            val held = retained(resources, budget) ?: return
+            val held = retained(resources, budget, manifest) ?: return
             val free = budget - held.values.sum()
             if (free <= 0 || resources.all { it in held }) return
             if (resources.size != 4 || budget < MIN_PARALLEL_BYTES) {
@@ -287,7 +312,8 @@ internal class ReceiverReplayStartup(
             val audio = listOf(resources[0], resources[2])
             val audioRemaining = if (tight) free else AUDIO_BYTES - audio.sumOf { held[it] ?: 0 }
             val initBytes = if (tight) free else held[resources[1]] ?: VIDEO_INIT_BYTES
-            val mediaBytes = if (tight) free else budget - AUDIO_BYTES - initBytes
+            val retainedManifestBytes = manifest?.let(held::get) ?: 0
+            val mediaBytes = if (tight) free else budget - AUDIO_BYTES - initBytes - retainedManifestBytes
             if (!tight && (audioRemaining < 0 || (held[resources[3]] ?: 0) > mediaBytes)) return
             coroutineScope {
                 launch { runInterruptible(Dispatchers.IO) {
@@ -327,6 +353,12 @@ internal class ReceiverReplayStartup(
     /** Delay a moving edit for a cut only when its exact startup bytes are resident. */
     fun coversCut(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int): Boolean {
         val resources = startupResources(manifest, originMs, positionMs, programme) ?: return false
+        return hasResources(resources)
+    }
+
+    fun coversCut(plan: CutResources): Boolean = hasResources(plan.resources)
+
+    private fun hasResources(resources: Collection<Uri>): Boolean {
         return synchronized(this) {
             val at = now()
             !closed && resources.all { uri -> staged[uri]?.let { at < it.expiresAtMs } == true }
@@ -336,13 +368,22 @@ internal class ReceiverReplayStartup(
     private fun startupResources(manifest: DashManifest, originMs: Long, positionMs: Long,
                                  programme: Int): Set<Uri>? {
         if (ReceiverReplayWindow.startPositionMs(manifest, originMs, positionMs) == null) return null
+        return startupResourcesAt(manifest, (positionMs - originMs) * 1_000L, programme, exactCut = false)
+    }
+
+    private fun startupResourcesAt(manifest: DashManifest, periodPositionUs: Long,
+                                   programme: Int, exactCut: Boolean): Set<Uri>? {
         val chosen = startupRepresentations(manifest, programme) ?: return null
+        if (manifest.getPeriod(0).startMs != 0L) return null
         val resources = initializers(chosen) ?: return null
-        val periodPositionUs = (positionMs - originMs) * 1_000L
+        val durationUs = manifest.getPeriodDurationUs(0)
         for (representation in chosen) {
             val base = representation.baseUrls.single().url
             val index = representation.index ?: return null
-            val number = index.getSegmentNum(periodPositionUs, manifest.getPeriodDurationUs(0))
+            if (!index.isExplicit || index.getSegmentCount(durationUs) <= 0L) return null
+            val number = index.getSegmentNum(periodPositionUs, durationUs)
+            if (exactCut && (index.getTimeUs(number) != periodPositionUs || index.getDurationUs(number, durationUs) <= 0L))
+                return null
             val segment = index.getSegmentUrl(number)
             if (segment.start != 0L || segment.length != C.LENGTH_UNSET.toLong()) return null
             // The cache transfers each URI exactly once. An aliased map or
