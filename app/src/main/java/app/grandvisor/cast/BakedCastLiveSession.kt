@@ -39,6 +39,7 @@ internal class BakedCastLiveSession(
     private val firstSegment = CompletableDeferred<Unit>()
     private val audioRetired = CompletableDeferred<Boolean>()
     private val publisherRetired = CompletableDeferred<Boolean>()
+    @Volatile internal var attributionAtlas: app.grandvisor.scene.InstalledAtlasDescriptor? = null
     @Volatile private var audioRetirementVerified = false
     @Volatile private var publisherRetirementVerified = false
     internal fun mediaRetirementVerified(): Boolean = audioRetirementVerified && publisherRetirementVerified && hls.retirementVerified()
@@ -166,11 +167,21 @@ internal class BakedCastLiveSession(
                         // encoded sample is in the advertised receiver stream.
                         val marker = targetUs?.takeIf { it <= ready.video.last().ptsUs }
                         if (marker != null) targetUs = null
+                        val proof = if (marker != null && receiverRendering && sourceFrames.isNotEmpty()) {
+                            val start = requireNotNull(publishedVideoStartUs)
+                            val timed = ready.video.map { sample ->
+                                val proof = sourceFrames[sample.ptsUs]
+                                BakedSourceFrames.Sample(absoluteOriginMs * 1_000L + sample.ptsUs - start,
+                                    proof?.ptsUs, proof?.windows.orEmpty())
+                            }
+                            BakedSourceFrames(timed).takeIf { timed.count { it.sourcePtsUs != null } >= 2 }
+                        } else null
+                        sourceFrames.keys.removeAll { it <= ready.video.last().ptsUs }
                         marker?.takeIf { receiverRendering && ready.video.any { sample -> sample.ptsUs == it } }?.let {
                             val startUs = requireNotNull(publishedVideoStartUs)
                             val targetUtc = absoluteOriginMs + (it - startUs + 999L) / 1000L
                             val endUtc = absoluteOriginMs + (ready.video.first().ptsUs + ready.durationUs - startUs) / 1000L
-                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc) else null
+                            if (targetUtc < endUtc) CastMotionReceipt.BakedWindow(clockId,targetUtc,endUtc,proof) else null
                         }
                     }
                     if (layoutWindow != null)
@@ -254,12 +265,33 @@ internal class BakedCastLiveSession(
     // A baked layout cannot be changed inside an already delivered segment.
     // Track the first encoded sample of the new scene in the HLS programme clock.
     private var encodedScene: app.grandvisor.scene.VideoScene? = null
+    private var encodedWindows = emptyMap<Int, String>()
+    private data class SourceFrame(val ptsUs: Long, val windows: Map<Int, String>)
+    private val sourceFrames = linkedMapOf<Long, SourceFrame>()
     private var targetUs: Long? = null
     @Volatile internal var onLayoutTarget: ((CastMotionReceipt.BakedWindow) -> Unit)? = null
-    @Synchronized internal fun encodingScene(ptsUs: Long, model: app.grandvisor.scene.VideoScene?) {
-        if (model == encodedScene) return
-        encodedScene = model
-        targetUs = ptsUs.takeIf { model != null && publishedVideoStartUs != null && receiverRendering && !stopped }
+    @Synchronized internal fun encodingScene(ptsUs: Long, draw: app.grandvisor.scene.BakedCastGpuCapture.DrawnAtlas?) {
+        val model = draw?.scene
+        if (model != encodedScene) {
+            encodedScene = model
+            val atlas = attributionAtlas
+            encodedWindows = if (atlas != null && model != null && model.sourceRevision == atlas.sourceRevision)
+                model.windows.mapNotNull { lane ->
+                    val label = atlas.sourceLabels.getOrNull(lane.source) ?: return@mapNotNull null
+                    if (lane.x >= 0f && lane.y >= 0f && lane.width > 0f && lane.height > 0f &&
+                        lane.x + lane.width <= model.width && lane.y + lane.height <= model.height &&
+                        model.windows.none { other -> other !== lane && other.z >= lane.z &&
+                            other.x < lane.x + lane.width && lane.x < other.x + other.width &&
+                            other.y < lane.y + lane.height && lane.y < other.y + other.height })
+                        lane.id to label else null
+                }.toMap()
+            else emptyMap()
+            targetUs = ptsUs.takeIf { model != null && publishedVideoStartUs != null && receiverRendering && !stopped }
+        }
+        val sampled = draw?.sourcePtsUs ?: return
+        if (targetUs == null || !receiverRendering || stopped || encodedWindows.isEmpty()) return
+        if (sourceFrames.size >= 384) sourceFrames.remove(sourceFrames.keys.first())
+        sourceFrames[ptsUs] = SourceFrame(sampled, encodedWindows)
     }
 
     /** GL encoder callback: validate/transfer and signal only, never mux or publish. */

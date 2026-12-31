@@ -3964,7 +3964,7 @@ class ProductionWiringTests(unittest.TestCase):
         capture = contents(base + "scene/BakedCastGpuCapture.kt")
         relay = contents(base + "cast/BakedCastLiveSession.kt")
         self.assertIn("EGLExt.eglPresentationTimeANDROID(display, output, stamp)", scene)
-        self.assertIn("target.stampScene(stamp, sampledScene)", scene)
+        self.assertIn("target.stampScene(stamp, sampledScene, sourcePts)", scene)
         self.assertIn("submitted.getAndSet(null)?.takeIf { it.timestampNs == timestampNs }", capture)
         self.assertIn("videoTarget?.takeScene(video.latch())", capture)
         self.assertIn("session.encodingScene(timestamp / 1000L, direct.draw(placement))", worker)
@@ -3980,6 +3980,22 @@ class ProductionWiringTests(unittest.TestCase):
         receipt = sender.split('"layoutMoving" ->', 1)[1].split('"bakedClockReply" ->', 1)[0]
         self.assertIn("if (bakedCastSession == null)", receipt)
         self.assertIn("scope=COMPOSITE_DRAW", receipt)
+
+    def test_a11_baked_attribution_is_bound_to_the_clear_atlas_and_published_samples(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        fence = contents(base + "scene/SceneAtlasFrameFence.kt")
+        relay = contents(base + "cast/BakedCastLiveSession.kt")
+        receiver = contents(base + "cast/CastMotionReceipt.kt")
+        self.assertIn("archive.adaptiveVideoEligible && !archive.observesProgressiveEgl", sender)
+        self.assertIn("singleDecoderScenePlayer?.installedArchiveAtlas === baked.attributionAtlas", sender)
+        self.assertIn("sources[tile.id] == tile.feed.sourceStream.profileLabel", sender)
+        self.assertIn("staged == null && timedCrop == null && latchNs > reducedThroughNs && latchNs == eligibleLatch", fence)
+        self.assertLess(relay.index("hls.append(ready.orderedSamples(), ready.durationUs)"),
+                        relay.index("sourceFrames[sample.ptsUs]"))
+        self.assertIn("window.frames?.provenWindows(firstUtc,nextUtc)", receiver)
+        self.assertIn("load == it.load", receiver)
+        self.assertIn("now-it.atMs in 0L..1_500L", receiver)
 
     def test_consolidated_memory_ownership_and_regression_paths(self):
         base = "app/src/main/java/app/grandvisor/"

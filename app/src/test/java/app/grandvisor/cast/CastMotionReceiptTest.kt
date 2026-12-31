@@ -8,6 +8,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastMotionReceiptTest {
+    @Test fun bakedAttributionNeedsExactPublishedDrawsAndAdvancingSourceUnderTheSameOwner() {
+        val owner = Any()
+        val gate = CastMotionReceipt()
+        val start = 1_700_000_000_000L
+        val utc = start * 1000L
+        val sample = BakedSourceFrames.Sample(utc + 2_000L,12_000L,mapOf(1 to "programme",2 to "driver-a"))
+        val later = BakedSourceFrames.Sample(utc + 42_000L,52_000L,mapOf(1 to "programme",2 to "driver-a"))
+        val reply = JSONObject().put("playbackId","load").put("layoutRevision",1)
+            .put("visibleWindows",1).put("firstPtsUs",0L).put("nextPtsUs",40_000L)
+            .put("bakedClockId","producer").put("firstUtcUs",sample.utcUs + 900L).put("nextUtcUs",later.utcUs)
+        fun windows(vararg frames: BakedSourceFrames.Sample) = CastMotionReceipt.BakedWindow(
+            "producer",start,start + 100L,BakedSourceFrames(frames.toList()))
+
+        gate.request(owner,"load",1L,1,100L,coverageEpoch = 2L,baked = windows(sample,later))
+        assertEquals(20L,gate.receive(owner,"load",reply,120L))
+        assertEquals(later.windows,gate.recentBakedSources(owner,"load",2L,120L))
+        assertNull(gate.recentBakedSources(Any(),"load",2L,120L))
+        assertNull(gate.recentBakedSources(owner,"another",2L,120L))
+        assertNull(gate.recentBakedSources(owner,"load",3L,120L))
+        assertNull(gate.recentBakedSources(owner,"load",2L,1_601L))
+        assertNull(gate.recentSources(owner,"load",2L,120L))
+        assertNull(gate.consumeEvidence(1L))
+        gate.request(owner,"load",2L,1,200L,coverageEpoch = 2L,baked = windows(sample,later))
+        reply.put("layoutRevision",2L).put("receiverFirstNs",2_800_000_000L).put("receiverMotionNs",2_840_000_000L)
+        assertEquals(3_000L,gate.receive(owner,"load",reply,3_200L))
+        assertEquals(later.windows,gate.recentBakedSources(owner,"load",2L,3_200L))
+        assertNull(gate.recentBakedSources(owner,"load",2L,4_541L))
+
+        val changed = later.copy(windows = mapOf(1 to "programme",2 to "driver-b"))
+        assertEquals(mapOf(1 to "programme"),windows(sample,changed).frames!!.provenWindows(sample.utcUs,later.utcUs))
+        assertNull(windows(sample,later.copy(sourcePtsUs = sample.sourcePtsUs)).frames!!.provenWindows(sample.utcUs,later.utcUs))
+        assertNull(windows(sample,later.copy(sourcePtsUs = null)).frames!!.provenWindows(sample.utcUs,later.utcUs))
+        assertNull(windows(sample,sample.copy(utcUs = sample.utcUs + 500L),later)
+            .frames!!.provenWindows(sample.utcUs,later.utcUs))
+        assertNull(windows(sample,later).frames!!.provenWindows(sample.utcUs + 1_001L,later.utcUs))
+    }
+
     @Test fun bakedReceiptRequiresTwoDrawsInsideTheSamePublishedWindow() {
         val owner = Any()
         val gate = CastMotionReceipt()

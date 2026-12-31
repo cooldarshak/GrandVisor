@@ -28,19 +28,21 @@ internal class BakedCastGpuCapture(
         require(offlineProofDeadlineMs == null ||
             app.grandvisor.BuildConfig.DEBUG && castGroup == null && offlineProofDeadlineMs in 2_000L..5_000L)
     }
+    data class DrawnAtlas(val scene: VideoScene, val sourcePtsUs: Long?)
+
     internal class VideoTarget(val surface: Surface, val width: Int, val height: Int, val fail: (Exception) -> Unit) {
-        private data class StampedScene(val timestampNs: Long, val scene: VideoScene)
+        private data class StampedScene(val timestampNs: Long, val atlas: DrawnAtlas)
         private val retirement = ProducerRetirement()
         private val submitted = java.util.concurrent.atomic.AtomicReference<StampedScene?>()
         val closed get() = retirement.closed
         fun attachProducer() = retirement.attach()
         fun producerDetached() = retirement.detach()
         fun retire(release: () -> Unit) = retirement.retire(release)
-        fun stampScene(timestampNs: Long, scene: VideoScene) {
-            submitted.set(StampedScene(timestampNs, scene))
+        fun stampScene(timestampNs: Long, scene: VideoScene, sourcePtsUs: Long?) {
+            submitted.set(StampedScene(timestampNs, DrawnAtlas(scene, sourcePtsUs)))
         }
-        fun takeScene(timestampNs: Long): VideoScene? =
-            submitted.getAndSet(null)?.takeIf { it.timestampNs == timestampNs }?.scene
+        fun takeScene(timestampNs: Long): DrawnAtlas? =
+            submitted.getAndSet(null)?.takeIf { it.timestampNs == timestampNs }?.atlas
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -200,12 +202,12 @@ internal class BakedCastGpuCapture(
     }
 
     /** Called with the encoder's EGL surface current on the encoder thread. */
-    fun draw(placement: BakedCastVideoPlacement): VideoScene? = consume(placement)
+    fun draw(placement: BakedCastVideoPlacement): DrawnAtlas? = consume(placement)
 
     /** Drain the completed request if its capture generation retired before encoding. */
     fun discard() { consume(null) }
 
-    private fun consume(placement: BakedCastVideoPlacement?): VideoScene? {
+    private fun consume(placement: BakedCastVideoPlacement?): DrawnAtlas? {
         check(!closed && !captureFailed && awaitingDraw)
         try {
             val video = checkNotNull(video)

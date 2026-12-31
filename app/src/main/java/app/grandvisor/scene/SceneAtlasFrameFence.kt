@@ -501,6 +501,12 @@ internal class SceneAtlasFrameFence {
     @Synchronized fun installedSubmissionUs(atlas: InstalledAtlasDescriptor): Long? =
         lastSubmittedPtsUs.takeIf { submittedDescriptor() === atlas }
 
+    @Synchronized fun bakedSourcePtsUs(owner: Any?, atlas: InstalledAtlasDescriptor, scene: VideoScene,
+                                       latchNs: Long): Long? =
+        eligiblePtsUs.takeIf { it >= 0L && owner != null && surface === owner && installed === atlas &&
+            outputAcknowledged && surfaceGeneration == atlas.generation && ownsScene(scene) &&
+            staged == null && timedCrop == null && latchNs > reducedThroughNs && latchNs == eligibleLatch }
+
     @Synchronized fun submittedFrameCount(): Long = uniqueSubmissions
 
     @Synchronized fun submittedGeneration(): Long? = submitted.takeIf { it > 0L && installed?.generation == it }

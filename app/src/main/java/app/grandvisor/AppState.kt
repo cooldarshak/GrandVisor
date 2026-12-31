@@ -5027,6 +5027,12 @@ class AppState(
         val originalLocal = localChosen
         val originalConnection = localConnection
         val originalGoogleReceiver = googleCastRemoteClient
+        // A whole-group clear atlas has a validated real input for every
+        // listed lane. Keep this exact descriptor as the capture authority.
+        val attributionAtlas = host.installedArchiveAtlas?.takeIf {
+            !originalLocal && usesLayoutCastReceiver && archive.adaptiveVideoEligible && !archive.observesProgressiveEgl &&
+                it.ownsReplay(host,archive.sourceLabels) && it.encodedSlots == it.sourceLabels.size
+        }
         val selected = castTiles.map { it.id to it.feed.sourceStream.profileLabel }
         val generation = castCoordinator.beginPreparation()
         castResources.ensureReplacementCapacity()
@@ -5064,13 +5070,14 @@ class AppState(
                     }
                 }
                 session = next
+                next.attributionAtlas = attributionAtlas
                 next.onLayoutTarget = { window ->
                     val sender = googleCastSession
                     if (bakedCastSession === next && !localChosen && usesLayoutCastReceiver &&
                         sender != null && googleBakedClockLoadId == googleLoadId && next.receiverRendering) {
                         val revision = ++retainedLayoutSerial
                         googleMotionReceipt.request(sender,googleLoadId,revision,1,android.os.SystemClock.elapsedRealtime(),
-                            baked = window)
+                            coverageEpoch = hudClockEpoch, baked = window)
                         runCatching {
                             sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
                                 JSONObject().put("type","bakedMotionProbe").put("playbackId",googleLoadId)
@@ -23843,9 +23850,22 @@ class AppState(
                 }
             }
         } else if (route.route == CameraOutput.Route.GOOGLE) {
-            // Baked output is one composite. No individual camera is proven by
-            // its progression or by a draw on the phone that produced it.
-            if (castSceneConfirmed && castPlaybackHandedOff && usesLayoutCastReceiver && bakedCastSession == null) {
+            val baked = bakedCastSession
+            if (castSceneConfirmed && castPlaybackHandedOff && usesLayoutCastReceiver && baked?.attributionAtlas != null &&
+                singleDecoderScenePlayer?.installedArchiveAtlas === baked.attributionAtlas &&
+                googleBakedClockLoadId == googleLoadId && googleHasPlayed) {
+                val owner = googleCastSession?.takeIf { it.isConnected && ownedGoogleRemoteClient() != null }
+                if (owner != null) {
+                    receiver = DirectorEventCoverage.ReceiverOwner(owner, googleLoadId)
+                    evidence = DirectorEventCoverage.Evidence.RECEIVER_DRAW
+                    val sources = if (playing && !castRemoteBuffering)
+                        googleMotionReceipt.recentBakedSources(owner,googleLoadId,epoch,now) else null
+                    if (sources != null) for (tile in tiles) {
+                        if (sources[tile.id] == tile.feed.sourceStream.profileLabel)
+                            tile.channel.racingNumber?.let { submitted.add(it.toString()) }
+                    }
+                }
+            } else if (castSceneConfirmed && castPlaybackHandedOff && usesLayoutCastReceiver && bakedCastSession == null) {
                 castRelay?.let { relay ->
                     val owner = googleArchiveSceneSender(relay)
                     if (owner != null) {
@@ -23885,7 +23905,8 @@ class AppState(
         if (directorPitEnabled() && pits != null) for (visit in pits.visits) {
             if (!pits.hasExited(visit)) keys.add(DirectorEventCoverage.Key(DirectorView.PIT_STOPS,visit.enteredUtc,listOf(visit.driver)))
         }
-        val nextGoogleSample = receiver?.takeIf { route.route == CameraOutput.Route.GOOGLE && keys.isNotEmpty() }
+        val nextGoogleSample = receiver?.takeIf { route.route == CameraOutput.Route.GOOGLE &&
+            bakedCastSession == null && keys.isNotEmpty() }
             ?.let { GoogleDirectorSample(it, epoch, now) }
         val wakeReceiver = nextGoogleSample?.owner != googleDirectorSample?.owner ||
             nextGoogleSample?.epoch != googleDirectorSample?.epoch

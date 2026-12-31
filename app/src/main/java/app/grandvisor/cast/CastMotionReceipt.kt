@@ -7,11 +7,12 @@ import org.json.JSONObject
 /** Receipts are evidence only. No incoming packet can authorize playback.
  * Compare media timestamps on one receiver and elapsed time only on the sender. */
 internal class CastMotionReceipt {
-    data class BakedWindow(val clockId: String, val targetUtcMs: Long, val endUtcMs: Long)
+    data class BakedWindow(val clockId: String, val targetUtcMs: Long, val endUtcMs: Long,
+                           val frames: BakedSourceFrames? = null)
 
     private data class Request(val owner: Any, val load: String, val revision: Long, val windows: Int, val sentMs: Long,
                                val lanes:String?, val atlas: MotionAtlas?, val coverage: Coverage?,
-                               val baked: BakedWindow?)
+                               val baked: BakedWindow?, val bakedEpoch: Long?)
     private class Coverage(owner: Any, val load: String, val epoch: Long, val sentMs: Long, private val scene: VideoScene) {
         val session = java.lang.ref.WeakReference(owner)
         val sources = scene.windows.associate { it.id to it.source }
@@ -20,11 +21,17 @@ internal class CastMotionReceipt {
             session.get() === owner && load == other.load && epoch == other.epoch && scene == other.scene
     }
     private var observed: Coverage? = null
+    private data class BakedCoverage(val owner: java.lang.ref.WeakReference<Any>, val load: String,
+                                     val epoch: Long, val atMs: Long, val windows: Map<Int, String>)
+    private var observedBaked: BakedCoverage? = null
     // Anchor expiry to dispatch, not packet arrival. A delayed report may
     // complete a diagnostic trace without proving current Director coverage.
     @Synchronized fun recentSources(owner: Any?, load: String, epoch: Long, now: Long): Map<Int, Int>? =
         observed?.takeIf { owner != null && it.session.get() === owner && load == it.load &&
             it.epoch == epoch && now-it.sentMs in 0L..1_500L }?.sources
+    @Synchronized fun recentBakedSources(owner: Any?, load: String, epoch: Long, now: Long): Map<Int, String>? =
+        observedBaked?.takeIf { owner != null && it.owner.get() === owner && load == it.load &&
+            it.epoch == epoch && now-it.atMs in 0L..1_500L }?.windows
     private var current: Request? = null
     private data class Proof(val revision:Long, val atlas:MotionAtlas, val lanes:String?)
     private var matched: Proof? = null
@@ -46,12 +53,13 @@ internal class CastMotionReceipt {
         highWater=revision
         matched = null
         current = null
+        observedBaked = null
         if (sourceScene != null && (sourceScene.windows.size != windows || sourceScene.sources !in 1..24 ||
                 sourceScene.atlasColumns !in 1..sourceScene.sources || motionLanes(sourceScene) != lanes)) {
             observed = null
             return
         }
-        if (baked != null && (windows != 1 || sourceScene != null || lanes != null || coverageEpoch != null ||
+        if (baked != null && (windows != 1 || sourceScene != null || lanes != null ||
                 baked.clockId.isBlank() || baked.clockId.length > 80 ||
                 baked.targetUtcMs !in 946684800000L..4102444800000L ||
                 baked.endUtcMs !in (baked.targetUtcMs + 1L)..(baked.targetUtcMs + 4_000L))) {
@@ -63,7 +71,8 @@ internal class CastMotionReceipt {
         // A refresh of the same scene leaves its previously verified draw
         // usable until the original expiry. Dispatch alone adds no evidence.
         observed = observed?.takeIf { coverage != null && it.matches(owner, coverage) }
-        current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas),coverage,baked)
+        current=Request(owner,load,revision,windows,nowMs,lanes,sourceScene?.let(::MotionAtlas),coverage,baked,
+            coverageEpoch?.takeIf { baked?.frames != null })
     }
 
     // An unchanged retransmission must not restart the sender stopwatch or
@@ -77,7 +86,7 @@ internal class CastMotionReceipt {
         return true
     }
 
-    @Synchronized fun cancel() { current = null; matched = null; observed = null }
+    @Synchronized fun cancel() { current = null; matched = null; observed = null; observedBaked = null }
     @Synchronized fun receive(owner: Any, load: String, packet: JSONObject, nowMs: Long): Long? {
         val wanted = current ?: return null
         fun number(key: String) = when (val value = packet.opt(key)) {
@@ -101,6 +110,15 @@ internal class CastMotionReceipt {
             val nextUtc = number("nextUtcUs")
             if (packet.opt("bakedClockId") != window.clockId || firstUtc !in start until end ||
                 nextUtc !in (firstUtc + 1L) until end) return null
+            val epoch = wanted.bakedEpoch
+            if (epoch != null) window.frames?.provenWindows(firstUtc,nextUtc)?.let { lanes ->
+                // A baked fragment can wait in the receiver buffer for
+                // seconds. Discount only the measured receiver interval.
+                val earliestDraw = ReceiverSpan.parse(packet, nowMs-wanted.sentMs)?.let {
+                    nowMs - (it.residualNs + 999_999L) / 1_000_000L
+                } ?: wanted.sentMs
+                observedBaked = BakedCoverage(java.lang.ref.WeakReference(owner),load,epoch,earliestDraw,lanes)
+            }
         }
         current = null
         observed = wanted.coverage
