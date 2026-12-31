@@ -24474,6 +24474,7 @@ class AppState(
         val pool: app.grandvisor.tiled.PublishedReadPool,
         val incumbentOwners: List<Pair<Int, FeedPlayer>>,
         val primary: List<F1DashFeedCapture.Feed>,
+        val priority: CameraDecision.ReadPriority,
         val resourceCurrent: () -> Boolean,
         val authorized: () -> Boolean,
     ) {
@@ -24503,13 +24504,8 @@ class AppState(
                                    receiver: Boolean): PublishedFeedClaim? {
         val prepared = publishedFeedHandoff ?: return null
         if (prepared.content != content || prepared.receiver != receiver || !prepared.authorized()) return null
-        val probes = feeds.mapNotNull { feed ->
-            val source = prepared.probes.keys.firstOrNull { staged ->
-                staged.manifestUrl == feed.manifestUrl && staged.preferredHeight == feed.preferredHeight &&
-                    staged.alternativeManifestUrls == feed.alternativeManifestUrls
-            }
-            source?.let(prepared.probes::remove)
-        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val probes = feeds.mapNotNull { prepared.pool.takeReady(it, now) }
         if (probes.isEmpty()) return null
         return PublishedFeedClaim(prepared.transport, probes)
     }
@@ -24592,9 +24588,9 @@ class AppState(
         val channels = hints.keys.toList()
         if (channels.isEmpty()) return
         val due = hints.mapValues { it.value.preparationUtc }
-        // Receiver-owned live playback can check published overlap against
-        // its own wall clock. No sender splice, tune or licence acquisition.
-        if (isLive) {
+        // Live checks published overlap. Protected and paired replay prepare
+        // only an exact authorised manifest for the existing edit owner.
+        if (isLive || replayManifestOwner()) {
             preparePublishedWindows(programme,channels,epoch,target,due = due)
             return
         }
@@ -24667,6 +24663,8 @@ class AppState(
         val output = externalDisplayGeneration
         val localCast = localLoadId
         val receiver = castPlaybackHandedOff
+        val pairedOwner = nativeComposedCast.takeIf { receiver }
+        val pairedConnection = localConnection.takeIf { receiver }
         val localAudio = programme.feed.takeUnless { receiver }
         val localVideo = protectedCompositionHost?.feed.takeUnless { receiver }
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
@@ -24705,7 +24703,8 @@ class AppState(
             principal.ascendon == token && principal.entitlement == entitlement &&
             sessions[programme.contentId] === session && (if (replay) replayManifestOwner() else isLive) && epoch == hudClockEpoch &&
             playOfferEpoch.owns(permission) && castGeneration == castPreparationGeneration &&
-            (!receiver || canDirectPairedAtlas() && castClock == castTimingEpoch && !castRemoteBuffering &&
+            (!receiver || nativeComposedCast === pairedOwner && localConnection === pairedConnection &&
+                canDirectPairedAtlas() && castClock == castTimingEpoch && !castRemoteBuffering &&
                 pairedAdvancing(android.os.SystemClock.elapsedRealtime())) &&
             (!castingActive || receiver || canDirectBakedOutput()) &&
             !benchmarkSeekPending && playing && !castBusy && !avcRetentionUnderPressure &&
@@ -24716,7 +24715,7 @@ class AppState(
             feeds.indices.all { targetHeight(it,feeds[it].label)==feeds[it].preferredHeight } &&
             (if (eventDemand) settings.directorMode == DirectorMode.AUTO && channels.any { it in priorCameraDemand }
              else shot == null && CameraDemand.ownsWindow(sheet,picker,adoptedLiveSheet) || shot != null && picker == null &&
-                settings.directorMode == DirectorMode.AUTO && shot.view in settings.directorViews)
+                settings.predictCameras && settings.directorMode == DirectorMode.AUTO && shot.view in settings.directorViews)
         fun current() = authorized() && owners == tiles.map { it.id to it.feed }
         if (!current()) return
         fun eligibleToProbe() = cameraRecovery.level >= CameraLevel.METADATA && resourceCurrent() &&
@@ -24732,6 +24731,8 @@ class AppState(
             it.content==programme.contentId && it.receiver==receiver &&
                 it.resourceCurrent() && now-livePreparedAt in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }
+        if (shot != null && previous != null && previous.priority != CameraDecision.ReadPriority.SPECULATIVE &&
+            previous.authorized()) return
         // Preserve the manual claim, including its labels, clock, expiry
         // and readiness. Acquire only unrelated manifests on the same pool.
         if (eventDemand && (picker != null || adoptedLiveSheet != null) &&
@@ -24774,7 +24775,8 @@ class AppState(
                 previous.probes[feeds[owners.size+index]]?.reusable(now)==true &&
                     (replay || utc!=null && liveOfferReady(channels[index],utc))
             }
-            if (app.grandvisor.tiled.PublishedProbeReuse.skipLookup(
+            if (previous.priority.code >= readPriority.code &&
+                app.grandvisor.tiled.PublishedProbeReuse.skipLookup(
                     livePreparation?.isActive==true,now-livePreparedAt,complete)) return
         }
         val priorWindows = if (!replay && previous != null && livePreparedWindows.isNotEmpty() &&
@@ -24798,7 +24800,7 @@ class AppState(
             ?: app.grandvisor.tiled.PublishedReadPool(concurrency)
         pool.retain(feeds,now)
         pool.resize(concurrency)
-        val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,owners,feeds,::resourceCurrent) {
+        val prepared = PublishedFeedHandoff(programme.contentId, receiver, transport,pool,owners,feeds,readPriority,::resourceCurrent) {
             (cameraRecovery.level>=CameraLevel.METADATA || urgent && cameraRecovery.reason=="INPUT") &&
                 authorized() && android.os.SystemClock.elapsedRealtime() - now in 0..PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         }
@@ -24873,7 +24875,12 @@ class AppState(
                 if (replay) {
                     // Only request the missing manifest. Never manufacture a
                     // live clock or speculate on a secure sample or licence.
-                    channels.indices.map { async { window(owners.size+it) } }.awaitAll()
+                    val ready = channels.indices.map { async { window(owners.size+it) } }.awaitAll().count { it != null }
+                    if (shot != null && DiagnosticLogs.recording && current() && publishedFeedHandoff === prepared) {
+                        val outputRoute = cameraOutput()
+                        logCameraSpan("A11_REPLAY_FORECAST route=${outputRoute.route} protected=${outputRoute.protected} " +
+                            "requested=${channels.size} ready=$ready scope=MANIFEST_ONLY")
+                    }
                     return@withTimeoutOrNull
                 }
                 // Overlap the first authorized candidate manifest with the

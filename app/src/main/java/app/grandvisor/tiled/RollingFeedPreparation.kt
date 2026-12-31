@@ -202,6 +202,17 @@ internal class PublishedReadPool(limit: Int,
     // must also reject a stale child which has not entered acquire yet.
     private var retained: Map<F1DashFeedCapture.Feed,F1DashFeedCapture.Feed>? = null
 
+    /** Transfer an already completed offer without waiting for an open read. */
+    fun takeReady(feed: F1DashFeedCapture.Feed, now: Long): RollingFeedPreparation? {
+        if (closed) return null
+        val key = identity(feed)
+        val staged = retained?.get(key) ?: return null
+        val probe = ready.remove(staged) ?: return null
+        if (probe.reusable(now)) return probe
+        probe.close()
+        return null
+    }
+
     // A busy looper can delay both LAZY dispatch and timeout delivery. The
     // producer's clock starts at registration, independent of later joins.
     private fun remaining(start: Long, budget: Long, now: Long): Long {

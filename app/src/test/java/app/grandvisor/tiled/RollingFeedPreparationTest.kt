@@ -19,6 +19,81 @@ class RollingFeedPreparationTest {
     private fun staged(responseExpiry: Long = 2_500, snapshot: DefaultNetworkEpochReducer.Snapshot = network) =
         RollingFeedHandoff(programme, authority, snapshot, 1_000, responseExpiry, window, body)
 
+    @Test fun foregroundTakesOnlyACompletedExactForecastWithinItsOriginalLifetime() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var closed = 0
+        fun newOffer() = object : RollingFeedPreparation {
+            override val window = this@RollingFeedPreparationTest.window
+            override fun reusable(nowMs: Long) = nowMs < 1_200L
+            override fun close() { closed++ }
+        }
+        val offer = newOffer()
+        val renamed = programme.copy(label = "replacement-slot")
+        pool.retain(listOf(programme), 1_000L)
+        val forecast = async {
+            pool.acquire(this, programme, 2_500L) {
+                started.complete(Unit)
+                release.await()
+                offer
+            }
+        }
+        try {
+            withTimeout(1_000L) { started.await() }
+            assertNull(pool.takeReady(renamed, 1_050L))
+        } finally { release.complete(Unit) }
+        assertSame(window, forecast.await())
+        assertNull(pool.takeReady(renamed.copy(preferredHeight = 720), 1_100L))
+        assertNull(pool.takeReady(renamed.copy(alternativeManifestUrls = emptyList()), 1_100L))
+        assertSame(offer, pool.takeReady(renamed, 1_100L))
+        assertNull(pool.takeReady(renamed, 1_100L))
+        assertEquals(0, closed)
+        offer.close()
+        assertSame(window, pool.acquire(this, programme, 2_500L) { newOffer() })
+        assertNull(pool.takeReady(renamed, 1_200L))
+        assertEquals(2, closed)
+        pool.close()
+        assertEquals(2, closed)
+    }
+
+    @Test fun detectedEventPromotesTheExactQueuedForecastAheadOfOtherSpeculation() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val other = programme.copy(label = "other", manifestUrl = "https://example.test/other.mpd")
+        val owner = this
+        val order = mutableListOf<String>()
+        pool.retain(listOf(other, programme), 1_000L)
+        pool.permits.acquire()
+        suspend fun load(feed: F1DashFeedCapture.Feed): RollingFeedPreparation {
+            order.add(feed.label)
+            return object : RollingFeedPreparation {
+                override val window = this@RollingFeedPreparationTest.window
+                override fun reusable(nowMs: Long) = true
+                override fun close() = Unit
+            }
+        }
+        val unrelated = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner, other, 2_000L) { load(other) }
+        }
+        val forecast = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner, programme, 2_500L) { load(programme) }
+        }
+        yield()
+        val request = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner, programme, 2_500L, CameraDecision.ReadPriority.DIRECTOR) {
+                error("A detected event must join the existing forecast")
+            }
+        }
+        pool.permits.release()
+        withTimeout(1_000L) {
+            assertSame(window, request.await())
+            assertSame(window, forecast.await())
+            assertSame(window, unrelated.await())
+        }
+        assertEquals(listOf(programme.label, other.label), order)
+        pool.close()
+    }
+
     @Test fun retainedReadinessStaysBoundToTheOriginalProbeAndExpiry() = runBlocking<Unit> {
         val pool = PublishedReadPool(1) { 1_000L }
         val second = programme.copy(label = "other", manifestUrl = "https://example.test/other.mpd")

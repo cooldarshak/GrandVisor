@@ -4083,6 +4083,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("picker === sheet", selected)
         self.assertIn("owner.activeVideoDecoderCount != 1", selected)
 
+    def test_a11_replay_forecast_uses_the_existing_authorized_manifest_handoff(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        forecast = state.split("internal fun preparePredictedCamera(", 1)[1].split("private fun replayManifestOwner()", 1)[0]
+        self.assertLess(forecast.index("if (isLive || replayManifestOwner())"),
+                        forecast.index("if (castPlaybackHandedOff) return"))
+        self.assertIn("preparePublishedWindows(programme,channels,epoch,target,due = due)", forecast)
+        path = state.split("private fun preparePublishedWindows(", 1)[1].split("private fun liveOfferReady(", 1)[0]
+        self.assertIn("nativeComposedCast === pairedOwner && localConnection === pairedConnection", path)
+        self.assertIn("previous.priority.code >= readPriority.code", path)
+        self.assertIn("previous.priority != CameraDecision.ReadPriority.SPECULATIVE", path)
+        self.assertIn("settings.predictCameras && settings.directorMode == DirectorMode.AUTO", path)
+        self.assertIn("scope=MANIFEST_ONLY", path)
+        self.assertIn("takePublishedFeeds(contentId, captureFeeds, receiver = true)", state)
+        self.assertIn("takePublishedFeeds(contentId, feeds, receiver = false)", state)
+        self.assertIn("feeds.mapNotNull { prepared.pool.takeReady(it, now) }", state)
+
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
         prepared = player.split("internal class PreparedProtectedPlayback(", 1)[1].split(
