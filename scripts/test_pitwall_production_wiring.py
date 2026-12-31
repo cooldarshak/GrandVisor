@@ -3104,7 +3104,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(status.index("if (!matches)"), status.index("wakeForAdoptedGoogleSceneLoad()"))
         self.assertLess(status.index("wakeForAdoptedGoogleSceneLoad()"), status.index("canHandOffGoogle("))
         scene_loop = sender.split("private fun startCastSceneUpdates(", 1)[1].split("private fun canReplaceCastSelection(", 1)[0]
-        self.assertIn("if (localChosen || googleSender != null) castVideoScene(relay.session) else null", scene_loop)
+        self.assertIn("googleArchiveProjection(relay,programme)", scene_loop)
+        self.assertIn("if (localChosen || googleSender != null && !projectionRejected) castVideoScene(relay.session,projection)", scene_loop)
+        self.assertIn('put("retainedArchive",true)', scene_loop)
+        self.assertIn("matchesPublishedLanes(scene,relay.session.sourceLabels,windowIds)", scene_loop)
+        self.assertIn("installedWindowIds = windowIds", scene_loop)
         self.assertLess(scene_loop.index("observeReceiverRevision("), scene_loop.index("sender.sendMessage("))
         binding = sender.split("private fun matchingReceiverPublication(", 1)[1].split("private fun matchesPublishedLanes(", 1)[0]
         self.assertIn("if (localChosen) castSceneConfirmed", binding)
@@ -4326,7 +4330,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("usesLayoutCastReceiver && bakedCastSession == null", coverage)
         self.assertIn("val owner = googleArchiveSceneSender(relay)", coverage)
         self.assertIn("googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now)", coverage)
-        self.assertIn("labels.getOrNull(index) == tile.feed.sourceStream.profileLabel", coverage)
+        self.assertIn("val index = labels.indexOf(tile.feed.sourceStream.profileLabel)", coverage)
+        self.assertIn("val window = windowIds[index] ?: tile.id", coverage)
+        self.assertIn("if (index >= 0 && sources[window] == index)", coverage)
         self.assertIn("DirectorEventCoverage.ReceiverOwner(owner, googleLoadId)", coverage)
         self.assertIn("directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,receiver)", coverage)
         self.assertIn("r.firstByDriver[driver]?.minus(r.detected)", coverage)

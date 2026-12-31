@@ -98,3 +98,21 @@ internal fun castPublishedSourceSizes(
         sizes[label]?.takeIf { (w, h) -> w > 0 && h > 0 } ?: return emptyMap()
     }
 }
+
+/** Layout-only edits can expose a subset of an installed archive without
+ * changing any compressed lane or its programme audio. */
+internal class GoogleArchiveProjection(val load: String, val content: Long, val programme: String,
+                                       scene: VideoScene, sources: List<Any>, val required: Set<Int>) {
+    private val owners = sources.map { java.lang.ref.WeakReference(it) }
+    val windowIds = scene.windows.associate { it.source to it.id }
+
+    init {
+        require(load.isNotBlank() && scene.windows.size == scene.sources && windowIds.size == scene.sources &&
+            owners.size == scene.sources && required.isNotEmpty() && required.all { it in windowIds })
+    }
+
+    fun permits(currentLoad: String, currentContent: Long, currentProgramme: String,
+                lanes: Map<Int,Any>): Boolean =
+        currentLoad == load && currentContent == content && currentProgramme == programme &&
+            lanes.keys.containsAll(required) && lanes.all { (lane,owner) -> owners.getOrNull(lane)?.get() === owner }
+}

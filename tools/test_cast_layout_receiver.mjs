@@ -553,6 +553,35 @@ assert.equal(layoutReceipts().at(-1).layoutRevision,24);
     scene:mixed,pitwallArchiveOnboards:quality}});
   assert.equal(load(prepared),prepared);
   assert.equal(messages.at(-1).type,'layoutPreparationUsed');
+  const installed={...valid,media:{...valid.media,customData:{...valid.media.customData,playbackId:'retained1',
+    pitwallRetainedArchive:{nonce:'owned-mixed',required:[2,0]}}}};
+  assert.equal(load(installed),installed);
+  mediaInfo=installed.media;
+  const loadCount=loads;
+  const subset={...mixed,windows:mixed.windows.filter(w=>w.source===0||w.source===2)};
+  const show=(layout,rev,senderId='mixed-phone',retainedArchive=true)=>custom({senderId,data:{
+    type:'scene',playbackId:'retained1',retainedArchive,layoutRevision:rev,scene:layout}});
+  show(subset,1,'wrong-phone');
+  assert.equal(accepted,mixed);
+  show(subset,1,'mixed-phone',false);
+  assert.equal(accepted,mixed);
+  show({...subset,windows:subset.windows.slice(0,1)},1);
+  assert.equal(accepted,mixed);
+  show({...subset,windows:subset.windows.map(w=>({...w,id:w.id+1}))},1);
+  assert.equal(accepted,mixed);
+  show(subset,1);
+  assert.equal(accepted,subset);
+  video.paused=false;
+  video.seeking=false;
+  video.readyState=4;
+  drawnFrame(2);
+  drawnFrame(2.04);
+  assert.equal(messages.at(-1).visibleWindows,2);
+  assert.equal(messages.at(-1).lanes,'10:2,20:0');
+  assert.equal(messages.at(-1).sampledRects.length,4);
+  show(mixed,2);
+  assert.equal(accepted,mixed);
+  assert.equal(loads,loadCount);
 }
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, negotiated onboard quality, decoded geometry, baked picture and load identity');
 

@@ -26,6 +26,8 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              tls: app.grandvisor.cast.local.PitwallTls.Session? = null,
                              val programmeLabel: String = session.clockLabel,
                              private val installedQuality: app.grandvisor.CastQualitySnapshot? = null) : AutoCloseable {
+    /** Sender main thread. Tied to the media load that installs these IDs. */
+    internal var googleProjection: GoogleArchiveProjection? = null
     internal fun keepsQuality(candidate: app.grandvisor.CastQualitySnapshot,
                               sizes: Map<String,Pair<Int,Int>>) =
         !stopped.get() && installedQuality?.retainInstalled(candidate, actualSourceDimensions, sizes) == true

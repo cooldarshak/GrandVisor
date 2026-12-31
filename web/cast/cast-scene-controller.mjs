@@ -39,6 +39,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let playbackId='', contentId='', baked=false, outputHandoff=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
   let archiveOnboards=new Set();
+  let retainedRequired=null;
   let preparedLayout=null;
   let revision=0, pendingMotion=null, loadMotion=null;
   // The receiver budget starts at message ingress. Sender intent time
@@ -94,7 +95,16 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       throw Error('540p onboards require a compatible Cast session.');
     return new Set(sources);
   };
-  const validate=(value,isBaked,onboards)=>{
+  const retainedSources=(descriptor,sender,id,isBaked,count)=>{
+    if(descriptor===undefined)return null;
+    const required=descriptor?.required;
+    if(isBaked||!id||!sender||typeof descriptor?.nonce!=='string'||capabilities.get(sender)!==descriptor.nonce||
+      !Array.isArray(required)||required.length<1||required.length>2||
+      required.some(i=>!Number.isInteger(i)||i<0||i>=count)||new Set(required).size!==required.length)
+      throw Error('Retained layout requires the installed Cast programme.');
+    return required;
+  };
+  const validate=(value,isBaked,onboards,required=null)=>{
     const scene=validateScene(value);
     if(!isBaked){
       if(onboards.size>=scene.sources||[...onboards].some(i=>i>=scene.sources))
@@ -105,8 +115,10 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         if(height<floor)throw Error('Cast source '+i+' must be at least '+floor+'p.');
       }
     }
-    if(scene.windows.length!==scene.sources||new Set(scene.windows.map(w=>w.source)).size!==scene.sources)
+    const visible=new Set(scene.windows.map(w=>w.source));
+    if(visible.size!==scene.windows.length||(!required&&visible.size!==scene.sources))
       throw Error('The scene must include every selected source exactly once.');
+    if(required?.some(i=>!visible.has(i)))throw Error('A retained scene must keep the programme visible.');
     // Baked AVC is already the finished picture, not a set of 720p HEVC
     // source tiles. Never let the baked marker bypass the normal atlas gate.
     if(isBaked&&(scene.sources!==1||scene.windows[0].source!==0||
@@ -136,6 +148,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         candidate.signature===JSON.stringify(data?.pitwallScene)&&
         candidate.onboards===JSON.stringify(data?.pitwallArchiveOnboards);
       const {scene:next,geometry}=staged?candidate.layout:validate(data?.pitwallScene,isBaked,onboards);
+      const required=retainedSources(data?.pitwallRetainedArchive,request.senderId,id,isBaked,next.sources);
       const handoff=data?.pitwallOutputHandoff===true;
       const clockId=data?.pitwallBakedClockId;
       if(clockId!==undefined&&(!isBaked||!id||typeof clockId!=='string'||!clockId||clockId.length>80||
@@ -164,6 +177,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       onScene(next,true,geometry);
       atlas=next;
       archiveOnboards=onboards;
+      retainedRequired=required;
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
       preparedLayout=null;
       bakedClockId=clockId??'';
@@ -189,7 +203,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         capabilities.set(event.senderId,data.nonce);
         sendObservation(event.senderId,{type:'timingCapabilities',version:1,
           nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true,
-          archiveOnboards540:true});
+          archiveOnboards540:true,retainedArchiveLayout:true});
       }else if(data?.type==='prepareArchiveLayout'){
         if(!baked&&playbackId&&adopted()&&event.senderId===sceneSender&&data.previousId===playbackId&&
           typeof data.playbackId==='string'&&data.playbackId.length>0&&data.playbackId.length<=80&&data.playbackId!==playbackId){
@@ -247,13 +261,15 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       }else if(data?.type==='timing'){
         if(adopted()&&timing.accept(data,event.senderId,performance.now())){lastGoodTiming=performance.now();onTiming();}
       }else if(data?.type==='scene'&&(!playbackId||data.playbackId===playbackId)&&!baked&&(!sceneSender||event.senderId===sceneSender)){
+        const retaining=data.retainedArchive===true;
+        if(retaining&&(!retainedRequired||data.layoutRevision===undefined))return;
         if(data.layoutRevision!==undefined&&(!playbackId||!sceneSender||!adopted()||video.seeking||video.ended||!Number.isSafeInteger(data.layoutRevision)||
             data.layoutRevision<=revision))return;
         if(revision&&data.layoutRevision===undefined)return;
         // Include losses during validation and layout publication. The first
         // moving picture must never reset the continuity measurement.
         const dropped=data.layoutRevision===undefined?null:droppedFrames();
-        const {scene:next,geometry}=validate(data.scene,false,archiveOnboards);
+        const {scene:next,geometry}=validate(data.scene,false,archiveOnboards,retaining?retainedRequired:null);
         if(!sameSourceAtlas(atlas,next)||next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
           throw Error('Changing the selected feeds requires a new Cast load.');
         onScene(next,false,geometry);

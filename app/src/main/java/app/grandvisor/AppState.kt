@@ -5342,6 +5342,20 @@ class AppState(
             return
         }
         val encodedLayout = layoutScene?.let(app.grandvisor.cast.CastSceneProtocol::encode)
+        val retainedArchive = if (usesLayoutCastReceiver && layoutScene != null &&
+            googleTimingNegotiation.retainedArchiveLayout) {
+            val labels = relay.session.sourceLabels
+            val selected = tiles.toList()
+            val content = selected.firstOrNull()?.contentId
+            val sources = labels.map { label -> selected.singleOrNull { it.feed.sourceStream.profileLabel == label }?.feed?.sourceStream }
+            val required = setOf(labels.indexOf(relay.programmeLabel),labels.indexOf(relay.session.clockLabel))
+            if (content != null && required.all { it >= 0 } && required.size < labels.size && sources.none { it == null } &&
+                selected.size == labels.size && selected.all { it.contentId == content }) {
+                app.grandvisor.cast.GoogleArchiveProjection(nextLoadId,content,relay.programmeLabel,
+                    layoutScene,sources.filterNotNull(),required)
+            } else null
+        } else null
+        relay.googleProjection = retainedArchive
         val metadata = com.google.android.gms.cast.MediaMetadata(
             com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MOVIE
         ).apply {
@@ -5383,6 +5397,7 @@ class AppState(
                 if (initialRevision != null) put("pitwallMotionRevision", initialRevision)
                 if (timingDescriptor != null) put("pitwallTiming", timingDescriptor)
                 archiveQuality?.let { put("pitwallArchiveOnboards",it) }
+                retainedArchive?.let { put("pitwallRetainedArchive",googleTimingNegotiation.retainedArchiveDescriptor(it.required)) }
                 if (presentationTransfer != null && usesLayoutCastReceiver) put("pitwallOutputHandoff", true)
                 put("playbackId", googleLoadId)
             })
@@ -6690,15 +6705,29 @@ class AppState(
         }
     }
 
-    private fun castVideoScene(session: app.grandvisor.tiled.HevcArchiveVodSession): VideoScene? {
+    private fun castVideoScene(session: app.grandvisor.tiled.HevcArchiveVodSession,
+                               projection: app.grandvisor.cast.GoogleArchiveProjection? = null): VideoScene? {
         val labels = session.sourceLabels
-        val windows = castWindows(labels) ?: return null
+        val windows = castWindows(labels,allowSubset = projection != null,
+            installedWindowIds = projection?.windowIds.orEmpty()) ?: return null
         return VideoScene(
             canvasW, canvasH, session.width, session.height, labels.size, windows,
             session.atlasColumns, session.sourceCodedWidth, session.sourceCodedHeight,
             session.sourceDisplayWidth, session.sourceDisplayHeight,
             session.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) },
         )
+    }
+
+    private fun googleArchiveProjection(relay: app.grandvisor.cast.SceneCastRelay,
+                                        programme: String?): app.grandvisor.cast.GoogleArchiveProjection? {
+        val projection = relay.googleProjection ?: return null
+        val selected = tiles.toList()
+        val content = selected.firstOrNull()?.contentId ?: return null
+        if (selected.any { it.contentId != content }) return null
+        val labels = relay.session.sourceLabels
+        val lanes = selected.associate { labels.indexOf(it.feed.sourceStream.profileLabel) to it.feed.sourceStream }
+        return projection.takeIf { lanes.size == selected.size &&
+            it.permits(googleLoadId,content,programme ?: relay.session.clockLabel,lanes) }
     }
 
     private fun googleArchiveOnboard(tile: Tile): Boolean =
@@ -6855,13 +6884,19 @@ class AppState(
                 val wakeAtStart = castSceneWake.value
                 val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
                 val programmeChanged = programme in relay.session.audioUris && programme != relay.programmeLabel
-                if (programmeChanged || tiles.map { it.feed.sourceStream.profileLabel }.toSet() != relay.session.sourceLabels.toSet()) {
+                val googleSender = googleArchiveSceneSender(relay)
+                val projection = if (googleSender != null && castSceneConfirmed && castPlaybackHandedOff)
+                    googleArchiveProjection(relay,programme) else null
+                val projectionRejected = googleSender != null && castSceneConfirmed &&
+                    relay.googleProjection != null && projection == null
+                if (programmeChanged || projectionRejected || projection == null &&
+                    tiles.map { it.feed.sourceStream.profileLabel }.toSet() != relay.session.sourceLabels.toSet()) {
                     // The old load keeps its own audio and caption URLs until the new load takes over.
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 }
-                val googleSender = googleArchiveSceneSender(relay)
-                val scene = if (localChosen || googleSender != null) castVideoScene(relay.session) else null
+                val scene = if (localChosen || googleSender != null && !projectionRejected) castVideoScene(relay.session,projection) else null
                 if (scene != null) {
+                    val windowIds = projection?.windowIds.orEmpty()
                     val directorObserved = googleDirectorSample?.let { sample ->
                         googleSender != null && sample.owner.connection === googleSender &&
                             sample.owner.playbackId == googleLoadId && sample.epoch == hudClockEpoch &&
@@ -6876,7 +6911,7 @@ class AppState(
                     } else pulse.refreshDue(if (!localChosen && (googleTimingLoadId != null || directorObserved)) 1000L else 5000L)
                     val newDecision = googleSender != null &&
                         matchingReceiverPublication()?.needsDispatch() == true &&
-                        matchesPublishedLanes(scene, relay.session.sourceLabels)
+                        matchesPublishedLanes(scene,relay.session.sourceLabels,windowIds)
                     if (scene != last || refresh || newDecision) {
                         if (localChosen) {
                             if (castSceneConfirmed) try {
@@ -6892,7 +6927,8 @@ class AppState(
                             val retry = if (scene == last && !newDecision) googleMotionReceipt.retryRevision(sender,load,now) else null
                             val revision = retry ?: ++retainedLayoutSerial
                             if (retry == null) {
-                                observeReceiverRevision(revision,scene.windows.size,scene,relay.session.sourceLabels)
+                                observeReceiverRevision(revision,scene.windows.size,scene,relay.session.sourceLabels,
+                                    installedWindowIds = windowIds)
                                 googleMotionReceipt.request(sender,load,revision,scene.windows.size,
                                     now,app.grandvisor.cast.motionLanes(scene),sourceScene = scene, coverageEpoch = hudClockEpoch)
                             }
@@ -6914,7 +6950,10 @@ class AppState(
                             try {
                                 sender.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
                                     JSONObject().put("type","scene").put("scene",app.grandvisor.cast.CastSceneProtocol.encode(scene))
-                                        .put("layoutRevision",revision).put("playbackId",load).toString())
+                                        .put("layoutRevision",revision).put("playbackId",load).apply {
+                                            if (projection != null && scene.windows.size < scene.sources)
+                                                put("retainedArchive",true)
+                                        }.toString())
                                     .setResultCallback { if (!it.isSuccess) failed() }
                             } catch (failure: Exception) {
                                 failed()
@@ -13117,20 +13156,23 @@ class AppState(
         return if (ready) matchingReceiverSelection(cameraPlaybackOwner(receiver)) else null
     }
 
-    private fun matchesPublishedLanes(scene: VideoScene, labels: List<String>): Boolean =
+    private fun matchesPublishedLanes(scene: VideoScene, labels: List<String>,
+                                      installedWindowIds: Map<Int,Int> = emptyMap()): Boolean =
         scene.windows.size == tiles.size && tiles.all { tile ->
-            val lane = scene.windows.singleOrNull { it.id == tile.id }?.source
-            lane != null && labels.getOrNull(lane) == tile.feed.sourceStream.profileLabel
+            val source = labels.indexOf(tile.feed.sourceStream.profileLabel)
+            val window = installedWindowIds[source] ?: tile.id
+            source >= 0 && scene.windows.singleOrNull { it.id == window }?.source == source
         }
 
     private fun observeReceiverRevision(revision:Long, windows:Int, scene: VideoScene? = null,
-                                        labels: List<String>? = null, googleArchiveLoad: Boolean = false): Boolean {
+                                        labels: List<String>? = null, googleArchiveLoad: Boolean = false,
+                                        installedWindowIds: Map<Int,Int> = emptyMap()): Boolean {
         trialRevision = revision
         dispatchedTrial = cameraObservation?.let { java.lang.ref.WeakReference(it) }
         // A baked image has no individually attributable lanes.
         var dispatched = false
         if (scene != null && labels != null) {
-            if (tiles.size != windows || !matchesPublishedLanes(scene, labels)) return false
+            if (tiles.size != windows || !matchesPublishedLanes(scene,labels,installedWindowIds)) return false
             matchingReceiverPublication(googleArchiveLoad)?.let { binding ->
                 dispatched = binding.dispatch(if (localChosen) localLoadId else googleLoadId, revision, System.nanoTime())
                 if (dispatched)
@@ -24082,9 +24124,12 @@ class AppState(
                     val sources = if (playing && !castRemoteBuffering)
                         googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now) else null
                     val labels = relay.session.sourceLabels
+                    val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
+                    val windowIds = googleArchiveProjection(relay,programme)?.windowIds.orEmpty()
                     if (sources != null) for (tile in tiles) {
-                        val index = sources[tile.id] ?: continue
-                        if (labels.getOrNull(index) == tile.feed.sourceStream.profileLabel)
+                        val index = labels.indexOf(tile.feed.sourceStream.profileLabel)
+                        val window = windowIds[index] ?: tile.id
+                        if (index >= 0 && sources[window] == index)
                             tile.channel.racingNumber?.let { submitted.add(it.toString()) }
                     }
                 }

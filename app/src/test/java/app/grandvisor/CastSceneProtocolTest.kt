@@ -1,6 +1,7 @@
 package app.grandvisor
 
 import app.grandvisor.cast.CastSceneProtocol
+import app.grandvisor.cast.GoogleArchiveProjection
 import app.grandvisor.scene.VideoScene
 import app.grandvisor.scene.VideoWindow
 import app.grandvisor.scene.VideoSourceRect
@@ -8,6 +9,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastSceneProtocolTest {
+    @Test fun retainedGoogleArchiveRequiresTheSameLoadProgrammeAndEncodedOwners() {
+        val owners = List(3) { Any() }
+        val windows = (0..2).map { VideoWindow(it + 10,it,it * 300f,0f,300f,200f,0f) }
+        val scene = VideoScene(900f,200f,3840,720,3,windows,3,1280,720,1280,720)
+        val projection = GoogleArchiveProjection("load",42,"audio",scene,owners,setOf(0,1))
+        val subset = mapOf(0 to owners[0],1 to owners[1])
+        assertEquals(mapOf(0 to 10,1 to 11,2 to 12),projection.windowIds)
+        assertTrue(projection.permits("load",42,"audio",subset))
+        assertTrue(projection.permits("load",42,"audio",subset + (2 to owners[2])))
+        assertFalse(projection.permits("other",42,"audio",subset))
+        assertFalse(projection.permits("load",43,"audio",subset))
+        assertFalse(projection.permits("load",42,"other",subset))
+        assertFalse(projection.permits("load",42,"audio",subset - 1))
+        assertFalse(projection.permits("load",42,"audio",subset + (2 to Any())))
+        assertFalse(projection.permits("load",42,"audio",subset + (3 to owners[2])))
+    }
+
     @Test fun mainAndSideWindowsPreserveCoordinatesSourceOrderAndZ() {
         val windows = listOf(VideoWindow(10, 2, 0f, 0f, 1440f, 810f, 0f)) +
             listOf(0, 1, 3).mapIndexed { i, source ->

@@ -16,6 +16,8 @@ internal class GoogleTimingNegotiation {
         private set
     var archiveOnboards540 = false
         private set
+    var retainedArchiveLayout = false
+        private set
     private var ready = kotlinx.coroutines.CompletableDeferred<Unit>()
     suspend fun awaitCapabilities(): Boolean {
         val request = ready
@@ -30,6 +32,7 @@ internal class GoogleTimingNegotiation {
         version = 0
         overtakes = false
         archiveOnboards540 = false
+        retainedArchiveLayout = false
         previous.complete(Unit)
     }
     fun probe(): JSONObject {
@@ -52,6 +55,7 @@ internal class GoogleTimingNegotiation {
         modes = accepted
         overtakes = message.opt("overtakeEvents") == true
         archiveOnboards540 = message.opt("archiveOnboards540") == true
+        retainedArchiveLayout = message.opt("retainedArchiveLayout") == true
         ready.complete(Unit)
         return true
     }
@@ -62,4 +66,8 @@ internal class GoogleTimingNegotiation {
     fun archiveOnboardsDescriptor(sources: Set<Int>): JSONObject? =
         if (archiveOnboards540 && sources.isNotEmpty())
             JSONObject().put("nonce",nonce).put("sources",JSONArray(sources.sorted())) else null
+
+    fun retainedArchiveDescriptor(required: Set<Int>): JSONObject? =
+        if (retainedArchiveLayout && required.isNotEmpty())
+            JSONObject().put("nonce",nonce).put("required",JSONArray(required.sorted())) else null
 }
