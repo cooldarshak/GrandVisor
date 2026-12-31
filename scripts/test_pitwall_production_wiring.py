@@ -3134,6 +3134,29 @@ class ProductionWiringTests(unittest.TestCase):
         direct = sender.split("private fun startDirectCastSceneUpdates(", 1)[1].split("private fun directCastScene(", 1)[0]
         self.assertIn("pulse.await(castSceneWake, wakeAtStart)", direct)
 
+    def test_cast_retirement_wakes_admission_only_after_worker_exit(self):
+        path = "app/src/main/java/app/grandvisor/"
+        sender = contents(path + "AppState.kt")
+        resources = contents(path + "cast/CastResourceCoordinator.kt")
+        inventory = contents(path + "cast/CastRetirementInventory.kt")
+        self.assertIn("if (inventory.track(owner)) scope.launch", resources)
+        self.assertIn("{ awaitRetirement(owner) } == true) onMediaRetired()", resources)
+        self.assertIn("runInterruptible(Dispatchers.IO)", inventory)
+        self.assertIn("it.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)", inventory)
+        for relay in ("SceneCastRelay", "ComposedCmafRelay"):
+            wait = contents(path + f"cast/{relay}.kt").split("internal suspend fun awaitRetirement()", 1)[1]
+            self.assertLess(wait.index("releaseCompleted.await()"), wait.index("awaitRelayWorkerTermination("))
+            self.assertIn("&& retirementVerified()", wait.split("\n    }", 1)[0])
+        native = contents(path + "cast/NativeComposedCastSession.kt")
+        self.assertIn("captureReleaseCompleted.await()", native)
+        self.assertIn("captureRetired && !releaseFailed && relay.awaitRetirement()", native)
+        self.assertIn("owner.mediaRetirementVerified() && owner.graphicsRetirementVerified()", resources)
+        self.assertIn("closingNative, owner, NativeComposedCastSession::awaitRetirement", resources)
+        self.assertIn("closingArchive, owner, SceneCastRelay::awaitRetirement", resources)
+        self.assertIn("closingBaked, owner, BakedCastLiveSession::awaitMediaRetirement", resources)
+        self.assertIn("castSceneWake.update { it + 1 }", sender)
+        self.assertIn("if (!castSceneConfirmed || castBusy || castReplacementPending) return false", sender)
+
     def test_google_route_chooser_does_not_stop_the_working_destination(self):
         base = "app/src/main/java/app/grandvisor/"
         button = contents(base + "cast/GoogleCastPlayerButton.kt")

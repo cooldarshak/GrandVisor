@@ -3,6 +3,7 @@ package app.grandvisor.cast
 import android.net.Uri
 import app.grandvisor.tiled.ArchiveFragmentLease
 import app.grandvisor.tiled.CmafHttpReader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
@@ -135,14 +136,18 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
     }
 
     @Volatile private var releaseFailed = false
-    @Volatile private var releaseCompleted = false
+    private val releaseCompleted = CompletableDeferred<Unit>()
     /** Archive source dimensions are validated hvcC/SPS values. A retired
      * relay no longer owns quality evidence even if its archive is reused. */
     val actualSourceDimensions: Map<String, Pair<Int, Int>>
         get() = if (stopped.get()) emptyMap() else session.actualSourceDimensions
 
-    internal fun retirementVerified(): Boolean = releaseCompleted && !releaseFailed && server.isClosed &&
+    internal fun retirementVerified(): Boolean = releaseCompleted.isCompleted && !releaseFailed && server.isClosed &&
         accepting.isTerminated && workers.isTerminated && deadlines.isTerminated && activeSockets.isEmpty() && playlists.retirementVerified()
+    internal suspend fun awaitRetirement(): Boolean {
+        releaseCompleted.await()
+        return !releaseFailed && awaitRelayWorkerTermination(accepting, workers, deadlines) && retirementVerified()
+    }
     private val publicationLock = Any()
     private val relayStartedNs = System.nanoTime()
     private val relayId = java.util.UUID.randomUUID().toString()
@@ -472,7 +477,7 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
             captions = emptyList()
             steps.run("playlist-leases") { playlists.close() }
         }
-        releaseCompleted = true
+        releaseCompleted.complete(Unit)
     }
     companion object {
         private const val HLS = "application/vnd.apple.mpegurl"

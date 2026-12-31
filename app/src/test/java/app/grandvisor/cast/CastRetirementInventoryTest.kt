@@ -7,14 +7,17 @@ class CastRetirementInventoryTest {
     @Test fun closeRequestIsNotAcknowledgementAndCapacityCannotGrow() {
         val inventory=CastRetirementInventory<Owner>(2){it.retired}
         val a=Owner(); val b=Owner(); val c=Owner()
-        inventory.track(a); inventory.track(a); inventory.track(b)
+        assertTrue(inventory.track(a))
+        assertFalse(inventory.track(a))
+        assertTrue(inventory.track(b))
         assertTrue(inventory.hasPending())
         assertEquals(2,inventory.size())
         assertThrows(IllegalStateException::class.java){inventory.track(c)}
         a.retired=true
-        inventory.track(c)
+        assertTrue(inventory.track(c))
         assertEquals(2,inventory.size())
         b.retired=true; c.retired=true
         assertFalse(inventory.hasPending())
+        assertFalse(inventory.track(b))
     }
 }

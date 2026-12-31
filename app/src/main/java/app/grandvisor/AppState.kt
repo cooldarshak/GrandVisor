@@ -41,6 +41,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1268,7 +1269,9 @@ class AppState(
         private set
     var castStatus by mutableStateOf<String?>(null)
         private set
-    private val castResources = app.grandvisor.cast.CastResourceCoordinator()
+    private val castResources = app.grandvisor.cast.CastResourceCoordinator(scope, CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+        castSceneWake.update { it + 1 }
+    }
     private var castRelay: app.grandvisor.cast.SceneCastRelay?
         get() = castResources.archive
         set(value) { castResources.archive = value }

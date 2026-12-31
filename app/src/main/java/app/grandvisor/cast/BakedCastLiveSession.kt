@@ -286,6 +286,8 @@ internal class BakedCastLiveSession(
         return publisherRetired.await() && audioDone
     }
 
+    internal suspend fun awaitMediaRetirement(): Boolean = awaitRetired() && hls.awaitRetirement() && mediaRetirementVerified()
+
     fun captureFailed(reason: String) = fail("Visible scene capture: $reason", captureFailure = true)
 
     private var failureRetirement: Job? = null

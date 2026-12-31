@@ -281,6 +281,8 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     @Volatile private var closeVerified = false
     internal fun retirementVerified(): Boolean = closeVerified && output.relay.retirementVerified() &&
         stagedOutput?.relay?.retirementVerified() != false && withdrawnRelay?.retirementVerified() != false
+    internal suspend fun awaitRetirement(): Boolean = closeVerified && output.relay.awaitRetirement() &&
+        stagedOutput?.relay?.awaitRetirement() != false && withdrawnRelay?.awaitRetirement() != false && retirementVerified()
 
     @Synchronized override fun close() {
         if (closeStarted) return

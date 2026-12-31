@@ -196,7 +196,12 @@ internal class NativeComposedCastSession(
     @Volatile private var closed = false
     @Volatile private var releaseFailed = false
     @Volatile private var captureRetired = false
+    private val captureReleaseCompleted = kotlinx.coroutines.CompletableDeferred<Unit>()
     internal fun retirementVerified(): Boolean = closed && captureRetired && !releaseFailed && relay.retirementVerified()
+    internal suspend fun awaitRetirement(): Boolean {
+        captureReleaseCompleted.await()
+        return captureRetired && !releaseFailed && relay.awaitRetirement() && retirementVerified()
+    }
     var originUs = 0L
         private set
     val originMs: Long get() = originUs / 1_000L
@@ -443,7 +448,10 @@ internal class NativeComposedCastSession(
                         }
                     }
                     captureRetired = true
-                } finally { cleanup.cancel() }
+                } finally {
+                    captureReleaseCompleted.complete(Unit)
+                    cleanup.cancel()
+                }
             }
         }
     }

@@ -4,7 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.grandvisor.cast.local.FcastConnection
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class DirectCastRoute(val tileId: Int, val contentId: Long, val channel: Int, val label: String)
 
@@ -17,7 +20,9 @@ internal sealed interface LocalCastMedia {
 /** Main-thread owner of Cast media routes, connection and asynchronous producers.
  * A replacement keeps the previous media route until actual receiver rendering.
  * The AppState facade still owns the UI and playback decisions, not resource lifetimes. */
-internal class CastResourceCoordinator {
+internal class CastResourceCoordinator(private val scope: CoroutineScope,
+                                       private val retirementWaitMs: Long,
+                                       private val onMediaRetired: () -> Unit) {
     var archive by mutableStateOf<SceneCastRelay?>(null)
     var baked by mutableStateOf<BakedCastLiveSession?>(null)
     private var bakedProducer: AutoCloseable? = null
@@ -50,8 +55,15 @@ internal class CastResourceCoordinator {
     private val closingArchive = CastRetirementInventory<SceneCastRelay>(2) { it.retirementVerified() }
     private val closingNative = CastRetirementInventory<NativeComposedCastSession>(2) { it.retirementVerified() }
     private var retirementAdmissionFailed = false
-    private fun trackRetirement(action: () -> Unit) {
-        try { action() }
+    private fun <T : Any> trackRetirement(inventory: CastRetirementInventory<T>, owner: T,
+                                         awaitRetirement: suspend (T) -> Boolean) {
+        try {
+            if (inventory.track(owner)) scope.launch {
+                // The signal only wakes admission. The current receiver,
+                // decoder and all remaining inventory checks still apply.
+                if (withTimeoutOrNull(retirementWaitMs) { awaitRetirement(owner) } == true) onMediaRetired()
+            }
+        }
         catch (failure: Exception) {
             retirementAdmissionFailed = true
             android.util.Log.e("PitwallCast", "CAST_RETIREMENT_INVENTORY_FAILED type=${failure.javaClass.simpleName}")
@@ -133,7 +145,7 @@ internal class CastResourceCoordinator {
         catch (failure: Exception) {
             retirementAdmissionFailed = true
             android.util.Log.e("PitwallCast", "CAST_OWNER_CLOSE_FAILED route=Baked type=${failure.javaClass.simpleName}")
-        } finally { trackRetirement { closingBaked.track(owner) } }
+        } finally { trackRetirement(closingBaked, owner, BakedCastLiveSession::awaitMediaRetirement) }
     }
 
     fun closeArchiveSession(owner: SceneCastRelay?) {
@@ -142,7 +154,7 @@ internal class CastResourceCoordinator {
         catch (failure: Exception) {
             retirementAdmissionFailed = true
             android.util.Log.e("PitwallCast", "CAST_OWNER_CLOSE_FAILED route=Archive type=${failure.javaClass.simpleName}")
-        } finally { trackRetirement { closingArchive.track(owner) } }
+        } finally { trackRetirement(closingArchive, owner, SceneCastRelay::awaitRetirement) }
     }
 
     fun closeNativeSession(owner: NativeComposedCastSession?) {
@@ -151,7 +163,7 @@ internal class CastResourceCoordinator {
         catch (failure: Exception) {
             retirementAdmissionFailed = true
             android.util.Log.e("PitwallCast", "CAST_OWNER_CLOSE_FAILED route=Native type=${failure.javaClass.simpleName}")
-        } finally { trackRetirement { closingNative.track(owner) } }
+        } finally { trackRetirement(closingNative, owner, NativeComposedCastSession::awaitRetirement) }
     }
 
     private fun closeOwner(owner: AutoCloseable?) {

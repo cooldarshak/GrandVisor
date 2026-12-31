@@ -42,9 +42,13 @@ internal class ComposedCmafRelay(address: String, private val peer: InetAddress?
     private val closed = AtomicBoolean(false)
     private val resourcesClosed=AtomicBoolean(false)
     @Volatile private var releaseFailed = false
-    @Volatile private var releaseCompleted = false
-    internal fun retirementVerified(): Boolean = releaseCompleted && !releaseFailed && server.isClosed &&
+    private val releaseCompleted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    internal fun retirementVerified(): Boolean = releaseCompleted.isCompleted && !releaseFailed && server.isClosed &&
         accepting.isTerminated && workers.isTerminated && deadlines.isTerminated && sockets.isEmpty() && resources.retirementVerified()
+    internal suspend fun awaitRetirement(): Boolean {
+        releaseCompleted.await()
+        return !releaseFailed && awaitRelayWorkerTermination(accepting, workers, deadlines) && retirementVerified()
+    }
     private val resources = RelayResourceStore(maxResources = maximumResources, nowUs = nowUs)
     internal fun expireDisk() { if (liveHls) resources.expireDisk() }
     private val relayId = java.util.UUID.randomUUID().toString()
@@ -204,7 +208,7 @@ internal class ComposedCmafRelay(address: String, private val peer: InetAddress?
             android.util.Log.w("PitwallCast", "COMPOSED_RELAY_RELEASE_FAILED step=$step type=${error.javaClass.simpleName}")
             }
             steps.run("resources") { resources.close() }
-            releaseCompleted = true
+            releaseCompleted.complete(Unit)
         }
     }
 }

@@ -1,5 +1,9 @@
 package app.grandvisor.cast
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -74,7 +78,7 @@ class RelaySocketDeadlineTest {
         assertTrue("Retired media backing was not erased",old.all{it==0.toByte()})
     }
 
-    @Test fun actualRelayRetirementIsAcknowledgedOnlyAfterServingAndReaderExit() {
+    @Test fun actualRelayRetirementIsAcknowledgedOnlyAfterServingAndReaderExit() = runBlocking<Unit> {
         for (live in listOf(false, true)) {
             val relay = ComposedCmafRelay("127.0.0.1", InetAddress.getLoopbackAddress(), liveHls = live)
             val inventory = CastRetirementInventory<ComposedCmafRelay>(2) { it.retirementVerified() }
@@ -101,14 +105,17 @@ class RelaySocketDeadlineTest {
                     inventory.track(relay)
                     assertTrue(inventory.hasPending())
                     assertFalse(relay.retirementVerified())
+                    val retirement = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeout(5_000L) { relay.awaitRetirement() }
+                    }
                     relay.revokeServing()
                     assertFalse(relay.retirementVerified())
+                    assertFalse("Revoking access alone must not wake a replacement", retirement.isCompleted)
                     assertThrows(java.io.IOException::class.java) {
                         url.openConnection().apply { connectTimeout = 1000; readTimeout = 1000 }.getInputStream().use { it.read() }
                     }
                     relay.close()
-                    val until = System.nanoTime() + 5_000_000_000L
-                    while (inventory.hasPending() && System.nanoTime() < until) Thread.sleep(20)
+                    assertTrue(retirement.await())
                     assertFalse("Route replacement stays blocked until true retirement", inventory.hasPending())
                     assertEquals(0, relay.resourceSnapshot().readers)
                     assertTrue(bytes.all { it == 0.toByte() })
