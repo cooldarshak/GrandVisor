@@ -4,6 +4,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScenePipelineHealthTest {
+    @Test fun build215FullyCorrelatedRetryWindowKeepsCameraRecoveryEligible() {
+        val interval = 5_014_937_758L
+        val now = 10_000_000_000L
+        fun sample(gate: ScenePipelineHealth, complete: Boolean = true, submitted: Long = 251L,
+                   retries: Long = 2L, unavailable: Long = 2L, displayGaps: Long = 0L) =
+            gate.observe(now, interval, 50f, 251L, submitted, 0L, displayGaps, 0L, 0L, 0L,
+                unavailable, 1, retries, complete)
+
+        val observed = ScenePipelineHealth()
+        sample(observed)
+        assertFalse(observed.underPressure(now))
+        assertFalse(observed.sustained(now, 1))
+        assertFalse(observed.allows(now))
+
+        for (degraded in listOf<(ScenePipelineHealth) -> Unit>(
+            { sample(it,complete = false) },
+            { sample(it,submitted = 250L) },
+            { sample(it,retries = 1L) },
+            { sample(it,retries = 3L,unavailable = 3L) },
+            { sample(it,displayGaps = 1L) }
+        )) {
+            val gate = ScenePipelineHealth()
+            degraded(gate)
+            assertTrue(gate.underPressure(now))
+        }
+        val recovering = ScenePipelineHealth()
+        recovering.observe(now - interval, interval, 50f, 180, 175, 0, 0, 0, 0, 0, 0)
+        sample(recovering)
+        assertTrue(recovering.underPressure(now))
+    }
+
     @Test fun oneCleanLatchRetryIsNeitherSurfaceLossNorEvidenceForAcceleration() {
         val s = 1_000_000_000L
         val gate = ScenePipelineHealth()

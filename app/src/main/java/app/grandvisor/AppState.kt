@@ -24034,6 +24034,14 @@ class AppState(
             !PlanRBenchmarkRequest.running
 
     private val directorEventCoverage = DirectorEventCoverage()
+    private var localDirectorMotionOwner: app.grandvisor.scene.SceneCodecTimestampCorrelation? = null
+
+    private fun setLocalDirectorMotionOwner(next: app.grandvisor.scene.SceneCodecTimestampCorrelation?) {
+        if (localDirectorMotionOwner === next) return
+        localDirectorMotionOwner?.clearDirectorMotion()
+        localDirectorMotionOwner = next
+    }
+
     private data class GoogleDirectorSample(val owner: DirectorEventCoverage.ReceiverOwner,
                                             val epoch: Long, val observedAtMs: Long)
     private var googleDirectorSample: GoogleDirectorSample? = null
@@ -24168,6 +24176,7 @@ class AppState(
 
     private fun recordEventCoverage(epoch: Long, utc: Long, shots: List<DirectorShot>, pits: DirectorPitFrame?) {
         val route = cameraOutput()
+        if (route.remote) setLocalDirectorMotionOwner(null)
         val submitted = linkedSetOf<String>()
         val now = android.os.SystemClock.elapsedRealtime()
         var evidence = DirectorEventCoverage.Evidence.OBSERVE_ONLY
@@ -24285,10 +24294,22 @@ class AppState(
             }
         } else {
             evidence = DirectorEventCoverage.Evidence.LOCAL_SUBMISSION
-            val atlas = singleDecoderScenePlayer?.installedArchiveAtlas
-            val scene = submittedClearScene?.takeIf { atlas != null && it.atlasGeneration == atlas.generation &&
-                it.sourceRevision == atlas.sourceRevision }
-            for (tile in tiles) {
+            val rolling = protectedRollingScene?.takeIf { protectedRollingSceneActive }
+            val clear = singleDecoderScenePlayer
+            val host = if (rolling == null) clear else protectedRollingScenePlayer
+            val correlation = host?.sceneCodecCorrelation
+            val atlas = if (rolling == null) clear?.installedArchiveAtlas else
+                correlation?.atlasFence?.submittedDescriptor()?.takeIf {
+                    it === rolling.descriptor || it === rolling.crop?.target
+                }
+            val scene = if (rolling == null) submittedClearScene else rolling.submitted
+            val composed = singleDecoderSceneActive || protectedRollingSceneActive
+            val watch = correlation?.takeIf { keys.isNotEmpty() && composed && playing &&
+                observedActiveVideoDecoders == 1 && atlas != null && scene != null }
+            setLocalDirectorMotionOwner(watch)
+            val advancing = !composed || (watch != null && atlas != null && scene != null &&
+                watch.directorSceneAdvancing(atlas,scene,epoch,System.nanoTime()))
+            if (advancing) for (tile in tiles) {
                 val driver = tile.channel.racingNumber?.toString() ?: continue
                 if (directorDraft(tile)) continue
                 val shown = when {

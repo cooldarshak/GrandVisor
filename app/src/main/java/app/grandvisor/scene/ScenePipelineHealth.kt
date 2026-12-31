@@ -22,19 +22,21 @@ internal class ScenePipelineHealth {
                               latched: Long, submitted: Long, callbackGaps: Long,
                               displayGaps: Long, slowSwaps: Long, slowDraws: Long,
                               slowLatches: Long, unavailable: Long, visible: Int = 1,
-                              latchContentionDraws: Long = 0L) {
+                              latchContentionDraws: Long = 0L, completeCodecWindow: Boolean = false) {
         if (visible <= 0) { reset(); return }
         if (visible != visibleWindows) {
             reset()
             visibleWindows = visible
         }
         val expected = durationNs / 1_000_000_000.0 * expectedFps
-        // A retried async latch increments the same counter as a missing EGL
-        // surface. Do not impose a fresh seven-second block for an isolated
-        // retry when both measured rates stayed near target without gaps.
-        // This cannot clear a previous pressure event or qualify acceleration.
+        // Retried latches share the unavailable counter with a missing surface.
+        // The second retry needs complete codec correlation and a rendered
+        // submission for every latched picture. Neither case earns a healthy
+        // window or clears a previous pressure event.
+        val recoveredLatchContention = unavailable == latchContentionDraws &&
+            (unavailable == 1L || unavailable == 2L && completeCodecWindow && submitted == latched)
         if (durationNs in 4_000_000_000L..6_500_000_000L && expectedFps.isFinite() && expectedFps >= 20f &&
-            unavailable == 1L && latchContentionDraws == 1L &&
+            recoveredLatchContention &&
             latched >= expected * 0.98 && submitted >= expected * 0.98 &&
             callbackGaps == 0L && displayGaps == 0L && slowSwaps == 0L &&
             slowDraws == 0L && slowLatches == 0L) {

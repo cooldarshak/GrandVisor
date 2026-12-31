@@ -56,6 +56,54 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         }
     }
     private val pendingMotion=java.util.concurrent.atomic.AtomicReference<PendingMotion?>()
+    private class DirectorMotion(val atlas: InstalledAtlasDescriptor, val scene: VideoScene, val clock: Long) {
+        private var ptsUs = -1L
+        private var lastNs = 0L
+        private var advancing = false
+
+        fun observe(newPtsUs: Long, swapNs: Long) {
+            if (newPtsUs == ptsUs || swapNs <= lastNs) return
+            advancing = lastNs > 0L && newPtsUs > ptsUs && swapNs - lastNs <= MAX_GAP_NS
+            ptsUs = newPtsUs
+            lastNs = swapNs
+        }
+
+        fun fresh(nowNs: Long) = advancing && nowNs - lastNs in 0L..MAX_GAP_NS
+        fun invalidate() { ptsUs = -1L; lastNs = 0L; advancing = false }
+
+        private companion object { const val MAX_GAP_NS = 250_000_000L }
+    }
+    @Volatile private var directorMotion: DirectorMotion? = null
+
+    @Synchronized fun directorSceneAdvancing(atlas: InstalledAtlasDescriptor, scene: VideoScene,
+                                            clock: Long, nowNs: Long): Boolean {
+        if (!active || atlasFence.submittedDescriptor() !== atlas || atlas.codecFormatId == null ||
+            scene.atlasGeneration != atlas.generation || scene.sourceRevision != atlas.sourceRevision ||
+            scene.codecFormatId != atlas.codecFormatId) {
+            directorMotion = null
+            return false
+        }
+        val motion = directorMotion
+        if (motion != null && motion.atlas === atlas && motion.scene == scene && motion.clock == clock)
+            return motion.fresh(nowNs)
+        directorMotion = DirectorMotion(atlas,scene,clock)
+        return false
+    }
+
+    @Synchronized fun clearDirectorMotion() { directorMotion = null }
+
+    @Synchronized private fun observeDirectorMotion(motion: DirectorMotion, scene: VideoScene, owner: Any?,
+                                                    identity: FrameIdentity?, swapNs: Long) {
+        if (directorMotion !== motion || owner == null || owner !== surfaceOwner || !active) return
+        if (motion.scene != scene || identity == null || identity.generation != presentationGeneration ||
+            identity.formatId != motion.atlas.codecFormatId || identity.ptsUs < 0 ||
+            identity.latchNs > swapNs || identity.callbackNs > swapNs ||
+            atlasFence.installedSubmissionUs(motion.atlas) != identity.ptsUs) {
+            motion.invalidate()
+            return
+        }
+        motion.observe(identity.ptsUs,swapNs)
+    }
     @Synchronized fun watchCamera(request:app.grandvisor.CameraDecision.Request,atlas:InstalledAtlasDescriptor,
                     windows:Map<Int,String>): kotlinx.coroutines.Deferred<Unit>? {
         if (!active || terminal || !request.awaitingMotion() || windows.size !in 1..10) return null
@@ -135,9 +183,15 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
                                             expectedFps: Float, metrics: SceneFramePacing.Snapshot,
                                             revision: Long, visible: Int = 1, latchContentionDraws: Long = 0L) {
         if (owner == null || surfaceOwner !== owner || !active || revision != pipelineRevision) return
+        val completeCodecWindow = latchContentionDraws == 2L && metrics.latched > 0 &&
+            codecCount == metrics.latched && codecCount == matched &&
+            unmatched == 0L && ambiguous == 0L && duplicate == 0L &&
+            backwardsPts == 0L && reorderedMatches == 0L &&
+            metrics.surfaceTimestampRegressions == 0L && metrics.crossEpochBacksteps == 0L
         pipelineHealth.observe(nowNs, durationNs, expectedFps, metrics.latched,
             metrics.presented, metrics.callbackGaps, metrics.displayGaps, metrics.slowSwaps,
-            metrics.slowDraws, metrics.slowLatches, metrics.unavailableDraws, visible, latchContentionDraws)
+            metrics.slowDraws, metrics.slowLatches, metrics.unavailableDraws, visible, latchContentionDraws,
+            completeCodecWindow)
     }
 
     // The Media3 application looper installs the actual decoder output surface.
@@ -300,8 +354,10 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         val probe = selectionEvidence
         val trace = if (textureSwap) selectionTrace else null
         val motion=pendingMotion.get()
-        if (probe == null && trace == null && motion==null) return
+        val director = directorMotion
+        if (probe == null && trace == null && motion==null && director == null) return
         val identity = frameIdentity(owner,latchNs)
+        if (director != null) observeDirectorMotion(director,scene,owner,identity,swapNs)
         if (motion!=null && motion.observe(scene,identity,swapNs,owner!=null &&
                 atlasFence.attachedTo(owner,motion.atlas)) && pendingMotion.compareAndSet(motion,null)) {
             motion.finished.complete(Unit)
@@ -550,6 +606,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
     @Synchronized fun reset() {
         pendingMotion.getAndSet(null)?.retire()
+        directorMotion = null
         if (swapNs > 0L) outputBreaks++
         swapNs = 0L
         gapNs = 0L

@@ -7,6 +7,73 @@ import org.junit.Test
 import kotlinx.coroutines.*
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun localDirectorNeedsTwoAdvancingDrawsForTheExactInstalledScene() {
+        val correlation = SceneCodecTimestampCorrelation { 0L }
+        val surface = Any()
+        val atlas = InstalledAtlasDescriptor(Any(),listOf("main","driver"),640,180,640,184,
+            2,320,184,320,180,emptyList(),50.0,"programme")
+        val scene = atlas.scene(640f,180f,listOf(
+            VideoWindow(1,0,0f,0f,320f,180f,0f),
+            VideoWindow(2,1,320f,0f,320f,180f,0f)))
+        val fence = correlation.atlasFence
+        correlation.attach(surface)
+        fence.install(atlas)
+        assertTrue(fence.attach(surface,atlas.generation))
+        assertTrue(fence.acknowledgeOutput(surface))
+
+        fun draw(ptsUs: Long, sampled: VideoScene = scene): Long {
+            val release = ptsUs * 1_000L
+            val latch = release + 2L
+            val swap = release + 3L
+            fence.codecFrame(atlas.codecFormatId,640,184,ptsUs,release,release - 1L)
+            correlation.onCodecFrame(ptsUs,release,release - 1L,atlas.codecFormatId)
+            correlation.onTextureLatched(surface,release,latch)
+            assertTrue(fence.allows(surface,atlas.generation,release,latch))
+            assertTrue(fence.recordSubmission(surface,atlas.generation,latch))
+            correlation.observeSelectionSubmission(sampled,1L,swap,surface,latch)
+            return swap
+        }
+
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,5L,draw(20_000L)))
+        val first = draw(40_000L)
+        correlation.observeSelectionSubmission(scene,1L,first+1L,surface,first-1L)
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,5L,first+1L))
+        val second = draw(60_000L)
+        assertTrue(correlation.directorSceneAdvancing(atlas,scene,5L,second))
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,5L,second+251_000_000L))
+        val wrongWindow = scene.copy(windows = scene.windows.take(1))
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,5L,draw(80_000L,wrongWindow)))
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,5L,draw(100_000L)))
+        assertTrue(correlation.directorSceneAdvancing(atlas,scene,5L,draw(120_000L)))
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,6L,120_000_004L))
+        correlation.detach(surface)
+        assertFalse(correlation.directorSceneAdvancing(atlas,scene,6L,120_000_005L))
+    }
+
+    @Test fun latchRetriesRequireExactCorrelationsFromTheActiveCodecWindow() {
+        val pacing = SceneFramePacing()
+        val metrics = pacing.snapshotAndReset().copy(latched = 251L, presented = 251L, unavailableDraws = 2L)
+        val now = 10_000_000_000L
+        val interval = 5_014_937_758L
+        for (complete in listOf(true, false)) {
+            val correlation = SceneCodecTimestampCorrelation { 0L }
+            val surface = Any()
+            correlation.attach(surface)
+            val revision = correlation.pipelineWindowRevision(surface)
+            repeat(251) { frame ->
+                val ptsUs = 1_000_000L + frame * 20_000L
+                val releaseNs = 2_000_000_000L + frame * 20_000_000L
+                correlation.onCodecFrame(ptsUs, releaseNs, releaseNs - 1L)
+                if (complete || frame != 250)
+                    correlation.onTextureLatched(surface, releaseNs, releaseNs + 1L)
+            }
+            correlation.recordPipelineWindow(surface, now, interval, 50f, metrics, revision,
+                latchContentionDraws = 2L)
+            assertEquals(!complete, correlation.underPressure(now))
+            assertFalse(correlation.allowsAcceleratedOutput(now))
+        }
+    }
+
     @Test fun resetAndTimeoutRetireOnlyTheExactCommittedCameraWatch() {
         val correlation = SceneCodecTimestampCorrelation { 0L }
         val input = Any()
