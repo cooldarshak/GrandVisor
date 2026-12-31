@@ -262,5 +262,8 @@ internal data class CameraRequest(
     private val locator:String, val height:Int, val parentUs:Long, val durationUs:Long,
     val draft:Boolean=false
 ) {
+    val hasMediaParent get() = durationUs > 0L
+    fun prerequisites() = if (hasMediaParent) copy(parentUs = -1L, durationUs = 0L) else this
+
     override fun toString()="CameraRequest(driver=${channel.racingNumber},height=$height)"
 }

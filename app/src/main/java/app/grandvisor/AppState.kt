@@ -19882,8 +19882,9 @@ class AppState(
     // composition setup. This worker never owns a player, a cut or the
     // programme. The ordinary path may join its exact authorized flight.
     private val selectedInputs = CameraInputBroker { key, state, elapsed ->
-        key.channel.racingNumber?.let { directorCoverageRequests.transfer(key.epoch, it.toString(), key,
-            state, android.os.SystemClock.elapsedRealtime()) }
+        if (key.hasMediaParent) key.channel.racingNumber?.let {
+            directorCoverageRequests.transfer(key.epoch, it.toString(), key, state, android.os.SystemClock.elapsedRealtime())
+        }
         if (DiagnosticLogs.recording) logCameraSpan("A11_WORKER driver=${key.channel.racingNumber} " +
             "epoch=${key.epoch} startUs=${key.parentUs} state=$state elapsedMs=$elapsed")
     }
@@ -19941,9 +19942,10 @@ class AppState(
         val current=graph.catchUpMediaWindow(at)
         val upcoming=graph.nextPickerMediaWindow(at,1f)
         val estimate=graph.recentCameraReadMs()
-        val target=CameraDemand.deliveryParent(at,current,upcoming,estimate,tiles.size) ?: return emptySet()
+        val target=CameraDemand.deliveryParent(at,current,upcoming,estimate,tiles.size)
         if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-            "A11_WINDOW stage=$stage trace=${trace?.id} readMs=$estimate parent=${target.positionMs} remainingMs=${target.positionMs+target.durationUs/1000-at} lanes=${tiles.size}")
+            "A11_WINDOW stage=$stage trace=${trace?.id} readMs=$estimate parent=${target?.positionMs ?: -1L} " +
+                "remainingMs=${target?.let { it.positionMs+it.durationUs/1000-at } ?: -1L} lanes=${tiles.size}")
         val draft=FeedPicker(content,"Camera").apply { selected.addAll(channels) }
         val base=tiles.size
         val preparing=MediaOriginRecovery.preparationReads.get()
@@ -19977,6 +19979,10 @@ class AppState(
         if (offers.isEmpty()) return emptySet()
         idleHeaderWorkers.retain { label -> offers.any { it.third.label==label } }
         val route=cameraOutput().route
+        fun supply(feed: F1DashFeedCapture.Feed, height: Int) = target?.let {
+            cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
+                it.programmeStartUs,it.durationUs,System.nanoTime())?.state
+        }
         // Keep the same transfer through Apply and across a compatible
         // layout replacement. A changed media identity cannot adopt it.
         var openSlots=room
@@ -19987,19 +19993,21 @@ class AppState(
             // not identify the requested slot. Use the same label as capture.
             val lane=trace?.requestedLane(feed.label) ?: offerIndex
             val key=CameraRequest(content,channel,director,epoch,display,cast,permission.generation,
-                network,mediaScope,feed.manifestUrl,height,target.programmeStartUs,target.durationUs,draft=stage=="CHOICE")
-            val joined=selectedInputs.active(key)
-            val resident=!joined && cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
-                target.programmeStartUs,target.durationUs,System.nanoTime())?.state==
+                network,mediaScope,feed.manifestUrl,height,target?.programmeStartUs ?: -1L,
+                target?.durationUs ?: 0L,draft=stage=="CHOICE")
+            val joined=key.hasMediaParent && selectedInputs.active(key)
+            val resident=!joined && supply(feed,height)==
                     app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT
+            val prerequisitesJoined = !resident && !joined && selectedInputs.activePrerequisites(key)
             val manualPending=director && cameraDecisions.higherPriorityPending(content,epoch,2)
-            val acquisition=CameraDecision.acquisition(resident,joined,openSlots,director,manualPending)
+            val acquisition=CameraDecision.acquisition(resident,joined || prerequisitesJoined,openSlots,director,manualPending)
             if (acquisition==2) {
-                trace?.let { A12Trace.event(it.id,"joined",System.nanoTime(),"lane" to lane.toLong()) }
-                if (director) directorCoverageRequests.transfer(epoch, channel.racingNumber.toString(),
+                trace?.let { A12Trace.event(it.id,if (joined) "joined" else "prerequisitesJoined",
+                    System.nanoTime(),"lane" to lane.toLong()) }
+                if (director && joined) directorCoverageRequests.transfer(epoch, channel.racingNumber.toString(),
                     key.copy(director=false), "JOINED", start)
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                    "A7_DISPATCH stage=$stage trace=${trace?.id} lane=$lane result=IN_FLIGHT")
+                    "A7_DISPATCH stage=$stage trace=${trace?.id} lane=$lane result=${if (joined) "IN_FLIGHT" else "PREREQUISITES_IN_FLIGHT"}")
                 covered += channel
                 continue
             }
@@ -20052,8 +20060,7 @@ class AppState(
                         return@selected
                     val job=coroutineContext[Job] ?: return@selected
                     if (!owns()) return@selected
-                    val state=cache.preparedCamera(feed.label,feed.manifestUrl,height,false,mediaScope,
-                        target.programmeStartUs,target.durationUs,System.nanoTime())?.state
+                    val state=supply(feed,height)
                     if (state==app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT) return@selected
                     val charge=2L*PickerWarmSelectionPolicy.videoLimit(height)
                     val lease=app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(charge,
@@ -20097,9 +20104,10 @@ class AppState(
                             }
                             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                                 "A7_DISPATCH stage=$stage driver=${channel.racingNumber} trace=${trace?.id} lane=$lane director=$director route=$route " +
-                                    "height=$height supply=$state parent=${target.positionMs} dispatchMs=${android.os.SystemClock.elapsedRealtime()-start}")
+                                    "height=$height supply=$state parent=${target?.positionMs ?: -1L} dispatchMs=${android.os.SystemClock.elapsedRealtime()-start}")
                             try {
-                                trace?.let { A12Trace.event(it.id,"readStart",System.nanoTime(),"lane" to lane.toLong()) }
+                                trace?.let { A12Trace.event(it.id,if (target != null) "readStart" else "prerequisitesStart",
+                                    System.nanoTime(),"lane" to lane.toLong()) }
                                 capture.warmMetadata(feed,at,height,target,progress,sharedCamera=true) {
                                     job.isActive && owns() && receipt.isCurrent()
                                 }

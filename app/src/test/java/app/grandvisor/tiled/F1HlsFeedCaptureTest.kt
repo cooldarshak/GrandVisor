@@ -4032,6 +4032,7 @@ unsupported-video.m3u8
                     networkScope=networkScope,requireNetworkScope=true))
                 release.countDown()
                 preparation.await()
+                assertTrue(net.requested.none { it.endsWith(".m4s") })
                 foreground.prepareVod(feeds(2),100,"channel-0").use { session ->
                     assertTrue(session.segment(0).isNotEmpty())
                 }

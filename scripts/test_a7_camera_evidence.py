@@ -367,6 +367,17 @@ class DeliveryEvidenceTest(unittest.TestCase):
             self.assertEqual(2, run["coldByController"]["PICKER"]["attempts"])
 
 class A11RegressionTest(unittest.TestCase):
+    def test_early_camera_metadata_is_measured_separately_from_body_reuse(self):
+        counts = report([
+            "A7_DISPATCH stage=CHOICE driver=4 parent=-1 dispatchMs=9",
+            "A7_DISPATCH stage=DETECTION driver=55 parent=1000 dispatchMs=10",
+            "A7_DISPATCH stage=APPLY result=PREREQUISITES_IN_FLIGHT",
+        ])["deliveryLogCounts"]
+        self.assertEqual(2, counts["dispatch"])
+        self.assertEqual(1, counts["prerequisitesDispatch"])
+        self.assertEqual(1, counts["reusedActivePrerequisites"])
+        self.assertNotIn("reusedActiveRequest", counts)
+
     def test_baseline_summaries_keep_scripted_and_ordinary_distinct(self):
         from a7_camera_evidence import cohort
         for times, expected in (

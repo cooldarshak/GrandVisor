@@ -52,6 +52,18 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
         return true
     }
 
+    /** An offer can share metadata before its exact media window is known.
+     * A different parent cannot displace an early read for the right window. */
+    fun activePrerequisites(key: CameraRequest): Boolean {
+        if (key.hasMediaParent) return active(key.prerequisites())
+        val wanted = identity(key.prerequisites())
+        val resource = interests.keys.firstOrNull { current ->
+            identity(current.prerequisites()) == wanted && workers.active(current)
+        } ?: return false
+        interests.getValue(resource).add(key)
+        return true
+    }
+
     fun submit(scope:CoroutineScope,key:CameraRequest,now:Long,limit:Int,
                failed:(Exception)->Unit,run:suspend ()->Unit):Boolean {
         if (scope.coroutineContext[Job]?.isActive == false) return false

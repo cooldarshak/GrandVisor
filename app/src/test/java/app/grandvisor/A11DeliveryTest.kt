@@ -90,6 +90,36 @@ class A11DeliveryTest {
         withTimeout(1000){while (!broker.drained()) yield()}
         assertEquals(1,starts)
     }
+
+    @Test fun selectedPrerequisitesCanBeSharedBeforeAKnownParentWithoutClaimingVideo() = runBlocking<Unit> {
+        val broker = CameraInputBroker()
+        val camera = CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,
+            "net","scope","private",540,55,22)
+        val known = CompletableDeferred<Unit>()
+        try {
+            assertTrue(broker.submit(this,camera.copy(draft=true).prerequisites(),100,1,{throw it}) { known.await() })
+            assertFalse(broker.active(camera))
+            assertFalse(broker.activePrerequisites(camera.copy(scope="other")))
+            assertFalse(broker.activePrerequisites(camera.copy(height=720)))
+            assertTrue(broker.activePrerequisites(camera))
+            broker.retain { !it.draft }
+            assertTrue(broker.activePrerequisites(camera))
+            assertFalse(broker.active(camera))
+        } finally {
+            known.complete(Unit)
+            withTimeout(1_000L) { while (!broker.drained()) yield() }
+        }
+        val body = CompletableDeferred<Unit>()
+        try {
+            assertTrue(broker.submit(this,camera,100,1,{throw it}) { body.await() })
+            assertTrue(broker.activePrerequisites(camera.prerequisites()))
+            assertFalse(broker.activePrerequisites(camera.copy(parentUs=77)))
+        } finally {
+            body.complete(Unit)
+            withTimeout(1_000L) { while (!broker.drained()) yield() }
+        }
+    }
+
     @Test fun dismissingPickerDoesNotCancelAppliedBodyButLastSubscriberDoes() = runBlocking<Unit> {
         val broker=CameraInputBroker()
         val draft=CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,

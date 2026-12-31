@@ -446,10 +446,14 @@ def report(source):
         if "A7_DISPATCH stage=" in line:
             if "dispatchMs=" in line:
                 stages["dispatch"]+=1
+                if re.search(r"\bparent=-1(?:\s|$)", line):
+                    stages["prerequisitesDispatch"] += 1
                 for stage in ("CHOICE","DETECTION","APPLY"):
                     if "stage="+stage+" " in line:
                         stages["requestAt"+stage.title()]+=1
-            if "result=IN_FLIGHT" in line:
+            if "result=PREREQUISITES_IN_FLIGHT" in line:
+                stages["reusedActivePrerequisites"] += 1
+            elif "result=IN_FLIGHT" in line:
                 stages["reusedActiveRequest"]+=1
         if "CAMERA_EARLY_INPUT " in line and "parallelInit=true" in line:
             stages["initOverlap"]+=1
