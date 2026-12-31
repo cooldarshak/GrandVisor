@@ -24156,7 +24156,7 @@ class AppState(
         if (a7Job?.isActive == true || PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running ||
             cameraRecovery.level == CameraLevel.OFF || !isLive && !replayManifestOwner() || !PlanRProduction.prefetch || requested.isEmpty() || !api.hasMultiview ||
             !directorLiveProgrammeHasReserve() || !playing || benchmarkSeekPending ||
-            MediaOriginRecovery.programmeReads.get() != 0 || (!urgent && archiveCompositionStarting) ||
+            !urgent && (MediaOriginRecovery.programmeReads.get() != 0 || archiveCompositionStarting) ||
             protectedCompositionHost?.feed?.recoveringProgramme == true || castBusy || avcRetentionUnderPressure ||
             archiveWorkThermalStatus !in 0..2 || thermal >= 4 || auth != AuthState.SIGNED_IN ||
             castPlaybackHandedOff && (!canDirectPairedAtlas() || castRemoteBuffering ||
@@ -24223,6 +24223,13 @@ class AppState(
                 settings.directorMode == DirectorMode.AUTO && shot.view in settings.directorViews)
         fun current() = authorized() && owners == tiles.map { it.id to it.feed }
         if (!current()) return
+        fun probeAllowed() = cameraRecovery.level >= CameraLevel.METADATA && resourceCurrent() &&
+            directorLiveProgrammeHasReserve() && MediaOriginRecovery.programmeReads.get() == 0
+        suspend fun awaitProbeAdmission(): Boolean {
+            if (urgent && MediaOriginRecovery.programmeReads.get() != 0)
+                MediaOriginRecovery.awaitProgrammeIdle()
+            return probeAllowed()
+        }
         val previous=publishedFeedHandoff?.takeIf {
             it.content==programme.contentId && it.receiver==receiver &&
                 it.resourceCurrent() && now-livePreparedAt in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS
@@ -24247,11 +24254,9 @@ class AppState(
                     val left = deadline - android.os.SystemClock.elapsedRealtime()
                     if (publishedFeedHandoff !== previous || !previous.authorized() ||
                         !current() || channel !in priorCameraDemand || left <= 0L) return@probe
-                    pool.acquire(scope,feed,left) {
+                    pool.acquire(scope,feed,left,beforeOpen={ awaitProbeAdmission() && current() }) {
                         if (publishedFeedHandoff !== previous || !previous.authorized() ||
-                            !current() || channel !in priorCameraDemand ||
-                            cameraRecovery.level < CameraLevel.METADATA ||
-                            !directorLiveProgrammeHasReserve() || MediaOriginRecovery.programmeReads.get() > 0)
+                            !current() || channel !in priorCameraDemand || !probeAllowed())
                             return@acquire null
                         val capture = F1ArchiveFeedCapture(userAgent,token,entitlement,
                             dataSourceFactory=previous.transport,recoveryPriority=OriginRecoveryPriority.PREPARATION)
@@ -24308,25 +24313,18 @@ class AppState(
         livePreparedUntil.clear()
         livePreparedCurrent = ::current
         livePreparation = scope.launch {
-            val slots = pool.permits
             if (fast && DiagnosticLogs.recording) logCameraSpan(
                 "A12_ACQUISITION stage=MANIFEST reserveMs=$allowance limit=$concurrency replay=$replay receiver=$receiver")
             var reused = 0
             suspend fun window(index: Int): app.grandvisor.tiled.PublishedMediaWindow? {
-                var leased=false
                 try {
-                    if (!current() || livePreparedAt != now || MediaOriginRecovery.programmeReads.get() > 0 ||
-                        !directorLiveProgrammeHasReserve()) return null
+                    if (!current() || livePreparedAt != now || !directorLiveProgrammeHasReserve()) return null
                     prepared.probes[feeds[index]]?.takeIf { it.reusable(android.os.SystemClock.elapsedRealtime()) }
                         ?.let { return it.window }
                     val player = owners.getOrNull(index)?.second?.playerOrNull
                         ?.takeIf { !receiver && it.isPlaying && it.isCurrentMediaItemLive }
-                    if (player != null) {
-                        slots.acquire()
-                        leased=true
-                        if (!current() || livePreparedAt != now || owners.getOrNull(index)?.second?.playerOrNull !== player)
-                            return null
-                    }
+                    // Media3 already owns this manifest. Reading its
+                    // snapshot needs no network permit.
                     val manifest = player?.currentManifest
                     val format = player?.videoFormat
                     if (manifest != null && format != null) {
@@ -24340,20 +24338,16 @@ class AppState(
                             return active
                         }
                     }
-                    if (leased) {
-                        leased=false
-                        slots.release()
-                    }
                     val feed=feeds[index]
                     val left=PickerWarmSelectionPolicy.PICKER_BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-now)
-                    return pool.acquire(scope,feed,left) {
+                    return pool.acquire(scope,feed,left,beforeOpen={
+                        awaitProbeAdmission() && publishedFeedHandoff?.pool===pool
+                    }) {
                         if (index>=owners.size && jitterMs>0) {
                             logCameraSpan("A12_JITTER kind=MANIFEST lane=$index ms=$jitterMs")
                             kotlinx.coroutines.delay(jitterMs)
                         }
-                        if (cameraRecovery.level < CameraLevel.METADATA ||
-                            !resourceCurrent() || publishedFeedHandoff?.pool!==pool ||
-                            !directorLiveProgrammeHasReserve() || MediaOriginRecovery.programmeReads.get()>0)
+                        if (!probeAllowed() || publishedFeedHandoff?.pool!==pool)
                             return@acquire null
                         val capture=F1ArchiveFeedCapture(userAgent,token,entitlement,dataSourceFactory=transport,
                             recoveryPriority=OriginRecoveryPriority.PREPARATION)
@@ -24361,7 +24355,6 @@ class AppState(
                     }?.takeIf { current() && publishedFeedHandoff===prepared }
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                 catch (_: Exception) { return null }
-                finally { if (leased) slots.release() }
             }
             kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
                 if (replay) {

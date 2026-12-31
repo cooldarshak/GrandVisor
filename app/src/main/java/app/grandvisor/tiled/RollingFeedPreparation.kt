@@ -227,7 +227,8 @@ internal class PublishedReadPool(limit: Int,
     }
 
     suspend fun acquire(owner: CoroutineScope, feed: F1DashFeedCapture.Feed,
-                        budgetMs: Long, load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
+                        budgetMs: Long, beforeOpen: (suspend () -> Boolean)? = null,
+                        load: suspend () -> RollingFeedPreparation?): PublishedMediaWindow? {
         if (closed || budgetMs <= 0 || owner.coroutineContext[Job]?.isActive == false) return null
         currentCoroutineContext().ensureActive()
         val registered = nowMs()
@@ -245,6 +246,10 @@ internal class PublishedReadPool(limit: Int,
                 var result: RollingFeedPreparation? = null
                 try {
                     val completed = withTimeoutOrNull(remaining(registered, budgetMs, nowMs())) {
+                        // Only a new producer waits. Exact joins and reusable
+                        // offers do not spend a worker or wait for the programme.
+                        // Waiting for a programme read also takes no permit.
+                        if (beforeOpen?.invoke() == false) return@withTimeoutOrNull false
                         permits.acquire()
                         try {
                             if (!closed && pending[key] === fresh &&

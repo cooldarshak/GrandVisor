@@ -236,6 +236,53 @@ class RollingFeedPreparationTest {
         pool.close()
     }
 
+    @Test fun programmeWaitKeepsTheSharedProducerWithoutHoldingAPermit() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val owner = this
+        val waiting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        var opened = 0
+        val first = async {
+            pool.acquire(owner,programme,2_500L,beforeOpen={
+                waiting.complete(Unit)
+                resume.await()
+                true
+            }) {
+                opened++
+                object : RollingFeedPreparation {
+                    override val window = this@RollingFeedPreparationTest.window
+                    override fun reusable(nowMs: Long) = true
+                    override fun close() = Unit
+                }
+            }
+        }
+        withTimeout(1_000) { waiting.await() }
+        assertEquals(1,pool.permits.availablePermits)
+        val joined = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner,programme,2_500L,beforeOpen={ error("unexpected second waiter") }) {
+                error("duplicate request")
+            }
+        }
+        assertEquals(0,opened)
+        resume.complete(Unit)
+        assertSame(window,first.await())
+        assertSame(window,joined.await())
+        assertEquals(1,opened)
+        pool.close()
+    }
+
+    @Test fun programmeWaitDoesNotExtendTheOriginalProbeDeadline() = runBlocking<Unit> {
+        var now = 1_000L
+        val pool = PublishedReadPool(1) { now }
+        val expired = pool.acquire(this,programme,500L,beforeOpen={
+            now += 500L
+            true
+        }) { error("expired probe reached the network") }
+        assertNull(expired)
+        assertEquals(1,pool.permits.availablePermits)
+        pool.close()
+    }
+
     @Test fun producerCannotPublishLateEvenWhenTheManifestRemainsReusable() = runBlocking<Unit> {
         var now = 1_000L
         var closed = 0
