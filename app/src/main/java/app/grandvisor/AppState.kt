@@ -762,10 +762,13 @@ class AppState(
             }
         } else if (scene.sourceRevision != rolling.descriptor.sourceRevision) return
         rolling.submitted = scene
-        rolling.publication?.let { binding ->
+        val publication = rolling.publication
+        if (publication != null && !publication.request.current()) {
             rolling.publication = null
-            if (rolling.descriptor.sourceRevision == scene.sourceRevision)
-                observeLocalRevision(binding,host,rolling.descriptor,scene,scene.sourceRevision)
+        } else if (publication != null && rolling.descriptor.sourceRevision == scene.sourceRevision &&
+            matchesPublishedLanes(scene, rolling.sourceLabels)) {
+            rolling.publication = null
+            observeLocalRevision(publication,host,rolling.descriptor,scene,scene.sourceRevision)
         }
         observeSolvedLayout(host,rolling.descriptor,scene)
         if (directorCoverageFeeds.isNotEmpty() || directorPitFeeds.isNotEmpty())
@@ -793,6 +796,14 @@ class AppState(
         }
     }
 
+    private fun captureRollingCameraPublication(selected: List<Tile>): CameraPublication? {
+        val binding = cameraBinding ?: return null
+        val request = binding.request
+        if (castPlaybackHandedOff || request.layoutOnly || request.route != CameraPlaybackOwner.PROTECTED_ATLAS ||
+            selected.any { it.contentId != request.content }) return null
+        return binding.takeIf { it.matches(request.content,hudClockEpoch,selected.map { tile -> tile.channel },null) }
+    }
+
     private fun publishInstalledRollingScene(
         host: FeedPlayer,
         labels: List<String>,
@@ -800,6 +811,7 @@ class AppState(
         selected:List<Tile>,
         mapping:InstalledClearTileBinding,
         sourceQualities: List<VideoQuality>,
+        publication: CameraPublication?,
     ): app.grandvisor.scene.InstalledAtlasDescriptor {
         val geometry = layout.geometry
         check(mapping.matches(selected.map{it.id to it.feed.sourceStream.profileLabel})) {
@@ -816,8 +828,8 @@ class AppState(
         val binding=InstalledSceneBinding(descriptor,mapping,presentation)
         protectedDirectorSubmission = null
         protectedRollingScene=ProtectedRollingScene(descriptor,layout,binding,sourceQualities.toList()).also { rolling ->
-            rolling.publication = cameraBinding?.takeIf { edit ->
-                selected.isNotEmpty() && selected.all { it.contentId == edit.request.content } &&
+            rolling.publication = publication?.takeIf { edit ->
+                cameraBinding === edit && selected.all { it.contentId == edit.request.content } &&
                     edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null) &&
                     edit.request.stageRevision(descriptor.sourceRevision, remote=false)
             }?.also { expirePublication(it, localCameraReceiptTimeoutMs, descriptor.sourceRevision) }
@@ -17535,6 +17547,7 @@ class AppState(
         if (handoffOutput != null && (!protectedRollingSceneActive || !ownsProtectedPlaybackOutput(handoffOutput))) return
         val directorDraft = directorEdit?.draft.orEmpty()
         val selectedTiles = tiles.filter { it.contentId == contentId && it.id !in retiringIds } + directorDraft
+        val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
         if (directorEdit != null && (!directorEdit.admission.canStart() ||
                 selectionTransitions.currentEpoch() != directorEdit.epoch)) return
         if (pendingRemoval) {
@@ -17798,7 +17811,8 @@ class AppState(
                     throw kotlinx.coroutines.CancellationException("Wireless receiver handback is no longer current")
             }
             if (directorEdit != null && !directorEdit.committed) {
-                if (selectionTransitions.currentEpoch() != directorEdit.epoch)
+                if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
+                    localPublication?.request?.let { it.priority == 2 && !it.current() } == true)
                     throw kotlinx.coroutines.CancellationException("Protected Director selection superseded")
                 directorEdit.admission.requireCurrent(armed = directorArmed)
             }
@@ -18478,7 +18492,8 @@ class AppState(
                         // after orientation changes and repeated seek/restarts.
                         recordProtectedRenditions(labels, window)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                        val installed = publishInstalledRollingScene(host.feed, labels, scene, selectedTiles, rollingTileBinding, selectedQualities)
+                        val installed = publishInstalledRollingScene(host.feed, labels, scene, selectedTiles,
+                            rollingTileBinding, selectedQualities, localPublication)
                         installedRepresentationId = installed.codecFormatId
                         if (directorEdit != null && !directorEdit.manualBatch)
                             protectedDirectorSubmission = installed to selectedTiles.map { it.id }.toSet()
@@ -18845,7 +18860,8 @@ class AppState(
                         if (playbackWork.capture === capture) recordProtectedRenditions(labels, updated)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, writer.offeredSourceDimensions)
                         if (geometryChanged && !inPlace) {
-                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, nextLayout, selectedTiles, rollingTileBinding, selectedQualities).codecFormatId
+                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, nextLayout, selectedTiles,
+                                rollingTileBinding, selectedQualities, localPublication).codecFormatId
                             android.util.Log.i("GrandVisorSingleDecoder", "F1_PROTECTED_SCENE_GEOMETRY_CHANGED atlas=" +
                                 nextLayout.atlasWidth + "x" + nextLayout.atlasHeight + " replacement=VALIDATED_SOURCE")
                         }
@@ -19107,6 +19123,7 @@ class AppState(
             return
         }
         val selectedTiles = labels.map { byLabel.getValue(it) }
+        val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
         val rollingTileBinding=try {
             InstalledClearTileBinding(labels,selectedTiles.map{it.id to it.feed.sourceStream.profileLabel})
         } catch(_:IllegalArgumentException) {
@@ -19202,6 +19219,7 @@ class AppState(
                 throw kotlinx.coroutines.CancellationException("Retained live programme superseded")
             if (directorEdit != null && !directorEdit.committed) {
                 if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
+                    localPublication?.request?.let { it.priority == 2 && !it.current() } == true ||
                     !ownsProtectedPlaybackOutput(directorEdit.output))
                     throw kotlinx.coroutines.CancellationException("Protected live Director selection superseded")
                 directorEdit.admission.requireCurrent(armed = liveInstallAttempted)
@@ -19374,7 +19392,8 @@ class AppState(
                                 directorEdit.committed = true
                             }
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
+                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
+                                rollingTileBinding, liveQualities, localPublication).codecFormatId
                             composedPlaybackStarted = true
                             prepareLivePrefixes.set(false)
                             archiveCompositionStarting = false
@@ -19428,7 +19447,8 @@ class AppState(
                                 check(protectedCompositionHost===host)
                                 recordProtectedRenditions(labels,outputWindow)
                                 if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
+                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
+                                    rollingTileBinding, liveQualities, localPublication).codecFormatId
                                 singleDecoderFallbackTileId=null
                                 archiveCompositionStarting=false
                                 composedPlaybackStarted=true
@@ -19470,7 +19490,8 @@ class AppState(
                             if (playbackWork.capture === capture) recordProtectedRenditions(labels, outputWindow)
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                             if (geometryChanged && !inPlace) {
-                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities).codecFormatId
+                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
+                                    rollingTileBinding, liveQualities, localPublication).codecFormatId
                                 firstFrameDeadline = android.os.SystemClock.elapsedRealtime() + 15_000L
                                 android.util.Log.i("GrandVisorSingleDecoder", "F1_LIVE_SCENE_GEOMETRY_CHANGED atlas=" +
                                     layout.atlasWidth + "x" + layout.atlasHeight + " replacement=VALIDATED_SOURCE")

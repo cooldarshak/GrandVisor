@@ -4041,6 +4041,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("owner.presentation === externalDisplayOutput", owner)
         self.assertIn("it.supportsProtectedEdits()", owner)
 
+    def test_protected_rolling_capture_cannot_publish_a_newer_camera_request(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        publisher = sender.split("private fun publishInstalledRollingScene(", 1)[1].split("private fun sameRollingAtlasGeometry(", 1)[0]
+        self.assertIn("publication: CameraPublication?", publisher)
+        self.assertIn("cameraBinding === edit", publisher)
+        self.assertNotIn("cameraBinding?.takeIf", publisher)
+        receipt = sender.split("internal fun onRollingSceneSubmitted(", 1)[1].split("private fun captureRollingCameraPublication(", 1)[0]
+        self.assertLess(receipt.index("matchesPublishedLanes(scene, rolling.sourceLabels)"), receipt.index("observeLocalRevision("))
+        for start, binding in (("startRollingArchiveSingleDecoderComposition", "selectedQualities"), ("startRealF1DashCapture", "liveQualities")):
+            attempt = sender.split("private fun " + start + "(", 1)[1]
+            capture = attempt.index("captureRollingCameraPublication(selectedTiles)")
+            ownership = attempt.index("localPublication?.request?.let { it.priority == 2 && !it.current() }")
+            publish = attempt.index("rollingTileBinding, " + binding + ", localPublication)")
+            self.assertLess(capture, ownership)
+            self.assertLess(ownership, publish)
+
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"
         capture = contents(base + "tiled/F1HlsFeedCapture.kt")
