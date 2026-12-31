@@ -940,6 +940,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             class PendingPrior(val phase: java.util.concurrent.atomic.AtomicInteger, val schedule: () -> Unit)
             val retryPrior = java.util.concurrent.atomic.AtomicReference<PendingPrior?>()
             val waiting = LinkedHashMap<Int, Pair<LoadedVod, ArchiveCameraInit<CameraMap>>>()
+            var selectedRefillWait: kotlinx.coroutines.Job? = null // waiting
             val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
             // #196: a two-feed edit reused the incoming body, then waited
             // another full transfer for its missing clock parent. The two
@@ -1077,22 +1078,40 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         app.grandvisor.MediaOriginRecovery.programmeReads.get(),
                         app.grandvisor.MediaOriginRecovery.preparationReads.get(), ownedReads.get(),
                         remaining(), initialThermalStatus)
+                    val programmeAtAdmission = app.grandvisor.MediaOriginRecovery.programmeReads.get()
                     val idle = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
-                        remaining(), app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
+                        remaining(), programmeAtAdmission, initialThermalStatus)
                     // Queued prerequisites cannot consume more than the
                     // active worker limit. Keep a lane for programme refill.
-                    fun selected(lane:LoadedVod) = !speculativeMetadata && currentReserve!=null &&
+                    fun selected(lane: LoadedVod, programmeReads: Int = app.grandvisor.MediaOriginRecovery.programmeReads.get()) =
+                        !speculativeMetadata && currentReserve != null &&
+                        programmeRecovery?.active(android.os.SystemClock.elapsedRealtime()) != true &&
                         (ArchiveCameraInit.extraSelectedRoom(editCapacity,workers,remaining(),incoming.size,
                             lane.offer.format?.height,initialThermalStatus,
-                            app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                            programmeReads,
                             app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get()) ||
                         ArchiveCameraInit.selectedOverlap(if (pairRoom(pairHeight)) 4 else minOf(workers,workerLimit),active.get(),
-                            app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                            programmeReads,
                             app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get(),
                             remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height))
                     val ordinarySlots = if (idle == 0 && spare()) 1 else idle
-                    val selectedOnly = ordinarySlots==0 && selected(waiting.values.first().first)
+                    val selectedOnly = ordinarySlots==0 && selected(waiting.values.first().first, programmeAtAdmission)
                     val slots = if (selectedOnly) 1 else ordinarySlots
+                    // The selected map may remain blocked after a programme
+                    // refill releases its socket. Re-enter normal admission
+                    // once on that edge, even if no metadata worker finishes.
+                    if (slots == 0 && incoming.size == 1 && selectedRefillWait == null &&
+                        programmeAtAdmission > 0 &&
+                        selected(waiting.values.first().first, programmeReads = 0)) {
+                        val (index, pending) = waiting.entries.first()
+                        selectedRefillWait = overlapOwner.launch {
+                            app.grandvisor.MediaOriginRecovery.awaitProgrammeIdle()
+                            synchronized(waiting) {
+                                coroutineContext.ensureActive()
+                                if (waiting[index] === pending) overlapIncoming(null, active, workers)
+                            }
+                        }
+                    }
                     // Completed reads retain their cancellation handles but no
                     // longer consume a lane in a multi-camera edit.
                     while (earlyReads.count { !it.isCompleted } < slots && waiting.isNotEmpty()) {
@@ -1166,7 +1185,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                         spareRead = { !limited && slots == 1 && spare() },
                                         bodyAdmission = if (limited) ({ selected(lane) }) else null,
                                         selectedRetentionContext = productionContext.takeUnless { speculativeMetadata }) {
-                                        task?.isActive == true && editNetwork == metadataScope()
+                                        task?.isActive == true && editNetwork == metadataScope() &&
+                                            programmeRecovery?.active(android.os.SystemClock.elapsedRealtime()) != true
                                     }
                                 }
                             } catch (cancel: CancellationException) { throw cancel }
@@ -1475,7 +1495,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             }.also { earlyReads.add(it) }
                         }
                     } else runInterruptible(Dispatchers.IO) { preparedSession.prepare(probePosition,observedClock) }
-                    earlyReads.forEach { it.cancel() }
+                    synchronized(waiting) {
+                        selectedRefillWait?.cancel()
+                        earlyReads.forEach { it.cancel() }
+                        waiting.clear()
+                    }
                     programmeTask.get()?.cancel()
                     val probeReadyMs = android.os.SystemClock.elapsedRealtime()
                     // Optional catch-up shares the existing bounded prefetch lane

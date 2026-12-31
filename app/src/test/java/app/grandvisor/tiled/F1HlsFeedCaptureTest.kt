@@ -1709,7 +1709,13 @@ seg.m4s
         } finally { capture.reset() }
     }
 
-    @Test fun selectedBodyCanOpenWhileItsInitIsStillBlockedOnAMeasuredPair() = runBlocking<Unit> {
+    @Test fun selectedBodyCanOpenWhileItsInitIsStillBlockedOnAMeasuredPair() =
+        verifySelectedBodyOverlapsInit(refill = false)
+
+    @Test fun selectedBodyResumesOnProgrammeReleaseWhileInitIsStillBlocked() =
+        verifySelectedBodyOverlapsInit(refill = true)
+
+    private fun verifySelectedBodyOverlapsInit(refill: Boolean) = runBlocking<Unit> {
         val directory = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
         assumeTrue(directory != null)
         val context = org.robolectric.RuntimeEnvironment.getApplication()
@@ -1732,14 +1738,23 @@ seg.m4s
         val net = Network(files)
         val initOpened = java.util.concurrent.CountDownLatch(1)
         val bodyOpened = java.util.concurrent.CountDownLatch(1)
+        val refillArmed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val refillReleased = java.util.concurrent.atomic.AtomicBoolean(false)
+        val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads
+        fun releaseRefill() {
+            if (refillArmed.get() && refillReleased.compareAndSet(false, true))
+                app.grandvisor.MediaOriginRecovery.releaseRead(programmeReads)
+        }
         net.beforeOpen = { spec ->
             when (spec.uri.path) {
+                "/f1/video.m3u8" -> if (refill && refillArmed.compareAndSet(false, true)) programmeReads.incrementAndGet()
                 "/f1/init.mp4" -> {
                     initOpened.countDown()
                     assertTrue("The selected body did not start with init blocked",bodyOpened.await(5,java.util.concurrent.TimeUnit.SECONDS))
                 }
                 "/f1/s0.m4s" -> {
                     assertTrue(initOpened.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    if (refill) assertTrue("The programme still owned its transport slot", refillReleased.get())
                     bodyOpened.countDown()
                 }
             }
@@ -1759,15 +1774,29 @@ seg.m4s
             // Stop at the clock handoff so this JVM fixture checks acquisition
             // without requiring Android's native decoder.
             val stopAtHandoff = java.io.IOException("Fixture reached clock handoff")
-            val result = runCatching {
-                capture.prepareVod(feeds(2),0,"channel-0",preferredHeight = 540,preferredHeights = heights,
-                    exactHeights = heights,incumbentLabels = setOf("channel-0"),initialThermalStatus = 0,
-                    programmeReserveMs = 10_000L,currentReserve = { 10_000L },earlyWindow = { target },
-                    startupClock = { throw stopAtHandoff },startupContext = context).close()
+            val result = kotlinx.coroutines.coroutineScope {
+                val attempt = async {
+                    runCatching {
+                        capture.prepareVod(feeds(2),0,"channel-0",preferredHeight = 540,preferredHeights = heights,
+                            exactHeights = heights,incumbentLabels = setOf("channel-0"),initialThermalStatus = 0,
+                            programmeReserveMs = 10_000L,currentReserve = { 10_000L },earlyWindow = { target },
+                            startupClock = { throw stopAtHandoff },startupContext = context).close()
+                    }
+                }
+                if (refill) {
+                    val waiting = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        initOpened.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    assertTrue("Selected init did not reach its gate", waiting)
+                    assertTrue(refillArmed.get())
+                    releaseRefill()
+                }
+                attempt.await()
             }
             assertSame(stopAtHandoff,result.exceptionOrNull())
             assertEquals(0L,bodyOpened.count)
         } finally {
+            releaseRefill()
             incumbent.reset()
             capture.reset()
             cache.clear()
