@@ -30,6 +30,7 @@ internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, pri
     private val states=AtomicIntegerArray(count)
     private val exited=CountDownLatch(count)
     private var sealed=false
+    private var localResults=0
     private companion object {const val NEW=0;const val QUEUED=1;const val RUNNING=2;const val EXITED=3}
 
     private fun retire(index:Int,prior:Int) {
@@ -56,6 +57,15 @@ internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, pri
             throw error
         }
     }
+    /** The preparation caller already inspected a cache hit. Record it
+     * with the same source ordering and retirement accounting as a worker. */
+    @Synchronized fun completeLocal(index:Int, value:T) {
+        check(!sealed)
+        require(index in 0 until count && states.compareAndSet(index,NEW,EXITED))
+        localResults++
+        exited.countDown()
+        check(finished.offer { index to value })
+    }
     fun awaitAll(recheckWorkers:(()->Int)?=null,remainingNs:()->Long):List<T> =
         collect(recheckWorkers, false, remainingNs)
 
@@ -65,7 +75,7 @@ internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, pri
         collect(recheckWorkers, true, remainingNs)
 
     private fun collect(recheckWorkers:(()->Int)?, signalled:Boolean, remainingNs:()->Long):List<T>{
-        check(tasks.size==count)
+        check(tasks.size+localResults==count)
         val results=HashMap<Int,T>(count)
         while(results.size<count){
             var completed=finished.poll()

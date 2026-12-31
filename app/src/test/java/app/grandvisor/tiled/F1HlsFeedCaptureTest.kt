@@ -3618,6 +3618,64 @@ unsupported-video.m3u8
         }
     }
 
+    @Test fun retainedCameraInputsAreAvailableBeforeTheOnlyNetworkReadReturns() = runBlocking<Unit> {
+        val files = archiveSwitchInputs(groupCount=3)
+        val net = Network(files)
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=true)
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val network = Any()
+        val trace = app.grandvisor.SelectionPresentationTrace(43,1,System.nanoTime(),
+            setOf("channel-0","channel-1","channel-2"),null)
+        val primary = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={network})
+        val addition = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={network},actionTrace=trace)
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val device = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        try {
+            primary.prepareVod(feeds(2),0,"channel-0",commentary="en").use { source ->
+                source.configureNativeBudget(context)
+                source.prepareHandoffAt(2_000L)
+            }
+            addition.prepareVod(feeds(3),0,"channel-0",commentary="en").use { session ->
+                session.configureNativeBudget(context)
+                val incoming = "https://media.test/f2/s1.m4s"
+                val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val release = java.util.concurrent.CountDownLatch(1)
+                net.beforeOpen = { spec ->
+                    if (spec.uri.toString() == incoming && opened.complete(Unit))
+                        check(release.await(6,java.util.concurrent.TimeUnit.SECONDS))
+                }
+                val start = net.requested.size
+                val handoff = async(kotlinx.coroutines.Dispatchers.IO) {
+                    session.prepareHandoffAt(2_000L,cameraChange=true,cameraClock=ArchiveStartupClock(
+                        0,1f,true,true,programmeBufferMs=3_500L,incumbentLabels=setOf("channel-0","channel-1")))
+                }
+                try {
+                    fun residentLanes(): Set<Int> {
+                        val reads = trace.report("IN_PROGRESS").getJSONObject("switchTiming").getJSONArray("reads")
+                        return (0 until reads.length()).mapNotNull {
+                            val read = reads.getJSONObject(it)
+                            read.optInt("lane").takeIf { read.optString("source") == "CACHE" && read.optInt("group") == 1 }
+                        }.toSet()
+                    }
+                    kotlinx.coroutines.withTimeout(3_000L) {
+                        opened.await()
+                        while (residentLanes() != setOf(0,1)) kotlinx.coroutines.delay(5L)
+                    }
+                    assertFalse(handoff.isCompleted)
+                    release.countDown()
+                    handoff.await()
+                    assertTrue(session.segment(1).isNotEmpty())
+                    assertEquals(listOf(incoming),net.requested.drop(start).filter { it.endsWith("/s1.m4s") })
+                } finally { release.countDown() }
+            }
+        } finally { addition.reset(); primary.reset(); cache.clear() }
+    }
+
     @Test fun fifthFeedNeedsOnlyOneNewSegmentWhileFourMatchingReadsAreActive() = runBlocking<Unit> {
         val files = archiveSwitchInputs(groupCount=3)
         val net = Network(files)

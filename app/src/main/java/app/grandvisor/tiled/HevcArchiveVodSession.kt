@@ -4713,10 +4713,8 @@ internal class HevcArchiveVodSession(
         val order=if(planRTrial?.profile==app.grandvisor.PlanRProductionProfile.SOURCE_ORDER)sourceInputs.indices.toList() else fetchOrder.order(
             LongArray(sourceInputs.size){i->sourceUnit(number, i).byteRangeLength},
             IntArray(sourceInputs.size){i->sourceInputs[i].format?.bitrate?:0},groups[number].durationUs,localLanes,incoming)
-        for(i in order){
+        fun loadSource(i: Int, enqueuedNs: Long, residentOnly: Boolean): FetchedFeed? {
             val input=sourceInputs[i]
-            val enqueuedNs = System.nanoTime()
-            batch.submit(i) {
             queueMs[i] = (System.nanoTime() - enqueuedNs) / 1_000_000L
             checkOpen()
             val segment = sourceUnit(number, i)
@@ -4730,6 +4728,7 @@ internal class HevcArchiveVodSession(
                 // changing its bytes. Allow only exact equality with our validated init.
                 val identity = "$i:${map.url}:${map.byteRangeOffset}:${map.byteRangeLength}"
                 if (!compatibleMaps.contains(identity)) {
+                    if (residentOnly) return null
                     if (reuseOnly && cameraPriorIndex?.group==number) throw IOException("Camera initialization changed")
                     if (reuseOnly) throw ArchiveWarmupCancelledException()
                     val alternate = reader.read(UriUtil.resolveToUri(input.playlist.baseUri, map.url),
@@ -4752,10 +4751,14 @@ internal class HevcArchiveVodSession(
             val readStarted = System.nanoTime()
             val network = if (reuseKey != null) fragmentNetworkScope() else null
             val candidate = cameraGroupBeingPrepared == number
-            val scopedRead = candidate || seek?.rewindFromUs != null
+            val scopedRead = residentOnly || candidate || seek?.rewindFromUs != null
             var hit=reuseKey?.let { finiteReuse?.fragmentHit(it,fragmentBudget,network,
                 optional=seek==null && speculativeOpen(),rewindFromUs=seek?.rewindFromUs,
                 requireNetworkScope = scopedRead) }
+            // The cache lookup is the proof. A hint can race eviction or a
+            // scope change. In that case only the bounded network lane can
+            // join a flight or start a new read for this source.
+            if (residentOnly && hit == null) return null
             // Only an exact foreground camera candidate can subscribe. A
             // rolling replay often targets an unread IDR inside this parent,
             // so derive the wait from the live cuts, not a fixed 160 ms.
@@ -4854,9 +4857,10 @@ internal class HevcArchiveVodSession(
             }
             if (joined != null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_JOINED_TRANSFER group=$number lane=$i bytes=${joined.size}")
-            if ((reuseOnly || joined != null || (key != null && candidate)) &&
+            if ((residentOnly || reuseOnly || joined != null || (key != null && candidate)) &&
                 (closed || aborted.get() || Thread.currentThread().isInterrupted ||
                     network != fragmentNetworkScope() || transfers !== finiteReuse?.activeTransfers() ||
+                    residentOnly && cacheTicket != finiteReuse?.fragmentTicket() ||
                     productionEpoch != fetchEpoch || (reuseOnly && committedSeek.get() != null))) {
                 hit?.bytes?.fill(0)
                 joined?.fill(0)
@@ -5069,7 +5073,7 @@ internal class HevcArchiveVodSession(
                     if (prefixSupply != null) prefixSupply.deliver(i,cacheHits[i],sharedReads[i],readBytes[i])
                     else acquisition?.received(i,cacheHits[i],sharedReads[i],readBytes[i])
                 }
-                FetchedFeed(bytes,inspected,inspectMs,proof,pickerDelivery?.pickerId ?: hit?.pickerId,
+                return FetchedFeed(bytes,inspected,inspectMs,proof,pickerDelivery?.pickerId ?: hit?.pickerId,
                     pickerDelivery?.epoch ?: hit?.cacheEpoch,cacheHits[i],sharedReads[i])
             } catch(error:Throwable) {
                 workerFailure=error
@@ -5087,7 +5091,26 @@ internal class HevcArchiveVodSession(
                     app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,0L)}
                 retirement.finish()
             }
-        } }
+        }
+            // Submit missing inputs in the normal order. Inspect the
+            // retained lanes on this existing preparation worker while the
+            // socket runs. Opening even one extra request here is forbidden.
+            val inspectResident = preparingCamera && lane === fetchers && planRTrial == null && !reuseOnly &&
+                seek == null && localLanes.isNotEmpty() && localLanes.size < sourceInputs.size &&
+                initialWorkers < sourceInputs.size
+            var inlineCacheHits = 0
+            for (i in order) {
+                val enqueuedNs = System.nanoTime()
+                val local = if (inspectResident && i in localLanes &&
+                    ArchiveFetchDeadline.remainingNs(fetchStartedNs,enqueuedNs) > 0L)
+                    loadSource(i,enqueuedNs,residentOnly=true) else null
+                if (local == null) batch.submit(i) {
+                    checkNotNull(loadSource(i,enqueuedNs,residentOnly=false))
+                } else {
+                    inlineCacheHits++
+                    batch.completeLocal(i,local)
+                }
+            }
             if (lane===fetchers && seek?.successor!=null) warmSeekSuccessor(seek)
             val result = try {
                 val refresh = refreshWorkers
@@ -5128,7 +5151,7 @@ internal class HevcArchiveVodSession(
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "ARCHIVE_VOD_FETCH_DETAIL segment=$number worker=${if (lane === prefetchFetchers) "PREFETCH" else "PLAYBACK"} " +
                     "feedQueueMs=${queueMs.joinToString(",")} feedReadMs=${readMs.joinToString(",")} transportMs=${transportMs.joinToString(",")} " +
-                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} sourceReuseBudget=$fragmentBudget ${finiteReuse?.sourceStats().orEmpty()} workers=${lane.corePoolSize} initialWorkers=$initialWorkers submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
+                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} inlineCacheHits=$inlineCacheHits sourceReuseBudget=$fragmentBudget ${finiteReuse?.sourceStats().orEmpty()} workers=${lane.corePoolSize} initialWorkers=$initialWorkers submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
                     "groupElapsedMs=${(System.nanoTime() - fetchStartedNs) / 1_000_000L}")
             if (transportPhase != null) transportAttempt?.group(transportPhase,number,lane.corePoolSize,order.toList(),
                 cacheHits.count{it},lane===fetchers,queueMs,readMs,System.nanoTime()-fetchStartedNs)

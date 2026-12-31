@@ -24,6 +24,33 @@ class ArchiveFetchBatchTest {
     }
 
     private fun lane()=ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4))
+    @Test fun residentVideoCanCompleteWhileTheOnlyNetworkWorkerIsBlocked() {
+        val pool = ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(3))
+        val batch = ArchiveFetchBatch<String>(pool,3)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            batch.submit(1) {
+                started.countDown()
+                check(release.await(3,TimeUnit.SECONDS))
+                "camera"
+            }
+            assertTrue(started.await(3,TimeUnit.SECONDS))
+            batch.completeLocal(2,"retained")
+            batch.completeLocal(0,"programme")
+            assertThrows(IllegalArgumentException::class.java) { batch.completeLocal(0,"duplicate") }
+            assertEquals(0,pool.queue.size)
+            assertEquals(1L,batch.outstandingWorkers())
+            release.countDown()
+            assertEquals(listOf("programme","camera","retained"),batch.awaitAll { TimeUnit.SECONDS.toNanos(3) })
+            assertEquals(0L,batch.outstandingWorkers())
+        } finally {
+            release.countDown()
+            batch.cancel()
+            pool.shutdownNow()
+        }
+    }
+
     @Test fun cancelledFutureIsNotActualProducerExitAndQueuedWorkNeverStarts(){
         val pool=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4))
         val entered=CountDownLatch(1);val release=CountDownLatch(1)
