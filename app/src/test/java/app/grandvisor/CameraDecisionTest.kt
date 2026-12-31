@@ -1,12 +1,17 @@
 package app.grandvisor
 
 import app.grandvisor.tiled.ArchiveStartupClock
+import app.grandvisor.CameraPlaybackOwner.CLEAR_ATLAS
+import app.grandvisor.CameraPlaybackOwner.GOOGLE_CAST
+import app.grandvisor.CameraPlaybackOwner.GRANDVISOR_CAST
+import app.grandvisor.CameraPlaybackOwner.OTHER
+import app.grandvisor.CameraPlaybackOwner.PROTECTED_ATLAS
 import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
     @Test fun obsoleteLayoutCannotRetireAnotherLayoutOrAZeroLaneCameraEdit() {
-        for (route in 1L..3L) {
+        for (route in CameraPlaybackOwner.entries.filter { it != OTHER }) {
             val decision = CameraDecision { _,_ -> -1 }
             fun layout() = decision.begin(77,8,System.nanoTime(),2,0L,route,layoutOnly=true)
             assertTrue(layout())
@@ -19,8 +24,8 @@ class CameraDecisionTest {
             assertNull(decision.current(77,8))
             assertTrue(layout())
             val completed = requireNotNull(decision.current(77,8))
-            assertTrue(completed.observeRevision(3,route==3L,false))
-            assertTrue(completed.observeRevision(3,route==3L,true))
+            assertTrue(completed.observeRevision(3,route.remote,false))
+            assertTrue(completed.observeRevision(3,route.remote,true))
             assertNull(decision.current(77,8))
             for (priority in 2..3) {
                 assertTrue(layout())
@@ -37,12 +42,14 @@ class CameraDecisionTest {
     }
 
     @Test fun revisionTimeoutReleasesOnlyTheBoundLocalOrReceiverPublication() {
-        for (route in 1L..3L) {
+        for (route in CameraPlaybackOwner.entries.filter { it != OTHER }) {
             val decision = CameraDecision { _, _ -> -1 }
-            val remote = route == 3L
+            val remote = route.remote
             assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 2L, route))
             val edit = requireNotNull(decision.current(77, 8))
+            assertFalse(edit.observeRevision(1, !remote, finished = false))
             assertTrue(edit.observeRevision(1, remote, finished = false))
+            assertFalse(edit.observeRevision(1, remote, finished = false))
             assertTrue(edit.observeRevision(2, remote, finished = false))
             assertFalse(edit.retireRevision(1, remote))
             assertFalse(edit.retireRevision(2, !remote))
@@ -53,6 +60,52 @@ class CameraDecisionTest {
             assertTrue(decision.begin(77, 8, System.nanoTime(), 2, 0L, route, layoutOnly = true))
             assertFalse(edit.retireRevision(2, remote))
             assertNotNull(decision.current(77, 8))
+        }
+    }
+
+    @Test fun connectingACastDeviceDoesNotTakeTheInstalledAtlasFromTheSender() {
+        assertEquals(CLEAR_ATLAS, CameraPlaybackOwner.resolve(false, true, false, false, true))
+        assertEquals(PROTECTED_ATLAS, CameraPlaybackOwner.resolve(false, true, true, true, true))
+        assertEquals(GRANDVISOR_CAST, CameraPlaybackOwner.resolve(true, true, true, true, true))
+        assertEquals(GOOGLE_CAST, CameraPlaybackOwner.resolve(true, true, false, false, true))
+        assertEquals(OTHER, CameraPlaybackOwner.resolve(true, false, false, false, true))
+    }
+
+    @Test fun protectedAndCastPublicationsSendTheirExactOwnershipToRust() {
+        for (route in listOf(PROTECTED_ATLAS, GRANDVISOR_CAST, GOOGLE_CAST)) {
+            val revisions = mutableListOf<List<Long>>()
+            val d = CameraDecision { state, event ->
+                when (event[0]) {
+                    1L -> {
+                        assertEquals(route.wire, event[10])
+                        state[1] = event[2]
+                        state[2] = event[3]
+                        state[3] = event[5]
+                        state[4] = event[5] + 700_000_000L
+                    }
+                    9L, 10L -> revisions += event.slice(5..8)
+                }
+                0
+            }
+            assertTrue(d.begin(77, 8, System.nanoTime(), 3, 2, route))
+            val edit = requireNotNull(d.current(77, 8))
+            assertFalse(edit.observeRevision(6, !route.remote, finished = false))
+            assertTrue(edit.observeRevision(6, route.remote, finished = false))
+            assertFalse(edit.observeRevision(6, !route.remote, finished = true))
+            assertTrue(edit.observeRevision(6, route.remote, finished = true))
+            assertEquals(List(2) { listOf(route.wire, 6L, 77L, 2L) }, revisions)
+        }
+    }
+
+    @Test fun protectedAndReceiverRequestsCannotClaimTheClearVideoQueue() {
+        for (route in listOf(PROTECTED_ATLAS, GRANDVISOR_CAST, GOOGLE_CAST, OTHER)) {
+            val d = CameraDecision { _, _ -> -1 }
+            assertTrue(d.begin(77, 8, System.nanoTime(), 3, 2, route))
+            val snapshot = requireNotNull(d.current(77, 8)).snapshot(8, true, 1, 0, false)
+            assertNull(snapshot.acquire(10, clock, 1_000_000, 2_000_000, 1, 0, 60, true))
+            assertNull(snapshot.plan(clock, 0, 2_000_000, 1, true, 0) { _, _ -> error("Wrong owner") })
+            assertNull(snapshot.armVerified(10, 1_800_000, 2_000_000, clock,
+                listOf(CameraDecision.LaneReceipt(true, false, 1024)), null))
         }
     }
 
@@ -79,7 +132,7 @@ class CameraDecisionTest {
                 0
             }
             val start=System.nanoTime()
-            assertTrue(d.begin(77,8,start,priority,6,1))
+            assertTrue(d.begin(77,8,start,priority,6,CLEAR_ATLAS))
             val edit=requireNotNull(d.current(77,8))
             val shot=edit.snapshot(8,true,1,0,false)
             val original=requireNotNull(shot.acquire(11,clock,2_000_000,3_000_000,1,0,90,true))
@@ -118,7 +171,7 @@ class CameraDecisionTest {
     }
 
     private val owner=CameraDecision()
-    private val request=owner.run { begin(77,8,1_000_000L,2); requireNotNull(current(77,8)) }
+    private val request=owner.run { begin(77,8,1_000_000L,2,route=CLEAR_ATLAS); requireNotNull(current(77,8)) }
     private val snapshot=request.snapshot(8,true,1,0,false)
     private val clock=ArchiveStartupClock(1000,1f,true,true,
         queuedCutsUs=listOf(2_000_000L,1_100_000L,1_800_000L,1_800_000L),
@@ -145,7 +198,7 @@ class CameraDecisionTest {
             }
             0
         }
-        production.begin(77,8,100L,3)
+        production.begin(77,8,100L,3,route=CLEAR_ATLAS)
         val edit=requireNotNull(production.current(77,8))
         val shot=edit.snapshot(8,true,1,0,false)
         fun start()=requireNotNull(shot.acquire(10,clock,1_000_000,2_000_000,1,0,60,true))
@@ -174,7 +227,7 @@ class CameraDecisionTest {
             }
             0
         }
-        assertTrue(d.begin(77, 8, System.nanoTime(), 3, 2, 1))
+        assertTrue(d.begin(77, 8, System.nanoTime(), 3, 2, CLEAR_ATLAS))
         val request = requireNotNull(d.current(77, 8))
         val snapshot = request.snapshot(8, true, 1, 0, false)
         fun arm() = requireNotNull(snapshot.acquire(10, clock, 1_000_000, 2_000_000, 1, 0, 60, true)).also {
@@ -209,13 +262,13 @@ class CameraDecisionTest {
             0
         }
         val signal=System.nanoTime()
-        assertTrue(d.begin(77,8,signal,3,2,1))
+        assertTrue(d.begin(77,8,signal,3,2,CLEAR_ATLAS))
         val manual=requireNotNull(d.current(77,8))
         assertTrue(d.higherPriorityPending(77,8,2,manual.deadline-1))
         assertFalse(d.higherPriorityPending(77,8,2,manual.deadline))
         assertFalse(d.higherPriorityPending(77,9,2,signal))
         assertFalse(d.higherPriorityPending(77,8,3,signal))
-        assertFalse(d.begin(77,8,signal,2,4,1))
+        assertFalse(d.begin(77,8,signal,2,4,CLEAR_ATLAS))
         assertSame(manual,d.current(77,8))
         assertFalse(manual.awaitingMotion())
         assertFalse(manual.finishSubmission(signal,signal+1))
@@ -232,7 +285,7 @@ class CameraDecisionTest {
         assertFalse(manual.awaitingMotion())
         assertNull(d.current(77,8))
         assertEquals(listOf(1L,2L,3L,4L,5L,5L,8L,6L),ops)
-        assertTrue(d.begin(77,8,signal,2,4,1))
+        assertTrue(d.begin(77,8,signal,2,4,CLEAR_ATLAS))
     }
 
     @Test fun refusedReplacementKeepsActiveTransferAndRetirementSnapshot() {

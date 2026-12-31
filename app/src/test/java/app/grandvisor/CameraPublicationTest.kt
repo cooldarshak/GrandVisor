@@ -14,7 +14,7 @@ class CameraPublicationTest {
             val channels = listOf(Channel("Main",1), Channel("Car",2))
             val receiver = Any()
             val now = System.nanoTime()
-            assertTrue(d.begin(11,7,now,priority))
+            assertTrue(d.begin(11,7,now,priority,route=CameraPlaybackOwner.GRANDVISOR_CAST))
             val pub = CameraPublication(requireNotNull(d.current(11,7)),channels,receiver)
             assertTrue(pub.matches(11,7,channels,receiver))
             assertFalse(pub.matches(11,8,channels,receiver))
@@ -25,7 +25,7 @@ class CameraPublicationTest {
             assertTrue(pub.dispatch("load",4,now+700))
             assertNull(pub.receive("load",3,now+800))
             assertNull(pub.receive("load",4,now+600))
-            assertTrue(d.begin(11,7,System.nanoTime(),priority))
+            assertTrue(d.begin(11,7,System.nanoTime(),priority,route=CameraPlaybackOwner.GRANDVISOR_CAST))
             assertNull(pub.receive("load",4,now+900))
             assertFalse(pub.matches(11,7,channels,receiver))
         }
@@ -34,7 +34,7 @@ class CameraPublicationTest {
     @Test fun originalSignalSurvivesRetryAndOnlyOneReceiverReceiptCounts() {
         val d = CameraDecision { _,_ -> -1 }
         val now = System.nanoTime()
-        assertTrue(d.begin(11,7,now,2))
+        assertTrue(d.begin(11,7,now,2,route=CameraPlaybackOwner.GOOGLE_CAST))
         val pub = CameraPublication(requireNotNull(d.current(11,7)),listOf(Channel("Car",2)),Any())
         assertTrue(pub.dispatch("load",1,now+10))
         assertTrue(pub.dispatch("load",2,now+25))

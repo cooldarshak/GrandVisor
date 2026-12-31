@@ -5,6 +5,22 @@ import app.grandvisor.tiled.ArchiveStartupClock
 import app.grandvisor.tiled.ArchiveTimelineSearch
 import java.util.concurrent.atomic.AtomicLong
 
+internal enum class CameraPlaybackOwner(val wire: Long, val remote: Boolean = false) {
+    OTHER(0), CLEAR_ATLAS(1), PROTECTED_ATLAS(2), GRANDVISOR_CAST(3, true), GOOGLE_CAST(4, true);
+
+    companion object {
+        fun resolve(handedOff: Boolean, receiverConnected: Boolean, paired: Boolean,
+                    protectedAtlas: Boolean, clearAtlas: Boolean): CameraPlaybackOwner = when {
+            handedOff && !receiverConnected -> OTHER
+            handedOff && paired -> GRANDVISOR_CAST
+            handedOff -> GOOGLE_CAST
+            protectedAtlas -> PROTECTED_ATLAS
+            clearAtlas -> CLEAR_ATLAS
+            else -> OTHER
+        }
+    }
+}
+
 /** Both Rust decision and shadow event have room for 28 entries. The
  * queues may be unordered or overlap. Scan both without materialising
  * their union, keeping only the earliest distinct unread timestamps. */
@@ -78,10 +94,11 @@ internal class CameraDecision(
     // cut. A delayed callback cannot consume an earlier reservation.
     private var armed: Transfer? = null
 
-    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long, val requiredMask:Long, val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
+    inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long,
+                        val requiredMask:Long, val route:CameraPlaybackOwner,
+                        val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
         @Volatile private var committed=false
         private var observedRevision = -1L
-        private var observedRemote = false
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
         // The renderer callback carries a submission, not proof of continuous
@@ -97,19 +114,15 @@ internal class CameraDecision(
         // request without supplying fabricated local frame or hardware evidence.
         fun observeRevision(revision:Long, remote:Boolean, finished:Boolean):Boolean =
             synchronized(this@CameraDecision) {
-                if (!current() || revision<=0L) return@synchronized false
-                if (finished && (revision != observedRevision || remote != observedRemote) ||
-                    !finished && revision < observedRevision) return@synchronized false
+                if (!current() || revision<=0L || route == CameraPlaybackOwner.OTHER || remote != route.remote)
+                    return@synchronized false
+                if (finished && revision != observedRevision || !finished && revision <= observedRevision)
+                    return@synchronized false
                 if (nativeActive) {
-                    val route = state[46]
-                    if (if (remote) route != 3L else route !in 1L..2L) return@synchronized false
                     if (transition(if (finished) 10L else 9L, id, epoch,
-                            body = longArrayOf(route, revision, content, requiredMask)) != 0) return@synchronized false
+                            body = longArrayOf(route.wire, revision, content, requiredMask)) != 0) return@synchronized false
                 }
-                if (!finished) {
-                    observedRevision = revision
-                    observedRemote = remote
-                }
+                if (!finished) observedRevision = revision
                 if (finished) {
                     freeze(this@Request)
                     armed=null
@@ -120,11 +133,10 @@ internal class CameraDecision(
         // A timed-out picture receipt revokes attribution only. It cannot
         // release a decoder, cancel a transfer or retire a subsequent edit.
         fun retireRevision(revision: Long, remote: Boolean): Boolean = synchronized(this@CameraDecision) {
-            if (!current() || revision <= 0L || revision != observedRevision || remote != observedRemote)
+            if (!current() || revision <= 0L || revision != observedRevision || remote != route.remote)
                 return@synchronized false
             if (nativeActive) {
-                val route = state[46]
-                if (transition(11L, id, epoch, body = longArrayOf(route, revision, content, requiredMask)) != 0)
+                if (transition(11L, id, epoch, body = longArrayOf(route.wire, revision, content, requiredMask)) != 0)
                     return@synchronized false
                 freeze(this@Request)
                 armed = null
@@ -144,17 +156,18 @@ internal class CameraDecision(
     fun higherPriorityPending(content:Long, epoch:Long, priority:Int, nowNs:Long = System.nanoTime()):Boolean =
         current(content,epoch)?.let { it.priority > priority && nowNs < it.deadline } == true
 
-    @Synchronized fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,route:Long=0,
+    @Synchronized fun begin(content:Long,epoch:Long,signal:Long,priority:Int,mask:Long=0,
+                            route:CameraPlaybackOwner=CameraPlaybackOwner.OTHER,
                             layoutOnly:Boolean=false):Boolean {
         if (layoutOnly && (mask != 0L || priority != 2 || active?.layoutOnly == false)) return false
         if (higherPriorityPending(content,epoch,priority)) return false
         if (epoch<0 || signal<=0 || signal>System.nanoTime() || priority !in 2..3 ||
-            mask !in 0L..1023L || route !in 0L..3L) return false
+            mask !in 0L..1023L) return false
         // Prepare on an unowned row. A rejected BEGIN must not retire the
         // committed reader or cancel the outstanding manual transfer.
         val id=serial.incrementAndGet()
         candidate.fill(0)
-        val status=transition(1,id,epoch,signal,priority,content,mask,route,target=candidate)
+        val status=transition(1,id,epoch,signal,priority,content,mask,route.wire,target=candidate)
         if (status>0) return false
         if (status==0 && (candidate[1]!=epoch || candidate[2]!=id || candidate[3]!=signal ||
                 candidate[4]!=signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L)) return false
@@ -168,7 +181,7 @@ internal class CameraDecision(
         state=candidate
         candidate=retired
         active=Request(content,epoch,signal,priority,id,
-            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask,status==0,layoutOnly)
+            signal.coerceAtMost(Long.MAX_VALUE-700_000_000L)+700_000_000L,mask,route,status==0,layoutOnly)
         return true
     }
     fun current(content:Long,epoch:Long) = active?.takeIf { it.content==content && it.epoch==epoch }
@@ -222,7 +235,7 @@ internal class CameraDecision(
         // without treating a cache lookup as a second network delivery.
         fun armVerified(group:Int,cutUs:Long,endUs:Long,clock:ArchiveStartupClock,
                         lanes:List<LaneReceipt>?,original:Transfer?):Transfer? = synchronized(this@CameraDecision) {
-            if (!authorised || decoders!=1 || request.epoch!=epoch || !request.current() ||
+            if (request.route != CameraPlaybackOwner.CLEAR_ATLAS || !authorised || decoders!=1 || request.epoch!=epoch || !request.current() ||
                 !clock.upcomingCameraChange || !clock.advancing || clock.rendererReadUs<0 ||
                 cutUs<=clock.rendererReadUs || cutUs>=endUs || cutUs<=clock.reservedThroughUs ||
                 cutUs<=ArchiveTimelineSearch.msToUs(clock.positionMs)) return@synchronized null
@@ -264,7 +277,8 @@ internal class CameraDecision(
 
         private fun planTransfer(group:Int,clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,busy:Int,
                                  readMs:Long,measured:Boolean,lead:Long):Transfer? {
-            if (!request.current() || !authorised || request.epoch!=epoch || !clock.upcomingCameraChange ||
+            if (request.route != CameraPlaybackOwner.CLEAR_ATLAS || !request.current() || !authorised ||
+                request.epoch!=epoch || !clock.upcomingCameraChange ||
                 !clock.advancing || group<0 || clock.rendererReadUs<0 || clock.positionMs<0) return null
             val speed=kotlin.math.ceil(clock.speed.toDouble()*1000).toLong()
             val estimate=readMs.coerceIn(-1,120000)
@@ -284,7 +298,7 @@ internal class CameraDecision(
         fun plan(clock:ArchiveStartupClock,start:Long,end:Long,workers:Int,resident:Boolean,estimate:Long,
                  invoke:(LongArray,LongArray)->Int = native):Result? {
             val live=active ?: return null
-            if (live!==request || epoch!=request.epoch || !authorised || !clock.advancing ||
+            if (request.route != CameraPlaybackOwner.CLEAR_ATLAS || live!==request || epoch!=request.epoch || !authorised || !clock.advancing ||
                 clock.rendererReadUs<0 || clock.positionMs<0 || !clock.upcomingCameraChange) return null
             val ready=if (estimate in 1..119650 || resident && estimate==0L)
                 estimate+ArchiveCameraChange.QUEUE_LEAD_MS else -1L

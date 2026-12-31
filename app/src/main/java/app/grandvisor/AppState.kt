@@ -264,18 +264,15 @@ class AppState(
     private fun bindSolvedLayout(signal:Long, revision:Long) {
         val content = tiles.firstOrNull()?.contentId ?: return
         if (tiles.any { it.contentId != content } || externalDisplayActive || inPip) return
-        val remote = castPlaybackHandedOff
-        val route = when {
-            remote && receiverIdentity() != null -> 3L
-            protectedRollingSceneActive -> 2L
-            singleDecoderSceneActive -> 1L
-            else -> return
-        }
+        val receiver = receiverIdentity().takeIf { castPlaybackHandedOff }
+        val route = cameraPlaybackOwner(receiver)
+        if (route == CameraPlaybackOwner.OTHER ||
+            !route.remote && !protectedRollingSceneActive && !singleDecoderSceneActive) return
         if (!cameraDecisions.begin(content,hudClockEpoch,signal,2,0L,route,layoutOnly=true)) return
         val request = cameraDecisions.current(content,hudClockEpoch) ?: return
-        val binding = CameraPublication(request,tiles.map { it.channel },if (remote) receiverIdentity() else null)
+        val binding = CameraPublication(request,tiles.map { it.channel },receiver)
         solvedLayout = null
-        if (remote) {
+        if (route.remote) {
             cameraBinding = binding
             expirePublication(binding,15_001L)
         } else if (request.observeRevision(revision,remote=false,finished=false)) {
@@ -12540,6 +12537,10 @@ class AppState(
     }
     private var receiverObservation:ReceiverObservation? = null
     private fun receiverIdentity():Any? = if (localChosen) localConnection else googleCastSession
+    private fun cameraPlaybackOwner(receiver: Any?): CameraPlaybackOwner = CameraPlaybackOwner.resolve(
+        castPlaybackHandedOff, receiver != null, localChosen,
+        protectedRollingSceneActive || controllerSecurity.secure(), singleDecoderSceneActive,
+    )
     private fun receiverMatches(observation:ReceiverObservation):Boolean =
         observation.session === receiverIdentity() && tiles.size == observation.channels.size &&
             tiles.all { it.contentId == observation.trace.contentId } &&
@@ -12548,10 +12549,12 @@ class AppState(
     private var dispatchedTrial: java.lang.ref.WeakReference<CameraTrial>? = null
     private fun matchingReceiverPublication(): CameraPublication? {
         val binding = cameraBinding ?: return null
+        val receiver = receiverIdentity()
         if (!binding.request.current() || !castPlaybackHandedOff || !castSceneConfirmed ||
+            receiver == null || binding.request.route != cameraPlaybackOwner(receiver) ||
             tiles.any { it.contentId != binding.request.content }) return null
         return binding.takeIf {
-            it.matches(it.request.content, hudClockEpoch, tiles.map { tile -> tile.channel }, receiverIdentity())
+            it.matches(it.request.content, hudClockEpoch, tiles.map { tile -> tile.channel }, receiver)
         }
     }
 
@@ -13256,16 +13259,14 @@ class AppState(
         val required=channels.take(10).foldIndexed(0L) { index,mask,c ->
             if (tiles.any { it.channel==c && it.contentId==contentId }) mask else mask or (1L shl index)
         }
-        val outputRoute=when {
-            castPlaybackHandedOff || castingActive || externalDisplayActive -> 3L
-            controllerSecurity.secure() || protectedRollingSceneActive -> 2L
-            singleDecoderSceneActive -> 1L
-            else -> 0L
-        }
-        if (!cameraDecisions.begin(contentId,hudClockEpoch,start,if (automatic) 2 else 3,required,outputRoute))
+        // A baked Cast or external presentation can still use the handset's
+        // installed decoder. Keep that queue with its actual playback owner.
+        val receiver = receiverIdentity().takeIf { castPlaybackHandedOff }
+        val route = cameraPlaybackOwner(receiver)
+        if (!cameraDecisions.begin(contentId,hudClockEpoch,start,if (automatic) 2 else 3,required,route))
             return null
         cameraBinding = cameraDecisions.current(contentId,hudClockEpoch)?.let {
-            CameraPublication(it, channels, if (castingActive || castPlaybackHandedOff) receiverIdentity() else null)
+            CameraPublication(it, channels, receiver)
         }
         if (castPlaybackHandedOff) castLayoutRevision.value++
         singleDecoderScenePlayer?.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
@@ -15189,7 +15190,8 @@ class AppState(
     ) {
         val cameraEdit = if (standby==null && !qualityChange && !bakedQualityReplacement)
             cameraBinding?.takeIf { publication ->
-                publication.matches(contentId,hudClockEpoch,tiles.filter { it.contentId==contentId }.map { it.channel },null) &&
+                publication.request.route == CameraPlaybackOwner.CLEAR_ATLAS &&
+                    publication.matches(contentId,hudClockEpoch,tiles.filter { it.contentId==contentId }.map { it.channel },null) &&
                     (directorAdmission==null || publication.request.priority==2)
             }?.request else null
         cancelQualityRestart()

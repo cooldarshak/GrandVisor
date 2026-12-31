@@ -43,6 +43,9 @@ const SKIPPED: usize = 44;
 const LATEST: usize = 45;
 const ROUTE: usize = 46;
 const SESSION: usize = 47;
+// Playback ownership codes are shared with Android's CameraPlaybackOwner.
+// Cast receivers both report revisions, with different authority.
+const GOOGLE_CAST: i64 = 4;
 const NS: i64 = 1_000_000;
 const LIMIT: i64 = 700 * NS;
 const REQUESTED: i64 = 1;
@@ -273,7 +276,7 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             || start > now
             || !(0..=1023).contains(&required)
             || !(1..=3).contains(&controller)
-            || !(0..=3).contains(&route)
+            || !(0..=GOOGLE_CAST).contains(&route)
         {
             return 1;
         }
@@ -412,7 +415,7 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
         // into a local hardware presentation or invent an archive group.
         9 if s[PHASE] == REQUESTED || s[PHASE] == STAGED => {
             let [route, revision, session, required] = <[i64; 4]>::try_from(&e[5..9]).unwrap();
-            if !(1..=3).contains(&route) || route != s[ROUTE] || session != s[SESSION]
+            if !(1..=GOOGLE_CAST).contains(&route) || route != s[ROUTE] || session != s[SESSION]
                 || required != s[REQUIRED] || revision <= s[PLAN] || s[GROUP] != -1
             {
                 return 2;
@@ -578,9 +581,13 @@ mod tests {
     }
     #[test]
     fn external_revision_is_exclusive_and_never_proves_scanout() {
-        for route in 1..=3 {
+        for route in 1..=GOOGLE_CAST {
             let mut state = [0; WORDS];
             assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 1, 6, route, 40])), 0);
+            let wrong_route = if route == GOOGLE_CAST { 3 } else { GOOGLE_CAST };
+            let requested = state;
+            assert_eq!(apply(&mut state, &event(9, &[wrong_route, 7, 40, 6])), 2);
+            assert_eq!(state, requested);
             for revision in [7, 8] {
                 assert_eq!(apply(&mut state, &event(9, &[route, revision, 40, 6])), 0);
             }
