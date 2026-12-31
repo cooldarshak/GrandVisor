@@ -5,6 +5,32 @@ import org.junit.Test
 
 class ArchivePreparedHandoffTest {
 
+    @Test fun optionalEarlierCutPinsOnlyExactResidentStorageWithoutDisplacingOtherCuts() {
+        var releases = 0
+        var reads = 0
+        val slot = ArchivePreparedHandoff({ 100L })
+        val indexed = byteArrayOf(3)
+        val mismatched = ArchiveFragmentLease(indexed.copyOf()) { releases++ }
+        assertFalse(slot.retainIfVacant(3, 2, indexed) { mismatched })
+        assertEquals(1, releases)
+        assertFalse(slot.matches(3, 2))
+
+        val existing = ArchiveFragmentLease(byteArrayOf(4)) { releases++ }
+        slot.install(4, 2, existing)
+        val earlier = ArchiveFragmentLease(indexed) { releases++ }
+        val read = { reads++; earlier }
+        assertFalse(slot.retainIfVacant(3, 2, indexed, read))
+        assertSame(existing, slot.take(4, 2))
+        assertTrue(slot.retainIfVacant(3, 2, indexed, read))
+        assertTrue(slot.retainIfVacant(3, 2, indexed, read))
+        assertEquals(1, reads)
+        assertNull(slot.take(4, 2))
+        assertSame(earlier, slot.take(3, 2))
+        existing.close()
+        earlier.close()
+        assertEquals(3, releases)
+    }
+
     @Test fun shortWindowRequiresLiveIndexedStorageInThisEpoch() {
         var now=10L
         var released=0

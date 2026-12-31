@@ -18,6 +18,19 @@ internal class ArchivePreparedHandoff(private val nowMs: () -> Long, private val
         count(Lookup.INSTALLED)
     }
 
+    /** An optional earlier cut must never displace a live prepared cut. */
+    fun retainIfVacant(number: Int, epoch: Long, storage: Any, read: () -> ArchiveFragmentLease?): Boolean {
+        expire()
+        if (entry != null) return holds(number, epoch, storage)
+        val lease = read() ?: return false
+        if (lease.storageIdentity !== storage) {
+            lease.close()
+            return false
+        }
+        install(number, epoch, lease)
+        return true
+    }
+
     fun expire() {
         if (entry?.let { nowMs() >= it.expires } == true) {
             val expired = requireNotNull(entry)

@@ -3027,25 +3027,53 @@ internal class HevcArchiveVodSession(
         for (cutUs in queue.parents) if (cutUs > floorUs) candidates.add(segmentAt(cutUs))
         for (cutUs in queue.cuts) if (cutUs > floorUs) candidates.add(segmentAt(cutUs))
         for (number in candidates) {
-            retainedSpliceInGroup(next, number, positionMs, speed, retainedSlots)?.let { return it }
+            val ready = retainedSpliceInGroup(next, number, positionMs, speed, retainedSlots) ?: continue
+            if (ready.progressiveEpoch != null && number - 1 in candidates &&
+                committedSeek.get() == null && samePeriodAsPrevious(number) &&
+                groups[number - 1].let { it.startUs + it.durationUs == ready.startUs }) {
+                retainedSpliceInGroup(next, number - 1, positionMs, speed, retainedSlots,
+                    residentBeforeProgressive = ready)?.let { return it }
+            }
+            return ready
         }
         return null
     }
 
+    private fun pinResidentPredecessor(number: Int, startUs: Long, endUs: Long,
+                                       successor: ArchiveVideoSplice.Spec<HevcArchiveVodSession>): Boolean = synchronized(cacheLock) {
+        if (closed || baseReleased.get() || owners.get() != 1 || committedSeek.get() != null ||
+            successor.source !== this || successor.progressiveEpoch != productionEpoch ||
+            successor.group != number + 1 || !usesProgressiveParentResource(successor.group) ||
+            endUs != successor.startUs || !samePeriodAsPrevious(successor.group)) return@synchronized false
+        val group = groups.getOrNull(number) ?: return@synchronized false
+        val index = gopIndex[number] ?: return@synchronized false
+        val storage = index.first.get() ?: return@synchronized false
+        if (group.partIndex != null || group.startUs != startUs || group.startUs + group.durationUs != endUs ||
+            index.second.isEmpty() || index.second.first().startUs != startUs || index.second.last().endUs != endUs)
+            return@synchronized false
+        preparedHandoff.retainIfVacant(number, productionEpoch, storage) {
+            try { cache.readLease(number) } catch (_: ArchiveVodMediaException) { null }
+        }
+    }
+
     private fun retainedSpliceInGroup(next: HevcArchiveVodSession, number: Int, positionMs: Long,
-                                      speed: Float, retained: Set<Int>): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+                                      speed: Float, retained: Set<Int>,
+                                      residentBeforeProgressive: ArchiveVideoSplice.Spec<HevcArchiveVodSession>? = null,
+    ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         val group = groups.getOrNull(number) ?: return null
         val endUs = group.startUs + group.durationUs
         val queue = currentQueue()
         val readUs = rendererReadUs
         if (next.usesProgressiveParentResource(number)) return progressiveParentCut(next, number,
             ArchiveTimelineSearch.msToUs(positionMs), speed, readUs, queue.parents, retained)
-        if (!next.holdsIndexedParent(number, group.startUs, endUs)) return null
+        if (residentBeforeProgressive == null && !next.holdsIndexedParent(number, group.startUs, endUs)) return null
         val pieces = next.pieces(number)
         val plan = ArchiveCameraChange.retainedPlan(ArchiveTimelineSearch.msToUs(positionMs), speed,
             readUs, group.startUs, endUs, queue.parents, queue.cuts) { pts ->
             pieces.any { it.startUs == pts }
         } ?: return null
+        if (residentBeforeProgressive != null &&
+            !next.pinResidentPredecessor(number, group.startUs, endUs, residentBeforeProgressive)) return null
         for (cut in listOfNotNull(plan.normal, plan.following)) {
             val current = currentQueue()
             val read = rendererReadUs
