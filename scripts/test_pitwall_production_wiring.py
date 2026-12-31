@@ -50,7 +50,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("newFeed(stream, startWithVideo = false)", staged)
         self.assertLess(staged.index("if (!currentAddition()) return@task"), staged.index("player.seekTo(position)"))
         self.assertLess(staged.index("if (positions.size != staged.size)"), staged.index("player.seekTo(position)"))
-        reserve = app.split("private fun directorLiveProgrammeHasReserve()", 1)[1].split(
+        reserve = app.split("private fun directorLiveProgrammeHasReserve(", 1)[1].split(
             "private fun directorMayStartCamera()", 1)[0]
         for proof in ("canDirectPairedAtlas(requireLive = true)", "!api.hasMultiview", "castRemoteBuffering",
                       "pairedAdvancing(", "pairedPlaybackClock(localLoadId)", "abs(it - clock.utcBaseMs) <= 1L"):
@@ -58,6 +58,23 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("(sample.bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", reserve)
         self.assertRegex(reserve, r"totalBufferedDuration \?: 0L\) >=\s+PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS")
         self.assertIn("playing && directorLiveProgrammeHasReserve()", app)
+
+    def test_manual_and_director_manifest_admission_rechecks_the_original_programme_after_recovery(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        readiness = app.split("private suspend fun awaitCameraProgrammeReady(", 1)[1].split(
+            "private fun waitForDirectorRead(", 1)[0]
+        self.assertIn("recovery?.awaitReady(android.os.SystemClock::elapsedRealtime)", readiness)
+        self.assertLess(readiness.index("MediaOriginRecovery.awaitProgrammeIdle()"),
+                        readiness.index("if (!cameraProgrammeBusy(audio, video)) return current()"))
+        director = app.split("private fun waitForDirectorRead(", 1)[1].split(
+            "private fun prepareDirectorDemand(", 1)[0]
+        self.assertIn("programme.feed===audio && protectedCompositionHost?.feed===video", director)
+        self.assertLess(director.index("awaitCameraProgrammeReady(audio, video, ::current)"),
+                        director.index("acquireDirectorDemand(programme,pending)"))
+        published = app.split("private fun preparePublishedWindows(", 1)[1].split("private fun liveOfferReady(", 1)[0]
+        self.assertIn("programme.feed.takeUnless { receiver }", published)
+        self.assertIn("awaitCameraProgrammeReady(localAudio, localVideo, ::eligibleToProbe)", published)
+        self.assertIn("programmeBusy=waitForRefill", published)
 
     def test_director_automation_uses_an_owned_installed_exchange(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")

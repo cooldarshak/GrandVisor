@@ -1,6 +1,9 @@
 package app.grandvisor
 
 import app.grandvisor.tiled.ArchiveCameraChange
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Playback-thread only. During an edit leave more of the buffered old layout
@@ -196,7 +199,7 @@ internal object CameraPacing {
 
 /** A recent audio starvation event revokes optional editing work, never demand or playback. */
 internal class ProgrammeRecovery {
-    @Volatile private var untilMs = 0L
+    private val deadline = MutableStateFlow(0L)
     @Volatile var observingPcm = false
         private set
     private var startedMs = -1L
@@ -212,12 +215,23 @@ internal class ProgrammeRecovery {
         if (nowMs < 0L || nowMs > Long.MAX_VALUE - 2_500L || nowMs < startedMs) return
         startedMs = nowMs
         bufferMs = sinkBufferMs.takeIf { it in 1L until 2_500L } ?: 0L
-        untilMs = nowMs + 2_500L
+        deadline.value = nowMs + 2_500L
         resetPcmProof()
         observingPcm = bufferMs > 0L
     }
 
-    fun active(nowMs: Long) = nowMs < untilMs
+    fun active(nowMs: Long) = nowMs < deadline.value
+
+    /** A waiter owns its own deadline. Recovery can end on a PCM proof or
+     * expire on the recovery clock even if the sink stops emitting callbacks. */
+    suspend fun awaitReady(nowMs: () -> Long) {
+        while (true) {
+            val observed = deadline.value
+            val left = observed - nowMs()
+            if (left <= 0L) return
+            withTimeoutOrNull(left) { deadline.first { it != observed } }
+        }
+    }
 
     @Synchronized fun resetPcmProof() {
         firstPositionUs = -1L
@@ -229,7 +243,7 @@ internal class ProgrammeRecovery {
     }
 
     private fun canObserve(nowMs: Long): Boolean {
-        if (nowMs >= untilMs) observingPcm = false
+        if (!active(nowMs)) observingPcm = false
         return observingPcm && nowMs >= startedMs
     }
 
@@ -256,8 +270,8 @@ internal class ProgrammeRecovery {
             // Wait for one configured sink buffer of new media progress,
             // drawn from actual PCM output. Do not infer recovery from
             // ExoPlayer's upstream queue or one partial write.
-            untilMs = nowMs
             observingPcm = false
+            deadline.value = nowMs
         }
     }
 }

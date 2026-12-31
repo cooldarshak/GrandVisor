@@ -2,6 +2,7 @@ package app.grandvisor.tiled
 
 import app.grandvisor.DefaultNetworkEpochReducer
 import app.grandvisor.CameraDecision
+import app.grandvisor.ProgrammeRecovery
 import org.junit.Assert.*
 import org.junit.Test
 import kotlinx.coroutines.*
@@ -391,6 +392,56 @@ class RollingFeedPreparationTest {
         assertTrue(pool.ready.isEmpty())
         assertEquals(1, pool.permits.availablePermits)
         pool.close()
+    }
+
+    @Test fun pcmRecoveryWakesTheExactQueuedManifestWithinItsOriginalDeadline() = runBlocking<Unit> {
+        for (expire in listOf(false, true)) {
+            var now = 1_000L
+            val recovery = ProgrammeRecovery()
+            recovery.underrun(now, 500L)
+            val pool = PublishedReadPool(1) { now }
+            val waiting = CompletableDeferred<Unit>()
+            val owner = this
+            var opened = 0
+            val automatic = async {
+                pool.acquire(owner, programme, if (expire) 1_400L else 2_300L,
+                    CameraDecision.ReadPriority.DIRECTOR, beforeOpen = {
+                        waiting.complete(Unit)
+                        recovery.awaitReady { now }
+                        true
+                    }, programmeBusy = { recovery.active(now) }) {
+                    opened++
+                    object : RollingFeedPreparation {
+                        override val window = this@RollingFeedPreparationTest.window
+                        override fun reusable(nowMs: Long) = true
+                        override fun close() = Unit
+                    }
+                }
+            }
+            withTimeout(1_000L) { waiting.await() }
+            val manual = async(start = CoroutineStart.UNDISPATCHED) {
+                pool.acquire(owner, programme, 2_500L, CameraDecision.ReadPriority.MANUAL) {
+                    error("The manual subscriber must join the original queued manifest")
+                }
+            }
+            assertEquals(1, pool.permits.availablePermits)
+            assertEquals(0, opened)
+
+            now = 1_900L
+            recovery.pcmWritten(100_000L, now)
+            recovery.position(100_000L, now)
+            recovery.pcmWritten(101_000L, now + 1L)
+            now = 2_400L
+            recovery.position(600_000L, now)
+            withTimeout(1_000L) {
+                val expected = if (expire) null else window
+                assertSame(expected, automatic.await())
+                assertSame(expected, manual.await())
+            }
+            assertEquals(if (expire) 0 else 1, opened)
+            assertEquals(1, pool.permits.availablePermits)
+            pool.close()
+        }
     }
 
     @Test fun waitingReadsUsePriorityThenDeadlineThenArrivalOrder() = runBlocking<Unit> {

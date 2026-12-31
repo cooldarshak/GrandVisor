@@ -23417,7 +23417,7 @@ class AppState(
             feed.archiveSceneSession?.recentCameraReadMs() ?: 0L,isLive)
     }
 
-    private fun directorLiveProgrammeHasReserve(): Boolean {
+    private fun directorLiveProgrammeHasReserve(allowRecoveryWait: Boolean = false): Boolean {
         val paired = nativeComposedCast?.takeIf { localChosen && castPlaybackHandedOff }
         if (paired != null) {
             if (!paired.live) return true
@@ -23433,7 +23433,7 @@ class AppState(
         val programme = tiles.singleOrNull { it.audible }?.feed
         // An audio sink underrun is possible with seconds of encoded media
         // buffered. Pause optional camera admission during local recovery.
-        if (!castPlaybackHandedOff && (singleDecoderSceneActive || protectedRollingSceneActive) &&
+        if (!allowRecoveryWait && !castPlaybackHandedOff && (singleDecoderSceneActive || protectedRollingSceneActive) &&
             programme?.recoveringProgramme == true) return false
         return !isLive || (programme?.playerOrNull?.totalBufferedDuration ?: 0L) >=
             PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
@@ -23535,8 +23535,26 @@ class AppState(
         directorReadObservedMs=-1L
     }
 
-    // A programme read may finish between consecutive timing samples.
-    // Re-enter normal admission once, with the current playback window.
+    private fun cameraProgrammeBusy(audio: FeedPlayer?, video: FeedPlayer?): Boolean =
+        audio?.recoveringProgramme == true || video?.recoveringProgramme == true ||
+            MediaOriginRecovery.programmeReads.get() != 0
+
+    private suspend fun awaitCameraProgrammeReady(audio: FeedPlayer?, video: FeedPlayer?,
+                                                  current: () -> Boolean): Boolean {
+        while (current()) {
+            audio?.programmeTrace?.recovery?.awaitReady(android.os.SystemClock::elapsedRealtime)
+            if (!current()) return false
+            if (video !== audio) video?.programmeTrace?.recovery?.awaitReady(android.os.SystemClock::elapsedRealtime)
+            if (!current()) return false
+            MediaOriginRecovery.awaitProgrammeIdle()
+            // A new refill or underrun may have begun on either looper.
+            if (!cameraProgrammeBusy(audio, video)) return current()
+        }
+        return false
+    }
+
+    // A refill or sink recovery may finish between timing samples. Re-enter
+    // normal admission with the current playback window.
     private fun waitForDirectorRead(programme:Tile,channels:List<Channel>,now:Long) {
         if (directorReadOwner !== programme || priorCameraEpoch!=hudClockEpoch || channels!=priorCameraDemand)
             cancelDirectorReadWait()
@@ -23547,19 +23565,24 @@ class AppState(
         val cast=castPreparationGeneration
         val display=externalDisplayGeneration
         val account=api
+        val audio=programme.feed
+        val video=protectedCompositionHost?.feed
         directorReadOwner=programme
         val job=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val waiter=coroutineContext[Job]
                 kotlinx.coroutines.withTimeoutOrNull(5000L) {
-                    MediaOriginRecovery.awaitProgrammeIdle()
-                    if (directorReadWait !== waiter || directorReadOwner !== programme) return@withTimeoutOrNull
-                    if (epoch!=hudClockEpoch || network!=DefaultNetworkEpoch.snapshot() || cast!=castPreparationGeneration ||
-                        display!=externalDisplayGeneration || api!==account || auth!=AuthState.SIGNED_IN ||
-                        channels!=priorCameraDemand || settings.directorMode!=DirectorMode.AUTO ||
-                        cameraRecovery.level<CameraLevel.METADATA || programme !in tiles || !programme.audible ||
-                        !playing || inPip || benchmarkSeekPending ||
-                        android.os.SystemClock.elapsedRealtime()-directorReadObservedMs !in 0L..500L) return@withTimeoutOrNull
+                    fun current() = directorReadWait === waiter && directorReadOwner === programme &&
+                        epoch==hudClockEpoch && network==DefaultNetworkEpoch.snapshot() && cast==castPreparationGeneration &&
+                        display==externalDisplayGeneration && api===account && auth==AuthState.SIGNED_IN &&
+                        channels==priorCameraDemand && settings.directorMode==DirectorMode.AUTO &&
+                        cameraRecovery.level>=CameraLevel.METADATA && programme in tiles && programme.audible &&
+                        programme.feed===audio && protectedCompositionHost?.feed===video &&
+                        !isLive && !replayManifestOwner() && playing && !inPip && !benchmarkSeekPending &&
+                        android.os.SystemClock.elapsedRealtime().let { sampled ->
+                            sampled - now in 0L until 5_000L && sampled - directorReadObservedMs in 0L..500L
+                        }
+                    if (!awaitCameraProgrammeReady(audio, video, ::current)) return@withTimeoutOrNull
                     val pending=channels.filterNot { isPlaying(programme.contentId,it) }
                     if (pending.isNotEmpty()) acquireDirectorDemand(programme,pending)
                 }
@@ -23609,7 +23632,7 @@ class AppState(
         programme.feed.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
         val now = android.os.SystemClock.elapsedRealtime()
         val publishedRoute = isLive || replayManifestOwner()
-        val blocked=channels.isNotEmpty() && MediaOriginRecovery.programmeReads.get()>0
+        val blocked=channels.isNotEmpty() && cameraProgrammeBusy(programme.feed, protectedCompositionHost?.feed)
         val released=!blocked && directorReadWait!=null
         if (!blocked || publishedRoute) cancelDirectorReadWait()
         else if (priorCameraEpoch == hudClockEpoch && channels==priorCameraDemand)
@@ -24475,9 +24498,9 @@ class AppState(
                                         due: Map<Channel,Long> = emptyMap(),urgent:Boolean=false,eventDemand:Boolean=false) {
         if (a7Job?.isActive == true || PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running ||
             cameraRecovery.level == CameraLevel.OFF || !isLive && !replayManifestOwner() || !PlanRProduction.prefetch || requested.isEmpty() || !api.hasMultiview ||
-            !directorLiveProgrammeHasReserve() || !playing || benchmarkSeekPending ||
+            !directorLiveProgrammeHasReserve(allowRecoveryWait = urgent) || !playing || benchmarkSeekPending ||
             !urgent && (MediaOriginRecovery.programmeReads.get() != 0 || archiveCompositionStarting) ||
-            protectedCompositionHost?.feed?.recoveringProgramme == true || castBusy || avcRetentionUnderPressure ||
+            !urgent && protectedCompositionHost?.feed?.recoveringProgramme == true || castBusy || avcRetentionUnderPressure ||
             archiveWorkThermalStatus !in 0..2 || thermal >= 4 || auth != AuthState.SIGNED_IN ||
             castPlaybackHandedOff && (!canDirectPairedAtlas() || castRemoteBuffering ||
                 !pairedAdvancing(android.os.SystemClock.elapsedRealtime())) ||
@@ -24501,6 +24524,8 @@ class AppState(
         val output = externalDisplayGeneration
         val localCast = localLoadId
         val receiver = castPlaybackHandedOff
+        val localAudio = programme.feed.takeUnless { receiver }
+        val localVideo = protectedCompositionHost?.feed.takeUnless { receiver }
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
         val replay = !isLive
         val owners = tiles.map { it.id to it.feed }
@@ -24549,17 +24574,13 @@ class AppState(
         fun current() = authorized() && owners == tiles.map { it.id to it.feed }
         if (!current()) return
         fun eligibleToProbe() = cameraRecovery.level >= CameraLevel.METADATA && resourceCurrent() &&
-            directorLiveProgrammeHasReserve()
-        fun probeAllowed() = eligibleToProbe() && MediaOriginRecovery.programmeReads.get() == 0
-        val waitForRefill: (() -> Boolean)? = if (urgent) ({ MediaOriginRecovery.programmeReads.get() != 0 }) else null
+            (receiver || programme.audible && programme.feed === localAudio && protectedCompositionHost?.feed === localVideo) &&
+            directorLiveProgrammeHasReserve(allowRecoveryWait = urgent)
+        fun blockedByProgramme() = cameraProgrammeBusy(localAudio, localVideo)
+        fun probeAllowed() = eligibleToProbe() && !blockedByProgramme()
+        val waitForRefill: (() -> Boolean)? = if (urgent) ::blockedByProgramme else null
         suspend fun awaitProbeAdmission(): Boolean {
-            if (!urgent) return probeAllowed()
-            if (!eligibleToProbe()) return false
-            MediaOriginRecovery.awaitProgrammeIdle()
-            // An idle notification can race the next refill. The permit
-            // owner rechecks the read count and can wait again. Only a
-            // lost playback or authorization gate retires the request here.
-            return eligibleToProbe()
+            return if (urgent) awaitCameraProgrammeReady(localAudio, localVideo, ::eligibleToProbe) else probeAllowed()
         }
         val previous=publishedFeedHandoff?.takeIf {
             it.content==programme.contentId && it.receiver==receiver &&
@@ -24661,7 +24682,8 @@ class AppState(
             var reused = 0
             suspend fun window(index: Int): app.grandvisor.tiled.PublishedMediaWindow? {
                 try {
-                    if (!current() || publishedFeedHandoff !== prepared || !directorLiveProgrammeHasReserve()) return null
+                    if (!current() || publishedFeedHandoff !== prepared ||
+                        !directorLiveProgrammeHasReserve(allowRecoveryWait = urgent)) return null
                     prepared.probes[feeds[index]]?.takeIf { it.reusable(android.os.SystemClock.elapsedRealtime()) }
                         ?.let { return it.window }
                     val player = owners.getOrNull(index)?.second?.playerOrNull
