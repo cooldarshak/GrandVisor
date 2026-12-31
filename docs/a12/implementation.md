@@ -248,6 +248,8 @@ The clear relay uses one Rust camera request for acquisition and publication. Pa
 
 This advances A12 07a and 07i. The fixed Google Cast relay geometry transition, receiver-owned cold automatic publication, and shared entry and progressive delivery on the remaining protected, live and receiver paths still need work or route qualification.
 
+Paired clear archive preflight can now read the single relay video parent covering the receiver's current playhead alongside the initialization maps. The finite clear playlists and existing paired receiver identity scope that read. Ranges, gaps and entries outside the relay directory use ordinary playback. The normal LOAD does not wait for the media read. The receiver seals the cache at commit, cancels unfinished work and consumes only exact completed resources. `VIDEO_STAGED` and `VIDEO_USED` distinguish optional preparation from actual playback reuse. This advances entry preparation for paired clear replay. It supplies no evidence of consumption before parent EOF or of physical continuity.
+
 | A12.5 stage | Code to exercise | Required evidence |
 |---|---|---|
 | 01 | 32e2341, 841dc15 and fc31bbc | Reordered exports, loss counters and independent HUD controls per owner |

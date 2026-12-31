@@ -67,7 +67,7 @@ class ReceiverReplayWindowTest {
         val manifest = manifest()
         ReceiverReplayStartup { 0L }.use { cache ->
             val audio = Uri.parse("https://example.test/audio-init.mp4")
-            cache.prepareArchiveInitializers(setOf(audio), network)
+            cache.prepareArchiveResources(ReceiverReplayStartup.ArchiveStartup(setOf(audio), null), network, null) { 0 }
             assertTrue(cache.resident(audio))
             cache.prepare(manifest, 10_000L, 15_000L, 0, network)
             assertTrue(cache.coversCut(manifest, 10_000L, 15_000L, 0))
@@ -112,7 +112,7 @@ class ReceiverReplayWindowTest {
         assertEquals(0L,ReceiverReplayWindow.remainingOptionalMs(100,99,350))
     }
 
-    @Test fun pairedArchiveStagesClearPlaylistsAndOnlyExactLocalMaps() = runBlocking {
+    @Test fun pairedArchiveStagesOnlyTheLocalMapsAndVideoAtTheRequestedPosition() = runBlocking {
         val entry = Uri.parse("https://example.test/p/lease/master.m3u8")
         val audio = "a-0123456789abcdef01234567"
         val master = """
@@ -121,24 +121,30 @@ class ReceiverReplayWindowTest {
             #EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="hvc1.1.6.L120,mp4a.40.2",AUDIO="audio"
             video.m3u8
         """.trimIndent()
-        fun playlist(map: String) = """
+        fun playlist(map: String, first: String, second: String) = """
             #EXTM3U
             #EXT-X-VERSION:7
             #EXT-X-TARGETDURATION:2
             #EXT-X-MAP:URI="$map"
             #EXTINF:1.92,
-            segment.m4s
+            $first
+            #EXTINF:1.92,
+            $second
             #EXT-X-ENDLIST
         """.trimIndent()
-        val resources = mutableMapOf("master.m3u8" to master, "video.m3u8" to playlist("init.mp4"),
-            "audio.m3u8" to playlist(audio), audio to "init audio", "init.mp4" to "init video")
+        val videoPlaylist = playlist("init.mp4", "s-0.m4s", "s-1.m4s")
+        val resources = mutableMapOf("master.m3u8" to master, "video.m3u8" to videoPlaylist,
+            "audio.m3u8" to playlist(audio, audio, audio), audio to "init audio", "init.mp4" to "init video",
+            "s-0.m4s" to "before the cut", "s-1.m4s" to "at the cut")
         val opened = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var beforeRead: (String) -> Unit = {}
         val factory = DataSource.Factory {
             object : DataSource by ByteArrayDataSource(byteArrayOf(1)) {
                 private var source = ByteArrayDataSource(byteArrayOf(1))
                 override fun open(dataSpec: DataSpec): Long {
                     val name = requireNotNull(dataSpec.uri.lastPathSegment)
                     opened.add(name)
+                    beforeRead(name)
                     source = ByteArrayDataSource(resources.getValue(name).encodeToByteArray())
                     return source.open(dataSpec)
                 }
@@ -148,9 +154,13 @@ class ReceiverReplayWindowTest {
             }
         }
         ReceiverReplayStartup { 0L }.use { cache ->
-            val maps = requireNotNull(cache.prepareArchiveHls(entry, factory))
-            assertEquals(setOf(audio, "init.mp4"), maps.map { it.lastPathSegment }.toSet())
-            cache.prepareArchiveInitializers(maps, factory)
+            val startup = requireNotNull(cache.prepareArchiveHls(entry, factory) { 1_920L })
+            assertEquals(setOf(audio, "init.mp4"), startup.initializers.map { it.lastPathSegment }.toSet())
+            val video = requireNotNull(startup.video)
+            assertEquals("s-1.m4s", video.lastPathSegment)
+            cache.prepareArchiveResources(startup, factory, factory) { 2 * 1024 * 1024 }
+            assertFalse(opened.contains("s-0.m4s"))
+            cache.seal()
             val claimed = mutableListOf<Uri>()
             val prepared = cache.factory(factory) { claimed.add(it) }
             fun consume(uri: Uri) {
@@ -158,15 +168,57 @@ class ReceiverReplayWindowTest {
                 try { source.open(DataSpec.Builder().setUri(uri).build()) } finally { source.close() }
             }
             consume(entry)
-            maps.forEach(::consume)
-            assertEquals(setOf(entry) + maps, claimed.toSet())
-            assertEquals(5, opened.size)
-            consume(entry)
+            startup.initializers.forEach(::consume)
+            consume(video)
+            assertEquals(setOf(entry, video) + startup.initializers, claimed.toSet())
             assertEquals(6, opened.size)
+            consume(video)
+            assertEquals(2, opened.count { it == "s-1.m4s" })
         }
-        resources["video.m3u8"] = playlist("init.mp4").replace("#EXTINF",
+        ReceiverReplayStartup { 0L }.use { cache ->
+            val startup = requireNotNull(cache.prepareArchiveHls(entry, factory) { 1_920L })
+            val video = requireNotNull(startup.video)
+            val reading = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = java.util.concurrent.CountDownLatch(1)
+            val first = java.util.concurrent.atomic.AtomicBoolean(true)
+            beforeRead = { name ->
+                if (name == "s-1.m4s" && first.getAndSet(false)) {
+                    reading.complete(Unit)
+                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                }
+            }
+            val warmup = async { cache.prepareArchiveResources(startup, factory, factory) { 2 * 1024 * 1024 } }
+            try {
+                kotlinx.coroutines.withTimeout(5_000L) { reading.await() }
+                cache.seal()
+                val playback = cache.factory(factory) { error("An unfinished video cannot replace a playback read") }.createDataSource()
+                try { playback.open(DataSpec.Builder().setUri(video).build()) } finally { playback.close() }
+            } finally {
+                release.countDown()
+                warmup.await()
+                beforeRead = {}
+            }
+            assertFalse(cache.resident(video))
+        }
+        ReceiverReplayStartup { 0L }.use { cache ->
+            val startup = requireNotNull(cache.prepareArchiveHls(entry, factory) { 3_840L })
+            assertNull(startup.video)
+        }
+        resources["video.m3u8"] = videoPlaylist.replace("s-1.m4s", "../s-1.m4s")
+        ReceiverReplayStartup { 0L }.use { cache ->
+            assertNull(requireNotNull(cache.prepareArchiveHls(entry, factory) { 1_920L }).video)
+        }
+        resources["video.m3u8"] = videoPlaylist.replace("s-1.m4s", "#EXT-X-BYTERANGE:12@0\ns-1.m4s")
+        ReceiverReplayStartup { 0L }.use { cache ->
+            assertNull(requireNotNull(cache.prepareArchiveHls(entry, factory) { 1_920L }).video)
+        }
+        resources["video.m3u8"] = videoPlaylist.replace("s-1.m4s", "#EXT-X-GAP\ns-1.m4s")
+        ReceiverReplayStartup { 0L }.use { cache ->
+            assertNull(requireNotNull(cache.prepareArchiveHls(entry, factory) { 1_920L }).video)
+        }
+        resources["video.m3u8"] = videoPlaylist.replace("#EXTINF",
             "#EXT-X-KEY:METHOD=AES-128,URI=\"private-key\"\n#EXTINF")
-        ReceiverReplayStartup { 0L }.use { cache -> assertNull(cache.prepareArchiveHls(entry, factory)) }
+        ReceiverReplayStartup { 0L }.use { cache -> assertNull(cache.prepareArchiveHls(entry, factory) { 1_920L }) }
         assertFalse(opened.contains("private-key"))
     }
 

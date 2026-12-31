@@ -3178,6 +3178,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(load.index("publication.dispatchTo"), load.index("beginLocalCastLoad"))
         self.assertLess(load.index("beginLocalCastLoad"), load.index("trackPairedCameraReplacement"))
 
+    def test_paired_clear_archive_preflight_leaves_load_independent_of_its_video_read(self):
+        base = "app/src/main/java/app/grandvisor/cast/local/"
+        receiver = contents(base + "PitwallReceiverActivity.kt")
+        staging = receiver.split("if (key is PairedArchivePreparationKey) {", 1)[1].split(
+            "check(key is PairedReplayPreparationKey)", 1)[0]
+        self.assertIn("::displayedControllerPosition", staging)
+        self.assertLess(staging.index("early.manifest.publish()"), staging.index("prepareArchiveResources("))
+        self.assertIn("ownsEarlyReplay(early) && current.playbackState == Player.STATE_READY", staging)
+        commit = receiver.split("val bytesStaged = startup?.seal() ?: 0", 1)[1].split(
+            "startPlayer(nextBody, preparedStartMs)", 1)[0]
+        self.assertLess(commit.index("early?.worker?.cancel()"), commit.index("stopPlayback()"))
+        self.assertNotIn("early?.worker?.join", commit)
+        self.assertIn("step=VIDEO_USED", receiver)
+
     def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         check = sender.split("private fun canReplaceCastSelection()", 1)[1].split("val castFramePositionMs", 1)[0]

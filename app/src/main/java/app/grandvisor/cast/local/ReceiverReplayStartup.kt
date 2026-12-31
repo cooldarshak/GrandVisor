@@ -99,7 +99,9 @@ internal class ReceiverReplayStartup(
 
     /** A paired clear archive publishes immutable playlists in one exact
      * relay directory. This stage has no player, network credentials or DRM. */
-    suspend fun prepareArchiveHls(master: Uri, factory: DataSource.Factory): Set<Uri>? {
+    internal data class ArchiveStartup(val initializers: Set<Uri>, val video: Uri?)
+
+    suspend fun prepareArchiveHls(master: Uri, factory: DataSource.Factory, positionMs: () -> Long): ArchiveStartup? {
         val audio = archiveResource(master, "audio.m3u8") ?: return null
         val video = archiveResource(master, "video.m3u8") ?: return null
         runInterruptible(Dispatchers.IO) {
@@ -114,19 +116,52 @@ internal class ReceiverReplayStartup(
             val selectedVideo = async { runInterruptible(Dispatchers.IO) { stageHlsMedia(video, factory) } }
             listOf(selectedAudio.await() ?: return@coroutineScope null, selectedVideo.await() ?: return@coroutineScope null)
         } ?: return null
-        return playlists.mapNotNullTo(linkedSetOf()) { playlist ->
+        val maps = playlists.mapIndexedNotNull { index, playlist ->
             val maps = playlist.segments.mapNotNull { it.initializationSegment }
             val map = maps.firstOrNull()?.takeIf { candidate ->
                 candidate.byteRangeOffset == 0L && candidate.byteRangeLength == C.LENGTH_UNSET.toLong() &&
                     maps.all { it.url == candidate.url && it.byteRangeOffset == candidate.byteRangeOffset &&
                         it.byteRangeLength == candidate.byteRangeLength }
             }
-            map?.url?.let { archiveResource(master, it) }
-        }
+            val name = map?.url ?: return@mapIndexedNotNull null
+            val expected = if (index == 0) ARCHIVE_AUDIO_RESOURCE.matches(name) else name == "init.mp4"
+            name.takeIf { expected }?.let { archiveResource(master, it) }
+        }.toSet()
+        val startupVideo = if (maps.any { it.lastPathSegment == "init.mp4" })
+            archiveVideoAt(master, playlists[1], positionMs()) else null
+        return ArchiveStartup(maps, startupVideo)
     }
 
-    suspend fun prepareArchiveInitializers(initializers: Set<Uri>, factory: DataSource.Factory) =
-        stageInitializers(initializers, factory)
+    private fun archiveVideoAt(master: Uri, playlist: HlsMediaPlaylist, positionMs: Long): Uri? {
+        if (positionMs !in 0L..604_800_000L || playlist.mediaSequence != 0L) return null
+        val atUs = positionMs * 1_000L
+        val found = playlist.segments.binarySearchBy(atUs) { it.relativeStartTimeUs }
+        val index = if (found < 0) -found - 2 else found
+        val segment = playlist.segments.getOrNull(index) ?: return null
+        val map = segment.initializationSegment ?: return null
+        if (atUs - segment.relativeStartTimeUs !in 0L until segment.durationUs ||
+            segment.hasGapTag || segment.byteRangeOffset != 0L ||
+            segment.byteRangeLength != C.LENGTH_UNSET.toLong() || segment.url != "s-$index.m4s" ||
+            map.url != "init.mp4" || map.byteRangeOffset != 0L ||
+            map.byteRangeLength != C.LENGTH_UNSET.toLong()) return null
+        return archiveResource(master, segment.url)
+    }
+
+    /** Warm only the selected immutable video parent. Reserve the existing
+     * map allowance separately, so a large body cannot starve the maps.
+     * LOAD may seal the cache at any time and never waits on either read. */
+    suspend fun prepareArchiveResources(startup: ArchiveStartup, factory: DataSource.Factory,
+                                        videoFactory: DataSource.Factory?, videoBudget: suspend () -> Int) = coroutineScope {
+        val playlistBytes = synchronized(this@ReceiverReplayStartup) { staged.values.sumOf { it.bytes.size } }
+        launch { stageInitializers(startup.initializers, factory) }
+        val video = startup.video
+        if (video != null && videoFactory != null) launch {
+            val bodyLimit = videoBudget().coerceIn(0, MAX_MOTION_BYTES) - playlistBytes - AUDIO_BYTES - VIDEO_INIT_BYTES
+            if (bodyLimit > 0) runInterruptible(Dispatchers.IO) {
+                fill(listOf(video), SharedMotionBudget(videoFactory, bodyLimit), bodyLimit)
+            }
+        }
+    }
 
     /** Up to two exact paired-relay maps, independently downloadable. Keep
      * resident playlists and the same map byte cap through re-entry. */
@@ -432,7 +467,8 @@ internal class ReceiverReplayStartup(
         private const val AUDIO_BYTES = 512 * 1024
         private const val DYNAMIC_MANIFEST_AGE_MS = 750L
         private const val MAX_HLS_PLAYLIST_BYTES = 448 * 1024
-        private val ARCHIVE_RESOURCE = Regex("(?:audio[.]m3u8|video[.]m3u8|init[.]mp4|a-[a-f0-9]{24})")
+        private val ARCHIVE_AUDIO_RESOURCE = Regex("a-[a-f0-9]{24}")
+        private val ARCHIVE_RESOURCE = Regex("(?:audio[.]m3u8|video[.]m3u8|init[.]mp4|a-[a-f0-9]{24}|s-[0-9]+[.]m4s)")
         const val MAX_MOTION_BYTES = 8 * 1024 * 1024
         const val MAX_AGE_MS = 5_000L
 

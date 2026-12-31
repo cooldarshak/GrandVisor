@@ -1096,12 +1096,23 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (account != null && !account.matchesCurrent(this@PitwallReceiverActivity)) return@launch
                 if (!ownsEarlyReplay(early)) return@launch
                 if (key is PairedArchivePreparationKey) {
-                    val initializers = early.cache.prepareArchiveHls(Uri.parse(key.url), factory) ?: return@launch
+                    val startup = early.cache.prepareArchiveHls(Uri.parse(key.url), factory, ::displayedControllerPosition)
+                        ?: return@launch
                     if (!ownsEarlyReplay(early)) return@launch
                     early.manifest.publish()
                     if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=STAGED " +
                         "load=${key.playbackId} route=ARCHIVE_HLS elapsedMs=${SystemClock.elapsedRealtime() - early.startedMs}")
-                    early.cache.prepareArchiveInitializers(initializers, factory)
+                    val mediaFactory = startup.video?.let { relayDataFactory(body, preflight = true, startupMedia = true) }
+                    early.cache.prepareArchiveResources(startup, factory, mediaFactory) {
+                        val budget = withContext(Dispatchers.IO) {
+                            ReceiverReplayStartup.motionBudget(app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(applicationContext))
+                        }
+                        if (ownsEarlyReplay(early) && current.playbackState == Player.STATE_READY &&
+                            current.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) budget else 0
+                    }
+                    if (DiagnosticLogs.recording && startup.video?.let(early.cache::resident) == true)
+                        Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=VIDEO_STAGED load=${key.playbackId} " +
+                            "route=ARCHIVE_HLS elapsedMs=${SystemClock.elapsedRealtime() - early.startedMs}")
                     return@launch
                 }
                 check(key is PairedReplayPreparationKey)
@@ -1813,6 +1824,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 val bytesStaged = startup?.seal() ?: 0
+                early?.worker?.cancel()
                 startupJob?.cancel()
                 nextBody.put("time",requested.positionMs/1000.0).put("speed",requested.speed).put("volume",requested.volume)
                 // Keep the incumbent demand and its sampled clock until commit.
@@ -2582,7 +2594,11 @@ class PitwallReceiverActivity : ComponentActivity() {
         confirmedNativeAudio = null
         receiverCaptionReady = false
         val data: DataSource.Factory = if (direct) requireNotNull(widevine).mediaHttp else relayDataFactory(body).let {
-            replayStartup?.factory(it) ?: it
+            val clearArchiveLoad = custom?.takeIf { it.has("pitwallClearArchive") }?.optString("playbackId")
+            replayStartup?.factory(it) { read ->
+                if (clearArchiveLoad != null && read.lastPathSegment?.endsWith(".m4s") == true && DiagnosticLogs.recording)
+                    Log.i("PitwallReceiver", "CAST_REPLAY_EARLY step=VIDEO_USED load=$clearArchiveLoad route=ARCHIVE_HLS")
+            } ?: it
         }
         val requestedScene = custom?.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode)
         val correlation = SceneCodecTimestampCorrelation()
