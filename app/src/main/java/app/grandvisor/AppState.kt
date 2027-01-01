@@ -15319,6 +15319,12 @@ class AppState(
                 hideDuringExpansion(contentId,freed) || projectFiniteArchiveSelection(contentId,freed)!=null)) return
         var snapshot = tiles.map { it.id to it.feed }
         val single = playbackDecoderPreference == DecoderMode.SINGLE
+        if (single && !fromStart && adds.isNotEmpty() && tiles.size - freed.size + adds.size > 1 &&
+            hasStandaloneProtectedProgramme(contentId)) {
+            message = "Adding a camera on this protected output would interrupt the programme."
+            finishSelectionTrace("PROTECTED_FIRST_CAMERA_REQUIRES_DECODER_RELEASE", actionTrace)
+            return
+        }
         val rebaseOwner = if (single && !fromStart)
             nativeComposedCast ?: castRelay ?: protectedRollingScene?.descriptor else null
         val rebaseProgramme = tiles.singleOrNull { it.audible }?.feed
@@ -20698,6 +20704,15 @@ class AppState(
             it.contentId == contentId && it.feed.sourceStream.licenseUrl != null
         } == true && !castingActive && !castPlaybackHandedOff
 
+    private fun hasStandaloneProtectedProgramme(contentId: Long): Boolean {
+        if (protectedCompositionHost != null || castingActive || castBusy || castPlaybackHandedOff ||
+            externalDisplayActive || externalDisplayRequested) return false
+        val programme = tiles.singleOrNull() ?: return false
+        val feed = programme.feed
+        return programme.contentId == contentId && programme.audible && feed.sourceStream.licenseUrl != null &&
+            feed.hasRenderedFirstFrame && feed.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1
+    }
+
     private fun canStageMixedRollingEdit(retiring: List<Tile>): Boolean =
         playbackDecoderPreference == DecoderMode.SINGLE && protectedRollingSceneActive &&
             !castingActive && !castPlaybackHandedOff && !castBusy && !isTclG09() &&
@@ -21292,6 +21307,11 @@ class AppState(
             if (!fromStart && requestedMode == DecoderMode.SINGLE) {
                 if (failures.isEmpty()) prepareWhilePublishing(contentId, streams.toMap(), directorPit != null)
                 if (!awaitCameraPublication(::currentAddition)) return@task
+            }
+            if (!fromStart && requestedMode == DecoderMode.SINGLE && hasStandaloneProtectedProgramme(contentId)) {
+                message = "Adding a camera on this protected output would interrupt the programme."
+                finishSelectionTrace("PROTECTED_FIRST_CAMERA_REQUIRES_DECODER_RELEASE", actionTrace)
+                return@task
             }
             val proposedStreams = tiles.map { it.feed.sourceStream } + streams.map { it.second }
             val programme = tiles.singleOrNull { it.audible }

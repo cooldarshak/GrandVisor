@@ -294,6 +294,8 @@ The retained protected replay handoff checks programme reserve and decoder owner
 
 Local protected camera selection refuses an unsupported addition before creating a draft and refuses an unsupported mixed edit before committing the batch. Individual tile replacements use the same staged batch path. A compatible replacement still stages its candidate on the existing decoder path. The refusal covers the local protected selector for replay and live on phone and TV. It does not establish an uninterrupted transition for incompatible decoders or sub-700 ms device timing.
 
+The local single-decoder selector also refuses a first camera addition from an already rendered standalone protected programme. That transition currently requires retiring the programme decoder. The guard checks the current audible owner, protected source and sole decoder before any handoff or selection commit. Initial startup, an explicit restart and multiple-decoder playback keep their existing paths. Director already requires an installed, retained protected atlas on the single-decoder route. The safe refusal does not provide a successful compatible standalone-to-atlas transition or its latency qualification.
+
 ### Cast preparation and publication after #215
 
 Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.

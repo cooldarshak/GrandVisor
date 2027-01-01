@@ -4625,6 +4625,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("owner.presentation === externalDisplayOutput", owner)
         self.assertIn("it.supportsProtectedEdits()", owner)
 
+    def test_first_protected_camera_refuses_before_decoder_handoff(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        self.assertIn("private fun hasStandaloneProtectedProgramme(contentId: Long)", sender)
+        batch = sender.split("internal fun applyPickedFeedBatch(", 1)[1]
+        self.assertLess(batch.index("hasStandaloneProtectedProgramme(contentId)"), batch.index("val rebaseOwner"))
+        addition = sender.split("private fun addFeeds(", 1)[1]
+        refusal = addition.index("hasStandaloneProtectedProgramme(contentId)")
+        self.assertLess(refusal, addition.index("val proposedStreams"))
+        self.assertLess(refusal, addition.index("val keepLiveHost"))
+        self.assertIn("return@task", addition[refusal:addition.index("val proposedStreams")])
+
     def test_protected_edits_refuse_before_mutating_installed_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         gate = "if (single && !fromStart && adds.isNotEmpty() && requiresRetainedProtectedCameraEdit(contentId))"
