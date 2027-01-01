@@ -2057,6 +2057,61 @@ seg.m4s
         } finally { capture.reset() }
     }
 
+    @Test fun coldStartupOpensSuccessorWhileCaptionsAreStillLoading() = runBlocking<Unit> {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        manager.setIsLowRamDevice(false)
+        manager.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        val fixtureDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
+        assumeTrue("Full-CTB tiled source fixtures are not configured", fixtureDir != null)
+        val source = File(requireNotNull(fixtureDir), "source_vod_tiled_2x2.hevc")
+        val base = "https://media.test/f0/"
+        val files = castArchiveNetwork().files.toMutableMap().apply {
+            val media = network(1, samplesPerFragment = 50, annexBFile = source, repeatIndependentGroups = 2).files
+            for (name in listOf("init.mp4", "s0.m4s", "s1.m4s", "video.m3u8"))
+                this[base + name] = media.getValue(base + name)
+            val resolution = Regex("RESOLUTION=[0-9]+x[0-9]+")
+            val actual = requireNotNull(resolution.find(media.getValue(base + "master.m3u8").decodeToString())).value
+            this[base + "master.m3u8"] = getValue(base + "master.m3u8").decodeToString()
+                .replace(resolution, actual).encodeToByteArray()
+            this[base + "video.m3u8"] = getValue(base + "video.m3u8").decodeToString()
+                .replaceFirst("#EXTINF:", "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:").encodeToByteArray()
+            this[base + "en.m3u8"] = getValue(base + "video.m3u8").decodeToString().lineSequence()
+                .filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n").replace(".m4s", ".aac").encodeToByteArray()
+            this[base + "cc.m3u8"] = getValue(base + "en.m3u8").decodeToString()
+                .replace(Regex("s[01]\\.aac"), "cc0.vtt").encodeToByteArray()
+        }
+        val captionsStarted = java.util.concurrent.CountDownLatch(1)
+        val successorOpened = java.util.concurrent.CountDownLatch(1)
+        val net = Network(files).apply {
+            beforeOpen = { spec ->
+                when (spec.uri.toString()) {
+                    base + "cc.m3u8" -> {
+                        captionsStarted.countDown()
+                        check(successorOpened.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                            "The next programme group still waits for captions"
+                        }
+                    }
+                    base + "s0.m4s" -> check(captionsStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    base + "s1.m4s" -> successorOpened.countDown()
+                }
+            }
+        }
+        val capture = F1HlsFeedCapture(net.factory, metadataScope = { "fixture" })
+        try {
+            capture.prepareVod(feeds(1), 1_900, "channel-0", commentary = "en", initialThermalStatus = 0,
+                startupContext = context,
+                startupClock = { ArchiveStartupClock(1_900, 1f, advancing = false, coldLocalStart = true) }).use { session ->
+                assertTrue(session.audioUri in session.stableAudioUris)
+                assertEquals("The successor did not open while captions were blocked", 0L, successorOpened.count)
+                assertTrue("channel-0" in session.captionSources)
+            }
+        } finally { capture.reset() }
+    }
+
     @Test fun silentSecondaryFeedDoesNotBlockTheSelectedFeedsAudio() = runBlocking {
         val original = network(2)
         val files = original.files.toMutableMap()

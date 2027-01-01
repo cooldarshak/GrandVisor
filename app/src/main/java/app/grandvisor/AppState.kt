@@ -235,7 +235,13 @@ class AppState(
     private var cameraUndoJob: Job? = null
     private var submittedClearScene: app.grandvisor.scene.VideoScene? = null
     private var stableClearScene: Pair<app.grandvisor.scene.InstalledAtlasDescriptor,app.grandvisor.scene.VideoScene>? = null
-    private class VideoSplicePreview(val atlas: app.grandvisor.scene.InstalledAtlasDescriptor, val slots: Set<Int>)
+    private class VideoSplicePreview(val atlas: app.grandvisor.scene.InstalledAtlasDescriptor, val slots: Set<Int>) {
+        val submitted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        fun matches(scene: VideoScene?) = scene != null && scene.atlasGeneration == atlas.generation &&
+            scene.sourceRevision == atlas.sourceRevision && scene.windows.isNotEmpty() &&
+            scene.windows.all { it.source in slots }
+    }
     private var videoSplicePreview by mutableStateOf<VideoSplicePreview?>(null)
 
     private fun videoSpliceVisibleSlots(atlas: app.grandvisor.scene.InstalledAtlasDescriptor): Set<Int>? =
@@ -389,6 +395,10 @@ class AppState(
             }
             if (scene.windows.isNotEmpty() && videoSpliceVisibleSlots(atlas) == null && selectionMatchesInstalledAtlas(atlas))
                 stableClearScene = atlas to scene
+            videoSplicePreview?.let { preview ->
+                if (preview.atlas === atlas && !preview.submitted.isCompleted && preview.matches(scene))
+                    preview.submitted.complete(Unit)
+            }
         }
     }
 
@@ -16927,14 +16937,12 @@ class AppState(
                         awaitActiveEdit()
                         protectActivePlayer()
                         if (directorAdmission != null && !directorAdmission.canStart()) {
-                            val resumed = kotlinx.coroutines.withTimeoutOrNull(DIRECTOR_COVERAGE_RETRY_MS) {
-                                while (!directorAdmission.canStart()) {
-                                    validateSelection()
-                                    kotlinx.coroutines.delay(16L)
-                                }
-                                true
+                            val resumed = PreparedTimelineAwaiter.awaitClock(host.feed.player,
+                                DIRECTOR_COVERAGE_RETRY_MS, recheckMs = 16L) {
+                                validateSelection()
+                                directorAdmission.canStart()
                             }
-                            if (resumed != true) directorAdmission.requireCurrent(armed = false)
+                            if (!resumed) directorAdmission.requireCurrent(armed = false)
                         }
                         val spec=videoSplice
                         if(spec!=null && previousVideoGraph!=null && previousBinding!=null &&
@@ -16943,22 +16951,18 @@ class AppState(
                             val preview=VideoSplicePreview(previousBinding.atlas,spec.retainedSlots)
                             if (!spec.adaptive) videoSplicePreview = preview
                             try {
-                                val commonSubmitted = if (spec.adaptive) true else kotlinx.coroutines.withTimeoutOrNull(400L){
-                                    while(submittedClearScene?.let { common ->
-                                            common.atlasGeneration==preview.atlas.generation &&
-                                                common.sourceRevision==preview.atlas.sourceRevision &&
-                                                common.windows.isNotEmpty() && common.windows.all { it.source in preview.slots }
-                                        }!=true){
-                                        validateSelection()
-                                        kotlinx.coroutines.delay(16L)
+                                val commonSubmitted = if (spec.adaptive) true else {
+                                    if (!preview.matches(submittedClearScene)) {
+                                        kotlinx.coroutines.withTimeoutOrNull(400L) { preview.submitted.await() }
                                     }
-                                    true
+                                    validateSelection()
+                                    videoSplicePreview === preview && preview.matches(submittedClearScene)
                                 }
                                 var boundary = requireNotNull(spec)
                                 var rearmed = false
                                 val startedMs = android.os.SystemClock.elapsedRealtime()
                                 val outputLimit = app.grandvisor.tiled.ArchiveCameraChange.outputLimitMs(startedMs)
-                                while (commonSubmitted == true && android.os.SystemClock.elapsedRealtime() < outputLimit &&
+                                while (commonSubmitted && android.os.SystemClock.elapsedRealtime() < outputLimit &&
                                     compatibleHostHandoff(session, true) && host.feed.player.isPlaying) {
                                     validateSelection()
                                     directorAdmission?.requireCurrent(armed = false)

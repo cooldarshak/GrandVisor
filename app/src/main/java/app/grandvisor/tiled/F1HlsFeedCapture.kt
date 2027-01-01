@@ -1436,23 +1436,27 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     return archiveCaptionSource(offer, playlists[index], clockPlaylist, workers)
                 }
                 coroutineScope {
+                    val stagedAudio = async {
+                        val verified = mapArchiveFeedsBounded(requiredOffers, concurrency = 1) { (index, offer) ->
+                            stableAudio(index, offer)
+                        }.filterNotNull().toSet()
+                        val readyMs = android.os.SystemClock.elapsedRealtime()
+                        if (atlasSlots != null && selectableAudioUris[primaryProgramme] !in verified)
+                            throw java.io.IOException("The programme audio clock cannot be retained in a fixed archive atlas")
+                        // The cold successor's video proof observes validated audio immediately.
+                        // Handoff still waits for the complete set of primary track offers.
+                        preparedSession.installPreparedTracks(verified, emptyMap())
+                        verified to readyMs
+                    }
                     val requiredTracks = async {
-                        val audioTask = async {
-                            val verified = mapArchiveFeedsBounded(requiredOffers, concurrency = 1) { (index, offer) ->
-                                stableAudio(index, offer)
-                            }.filterNotNull().toSet()
-                            verified to android.os.SystemClock.elapsedRealtime()
-                        }
                         val captionTask = async {
                             val sources = mapArchiveFeedsBounded(requiredOffers, concurrency = 1) { (index, offer) ->
                                 captions(index, offer, workers = 2)?.let { offer.feed.label to it }
                             }.filterNotNull().toMap()
                             sources to android.os.SystemClock.elapsedRealtime()
                         }
-                        val (stableAudioUris, audioReadyMs) = audioTask.await()
+                        val (stableAudioUris, audioReadyMs) = stagedAudio.await()
                         val (captionSources, captionReadyMs) = captionTask.await()
-                        if (atlasSlots != null && selectableAudioUris[primaryProgramme] !in stableAudioUris)
-                            throw java.io.IOException("The programme audio clock cannot be retained in a fixed archive atlas")
                         preparedSession.installPreparedTracks(stableAudioUris, captionSources)
                         // This scope is owned by the session, not the disposable
                         // capture worker. It holds only exact authorized offers
