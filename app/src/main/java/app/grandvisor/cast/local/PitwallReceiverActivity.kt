@@ -271,7 +271,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val startedMs: Long,
         progressiveScope: kotlinx.coroutines.CoroutineScope?,
     ) : AutoCloseable {
-        val cache = ReceiverReplayStartup(progressiveScope)
+        val cache = ReceiverReplayStartup(progressiveScope, loadId = key.playbackId)
         val manifest = ReceiverManifestSignal()
         var cutResources: ReceiverReplayStartup.CutResources? = null
         var worker: Job? = null
@@ -1541,7 +1541,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             // above the rebuffer floor. Only exact complete cuts are fetched.
                             automaticCamera && ReceiverReplayWindow.automaticCutWindowMs(priorPlayer.totalBufferedDuration) > 0L ||
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
-                        val cache = startup ?: ReceiverReplayStartup(lifecycleScope.takeIf { !automaticCamera })
+                        val cache = startup ?: ReceiverReplayStartup(lifecycleScope.takeIf { !automaticCamera }, loadId = candidate.id)
                         val moving = !candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f
                         val joint = if (moving) alignedCut(initialTimeline, requestedMs, programme) else null
                         val manualMotion = !automaticCamera && joint != null &&

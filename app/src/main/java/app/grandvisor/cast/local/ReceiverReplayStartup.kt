@@ -60,6 +60,7 @@ internal class ReceiverManifestSignal {
 @OptIn(UnstableApi::class)
 internal class ReceiverReplayStartup(
     private val progressiveScope: CoroutineScope? = null,
+    private val loadId: String? = null,
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) : AutoCloseable {
     private data class Entry(val bytes: ByteArray, val expiresAtMs: Long)
@@ -178,7 +179,7 @@ internal class ReceiverReplayStartup(
         val read = synchronized(this) {
             if (!mayStage(uri) || mediaRead != null) return
             mediaExpiresAtMs = now() + MAX_AGE_MS
-            ReceiverProgressiveRead(uri, factory, limit, scope).also { mediaRead = it }
+            ReceiverProgressiveRead(uri, factory, limit, scope, loadId).also { mediaRead = it }
         }
         try {
             read.stage()

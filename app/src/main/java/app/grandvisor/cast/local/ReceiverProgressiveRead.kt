@@ -30,6 +30,7 @@ internal class ReceiverProgressiveRead(
     private val factory: DataSource.Factory,
     private val byteLimit: Int,
     scope: CoroutineScope,
+    private val loadId: String? = null,
 ) : AutoCloseable {
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
@@ -40,7 +41,7 @@ internal class ReceiverProgressiveRead(
     private var failure: IOException? = null
     private var reportedEarly = false
     private var firstFramedMediaEnd: Int? = null
-    private var reportedFramedRead = false
+    private var earlyFramedBytes: Int? = null
     private val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
         var endError: IOException? = null
         var verifiedEnd = false
@@ -70,6 +71,8 @@ internal class ReceiverProgressiveRead(
 
     fun readyBytes(): Int = lock.withLock { if (closed || failure != null) 0 else available }
 
+    fun framedBytesBeforeTail(): Int? = lock.withLock { earlyFramedBytes }
+
     fun complete(): Boolean = lock.withLock { !closed && finished && failure == null && available > 0 }
 
     private fun produce() {
@@ -92,6 +95,7 @@ internal class ReceiverProgressiveRead(
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Relay video read interrupted")
                 val received = source.read(bytes, written, bytes.size - written)
                 if (received <= 0) throw EOFException("Incomplete relay video response")
+                if (received > bytes.size - written) throw IOException("Relay video exceeded its read window")
                 val framedEnd = framing?.let { parser ->
                     try { parser.accept(bytes, written, received); parser.firstFramedMediaEnd }
                     catch (_: IllegalArgumentException) { framing = null; null }
@@ -149,16 +153,16 @@ internal class ReceiverProgressiveRead(
                 position += copied
                 early = available < bytes.size && !reportedEarly
                 if (early) reportedEarly = true
-                if (available < bytes.size && !reportedFramedRead) {
+                if (available < bytes.size && earlyFramedBytes == null) {
                     framedBytes = firstFramedMediaEnd?.takeIf { position >= it }
-                    if (framedBytes != null) reportedFramedRead = true
+                    earlyFramedBytes = framedBytes
                 }
                 copied
             }
             if (early && DiagnosticLogs.recording)
                 android.util.Log.i("PitwallReceiver", "CAST_REPLAY_PROGRESSIVE_BYTES bytes=$count beforeRelayEof=true")
             if (DiagnosticLogs.recording) framedBytes?.let {
-                android.util.Log.i("PitwallReceiver", "CAST_REPLAY_PROGRESSIVE_UNIT bytes=$it beforeRelayEof=true scope=FRAMING")
+                android.util.Log.i("PitwallReceiver", "CAST_REPLAY_PROGRESSIVE_UNIT bytes=$it beforeRelayEof=true scope=FRAMING load=${loadId ?: "UNBOUND"}")
             }
             bytesTransferred(count)
             return count

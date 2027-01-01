@@ -336,6 +336,48 @@ class ReceiverReplayWindowTest {
         }
     }
 
+    @Test fun relayReceiptRequiresTheWholeFramedUnitBeforeTheTail() = runBlocking {
+        fun box(type: String, body: ByteArray = byteArrayOf()) =
+            java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size)
+                .put(type.toByteArray(Charsets.US_ASCII)).put(body).array()
+        val unit = box("moof") + box("mdat", byteArrayOf(7))
+        val payload = unit + box("free")
+        val video = Uri.parse("https://example.test/relay/s-1.m4s")
+        val tailWaiting = CompletableDeferred<Unit>()
+        val releaseTail = java.util.concurrent.CountDownLatch(1)
+        val network = DataSource.Factory {
+            val source = ByteArrayDataSource(payload)
+            object : DataSource by source {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (offset == unit.size) {
+                        tailWaiting.complete(Unit)
+                        check(releaseTail.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    return source.read(buffer, offset, if (offset == 0) unit.size else length)
+                }
+            }
+        }
+        ReceiverProgressiveRead(video, network, 1_024, this, loadId = "receiver-test").use { transfer ->
+            val read = async { transfer.stage() }
+            val player = transfer.playerSource()
+            try {
+                withTimeout(5_000L) { tailWaiting.await() }
+                assertEquals(payload.size.toLong(), player.open(DataSpec.Builder().setUri(video).build()))
+                val output = ByteArray(unit.size)
+                assertEquals(unit.size - 1, player.read(output, 0, unit.size - 1))
+                assertNull(transfer.framedBytesBeforeTail())
+                assertEquals(1, player.read(output, unit.size - 1, 1))
+                assertEquals(unit.size, transfer.framedBytesBeforeTail())
+                assertArrayEquals(unit, output)
+                assertFalse(transfer.complete())
+            } finally {
+                releaseTail.countDown()
+                player.close()
+                read.cancelAndJoin()
+            }
+        }
+    }
+
     @Test fun anAdoptedRelayResponseReportsATruncatedTailInsteadOfCleanEof() = runBlocking {
         val video = Uri.parse("https://example.test/relay/s-1.m4s")
         val waiting = CompletableDeferred<Unit>()
