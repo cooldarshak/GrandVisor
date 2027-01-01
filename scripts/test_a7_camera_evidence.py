@@ -223,6 +223,15 @@ class CameraEvidenceTest(unittest.TestCase):
                     "pairedCameraAudioCounterChange", "pairedCameraAudioUnmeasured"):
             self.assertEqual(1, result[key])
 
+    def test_baked_decoder_evidence_keeps_producer_and_receiver_independent(self):
+        counts = report([
+            "A11_BAKED_INTERVAL route=PAIRED producerDecodersAtReceipt=null receiverDecoders=1",
+            "A11_BAKED_INTERVAL route=GOOGLE producerDecodersAtReceipt=1 receiverDecoders=null",
+        ])["deliveryLogCounts"]
+        for side in ("Producer", "Receiver"):
+            self.assertEqual(1, counts[f"baked{side}DecoderCountObserved"])
+            self.assertEqual(1, counts[f"baked{side}DecoderCountUnknown"])
+
     def test_director_coverage_preserves_injected_natural_and_legacy_origin(self):
         base = ("DIRECTOR_EVENT_COVERAGE view=PIT_STOPS firstTogetherMs=120 reason=ENDED "
                 "route=GRANDVISOR protected=false live=false")

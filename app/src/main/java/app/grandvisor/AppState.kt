@@ -3481,7 +3481,8 @@ class AppState(
                             body.optLong("clockEpoch", -1L) == castTimingEpoch) {
                             pairedMotionReceipt.receive(peer,localLoadId,body,android.os.SystemClock.elapsedRealtime())?.let {
                                 if (DiagnosticLogs.recording && !pairedMotionReceipt.isBakedRefresh(body.optLong("layoutRevision")))
-                                    logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$it route=PAIRED scope=SURFACE_SUBMISSION")
+                                    recordBakedCompositeInterval(baked, body, it, "PAIRED", "SURFACE_SUBMISSION",
+                                        body.optInt("videoDecoders", -1).takeIf { count -> count == 1 })
                             }
                         }
                         return
@@ -4624,8 +4625,9 @@ class AppState(
                                 recordGoogleDirectorMotion(session,event.optLong("layoutRevision"),receivedNs)
                                 recordReceiverMotion(it,event,googleMotionReceipt,receivedNs,googleArchiveLoad = true)
                             } else if (DiagnosticLogs.recording && googleBakedClockLoadId == googleLoadId) {
-                                logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$it revision=${event.optLong("layoutRevision")} " +
-                                    "ptsDeltaUs=${event.optLong("nextPtsUs") - event.optLong("firstPtsUs")} scope=COMPOSITE_DRAW")
+                                bakedCastSession?.takeIf(::confirmedBakedReceiver)?.let { baked ->
+                                    recordBakedCompositeInterval(baked, event, it, "GOOGLE", "COMPOSITE_DRAW", null)
+                                }
                             }
                             android.util.Log.i("PitwallCast", "A6_CAST_MOTION route=${if (bakedCastSession == null) "GOOGLE" else "GOOGLE_BAKED"} revision=${event.optLong("layoutRevision")} elapsedMs=$it")
                         }
@@ -5475,6 +5477,16 @@ class AppState(
     private fun confirmedBakedReceiver(session: app.grandvisor.cast.BakedCastLiveSession): Boolean =
         bakedCastSession === session && castingActive && !castPlaybackHandedOff &&
             castSceneConfirmed && session.receiverRendering
+
+    private fun recordBakedCompositeInterval(session: app.grandvisor.cast.BakedCastLiveSession, packet: JSONObject,
+                                             elapsedMs: Long, route: String, scope: String, receiverDecoders: Int?) {
+        val atlas = session.attributionAtlas
+        val producerDecoders = singleDecoderScenePlayer?.takeIf { atlas != null && it.installedArchiveAtlas === atlas }
+            ?.activeVideoDecoderCount
+        logCameraSpan("A11_BAKED_INTERVAL elapsedMs=$elapsedMs route=$route scope=$scope " +
+            "revision=${packet.optLong("layoutRevision")} ptsDeltaUs=${packet.optLong("nextPtsUs") - packet.optLong("firstPtsUs")} " +
+            "producerDecodersAtReceipt=$producerDecoders receiverDecoders=$receiverDecoders")
+    }
 
     private fun sendPairedBakedSurfaceProbe(session: app.grandvisor.cast.BakedCastLiveSession,
                                            window: app.grandvisor.cast.CastMotionReceipt.BakedWindow,

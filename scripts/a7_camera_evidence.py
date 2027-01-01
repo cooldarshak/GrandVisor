@@ -470,6 +470,10 @@ def report(source):
             if audio:
                 stages[{"true": "pairedCameraAudioStable", "false": "pairedCameraAudioCounterChange",
                         "null": "pairedCameraAudioUnmeasured"}[audio[1]]] += 1
+        if "A11_BAKED_INTERVAL " in line:
+            for field, label in (("producerDecodersAtReceipt", "bakedProducerDecoderCount"),
+                                 ("receiverDecoders", "bakedReceiverDecoderCount")):
+                stages[label + ("Observed" if re.search(rf"\b{field}=\d+\b", line) else "Unknown")] += 1
         if re.search(r"\bCAST_SCENE_EARLY_RETRY route=GOOGLE revision=[1-9]\d{0,18}(?:\s|$)", line):
             stages["googleSceneEarlyRetries"] += 1
         if "A11_WORKER " in line:
