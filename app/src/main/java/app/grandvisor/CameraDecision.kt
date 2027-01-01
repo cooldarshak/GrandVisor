@@ -247,6 +247,13 @@ internal class CameraDecision(
             invalidate()
             true
         }
+        /** Receiver teardown ends its request even when a send was withdrawn. */
+        fun retireReceiverOwner(): Boolean = synchronized(this@CameraDecision) {
+            if (!current() || !route.remote) return@synchronized false
+            invalidate()
+            true
+        }
+
         // Layout observers can finish after an unrelated camera edit has begun.
         // A zero lane mask alone is insufficient: removals can also have one.
         fun retireLayout() = synchronized(this@CameraDecision) {

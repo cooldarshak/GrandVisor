@@ -59,6 +59,30 @@ class CameraPublicationTest {
         }
     }
 
+    @Test fun receiverTeardownRetiresWithdrawnRequestsWithoutRetiringLocalPlayback() {
+        for (route in listOf(CameraPlaybackOwner.GRANDVISOR_CAST, CameraPlaybackOwner.GOOGLE_CAST)) {
+            val decision = CameraDecision { _, _ -> -1 }
+            val signal = System.nanoTime() - 1_000_000L
+            assertTrue(decision.begin(11, 7, signal, 3, 2, route))
+            val request = requireNotNull(decision.current(11, 7))
+            val publication = CameraPublication(request, emptyList(), Any())
+            assertTrue(publication.dispatch("load", 1, signal + 1))
+            assertTrue(publication.cancelDispatch("load", 1))
+
+            assertTrue(request.retireReceiverOwner())
+            assertFalse(publication.needsDispatch())
+            assertNull(publication.receive("load", 1, signal + 2))
+
+            for (local in listOf(CameraPlaybackOwner.CLEAR_ATLAS, CameraPlaybackOwner.PROTECTED_ATLAS)) {
+                assertTrue(decision.begin(11, 7, System.nanoTime(), 3, 2, local))
+                val localRequest = requireNotNull(decision.current(11, 7))
+                assertFalse(request.retireReceiverOwner())
+                assertFalse(localRequest.retireReceiverOwner())
+                assertTrue(localRequest.current())
+            }
+        }
+    }
+
     @Test fun pairedReplacementFinishesOnlyFromMovingLanesOnItsOwnLoad() {
         val decisions = CameraDecision { _, _ -> -1 }
         val signal = System.nanoTime() - 1_000_000L

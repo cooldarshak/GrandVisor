@@ -5764,6 +5764,12 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginPreparation()
         castCoordinator.endLoad()
+        if (!preserveDirectHandoff) {
+            cameraBinding?.takeIf { it.request.route.remote }?.let { binding ->
+                binding.request.retireReceiverOwner()
+                cameraBinding = null
+            }
+        }
         pairedCameraReplacement?.publication?.retire()
         pairedCameraReplacement = null
         resetPairedProgrammeEvidence()
