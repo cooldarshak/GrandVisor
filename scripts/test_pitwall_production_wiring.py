@@ -2157,9 +2157,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("audioMaster.feed.suspendForArchiveComposition()",rolling)
         self.assertIn("previousFiniteFeed?.archiveSceneSession === previousFiniteSession",rolling)
         self.assertIn("val captureClockMs = clockPositionOrNull(captureClock)",rolling)
-        self.assertIn("val observedClockMs = clockPositionOrNull(preflightClock())",rolling)
+        self.assertIn("var observedClockMs = clockPositionOrNull(captureClock)",rolling)
         self.assertLess(rolling.index("if (captureClockMs == null)"), rolling.index("captureProgramme(captureClockMs,"))
         self.assertLess(rolling.index("if (observedClockMs == null)"), rolling.index("ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs"))
+        self.assertIn("PreparedTimelineAwaiter.awaitClock(captureClock, remaining, recheckMs = 100L)", rolling)
+        self.assertIn("ArchiveBufferPolicy.rollingPreflightReady(snapshot.outputTiming, observedClockMs,", rolling)
         release=rolling.split("releaseSources = {",1)[1].split("replaceHost = {",1)[0]
         self.assertIn("!ownsFiniteFallback() && playing && !browsing && clock.isPlaying",release)
         self.assertIn("clock === audioMaster.feed.playerOrNull",release)
@@ -2212,6 +2214,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("protectedCompositionAudioMaster === it",app)
         self.assertIn("withTimeoutOrNull(releaseBudgetMs) { releases.awaitAll() }",release)
         self.assertIn("if (it !== audioMaster || movingProgramme == null && !wirelessPreparation)",rolling)
+        self.assertLess(commit.index("requireRetainedArchiveProgramme(movingProgramme)"),
+                        commit.index('rollingPause("INSTALL_HOLD")'))
+        self.assertIn("if (incumbentUntouchedByEdit()) return", rolling)
+        self.assertIn("if(!incumbentUntouchedByEdit() && !retainRollingFallback())", rolling)
+        self.assertLess(commit.index("retainedInstallAttempted = retainUntilInstall"),
+                        commit.index("host.feed.installPreparedProtectedPlayback"))
         self.assertEqual(2, app.count("startRollingArchiveSingleDecoderComposition(contentId, attempt, actionTrace?.id)"))
         self.assertIn("it.id == traceId && it.contentId == contentId",rolling)
         self.assertIn("observeSelectionOwner(host.feed, trace)",rolling)

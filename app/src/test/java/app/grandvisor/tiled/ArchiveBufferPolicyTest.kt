@@ -521,6 +521,22 @@ class ArchiveBufferPolicyTest {
         assertFalse(ArchiveBufferPolicy.audioMayPlay(false, true)) // the user's pause remains authoritative
     }
 
+    @Test fun retainedRollingEditsNeedTheSameReserveAtPreparationAndInstallation() {
+        val timing = CmafWindowTiming(1_000_000L, 8_000_000L)
+        fun ready(clockMs: Long, durationMs: Long, retained: Boolean) =
+            ArchiveBufferPolicy.rollingPreflightReady(timing, clockMs, durationMs, 6_000_000L,
+                speed = 1f, retainProgramme = retained)
+        assertTrue(ready(1_000L, 12_000L, true))
+        // The package can qualify initially then lose its installation margin
+        // as the incumbent advances. Cold startup still covers this position.
+        assertTrue(ready(1_750L, 12_000L, false))
+        assertFalse(ready(1_750L, 12_000L, true))
+        assertTrue(ready(7_500L, 8_000L, false))
+        assertFalse(ready(7_500L, 8_000L, true))
+        assertFalse(ready(999L, 12_000L, true))
+        assertFalse(ready(Long.MAX_VALUE, 12_000L, false))
+    }
+
     @Test fun prefetchesTwoFollowingSegmentsWithoutEvictingTheCurrentSegment() {
         val candidates = (0L..8L).map { ArchiveDashSegmentSelector.Candidate(it, it * 5_760_000L) }
         val clock = 16_000_000L

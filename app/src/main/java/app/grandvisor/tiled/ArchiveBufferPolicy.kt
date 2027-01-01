@@ -890,6 +890,16 @@ internal object ArchiveBufferPolicy {
         return (spareMs.toLong()-250L).coerceIn(0L,3_000L)
     }
 
+    // A retained edit must buy enough lead to install without freezing the
+    // incumbent. Cold startup may still use the clipped end-of-archive lead.
+    fun rollingPreflightReady(timing: CmafWindowTiming?, positionMs: Long, durationMs: Long,
+                              minimumLeadUs: Long, speed: Float, retainProgramme: Boolean): Boolean {
+        if (retainProgramme) return movingProgrammeBudgetMs(timing, positionMs, durationMs, minimumLeadUs, speed) > 0
+        if (positionMs !in 0..Long.MAX_VALUE / 1_000L) return false
+        val durationUs = durationMs.takeIf { it in 1..Long.MAX_VALUE / 1_000L }?.times(1_000L)
+        return ready(timing, positionMs * 1_000L, durationUs, minimumLeadUs)
+    }
+
     /** Live-edge audio and video have different player clocks. Use their
      * shortest verified buffer at normal speed and keep two rebuffer floors. */
     fun liveQualityBudgetMs(audioBufferedMs: Long, videoBufferedMs: Long): Long {

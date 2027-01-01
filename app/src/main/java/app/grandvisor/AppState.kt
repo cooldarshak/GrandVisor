@@ -18504,8 +18504,21 @@ class AppState(
         var releaseBudgetMs = 0L
         var movingInstallMs = 0L
         var preparedProtected:FeedPlayer.PreparedProtectedPlayback?=null
+        var retainedInstallAttempted = false
         var composedFirstFrameSeen = false
         var composedCodec: String? = null
+
+        fun incumbentUntouchedByEdit() = retainUntilInstall && !retainedInstallAttempted && stillOwnsRollingVideo()
+
+        fun requireRetainedArchiveProgramme(clock: Player?) {
+            if (!retainUntilInstall) return
+            if (clock == null || clock !== audioMaster.feed.playerOrNull ||
+                !playing || browsing || !clock.isPlaying || pressurePausedFeed != null ||
+                !ArchiveBufferPolicy.rollingPreflightReady(lastSnapshot?.outputTiming,
+                    clockPosition(clock), clockDuration(clock), measuredStartupLead.minimumUs(playbackSpeed),
+                    playbackSpeed, retainProgramme = true))
+                throw IOException("Retained edit lost its moving programme before installation")
+        }
 
         fun diagnostics() {
             val rolledBack=rollingRollbackGeneration?.takeIf(compositionDiagnosticOwner::isOwner)
@@ -18545,6 +18558,9 @@ class AppState(
             startupWake?.close()
             restored = true
             if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
+            // A failed clock or reserve check has nothing to restore. Reapplying
+            // the playback budget here can pause the incumbent on a transient state.
+            if (incumbentUntouchedByEdit()) return
             // The coordinator invokes rollback even if the final advancing
             // clock check failed before the decoder release actually began.
             if(pendingRemoval || (directorEdit != null && !directorEdit.committed || qualityRefresh) &&
@@ -18590,7 +18606,7 @@ class AppState(
             }else restore(replacedHost)
         }
         selectedTiles.forEach { android.util.Log.i("GrandVisorPlaybackOffer", it.feed.sourceStream.offerDiagnostic) }
-        if(!retainRollingFallback()){
+        if(!incumbentUntouchedByEdit() && !retainRollingFallback()){
             selectedTiles.forEach {
                 if (!wirelessPreparation || it !== audioMaster) it.feed.playerOrNull?.playWhenReady = false
             }
@@ -18692,17 +18708,21 @@ class AppState(
                             validateSelection()
                             // A resumed archive/remote seek can update Media3 directly.
                             // Never keep following the old HLS segment sequence for 30s.
-                            val observedClockMs = clockPositionOrNull(preflightClock())
+                            // Keep the verified result while a placeholder timeline clears.
+                            // Only the same programme player may qualify that capture.
+                            var observedClockMs = clockPositionOrNull(captureClock)
                             if (observedClockMs == null) {
-                                if (android.os.SystemClock.elapsedRealtime() >= deadline)
-                                    throw IOException("Seekable live programme clock unavailable after capture")
-                                PreparedTimelineAwaiter.awaitClock(preflightClock(),
-                                    minOf(100L, deadline-android.os.SystemClock.elapsedRealtime())) {
-                                    validateSelection()
-                                    clockPositionOrNull(preflightClock()) != null
-                                }
-                                continue
+                                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                                if (remaining <= 0 || !PreparedTimelineAwaiter.awaitClock(captureClock, remaining, recheckMs = 100L) {
+                                        validateSelection()
+                                        if (preflightClock() !== captureClock)
+                                            throw IOException("Programme owner changed during rolling preflight")
+                                        clockPositionOrNull(captureClock) != null
+                                    }) throw IOException("Seekable live programme clock unavailable after capture")
+                                observedClockMs = clockPositionOrNull(captureClock)
                             }
+                            if (preflightClock() !== captureClock || observedClockMs == null)
+                                throw IOException("Programme clock changed during rolling preflight")
                             if (ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs,
                                     android.os.SystemClock.elapsedRealtime() - captureStarted,
                                     playbackSpeed, clockWasPlaying)) {
@@ -18717,10 +18737,9 @@ class AppState(
                                 playbackSpeed,snapshot.failure==null&&snapshot.capturedFeeds==feeds.size)
                             diagnostics()
                             snapshot.failure?.takeUnless { it.retryable }?.let { throw app.grandvisor.tiled.PermanentCaptureException(it.reason) }
-                            val clockUs = Math.multiplyExact(observedClockMs, 1_000L)
-                            val durationUs = clockDuration(preflightClock()).takeIf { it > 0L }?.let { Math.multiplyExact(it, 1000L) }
-                            if (ArchiveBufferPolicy.ready(snapshot.outputTiming, clockUs, durationUs,
-                                    minimumLeadUs = measuredStartupLead.minimumUs(playbackSpeed))) {
+                            if (ArchiveBufferPolicy.rollingPreflightReady(snapshot.outputTiming, observedClockMs,
+                                    clockDuration(captureClock), measuredStartupLead.minimumUs(playbackSpeed),
+                                    playbackSpeed, retainUntilInstall)) {
                                 val version = capture.latestOutputVersion(group)
                                 if (version != null) {
                                     prepared = acquireLocalCompositionWindow(version) {
@@ -18771,11 +18790,8 @@ class AppState(
                         validateSelection()
                         if (directorEdit != null || qualityRefresh) {
                             val clock = preflightClock()
-                            require(stillOwnsRollingVideo() && clock.isPlaying &&
-                                (qualityRefresh || !capture.clearOutput) && pressurePausedFeed == null &&
-                                ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,
-                                    clockPosition(clock), clockDuration(clock),
-                                    measuredStartupLead.minimumUs(playbackSpeed), playbackSpeed) > 0L) {
+                            requireRetainedArchiveProgramme(clock)
+                            require(stillOwnsRollingVideo() && (qualityRefresh || !capture.clearOutput)) {
                                 "Protected Director cannot retain the programme and decoder"
                             }
                             directorArmed = true
@@ -18870,6 +18886,7 @@ class AppState(
                         validateSelection()
                         if (keepingVideoRole && !stillOwnsRollingVideo())
                             throw IOException("Retained rolling video owner changed before installation")
+                        requireRetainedArchiveProgramme(movingProgramme)
                         if (releaseBudgetMs > 0L) {
                             val clock = audioMaster.feed.player
                             val at = clockPosition(clock)
@@ -18947,8 +18964,10 @@ class AppState(
                             check(clock === audioMaster.feed.playerOrNull)
                             val spare = ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,
                                 clockPosition(clock),clockDuration(clock),measuredStartupLead.minimumUs(playbackSpeed),playbackSpeed)
-                            if (spare == 0L || !playing || browsing || !clock.isPlaying || pressurePausedFeed != null)
-                                movingProgramme=null
+                            if (spare == 0L || !playing || browsing || !clock.isPlaying || pressurePausedFeed != null) {
+                                if (retainUntilInstall) throw IOException("Retained edit lost its moving programme at installation")
+                                movingProgramme = null
+                            }
                         }
                         val outputVersion = requireNotNull(window.publicationVersion)
                         val startPosition = (frozenFinitePosition ?: replacementProgrammePosition ?:
@@ -18990,6 +19009,7 @@ class AppState(
                         validateSelection()
                         val planRInstalledAt=android.os.SystemClock.elapsedRealtime()
                         if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
+                        retainedInstallAttempted = retainUntilInstall
                         host.feed.installPreparedProtectedPlayback(requireNotNull(preparedProtected),
                             startPositionMs=preparedPosition,playWhenReady=false,validatePrepared=::validateSelection)
                         // Same playback looper, no suspension between installation
@@ -19102,6 +19122,7 @@ class AppState(
                                 "Protected Director needs a prepared replacement timeline"
                             }
                             validateSelection()
+                            requireRetainedArchiveProgramme(preflightClock())
                             preflightPassed = true
                             val first = window.fragments.first()
                             android.util.Log.i("GrandVisorSingleDecoder", "F1_COMPOSITION_PREFLIGHT $evidence " +

@@ -584,6 +584,32 @@ class ArchiveCompositionStartupTest {
         assertFalse(startup.sourceDecodersTouched)
     }
 
+    @Test fun readyRetainedWindowThatAgesDuringPackagingLeavesTheIncumbentPlaying() = runBlocking<Unit> {
+        val startup = ArchiveCompositionStartup()
+        val candidate = CmafWindowTiming(1_000_000L, 8_000_000L)
+        var clockMs = 1_000L
+        var disposed = false
+        fun ready(timing: CmafWindowTiming) = ArchiveBufferPolicy.rollingPreflightReady(timing, clockMs,
+            durationMs = 12_000L, minimumLeadUs = 6_000_000L, speed = 1f, retainProgramme = true)
+        val failure = runCatching {
+            startup.start(
+                preflight = { check(ready(candidate)); candidate },
+                beforeRelease = { timing ->
+                    clockMs = 1_750L
+                    check(ready(timing)) { "Retained programme reserve spent during packaging" }
+                },
+                releaseSources = { error("Incumbent decoder must not be released") },
+                replaceHost = { error("Incumbent host must not be replaced") },
+                restoreSources = { error("Incumbent playback must not be restarted") },
+                dispose = { disposed = true },
+            )
+        }.exceptionOrNull()
+        assertEquals("Retained programme reserve spent during packaging", failure?.message)
+        assertTrue(disposed)
+        assertFalse(startup.sourceDecodersTouched)
+        assertFalse(startup.hostReplaced)
+    }
+
     @Test fun releasesOnlyAfterPreparedOutputThenStartsTheHost() = runBlocking {
         val events = mutableListOf<String>()
         ArchiveCompositionStartup().start(
