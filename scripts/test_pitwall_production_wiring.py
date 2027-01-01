@@ -4649,6 +4649,9 @@ class ProductionWiringTests(unittest.TestCase):
         for callback in ("onTimelineChanged", "onPositionDiscontinuity", "onPlayerError"):
             self.assertIn("rollingTimelineRevision.value++", player.split("override fun " + callback + "(",1)[1].split("override fun ",1)[0])
         handoff=sender.split("host.feed.replaceRollingAtlas(outputWindow, pssh, false,",1)[1].split("validatePrepared = ::validateLiveSelection",1)[0]
+        self.assertIn("retainedProgramme = programme", handoff)
+        self.assertIn("retainedProgramme?.captureRollingProgrammeClock()", live_swap)
+        self.assertIn("programmePositionAtQualification = qualificationClock", live_swap)
         self.assertLess(handoff.index("onInstalled = {"),handoff.index("claimCameraHandoff("))
         self.assertLess(handoff.index("claimCameraHandoff("),handoff.index("beginRollingRefreshRetirement("))
         self.assertIn("host.feed.canKeepRollingVideoRole(previousRollingAtlas, capture.clearOutput)",sender)

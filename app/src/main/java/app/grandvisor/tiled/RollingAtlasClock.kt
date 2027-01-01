@@ -19,6 +19,13 @@ internal data class RollingAtlasClock(
     }
 
     companion object {
+        /** Advance the video period by the movement of an independently anchored programme clock. */
+        fun advanceFromProgramme(videoPositionMs: Long, initialProgrammeMs: Long, programmeMs: Long): Long? {
+            if (videoPositionMs < 0L || initialProgrammeMs < 0L || programmeMs < initialProgrammeMs) return null
+            return try { Math.addExact(videoPositionMs, programmeMs - initialProgrammeMs) }
+            catch (_: ArithmeticException) { null }
+        }
+
         /** Do not silently clamp a lost replay position to another frame or live edge. */
         fun windowPosition(periodPositionMs: Long, windowOffsetMs: Long, windowDurationMs: Long): Long? {
             if (periodPositionMs < 0L || windowOffsetMs < 0L || windowDurationMs <= 0L) return null

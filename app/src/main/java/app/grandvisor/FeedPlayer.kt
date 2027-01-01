@@ -3667,12 +3667,34 @@ class FeedPlayer(
      * Prepare a new validated representation while the previous one is moving,
      * retain its DASH clock and install on the existing single video renderer.
      * Qualify the actual Media3 window before resuming the replacement. */
+    private fun captureRollingProgrammeClock(): () -> Long {
+        val audio = checkNotNull(playerOrNull)
+        val initialSeek = seekSequence
+        val periodIndex = audio.currentPeriodIndex
+        val initialTimeline = audio.currentTimeline
+        check(periodIndex in 0 until initialTimeline.periodCount)
+        val periodUid = initialTimeline.getUidOfPeriod(periodIndex)
+        return {
+            check(playerOrNull === audio && audio.isPlaying && seekSequence == initialSeek)
+            val timeline = audio.currentTimeline
+            val index = audio.currentMediaItemIndex
+            val currentPeriod = audio.currentPeriodIndex
+            check(index in 0 until timeline.windowCount && currentPeriod in 0 until timeline.periodCount &&
+                timeline.getUidOfPeriod(currentPeriod) == periodUid)
+            val window = timeline.getWindow(index, Timeline.Window())
+            val position = audio.currentPosition
+            check(!window.isPlaceholder && position >= 0L)
+            Math.subtractExact(position, timeline.getPeriod(currentPeriod, Timeline.Period()).positionInWindowMs)
+        }
+    }
+
     internal suspend fun replaceRollingAtlas(
         window: ProtectedHevcLiveComposition.OutputWindow,
         widevinePssh: ByteArray?, clearOutput: Boolean,
         onInstallStarting: () -> Unit = {},
         onInstalled: () -> Unit = {},
         planPosition: ((periodMs: Long, windowOffsetMs: Long, windowDurationMs: Long) -> Long?)? = null,
+        retainedProgramme: FeedPlayer? = null,
         validatePrepared: () -> Unit,
     ) {
         var transferred = false
@@ -3705,9 +3727,20 @@ class FeedPlayer(
                 val proposed = (if (planPosition != null) planPosition(target, offset, duration)
                     else app.grandvisor.tiled.RollingAtlasClock.windowPosition(target, offset, duration))
                     ?: throw app.grandvisor.scene.RollingAtlasWindowNotReady()
+                val programmeClock = retainedProgramme?.captureRollingProgrammeClock()
+                val qualificationClock = programmeClock?.let { sample ->
+                    val initial = sample()
+                    val positionAtQualification: () -> Long = {
+                        requireNotNull(app.grandvisor.tiled.RollingAtlasClock.advanceFromProgramme(target, initial, sample())) {
+                            "Retained live programme clock changed during qualification"
+                        }
+                    }
+                    positionAtQualification
+                }
                 onInstallStarting()
                 installQualifiedRollingReplacement(prepared, proposed, target, resumeAfterQualification = true,
-                    planPosition = planPosition, onQualified = onInstalled, validatePrepared = validatePrepared)
+                    planPosition = planPosition, programmePositionAtQualification = qualificationClock,
+                    onQualified = onInstalled, validatePrepared = validatePrepared)
             } finally { prepared.close() }
         } catch (failure: kotlinx.coroutines.CancellationException) {
             throw failure

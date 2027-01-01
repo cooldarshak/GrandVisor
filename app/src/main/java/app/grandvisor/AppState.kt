@@ -20295,6 +20295,7 @@ class AppState(
                             val outputVersion = requireNotNull(outputWindow.publicationVersion)
                             var rollingCut: CameraDecision.RollingCut? = null
                             val request = protectedEditRequest
+                            val programme = request?.let { checkNotNull(audioTile).feed }
                             published = true
                             host.feed.replaceRollingAtlas(outputWindow, pssh, false,
                                 onInstallStarting = {
@@ -20312,7 +20313,8 @@ class AppState(
                                         rollingCut = owner.planRollingCut(outputVersion, position, offset, duration)
                                         rollingCut?.windowPositionMs
                                     }
-                                }, validatePrepared = ::validateLiveSelection)
+                                }, retainedProgramme = programme,
+                                validatePrepared = ::validateLiveSelection)
                             pssh = null
                             val installedAt = android.os.SystemClock.elapsedRealtime()
                             firstFrameDeadline = installedAt + 15_000L

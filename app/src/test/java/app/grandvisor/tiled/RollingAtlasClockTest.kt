@@ -18,6 +18,15 @@ class RollingAtlasClockTest {
         assertNull(RollingAtlasClock.windowPosition(-1L, 0L, 100L))
     }
 
+    @Test fun advancesTheVideoClockWithoutAssumingCommonProgrammeOrigin() {
+        val advanced = RollingAtlasClock.advanceFromProgramme(5200L, 700_000L, 700_450L)
+        assertEquals(5650L, advanced)
+        assertEquals(150L, RollingAtlasClock.windowPosition(requireNotNull(advanced), 5500L, 600L))
+        assertNull(RollingAtlasClock.windowPosition(advanced, 5000L, 600L))
+        assertNull(RollingAtlasClock.advanceFromProgramme(5200L, 700_000L, 699_999L))
+        assertNull(RollingAtlasClock.advanceFromProgramme(Long.MAX_VALUE, 1L, 2L))
+    }
+
     @Test fun retainsIntegerPrecisionAndBounds() {
         val clock = RollingAtlasClock(90_000L, 1_000L, 90_000L)
         assertEquals(0L, clock.periodMs(90_089L))
