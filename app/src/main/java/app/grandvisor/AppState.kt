@@ -1760,7 +1760,14 @@ class AppState(
     ) {
         private var request: Pair<String, Long>? = null
         private data class Sample(val positionMs: Long, val atMs: Long, val running: Boolean, val speed: Float)
+        private val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val clockRevision: kotlinx.coroutines.flow.StateFlow<Long> get() = revision
         private var sample: Sample? = null
+            set(value) {
+                if (field == value) return
+                field = value
+                revision.value++
+            }
         private var lastRequestMs: Long? = null
         private var previousStandardSample: Sample? = null
 
@@ -2485,11 +2492,17 @@ class AppState(
         }
         fun freshFrame(sinceNs: Long) = hasExternalHandoffFrame(handoff) &&
             feed.sceneCodecCorrelation.latestSubmittedFrame()?.let { it.latchNs >= sinceNs } == true
+        val clockRevision = baked.clockProbe?.clockRevision ?: pairedClockRevision
         val warmPosition = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_NEGOTIATION_MS) {
             while (current()) {
+                val observed = clockRevision.value
                 baked.clockProbe?.requestFresh(CAST_EXTERNAL_STATUS_POLL_MS)
                 target(frameBudgetMs + 2L * muteBudgetMs)?.let { return@withTimeoutOrNull it }
-                kotlinx.coroutines.delay(40L)
+                // Keep the original probe cadence if a receiver is silent.
+                val updated = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
+                    clockRevision.first { it != observed }
+                }
+                if (updated != null) kotlinx.coroutines.yield()
             }
             null
         } ?: return

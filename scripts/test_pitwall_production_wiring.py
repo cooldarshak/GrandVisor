@@ -3449,6 +3449,20 @@ class ProductionWiringTests(unittest.TestCase):
                 self.assertIn("if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)", callback)
                 self.assertLess(callback.index("return@setResultCallback"), callback.index("googleLoading = false"))
 
+    def test_baked_handoff_waits_for_the_selected_receiver_clock(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        probe = sender.split("private class BakedGoogleClockProbe(", 1)[1].split(
+            "private var googleRenderingPositionMs", 1)[0]
+        self.assertLess(probe.index("field = value"), probe.index("revision.value++"))
+        self.assertLess(probe.index('event.optString("ticket") != ticket'), probe.index("sample = Sample(position"))
+        handoff = sender.split("private suspend fun stageExternalBakedArchive(", 1)[1]
+        clock = handoff.split("val clockRevision = ", 1)[1].split("if (!current() || player.playbackState", 1)[0]
+        self.assertIn("baked.clockProbe?.clockRevision ?: pairedClockRevision", clock)
+        self.assertLess(clock.index("val observed = clockRevision.value"), clock.index("requestFresh("))
+        self.assertIn("clockRevision.first { it != observed }", clock)
+        self.assertIn("withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS)", clock)
+        self.assertNotIn("delay(", clock)
+
     def test_paired_archive_keeps_incumbent_until_google_output_and_paired_mute(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         transfer = sender.split("private fun tryStagePairedToGoogle(", 1)[1].split(
