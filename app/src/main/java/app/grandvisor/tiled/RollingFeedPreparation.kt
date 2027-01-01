@@ -220,14 +220,24 @@ internal class PublishedReadPool(limit: Int,
     /** A foreground lane can adopt an active read without queueing behind a
      * forecast that has yet to obtain a permit. Neither deadline is renewed. */
     suspend fun takeOpened(feed: F1DashFeedCapture.Feed, budgetMs: Long,
-                          current: () -> Boolean): RollingFeedPreparation? {
+                          retireQueued: Boolean = false, current: () -> Boolean): RollingFeedPreparation? {
         if (!current()) return null
         val started = nowMs()
         takeReady(feed, started)?.let { return it }
         if (budgetMs <= 0 || closed) return null
         val key = identity(feed)
-        if (retained?.containsKey(key) != true) return null
-        val flight = pending[key]?.takeIf { it.opened } ?: return null
+        val claims = retained ?: return null
+        if (key !in claims) return null
+        val flight = pending[key]
+        if (flight?.opened != true) {
+            if (retireQueued && current()) {
+                // The foreground is about to open this exact source. Remove
+                // the claim before cancellation can wake another queued task.
+                retained = claims - key
+                pending.remove(key)?.job?.cancel()
+            }
+            return null
+        }
         return withTimeoutOrNull(budgetMs) {
             flight.job.join()
             val now = nowMs()

@@ -40,10 +40,13 @@ class RollingFeedPreparationTest {
         }
         withTimeout(1_000L) { opened.await() }
         val queuedProducer = async(start = CoroutineStart.UNDISPATCHED) {
-            pool.acquire(owner, queued, 2_500L) { null }
+            pool.acquire(owner, queued, 2_500L) { error("Retired forecast acquired the network permit") }
         }
         try {
             assertNull(pool.takeOpened(queued, 700L) { true })
+            assertNull(pool.takeOpened(queued, 700L, retireQueued = true) { true })
+            assertNull(queuedProducer.await())
+            assertNull(pool.acquire(owner, queued, 2_500L) { error("Stale subscriber reopened the foreground input") })
             assertNull(pool.takeOpened(programme.copy(alternativeManifestUrls = emptyList()), 700L) { true })
             var retired = false
             val stale = async(start = CoroutineStart.UNDISPATCHED) { pool.takeOpened(programme, 700L) { !retired } }

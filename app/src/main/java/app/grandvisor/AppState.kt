@@ -26460,7 +26460,7 @@ class AppState(
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     val leftMs = (request.deadline - System.nanoTime()).coerceAtLeast(0L) / 1_000_000L
-                    claimed = handoff.pool.takeOpened(feed, leftMs) {
+                    claimed = handoff.pool.takeOpened(feed, leftMs, retireQueued = true) {
                         publishedFeedHandoff === handoff && request.current() && handoff.authorized()
                     }
                 }
