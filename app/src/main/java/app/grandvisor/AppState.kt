@@ -15324,6 +15324,7 @@ class AppState(
         if (single && !fromStart && adds.isNotEmpty() && tiles.size - freed.size + adds.size > 1 &&
             hasStandaloneProtectedProgramme(contentId)) {
             message = "Adding a camera on this protected output would interrupt the programme."
+            requestedPublication?.request?.retireUnstagedProtectedEdit()
             finishSelectionTrace("PROTECTED_FIRST_CAMERA_REQUIRES_DECODER_RELEASE", actionTrace)
             return
         }
@@ -19612,6 +19613,7 @@ class AppState(
                 if ((retainUntilInstall || !startup.sourceDecodersTouched && currentRemoval()) &&
                     playbackWork.restoreRollingRefresh(captureTicket)) archiveCompositionStarting = false
             } finally {
+                if (!retainedInstallAttempted) protectedEditRequest?.retireUnstagedProtectedEdit()
                 retireRemovalPreview()
                 retireDirectorDraft()
                 if (compositionHandoffOwner === capture) compositionHandoffOwner = null
@@ -20405,6 +20407,7 @@ class AppState(
                         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) { writer.close() }
                     }
                 } finally {
+                    if (!liveInstallAttempted) protectedEditRequest?.retireUnstagedProtectedEdit()
                     retireLiveDirectorDraft()
                     if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                     if(compositionHandoffOwner===capture)compositionHandoffOwner=null
@@ -21415,6 +21418,7 @@ class AppState(
             }
             if (!fromStart && requestedMode == DecoderMode.SINGLE && hasStandaloneProtectedProgramme(contentId)) {
                 message = "Adding a camera on this protected output would interrupt the programme."
+                requestedPublication?.request?.retireUnstagedProtectedEdit()
                 finishSelectionTrace("PROTECTED_FIRST_CAMERA_REQUIRES_DECODER_RELEASE", actionTrace)
                 return@task
             }

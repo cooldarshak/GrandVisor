@@ -101,6 +101,26 @@ class CameraDecisionTest {
         assertTrue(manual.ownsRollingCut(manualCut, 8))
     }
 
+    @Test fun onlyAnUnstagedProtectedOwnerCanRetireItsRequest() {
+        val decision = CameraDecision { _, _ -> -1 }
+        fun begin(route: CameraPlaybackOwner) = decision.begin(77, 8, System.nanoTime(), 3, 2, route)
+        assertTrue(begin(PROTECTED_ATLAS))
+        val rejected = requireNotNull(decision.current(77, 8))
+        assertTrue(rejected.retireUnstagedProtectedEdit())
+        assertFalse(rejected.current())
+        assertTrue(begin(PROTECTED_ATLAS))
+        val staged = requireNotNull(decision.current(77, 8))
+        val cut = requireNotNull(staged.planRollingCut(8, 1_109, 1_000, 300))
+        assertFalse(rejected.retireUnstagedProtectedEdit())
+        assertTrue(staged.stageRollingRevision(10, cut, 8))
+        assertFalse(staged.retireUnstagedProtectedEdit())
+        assertTrue(staged.current())
+        assertTrue(begin(CLEAR_ATLAS))
+        val clear = requireNotNull(decision.current(77, 8))
+        assertFalse(clear.retireUnstagedProtectedEdit())
+        assertTrue(clear.current())
+    }
+
     @Test fun supersedingAnAutomaticProtectedReadRetiresOnlyItsPendingCapture() = kotlinx.coroutines.runBlocking<Unit> {
         val decision = CameraDecision { _, _ -> -1 }
         fun begin(priority: Int) = decision.begin(77, 8, System.nanoTime(), priority, 2, PROTECTED_ATLAS)

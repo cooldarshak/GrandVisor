@@ -234,6 +234,14 @@ internal class CameraDecision(
             } else invalidate()
             true
         }
+        /** A local candidate that never staged an output owns only its intent. */
+        fun retireUnstagedProtectedEdit(): Boolean = synchronized(this@CameraDecision) {
+            if (!current() || route != CameraPlaybackOwner.PROTECTED_ATLAS || layoutOnly ||
+                observedRevision > 0L || committed) return@synchronized false
+            invalidate()
+            true
+        }
+
         fun retireUnstagedPublication(): Boolean = synchronized(this@CameraDecision) {
             if (!current() || !route.remote || observedRevision > 0L || committed) return@synchronized false
             invalidate()
