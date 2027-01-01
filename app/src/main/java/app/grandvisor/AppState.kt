@@ -6620,9 +6620,17 @@ class AppState(
                     }
                     return@launch
                 }
+                val sameQualityPolicy = qualityRetry && director == null && continueProgramme && incumbent != null &&
+                    incumbent.feeds == captureFeeds && incumbent.audioLabel == next.audioLabel
                 val qualityCut = qualityRetry && director == null && continueProgramme && incumbent != null &&
                     incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards, localNativeQualityResizeSupported)
-                if (passive && !qualityCut) return@launch
+                if ((passive || sameQualityPolicy) && !qualityCut) {
+                    if (!passive) {
+                        castStatus = "The TV kept the current quality. No compatible upgrade was ready."
+                        message = castStatus
+                    }
+                    return@launch
+                }
                 if (qualityCut) {
                     if (!nativeQualityWindowOpen()) {
                         if (!passive) {
