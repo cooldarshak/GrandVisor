@@ -99,7 +99,7 @@ internal class CameraDecision(
     @Volatile private var active:Request? = null
     // An arm is exclusive even when a retry selects the same parent and
     // cut. A delayed callback cannot consume an earlier reservation.
-    private var armed: Transfer? = null
+    @Volatile private var armed: Transfer? = null
 
     internal class RollingCut internal constructor(val publicationVersion: Long, val windowPositionMs: Long,
                                                    internal val reservation: Long)
@@ -326,8 +326,12 @@ internal class CameraDecision(
     // can use the same group number, so the group alone is insufficient.
     inner class Transfer internal constructor(private val request:Request,val group:Int,private val version:Long,
                                              private val armedUs:Long? = null) {
-        internal fun belongsTo(owner:Request) = request === owner && request.current() &&
+        internal fun issuedTo(owner:Request) = request === owner
+        internal fun belongsTo(owner:Request) = issuedTo(owner) && request.current() &&
             state[6]==version && state[14]==group.toLong()
+        // Storage publication uses the cache's lock. Only currentFor and
+        // claimIfCurrent can authorize a reader to consume this reservation.
+        internal fun ownsArmForPublication() = armed === this
         fun currentFor(group:Int,cutUs:Long):Boolean = synchronized(this@CameraDecision) {
             armed === this && this.group == group && armedUs == cutUs && belongsTo(request) && state[5] == 4L
         }
@@ -368,7 +372,7 @@ internal class CameraDecision(
                 !clock.upcomingCameraChange || !clock.advancing || clock.rendererReadUs<0 ||
                 cutUs<=clock.rendererReadUs || cutUs>=endUs || cutUs<=clock.reservedThroughUs ||
                 cutUs<=ArchiveTimelineSearch.msToUs(clock.positionMs)) return@synchronized null
-            if (original != null && (original.group != group || !original.belongsTo(request)))
+            if (original != null && (original.group != group || !original.issuedTo(request)))
                 return@synchronized null
             fun bind() = Transfer(request,group,state[6],cutUs).also { armed = it }
             // Streamed prefixes have no indexed parent. Keep only their
@@ -386,10 +390,11 @@ internal class CameraDecision(
                     val lane=lanes[i]
                     existing!=0L && existing!=when { lane.cached -> 2L; lane.joined -> 3L; else -> 1L }
                 }) return@synchronized null
-            if (original != null && same && state[5] == 4L && state[7] == cutUs &&
+            if (original?.belongsTo(request) == true && same && state[5] == 4L && state[7] == cutUs &&
                 lanes.indices.all { state[33+it] != 0L }) return@synchronized bind()
             // A verified boundary has already paid for acquisition and assembly.
-            // Keep reader and renderer fences, without budgeting the read a second time.
+            // A retained indexed parent may outlive a later plan for the same
+            // intent. Reissue its claim from the immutable lane receipts.
             val transfer=planTransfer(group,clock,cutUs,endUs,1,0,0,true,0L) ?: return@synchronized null
             if (state[7]!=cutUs) return@synchronized null
             for ((i,lane) in lanes.withIndex()) {

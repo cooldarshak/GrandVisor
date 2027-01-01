@@ -261,6 +261,7 @@ class CameraDecisionTest {
             assertTrue(d.begin(77,8,start,priority,6,CLEAR_ATLAS))
             val edit=requireNotNull(d.current(77,8))
             val shot=edit.snapshot(8,true,1,0,false)
+            val retained=requireNotNull(shot.acquire(10,clock,1_800_000,2_000_000,1,0,90,true))
             val original=requireNotNull(shot.acquire(11,clock,2_000_000,3_000_000,1,0,90,true))
             val lanes=listOf(CameraDecision.LaneReceipt(true,false,256),
                 CameraDecision.LaneReceipt(false,true,512),CameraDecision.LaneReceipt(false,false,1024))
@@ -268,19 +269,30 @@ class CameraDecisionTest {
                 shot.armVerified(10,1_800_000,2_000_000,clock,proof,parent)
             assertNull(arm(lanes,original)) // group 11 cannot authenticate group 10
             assertNull(arm(null))
+            assertNull(arm(null,retained)) // a superseded prefix has no independent parent proof
             assertNull(arm(lanes.dropLast(1)))
             assertNull(arm(lanes+CameraDecision.LaneReceipt(true,false,0)))
-            val earlier=requireNotNull(arm(lanes))
+            val earlier=requireNotNull(arm(lanes,retained))
+            assertTrue(earlier.ownsArmForPublication())
+            assertFalse(retained.ownsArmForPublication())
+            assertFalse(retained.received(0,true,false,256))
+            assertFalse(retained.submitted(1_800_000))
             assertFalse(original.submitted(2_000_000))
             assertNull(arm(lanes.reversed(),earlier))
             val retry=requireNotNull(arm(lanes,earlier))
+            assertFalse(earlier.ownsArmForPublication())
+            assertTrue(retry.ownsArmForPublication())
             assertFalse(earlier.submitted(1_800_000))
             assertFalse(retry.submitted(1_900_000))
             assertEquals(listOf(listOf(0L,2L,256L),listOf(1L,3L,512L),listOf(2L,1L,1024L)),receipts)
             assertEquals(start+700_000_000L,edit.deadline)
             assertTrue(retry.submitted(1_800_000))
+            assertFalse(retry.ownsArmForPublication())
             d.invalidate()
             assertNull(arm(lanes))
+            assertTrue(d.begin(77,8,System.nanoTime(),priority,6,CLEAR_ATLAS))
+            val replacement=requireNotNull(d.current(77,8)).snapshot(8,true,1,0,false)
+            assertNull(replacement.armVerified(10,1_800_000,2_000_000,clock,lanes,retained))
         }
     }
 

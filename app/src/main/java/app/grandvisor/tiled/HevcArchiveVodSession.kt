@@ -1597,8 +1597,11 @@ internal class HevcArchiveVodSession(
             is ProgressiveParent -> proof.receipts ?: return null
         }
         val ticket = decision.armVerified(group, cutUs, endUs, clock, receipts, original) ?: return null
+        // A second arm may win while this ticket waits for the cache. Publish
+        // the exact proof only while the reducer still holds this ticket.
         return synchronized(cacheLock) {
-            if (!parentCurrent(group, proof, epoch)) return@synchronized null
+            if (!parentCurrent(group, proof, epoch) || !ticket.ownsArmForPublication())
+                return@synchronized null
             armedCameraEntry = ArmedCameraEntry(epoch, proof, ticket)
             ticket
         }
