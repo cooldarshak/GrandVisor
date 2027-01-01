@@ -740,7 +740,8 @@ class AppState(
         }
         val next = app.grandvisor.tiled.ProtectedHevcSceneGeometry.descriptor(
             layout, player, labels, current.codecFormatId, current.generation)
-        val committed = player.tryRollingCrop(window, pssh, clear, current, next, submitted) {
+        val target = next.scene(submitted.width, submitted.height, submitted.windows)
+        val committed = player.tryRollingCrop(window, pssh, clear, current, next, submitted, target) {
             validate()
             if (protectedRollingScene !== owner || owner.crop != null || owner.submitted !== submitted)
                 throw kotlinx.coroutines.CancellationException("Rolling crop owner changed")

@@ -3633,6 +3633,7 @@ class FeedPlayer(
         current: app.grandvisor.scene.InstalledAtlasDescriptor,
         next: app.grandvisor.scene.InstalledAtlasDescriptor,
         submitted: app.grandvisor.scene.VideoScene,
+        target: app.grandvisor.scene.VideoScene,
         validate: () -> Unit,
     ): Boolean {
         val source = protectedLiveDashSource ?: return false
@@ -3643,7 +3644,6 @@ class FeedPlayer(
         validate()
         if (source !== protectedLiveDashSource || !canKeepRollingVideoRole(current, clear)) return false
         val fence = sceneCodecCorrelation.atlasFence
-        val target = next.scene(submitted.width, submitted.height, submitted.windows)
         if (!fence.stageAtPresentationTime(current, next, target, boundary.presentationTimeUs, submitted)) return false
         var published = false
         try {
