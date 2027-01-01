@@ -13835,6 +13835,12 @@ class AppState(
                     .put("underruns",packet.optInt("underruns",-1)).put("drops",packet.optInt("drops",-1))
                     .put("audioEnabled",packet.opt("audioEnabled") as? Boolean)
                 if (googleArchiveLoad) pending.receipt?.put("audioEvidence", "CONFIGURATION_ONLY")
+                else if (packet.optString("audioEvidence") == "RECEIVER_SINK" &&
+                    packet.optString("audioSinkProgress") in setOf(
+                        "ADVANCING","UNVERIFIED","OWNER_CHANGED","DISRUPTION","NO_PROGRESS")) {
+                    pending.receipt?.put("audioEvidence","RECEIVER_SINK")
+                        ?.put("audioSinkProgress",packet.optString("audioSinkProgress"))
+                }
                 A12Trace.event(pending.trace.id,"receiverReply",receivedNs,"revision" to pending.revision)
             }
         }

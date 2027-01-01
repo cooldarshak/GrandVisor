@@ -57,6 +57,7 @@ internal class RetainedEditWindow(
     val receivedNs: Long, owner: Any, private val generation: Int, val epoch: Long,
     private val decoderSerial: Long, private val underruns: Long, private val counters: Any?,
     private val drops: Int?,
+    private val sinkBaseline: JSONObject? = null,
 ) {
     private val peer = java.lang.ref.WeakReference(owner)
     fun ownedBy(owner: Any, generation: Int) = peer.get() === owner && this.generation == generation
@@ -71,13 +72,18 @@ internal class RetainedEditWindow(
     }
 
     fun addContinuity(packet: JSONObject, serial: Long, currentUnderruns: Long,
-                      currentCounters: Any?, currentDrops: Int?): JSONObject {
+                      currentCounters: Any?, currentDrops: Int?, sinkNow: JSONObject? = null): JSONObject {
         // A new counters instance (or a reset) has no comparable delta.
         val delta = if (serial == decoderSerial && counters != null && counters === currentCounters &&
             drops != null && drops >= 0 && currentDrops != null && currentDrops >= drops)
             currentDrops - drops else -1
         return packet.put("sameDecoder",serial == decoderSerial)
             .put("underruns",if (currentUnderruns >= underruns) currentUnderruns-underruns else -1L)
-            .put("drops",delta)
+            .put("drops",delta).apply {
+                if (sinkBaseline != null && sinkNow != null) {
+                    put("audioEvidence","RECEIVER_SINK")
+                    put("audioSinkProgress",app.grandvisor.ProgrammeSinkTrace.verdict(sinkBaseline,sinkNow))
+                }
+            }
     }
 }

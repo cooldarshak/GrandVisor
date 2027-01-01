@@ -392,6 +392,19 @@ def assess(row, remote=False, *, secure=False, live=False):
                     and local < receiver["senderReceiptNs"] - receiver["senderDispatchNs"] + 1_000_000)
     if remote and upper is not None and not motion_valid:
         gaps.append("RECEIVER_MOTION_PAIR")
+    continuity = None
+    if remote or receiver:
+        continuity = dict(decoder="UNVERIFIED", audioSinkProgress="UNVERIFIED")
+        if motion_valid:
+            if (receiver.get("sameDecoder") is True and exact(receiver.get("videoDecoders"), 1)
+                    and exact(receiver.get("drops"), 0)):
+                continuity["decoder"] = "OBSERVED"
+            if receiver.get("audioEvidence") == "CONFIGURATION_ONLY":
+                continuity["audioSinkProgress"] = "CONFIGURATION_ONLY"
+            elif receiver.get("audioEvidence") == "RECEIVER_SINK" and receiver.get("audioEnabled") is True:
+                status = receiver.get("audioSinkProgress")
+                if status in ("ADVANCING", "OWNER_CHANGED", "DISRUPTION", "NO_PROGRESS"):
+                    continuity["audioSinkProgress"] = status
     if motion_valid and local >= limit:
         reasons.append("RECEIVER_DEADLINE")
     if upper is not None and (exceeds(receiver, "videoDecoders", 1) or exceeds(receiver, "underruns") or
@@ -507,7 +520,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 progressiveDelivery=progressive_delivery(row, report, same, remote, secure, live),
                 protectedRolling=protected_rolling_submission(row, report, same, secure, remote),
                 progressiveReaders=report.get("progressiveReaders", []),
-                receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
+                receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
                 uiWindow={k: report["uiWindow"][k] for k in (

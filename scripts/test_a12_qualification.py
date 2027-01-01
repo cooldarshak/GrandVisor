@@ -323,6 +323,25 @@ class Qualification(unittest.TestCase):
         self.assertEqual("NETWORK_PREREQUISITES_OBSERVED", acquisition())
         self.assertIn("COLD_OWNER_CHAIN", assess(row, secure=True)["gaps"])
 
+    def test_receiver_sink_evidence_stays_separate_from_configuration(self):
+        row = attempt(300_000_000)
+        tap = row["intentNs"]
+        receipt = dict(intent=row["intent"], layoutRevision=2, senderDispatchNs=tap+100,
+                       senderReceiptNs=tap+400_000_000, receiverFirstNs=30_000_000,
+                       receiverMotionNs=200_000_000, firstPtsUs=20, nextPtsUs=40,
+                       sameDecoder=True, videoDecoders=1, drops=0, underruns=0,
+                       audioEnabled=True, audioEvidence="RECEIVER_SINK", audioSinkProgress="ADVANCING")
+        row["report"]["receiver"] = receipt
+        result = assess(row, remote=True)
+        self.assertEqual("ADVANCING", result["receiverContinuity"]["audioSinkProgress"])
+        self.assertEqual("OBSERVED", result["receiverContinuity"]["decoder"])
+        self.assertIsNone(result["elapsedNs"])
+        receipt["audioEvidence"] = "CONFIGURATION_ONLY"
+        self.assertEqual("CONFIGURATION_ONLY", assess(row, remote=True)["receiverContinuity"]["audioSinkProgress"])
+        receipt["audioEvidence"] = "RECEIVER_SINK"
+        receipt["intent"] += 1
+        self.assertEqual("UNVERIFIED", assess(row, remote=True)["receiverContinuity"]["audioSinkProgress"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

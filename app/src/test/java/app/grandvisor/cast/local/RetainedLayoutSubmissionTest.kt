@@ -90,4 +90,16 @@ class RetainedLayoutSubmissionTest {
         assertEquals(-1,reset.getInt("drops"))
         assertEquals(-1L,reset.getLong("underruns"))
     }
+
+    @Test fun sinkEvidenceRequiresBothEndpointSamplesAndKeepsOwnerChanges() {
+        fun sink(owner: Long, progress: Long) = JSONObject().put("owner",owner)
+            .put("acceptedBytes",progress).put("sampledNs",progress).put("positionUs",progress)
+            .put("pauses",0).put("flushes",0).put("discontinuities",0).put("regressions",0)
+        val edit = RetainedEditWindow(15L,Any(),7,8L,4L,0L,null,null,sink(10,1))
+        fun packet(after: JSONObject?) = edit.addContinuity(JSONObject(),4L,0L,null,null,after)
+        assertEquals("RECEIVER_SINK",packet(sink(10,2)).getString("audioEvidence"))
+        assertEquals("ADVANCING",packet(sink(10,2)).getString("audioSinkProgress"))
+        assertEquals("OWNER_CHANGED",packet(sink(11,2)).getString("audioSinkProgress"))
+        assertEquals(false,packet(null).has("audioEvidence"))
+    }
 }

@@ -275,8 +275,14 @@ internal object A12Report {
         val hasReceiver = report.has("receiver")
         val receiver = report.optJSONObject("receiver")?.select(
             "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs decisionReceiptNs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
-        if (report.optJSONObject("receiver")?.optString("audioEvidence") == "CONFIGURATION_ONLY")
-            receiver?.put("audioEvidence", "CONFIGURATION_ONLY")
+        report.optJSONObject("receiver")?.let { raw ->
+            when (raw.optString("audioEvidence")) {
+                "CONFIGURATION_ONLY" -> receiver?.put("audioEvidence","CONFIGURATION_ONLY")
+                "RECEIVER_SINK" -> raw.optString("audioSinkProgress").takeIf {
+                    it in setOf("ADVANCING","UNVERIFIED","OWNER_CHANGED","DISRUPTION","NO_PROGRESS")
+                }?.let { receiver?.put("audioEvidence","RECEIVER_SINK")?.put("audioSinkProgress",it) }
+            }
+        }
         receiver?.put("matchedAtlas",matchedAtlas(report.optJSONObject("receiver")?.optJSONObject("matchedAtlas")))
         if (hasReceiver) evidence.put("receiver", receiver ?: JSONObject())
         val upper = if (same) receiverBound(receiver,id,start) else null

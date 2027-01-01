@@ -887,8 +887,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                             pendingRetainedLayout = revision?.let {
                                 val issuer=connection ?: return
                                 val counters=player?.videoDecoderCounters?.also { it.ensureUpdated() }
+                                val sink = receiverProgrammeTrace?.takeIf {
+                                    DiagnosticLogs.recording && player?.let { it.volume > 0f && it.audioFormat != null } == true
+                                }?.snapshot()
                                 val observation=RetainedEditWindow(receiptNs,issuer,generation,timingState.clockEpoch,
-                                    videoDecoderSerial,programmeUnderruns,counters,counters?.droppedBufferCount)
+                                    videoDecoderSerial,programmeUnderruns,counters,counters?.droppedBufferCount,sink)
                                 retainedLayoutRevision = it
                                 PendingLayout(next,RetainedLayoutSubmission(loadId,it,next.windows.size),observation)
                             }
@@ -3229,15 +3232,17 @@ class PitwallReceiverActivity : ComponentActivity() {
                     firstNs = System.nanoTime()
                 } else if (frame.ptsUs > before) {
                     val counters=current.videoDecoderCounters?.also { it.ensureUpdated() }
+                    val audioEnabled = current.volume > 0f && current.audioFormat != null
+                    val sink = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording && audioEnabled }?.snapshot()
                     val moving=observation.addContinuity(receipt.packet(),videoDecoderSerial,programmeUnderruns,
-                        counters,counters?.droppedBufferCount)
+                        counters,counters?.droppedBufferCount,sink)
                     app.grandvisor.cast.MotionAtlas(model).addTo(moving)
                     owner.send(FcastProtocol.UI_CONTROL, moving.put("action","retainedLayoutMoving")
                         .put("receiverFirstNs",firstNs-acceptedNs)
                         .put("receiverMotionNs",System.nanoTime()-acceptedNs)
                         .put("lanes",app.grandvisor.cast.motionLanes(model))
                         .put("videoDecoders",decoderCount)
-                        .put("audioEnabled",current.volume > 0f && current.audioFormat != null)
+                        .put("audioEnabled",audioEnabled)
                         .put("firstPtsUs",before).put("nextPtsUs",frame.ptsUs))
                     return@launch
                 }
