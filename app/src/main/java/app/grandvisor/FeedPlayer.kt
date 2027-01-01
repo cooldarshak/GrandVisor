@@ -4315,7 +4315,7 @@ class FeedPlayer(
                 if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
                     "SCENE_TERMINAL_BEGIN surfaceId=${System.identityHashCode(terminalSurface)} " +
                         "playerId=${System.identityHashCode(player)} mode=DIRECT")
-                player.release()
+                player.releaseWithCodecConfirmation()
                 playerReleased = true
                 playerReleaseConfirmed=true
                 if (!directTerminal && DiagnosticLogs.recording)

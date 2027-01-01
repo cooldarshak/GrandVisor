@@ -38,6 +38,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import app.grandvisor.releaseWithCodecConfirmation
 import app.grandvisor.PitwallPlayerMemoryPolicy
 import app.grandvisor.GrandVisorWordmark
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -3777,15 +3778,17 @@ class PitwallReceiverActivity : ComponentActivity() {
         retire("standard-lifecycle") { standardLifecycle.close() }
         retire("standard-view") { standard?.close() }
         var playerReleased = false
-        retire("player") { previous?.release(); playerReleased = true }
+        retire("player") { previous?.releaseWithCodecConfirmation(); playerReleased = true }
         // A throwing release is not evidence of zero active decoders.
         // Fail closed instead of opening another codec in this activity.
         if(previous!=null&&!playerReleased)receiverRetirementUnverified=true
         retire("allocator") { previousAllocator?.let { app.grandvisor.Media3MemoryOwners.retire(it, playerReleased) } }
         retire("DRM") { previousAuthorization?.close() }
         retire("previous-DRM") { previousReplayAuthorization?.close() }
-        secureOutput = false
-        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (!receiverRetirementUnverified) {
+            secureOutput = false
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         installedScene = null
         retainedLayoutRevision = 0L
         pendingRetainedLayout = null
