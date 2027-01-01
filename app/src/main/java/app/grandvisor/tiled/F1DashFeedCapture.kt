@@ -842,10 +842,19 @@ internal class F1DashFeedCapture(
         if (caps.any { it != null && it > maximumVideoHeight })
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
         val priority = prerequisiteLanes.ifEmpty { app.grandvisor.CameraDemand.rollingBatch(feeds.size) }
+        val requests = Semaphore(4)
+        val order = feeds.indices.sortedBy { it !in priority }
+        val start = if (prerequisiteLanes.isNotEmpty()) kotlinx.coroutines.CoroutineStart.UNDISPATCHED
+            else kotlinx.coroutines.CoroutineStart.DEFAULT
         suspend fun source(feed: Feed): LoadedFeed {
             val item = takePublished(feed, positionMs, published)
                 ?: openedOffer?.invoke(feed, ManifestProtocol.DASH)?.use { takePublished(feed, positionMs, listOf(it)) }
-                ?: loadFeed(feed, positionMs)
+                ?: requests.withPermit {
+                    // Joining a prepared read uses the handoff's own permit.
+                    // Reserve a capture permit only for a new manifest request.
+                    if (start == kotlinx.coroutines.CoroutineStart.UNDISPATCHED) kotlinx.coroutines.yield()
+                    loadFeed(feed, positionMs)
+                }
             if (successor == null) return item
             val origin = successor.publicationOriginMs
             if (origin != null) {
@@ -861,7 +870,8 @@ internal class F1DashFeedCapture(
             return item.copy(usable = indexed)
         }
         val common = if (caps.distinct().size == 1) {
-            val loaded = mapArchiveFeedsBounded(feeds, priority=priority) { source(it) }
+            val byLane = order.associateWith { index -> async(start = start) { source(feeds[index]) } }
+            val loaded = feeds.indices.map { byLane.getValue(it).await() }
             val size = chooseCommonHevcSize(loaded, caps.first())
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
             loaded.map { selectRepresentation(it, it.representationFor(size.first, size.second, group)) }
@@ -869,17 +879,9 @@ internal class F1DashFeedCapture(
         // Independent representations have no cross-lane quality decision.
         // Hand the network permit back before queuing init so a slow init
         // cannot block discovery of the fifth manifest and delay alignment.
-        val requests = Semaphore(4)
-        val order = feeds.indices.sortedBy { it !in priority }
-        val reserveBeforeDispatch = common == null && prerequisiteLanes.isNotEmpty()
         val manifests = order.associateWith { i ->
-            async(start = if (reserveBeforeDispatch) kotlinx.coroutines.CoroutineStart.UNDISPATCHED
-                else kotlinx.coroutines.CoroutineStart.DEFAULT) {
-                common?.get(i) ?: requests.withPermit {
-                    // Claim the permit in order, then dispatch the blocking work.
-                    // Otherwise the IO scheduler can give it to a later manifest.
-                    if (reserveBeforeDispatch) kotlinx.coroutines.yield()
-                    val item = source(feeds[i])
+            async(start = start) {
+                common?.get(i) ?: source(feeds[i]).let { item ->
                     selectRepresentation(item, independentRepresentation(group, item))
                 }
             }

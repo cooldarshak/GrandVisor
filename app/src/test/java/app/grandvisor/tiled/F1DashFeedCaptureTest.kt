@@ -459,6 +459,42 @@ class F1DashFeedCaptureTest {
         }
     }
 
+    @Test fun joinedManifestReadsLeaveCapacityForAnIndependentLane() = runBlocking<Unit> {
+        for (replay in listOf(false, true)) for (mixed in listOf(false, true)) {
+            val independent = CompletableDeferred<Unit>()
+            val pendingOffers = CompletableDeferred<RollingFeedPreparation?>()
+            val requested = (1..5).map { lane ->
+                F1DashFeedCapture.Feed("channel-$lane", "https://example.test/f$lane.mpd",
+                    if (mixed && lane == 5) 720 else 540)
+            }
+            val factory = DataSource.Factory {
+                independent.complete(Unit)
+                ByteArrayDataSource(byteArrayOf(0))
+            }
+            val capture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            val opened: PublishedFeedRead = { feed, _ ->
+                if (feed == requested.last()) null else pendingOffers.await()
+            }
+            val job = async {
+                if (replay) capture.captureAtPosition("join-replay", requested, 1000,
+                    prerequisiteLanes = setOf(0, 1, 2), openedOffer = opened)
+                else capture.captureNext("join-live", requested,
+                    prerequisiteLanes = setOf(0, 1, 2), openedOffer = opened)
+            }
+            try {
+                val didOpen = kotlinx.coroutines.withTimeoutOrNull(3000L) { independent.await(); true }
+                if (didOpen != true) {
+                    val status = if (job.isCompleted) job.await().detail else "capture still waiting"
+                    fail("Independent manifest did not open (replay=$replay, mixed=$mixed): $status")
+                }
+                assertFalse(pendingOffers.isCompleted)
+            } finally {
+                job.cancelAndJoin()
+                capture.reset()
+            }
+        }
+    }
+
     @Test fun laneOwnedDashOffersAreConsumedBeforeInitAndMediaValidation() = runBlocking<Unit> {
         assertMediaOverlapsInit(replay = true, laneOwned = true)
     }
