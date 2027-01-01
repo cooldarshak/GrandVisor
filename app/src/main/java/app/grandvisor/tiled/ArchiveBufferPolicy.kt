@@ -392,7 +392,14 @@ internal class BoundedArchiveFragmentCache(
     @Synchronized fun readCopy(number: Int): ByteArray? = entries[number]?.copyBytes()
 
     @Synchronized fun readLease(number: Int): ArchiveFragmentLease? {
-        val entry = entries[number] ?: return null
+        return acquireLease(entries[number] ?: return null)
+    }
+
+    /** An existing reader pins this exact backing even after cache eviction. */
+    @Synchronized fun borrowPinned(identity: Any): ArchiveFragmentLease? =
+        pinned.firstOrNull { it.identity === identity }?.let(::acquireLease)
+
+    private fun acquireLease(entry: Entry): ArchiveFragmentLease {
         if (readers >= maxReaders || (entry.readers == 0 &&
                 entry.size.toLong() > maxBytes - leasedBytes)) {
             throw ArchiveVodMediaException("Archive read lease budget exhausted", retryable = true)

@@ -2846,7 +2846,7 @@ internal class HevcArchiveVodSession(
             val network = if (recoveryPredecessor.holding) fragmentNetworkScope() else null
             val pinned = recoveryPredecessor.identity(number, cutUs, epoch, network)
             if (pinned != null) {
-                // The worker only borrows from the cache. Only the actual
+                // The worker can borrow the pinned backing. Only the actual
                 // loader consumes the held lease after opening the successor.
                 // A different resident output is never substituted.
                 val currentIdentity = cache.identityAt(number - 1)?.get()
@@ -2860,6 +2860,12 @@ internal class HevcArchiveVodSession(
                     if (retained != null) {
                         supply = "PINNED"
                         return@synchronized retained
+                    }
+                } else {
+                    return@synchronized try {
+                        recoveryPredecessor.borrow(number, cutUs, epoch, network, cache::borrowPinned)
+                    } catch (_: ArchiveVodMediaException) {
+                        null
                     }
                 }
             }

@@ -89,6 +89,13 @@ internal class RecoveryPredecessor(private val nowMs: () -> Long) {
         return true
     }
 
+    fun borrow(successor: Int, cutUs: Long, epoch: Long, network: Any?,
+               open: (Any) -> ArchiveFragmentLease?): Proof? {
+        val current = match(successor, cutUs, epoch, network) ?: return null
+        val lease = open(current.proof.lease.storageIdentity) ?: return null
+        return Proof(lease, current.proof.index)
+    }
+
     fun take(successor: Int, cutUs: Long, epoch: Long, network: Any?): Proof? {
         val match = match(successor, cutUs, epoch, network) ?: return null
         entry = null

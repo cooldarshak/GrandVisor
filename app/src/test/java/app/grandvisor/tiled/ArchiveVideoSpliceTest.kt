@@ -349,6 +349,30 @@ class ArchiveVideoSpliceTestGop {
         assertEquals(0L, cache.memorySnapshot().retiredPinned)
     }
 
+    @Test fun proofWorkerCanBorrowEvictedPredecessorWithoutConsumingTheLoaderClaim() {
+        val cache = BoundedArchiveFragmentCache(maxEntries = 1, maxReaders = 2)
+        val bytes = parent()
+        val index = cuts(bytes)
+        val network = Any()
+        val cutUs = 5_760_000L
+        val predecessor = app.grandvisor.RecoveryPredecessor { 0L }
+        cache.put(2, bytes)
+        val pinned = requireNotNull(cache.readLease(2))
+        assertTrue(predecessor.install(3, cutUs, 4, network, pinned, index))
+        cache.clear()
+        assertNull(cache.readLease(2))
+        assertNull(predecessor.borrow(3, cutUs + 20_000L, 4, network, cache::borrowPinned))
+        requireNotNull(predecessor.borrow(3, cutUs, 4, network, cache::borrowPinned)).use { worker ->
+            assertSame(pinned.storageIdentity, worker.lease.storageIdentity)
+            assertSame(index, worker.index)
+            assertThrows(ArchiveVodMediaException::class.java) { cache.borrowPinned(pinned.storageIdentity) }
+            requireNotNull(predecessor.take(3, cutUs, 4, network)).use { assertSame(pinned, it.lease) }
+            assertTrue(cache.memorySnapshot().retiredPinned > 0)
+        }
+        assertEquals(0L, cache.memorySnapshot().retiredPinned)
+        assertNull(cache.borrowPinned(pinned.storageIdentity))
+    }
+
     @Test fun matchingCommitExtendsTheExactLiveLeaseOnceOnly() {
         val bytes = parent()
         val index = cuts(bytes)
