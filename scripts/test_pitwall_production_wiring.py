@@ -4669,7 +4669,13 @@ class ProductionWiringTests(unittest.TestCase):
             "private suspend fun acquireLocalCompositionWindow(", 1)[0]
         acquire = sender.split("private suspend fun acquireLocalCompositionWindow(", 1)[1].split(
             "private fun startRealF1DashCapture(", 1)[0]
-        self.assertIn("if (window?.publicationVersion == version) acquired = window else window?.zero()", acquire)
+        self.assertIn("if (window?.publicationVersion == version)", acquire)
+        self.assertLess(acquire.index("acquired = window"), acquire.index("inspect(window)"))
+        self.assertIn("acquired?.zero()", acquire)
+        self.assertIn("acquireLocalRollingPublication(requireNotNull(outputVersion), rollingGeometry", replay)
+        live = sender.split("private fun startRealF1DashCapture(", 1)[1].split("private fun ", 1)[0]
+        self.assertIn("acquireLocalRollingPublication(requireNotNull(latestOutputVersion), rollingGeometry", live)
+        self.assertNotIn("ProtectedHevcSceneGeometry.fromWindow(", live)
         self.assertIn("val outputVersion = requireNotNull(window.publicationVersion)", replay)
         self.assertIn("rollingPublication.published(outputVersion, lastSnapshot?.outputTiming)", replay)
         self.assertLess(replay.index("request.planRollingCut(outputVersion,"), replay.index("installPreparedProtectedPlayback("))

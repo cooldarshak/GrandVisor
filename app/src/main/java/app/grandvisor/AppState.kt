@@ -18420,6 +18420,7 @@ class AppState(
         }
         val measuredStartupLead=app.grandvisor.tiled.RollingStartupLead()
         val rollingPublication=app.grandvisor.tiled.RollingPublicationVersion()
+        val rollingGeometry = app.grandvisor.tiled.ProtectedHevcSceneGeometry.RollingValidation(labels.size)
         val keepRenderedRollingFallback=settings.decoderMode==DecoderMode.SINGLE&&
             protectedCompositionHost==null&&!castingActive&&!castBusy&&!castPlaybackHandedOff&&
             audioMaster.audible&&audioMaster.feed.hasRenderedFirstFrame&&
@@ -19389,11 +19390,12 @@ class AppState(
                     lastSnapshot = snapshot
                     snapshot.failure?.takeUnless { it.retryable }?.let { throw IOException(it.reason) }
                     val outputVersion = writer.latestOutputVersion(writerGroup)
-                    val updatedWindow = if (rollingPublication.shouldPublish(outputVersion))
-                        acquireLocalCompositionWindow(requireNotNull(outputVersion)) {
+                    val clearOutput = writer.clearOutput
+                    val preparedWindow = if (rollingPublication.shouldPublish(outputVersion))
+                        acquireLocalRollingPublication(requireNotNull(outputVersion), rollingGeometry, clearOutput) {
                             writer.outputWindow(writerGroup, shareNative = true)
                         } else null
-                    updatedWindow?.let { updated ->
+                    preparedWindow?.let { (updated, nextLayout) ->
                         var handedOff = false
                         try {
                         coroutineContext.ensureActive()
@@ -19403,8 +19405,6 @@ class AppState(
                         // A rolling adaptive rendition can change atlas geometry.
                         // Capture source rectangles before publishing zeroes the window;
                         // refresh only scene metadata, never add another decoder.
-                        val nextLayout = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
-                            updated, labels.size, clearOutput = writer.clearOutput)
                         if (selectedTiles.size > 6) {
                             val proposed = nextLayout.decoderRequirements(writer.clearOutput, host.feed.usesSoftwareDrm)
                             if (proposed != expandedVerifiedGeometry) {
@@ -19676,19 +19676,35 @@ class AppState(
      */
     private suspend fun acquireLocalCompositionWindow(
         version: Long,
+        inspect: (ProtectedHevcLiveComposition.OutputWindow) -> Unit = {},
         read: () -> ProtectedHevcLiveComposition.OutputWindow?
     ): ProtectedHevcLiveComposition.OutputWindow? {
         var acquired: ProtectedHevcLiveComposition.OutputWindow? = null
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val window = read()
-                if (window?.publicationVersion == version) acquired = window else window?.zero()
+                if (window?.publicationVersion == version) {
+                    acquired = window
+                    inspect(window)
+                } else window?.zero()
             }
             return acquired
         } catch (failure: Throwable) {
             acquired?.zero()
             throw failure
         }
+    }
+
+    /** Detach and inspect on the same worker hop. The playback looper still
+     * decides whether the exact owner and scene may publish the result. */
+    private suspend fun acquireLocalRollingPublication(
+        version: Long, validator: app.grandvisor.tiled.ProtectedHevcSceneGeometry.RollingValidation,
+        clear: Boolean, read: () -> ProtectedHevcLiveComposition.OutputWindow?,
+    ): Pair<ProtectedHevcLiveComposition.OutputWindow, app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout>? {
+        lateinit var layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout
+        val window = acquireLocalCompositionWindow(version, inspect = { layout = validator.inspect(it, clear) }, read = read)
+            ?: return null
+        return window to layout
     }
 
     private fun startRealF1DashCapture(contentId: Long, labels: List<String>,
@@ -19875,6 +19891,7 @@ class AppState(
                 }
             }
             val publication = app.grandvisor.tiled.RollingPublicationVersion()
+            val rollingGeometry = app.grandvisor.tiled.ProtectedHevcSceneGeometry.RollingValidation(labels.size)
             var installedLiveOrigin: Long? = null
             var liveQualityAttempted = false
             var cropProducer: RollingQualitySuccessor? = null
@@ -20028,20 +20045,21 @@ class AppState(
                 } else pendingCropTiming?.takeIf { it.first == latestOutputVersion }?.second
                 val sourceOrigin = if (alternate == null) capture.publishedLiveSuccessorOriginMs
                     else cropClock?.dashPublicationOriginMs
-                val outputWindow = if (publication.shouldPublish(latestOutputVersion))
-                    acquireLocalCompositionWindow(requireNotNull(latestOutputVersion)) {
-                        ProtectedHevcLiveComposition.outputWindow(writerGroup, shareNative = true)
-                    } else null
-                if (outputWindow != null) {
-                    var pssh: ByteArray? = null
-                    var published = false
-                    try {
+                var unclaimedWindow: ProtectedHevcLiveComposition.OutputWindow? = null
+                var pssh: ByteArray? = null
+                var published = false
+                try {
+                    val preparedWindow = if (publication.shouldPublish(latestOutputVersion))
+                        acquireLocalRollingPublication(requireNotNull(latestOutputVersion), rollingGeometry, clear = false) {
+                            ProtectedHevcLiveComposition.outputWindow(writerGroup, shareNative = true)
+                        } else null
+                    if (preparedWindow != null) {
+                        val (outputWindow, layout) = preparedWindow
+                        unclaimedWindow = outputWindow
+                        validateLiveSelection()
                         pssh = if (alternate == null) capture.widevinePssh() else alternate.capture.widevinePssh()
-                        val expandedLayout = if (labels.size > 6)
-                            app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
-                                outputWindow, labels.size, clearOutput = false) else null
-                        expandedLayout?.let { candidate ->
-                            val proposed = candidate.decoderRequirements(clearOutput = false, softwareDrm = host.feed.usesSoftwareDrm)
+                        if (labels.size > 6) {
+                            val proposed = layout.decoderRequirements(clearOutput = false, softwareDrm = host.feed.usesSoftwareDrm)
                             if (proposed != expandedVerifiedGeometry) {
                                 val codec = host.feed.requireExtendedProtectedAtlasSupport(proposed)
                                 expandedVerifiedGeometry = proposed
@@ -20052,8 +20070,6 @@ class AppState(
                         }
                         if (!composedPlaybackStarted && ownsRetainedLive()) {
                             if (qualityRefresh) declineUnchangedQuality(labels, liveQualities, outputWindow)
-                            val layout = expandedLayout ?: app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
-                                outputWindow, labels.size, clearOutput = false)
                             require(protectedFeedsShareLicense(selectedTiles.map { it.feed.sourceStream.licenseUrl }))
                             fun requireDirectorProgramme() {
                                 if (directorEdit == null && !qualityRefresh) return
@@ -20125,7 +20141,6 @@ class AppState(
                                 "F1_LIVE_ATLAS_REPLACED programmeAudioRetained=true feeds=${labels.size}")
                         } else if (!composedPlaybackStarted) {
                             check(!qualityRefresh) { "Rolling quality owner changed" }
-                            val layout=expandedLayout?:app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(outputWindow,labels.size,clearOutput=false)
                             require(protectedFeedsShareLicense(selectedTiles.map{it.feed.sourceStream.licenseUrl})){
                                 "Protected live feeds need the same authorized Widevine endpoint."
                             }
@@ -20173,8 +20188,6 @@ class AppState(
                                 if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                             }
                         } else {
-                            val layout = expandedLayout ?: app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
-                                outputWindow, labels.size, clearOutput = false)
                             validateLiveSelection()
                             val geometryChanged = protectedRollingScene?.publishedLayout?.let { sameRollingAtlasGeometry(it, layout) } != true
                             if (alternate != null) {
@@ -20217,22 +20230,22 @@ class AppState(
                                     layout.atlasWidth + "x" + layout.atlasHeight + " replacement=VALIDATED_SOURCE")
                             }
                         }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        if (!published) outputWindow.zero()
-                        pssh?.fill(0)
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (!published) outputWindow.zero()
-                        pssh?.fill(0)
-                        if(playbackWork.capture!==capture)throw kotlinx.coroutines.CancellationException("Live publication superseded")
-                        if (error is app.grandvisor.scene.RollingAtlasWindowNotReady &&
-                            (composedPlaybackStarted || ownsRetainedLive())) {
-                            kotlinx.coroutines.delay(150L)
-                            continue
-                        }
-                        if(!composedPlaybackStarted || error is app.grandvisor.scene.RollingAtlasReplacementRequired)throw error
-                        message = "Protected composed playback: ${DiagnosticRedaction.redact(error.message.orEmpty()).take(180)}"
                     }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    if (!published) unclaimedWindow?.zero()
+                    pssh?.fill(0)
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (!published) unclaimedWindow?.zero()
+                    pssh?.fill(0)
+                    if(playbackWork.capture!==capture)throw kotlinx.coroutines.CancellationException("Live publication superseded")
+                    if (error is app.grandvisor.scene.RollingAtlasWindowNotReady &&
+                        (composedPlaybackStarted || ownsRetainedLive())) {
+                        kotlinx.coroutines.delay(150L)
+                        continue
+                    }
+                    if(!composedPlaybackStarted || error is app.grandvisor.scene.RollingAtlasReplacementRequired)throw error
+                    message = "Protected composed playback: ${DiagnosticRedaction.redact(error.message.orEmpty()).take(180)}"
                 }
                 val nextMessage = when {
                     snapshot.detail != null -> "F1 feed capture: ${snapshot.detail}"

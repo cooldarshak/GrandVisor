@@ -8,6 +8,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -739,6 +741,22 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         assertEquals(4, equal.geometry.mixedSourceRects.size)
         assertEquals(2, equal.geometry.atlasColumns)
         assertEquals(50.0, equal.frameRate, 0.001)
+
+        val validator = ProtectedHevcSceneGeometry.RollingValidation(4)
+        val admitted = validator.inspect(initial, clear = false)
+        val later = initial.copy(initializationSegment = initial.initializationSegment.copyOf(),
+            fragments = listOf(initial.fragments.single().copy(sequenceNumber = 2L, baseDecodeTimeTicks = 518_400L)))
+        assertSame(admitted, validator.inspect(later, clear = false))
+        assertThrows(IllegalArgumentException::class.java) { validator.inspect(later, clear = true) }
+        val changedRate = later.copy(fragments = listOf(later.fragments.single().copy(sampleCount = 144)))
+        val slower = validator.inspect(changedRate, clear = false)
+        assertNotSame(admitted, slower)
+        assertEquals(25.0, slower.frameRate, 0.001)
+        val changedMapping = changedRate.copy(sourceGeometry = null)
+        assertNotSame(slower, validator.inspect(changedMapping, clear = false))
+        val invalidInit = later.copy(initializationSegment = ByteArray(later.initializationSegment.size))
+        assertThrows(IllegalArgumentException::class.java) { validator.inspect(invalidInit, clear = false) }
+        later.zero()
         initial.zero()
     }
 

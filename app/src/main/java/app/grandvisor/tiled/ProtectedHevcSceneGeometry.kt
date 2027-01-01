@@ -21,6 +21,33 @@ internal object ProtectedHevcSceneGeometry {
             DecoderRequirements(codedWidth, codedHeight, frameRate, !clearOutput && !softwareDrm)
     }
 
+    /** One local producer owns this proof. New init bytes, mapping or cadence
+     * must go through the full parser before a window can reach the player. */
+    class RollingValidation(private val feeds: Int) {
+        private data class Picture(val width: Int, val height: Int, val timescale: Long,
+                                   val samples: Int, val duration: Long)
+        private class Proof(val initialization: ByteArray, val source: ProtectedHevcLiveComposition.SourceGeometry?,
+                            val picture: Picture, val clear: Boolean, val layout: Layout)
+        private var proof: Proof? = null
+
+        fun inspect(window: ProtectedHevcLiveComposition.OutputWindow, clear: Boolean): Layout {
+            val fragment = requireNotNull(window.fragments.firstOrNull()) { "Protected scene has no media fragment" }
+            val picture = Picture(fragment.width, fragment.height, fragment.timescale, fragment.sampleCount,
+                fragment.durationTicks)
+            proof?.let {
+                if (it.clear == clear && it.source == window.sourceGeometry && it.picture == picture &&
+                    it.initialization.contentEquals(window.initializationSegment)) return it.layout
+            }
+            val layout = fromWindow(window, feeds, clear)
+            val init = window.initializationSegment
+            proof = if (init.size <= 64 * 1_024) {
+                val source = window.sourceGeometry?.let { it.copy(mixedSourceRects = it.mixedSourceRects.toList()) }
+                Proof(init.copyOf(), source, picture, clear, layout)
+            } else null
+            return layout
+        }
+    }
+
     fun fromWindow(window: ProtectedHevcLiveComposition.OutputWindow, feeds: Int,
                    clearOutput: Boolean = false): Layout {
         require(feeds in 2..8) { "Protected scene requires two to eight feeds" }
