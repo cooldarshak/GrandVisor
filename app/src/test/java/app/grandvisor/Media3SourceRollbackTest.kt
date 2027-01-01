@@ -34,6 +34,14 @@ class Media3SourceRollbackTest {
         assertTrue("Actual Media3 source lifecycle timed out",predicate())
     }
     @Test fun actualMedia3InstallFaultRestoresExactPriorSourceBeforeCandidateRetirement() {
+        verifyRestore(qualifyCandidate = false)
+    }
+
+    @Test fun actualMedia3TimelineFaultRestoresPriorPositionAfterCandidatePreparation() {
+        verifyRestore(qualifyCandidate = true)
+    }
+
+    private fun verifyRestore(qualifyCandidate: Boolean) {
         val player=ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
         val prior=Source("prior")
         val candidate=Source("candidate")
@@ -48,6 +56,12 @@ class Media3SourceRollbackTest {
             boundary.install { player.setMediaSource(candidate,3700) }
             assertEquals(candidate.mediaItem,player.currentMediaItem)
             await { candidate.prepared.get()>0 }
+            if (qualifyCandidate) {
+                await {
+                    val timeline = player.currentTimeline
+                    !timeline.isEmpty && !timeline.getWindow(0, androidx.media3.common.Timeline.Window()).isPlaceholder
+                }
+            }
             assertTrue(Media3SourceRollback.restore(player,original,boundary,failure,false){fail("ordinary route not expected")})
             assertEquals(prior.mediaItem,player.currentMediaItem)
             await { candidate.released.get()>0&&prior.prepared.get()>1&&!player.currentTimeline.isEmpty }

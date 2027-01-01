@@ -19880,6 +19880,8 @@ class AppState(
             retainedAudio?.feed===retainedAudioFeed&&retainedAudio?.audible==true&&
             !castingActive&&!castBusy&&!castPlaybackHandedOff&&retainedFeed?.let(::liveProducerOutputCurrent)==true&&
             !replayClipRunning&&!replayClipRequested
+        fun canRestoreRetainedLive() = ownsRetainedLive() &&
+            retainedFeed?.ownsRollingAtlasSource(previousScene?.descriptor?.codecFormatId) == true
         val liveIdentity=selectedTiles.map{it.id to it.feed}
         val liveQualities=selectedTiles.map(::qualityFor)
         fun validateLiveSelection(){
@@ -19933,7 +19935,7 @@ class AppState(
                 if(playbackWork.capture!==capture)return
                 if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                 if(compositionHandoffOwner===capture)compositionHandoffOwner=null
-                if(ownsRetainedLive()&&!liveInstallAttempted){
+                if(canRestoreRetainedLive()&&!liveInstallAttempted){
                     // Release was either never attempted or targeted this exact
                     // old owner. Only that owner may regain the video role.
                     applyVideoBudget()
@@ -20158,8 +20160,8 @@ class AppState(
                                     if (request?.ownsRollingCut(rollingCut, outputVersion) == false)
                                         throw kotlinx.coroutines.CancellationException("Protected live cut superseded")
                                 }, onInstalled = {
-                                    // No suspension between installation and retirement.
-                                    // A rejected candidate leaves the old refresh restorable.
+                                    // The installed window has qualified on Media3.
+                                    // Only now may the previous producer be retired.
                                     liveInstallAttempted = true
                                     playbackWork.claimCameraHandoff(captureTicket)
                                     priorRetirement = playbackWork.beginRollingRefreshRetirement(captureTicket)
@@ -20330,14 +20332,14 @@ class AppState(
                     snapshot.failure!=null, snapshot.capturedFeeds, ownsRetainedLive() &&
                         host.feed.player.totalBufferedDuration < 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS))
             }}catch(cancelled:kotlinx.coroutines.CancellationException){
-                if(liveReleaseStarted||liveInstallAttempted)recoverLiveOwner()
-                else if (ownsRetainedLive() && playbackWork.restoreRollingRefresh(captureTicket))
+                if (liveReleaseStarted || liveInstallAttempted || retainLive && !canRestoreRetainedLive()) recoverLiveOwner()
+                else if (canRestoreRetainedLive() && playbackWork.restoreRollingRefresh(captureTicket))
                     archiveCompositionStarting = false
                 throw cancelled
             }catch(error:Exception){
                 if(playbackWork.capture===capture){
                     val reason=DiagnosticRedaction.redact(error.message?:error.javaClass.simpleName).take(220)
-                    if (ownsRetainedLive() && !liveInstallAttempted && playbackWork.restoreRollingRefresh(captureTicket))
+                    if (canRestoreRetainedLive() && !liveInstallAttempted && playbackWork.restoreRollingRefresh(captureTicket))
                         archiveCompositionStarting = false
                     else recoverLiveOwner()
                     if ((directorEdit == null && !qualityRefresh) || liveInstallAttempted) {

@@ -544,6 +544,9 @@ class FeedPlayer(
     internal fun nextRollingSequence(id: String?): Long? = protectedLiveDashSource?.nextSequenceForCrop(id)
 
     internal fun rollingAtlasRepresentationId(): String = checkNotNull(protectedLiveDashSource).codecFormatId
+    internal fun ownsRollingAtlasSource(formatId: String?): Boolean =
+        formatId != null && protectedLiveDashSource?.codecFormatId == formatId
+
 
     internal fun canKeepRollingVideoRole(atlas:app.grandvisor.scene.InstalledAtlasDescriptor,
                                          nextClear:Boolean):Boolean {
@@ -2818,7 +2821,8 @@ class FeedPlayer(
     internal fun installPreparedProtectedPlayback(
         prepared:PreparedProtectedPlayback,startPositionMs:Long?=null,
         playWhenReady:Boolean=true,validatePrepared:()->Unit={},
-    ){
+        retainPreviousSource: Boolean = false,
+    ): MediaSourceInstallBoundary {
         validatePrepared()
         val previous = protectedLiveDashSource
         val previousAtlasFence = sceneCodecCorrelation.atlasFence.installedDescriptor()
@@ -2855,7 +2859,7 @@ class FeedPlayer(
             prepared.markInstalled()
             parkedForArchive=false
             updateMemoryOwner()
-            previous?.release()
+            if (!retainPreviousSource) previous?.release()
         }catch(error:Throwable){
             if (!handoffInstalled){
                 if (protectedLiveDashSource === nextSource) protectedLiveDashSource = previous
@@ -2874,6 +2878,7 @@ class FeedPlayer(
             }
             throw error
         }
+        return sourceBoundary
     }
 
     internal suspend fun startProtectedComposedPlayback(
@@ -3700,49 +3705,77 @@ class FeedPlayer(
                 val proposed = (if (planPosition != null) planPosition(target, offset, duration)
                     else app.grandvisor.tiled.RollingAtlasClock.windowPosition(target, offset, duration))
                     ?: throw app.grandvisor.scene.RollingAtlasWindowNotReady()
-                val resume = player.playWhenReady
+                val owner = player
+                val prior = priorMediaSource()
+                val priorFence = sceneCodecCorrelation.atlasFence.installedDescriptor()
+                val priorSpeed = speed
                 onInstallStarting()
-                installPreparedProtectedPlayback(prepared,proposed,playWhenReady=false,validatePrepared=validatePrepared)
-                // Still on the playback looper. A rejected install has already
-                // rolled back and must leave the incumbent producer running.
-                onInstalled()
+                val boundary = installPreparedProtectedPlayback(prepared, proposed, playWhenReady = false,
+                    validatePrepared = validatePrepared, retainPreviousSource = true)
                 val installed = checkNotNull(protectedLiveDashSource)
-                // The live window can be clipped by Media3. Its actual timeline,
-                // not the source manifest estimate, authorizes the final seek.
-                val timelineQualified = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
-                    while (true) {
-                        val revision = rollingTimelineRevision.value
-                        validatePrepared()
-                        check(protectedLiveDashSource === installed)
-                        player.playerError?.let { throw it }
-                        val timeline = player.currentTimeline
-                        val index = player.currentMediaItemIndex
-                        if (index in 0 until timeline.windowCount) {
-                            val actual = timeline.getWindow(index,Timeline.Window())
-                            if (!actual.isPlaceholder && actual.mediaItem.mediaId == installed.codecFormatId) {
-                                val exact = requireNotNull(app.grandvisor.tiled.RollingAtlasClock.windowPosition(
-                                    target,actual.positionInFirstPeriodMs,actual.durationMs)) {
-                                    "Replacement atlas timeline lost the committed playback position"
+                try {
+                    // The live window can be clipped by Media3. Its actual timeline,
+                    // not the source manifest estimate, authorizes the final seek.
+                    val timelineQualified = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                        while (true) {
+                            val revision = rollingTimelineRevision.value
+                            validatePrepared()
+                            check(protectedLiveDashSource === installed)
+                            player.playerError?.let { throw it }
+                            val timeline = player.currentTimeline
+                            val index = player.currentMediaItemIndex
+                            if (index in 0 until timeline.windowCount) {
+                                val actual = timeline.getWindow(index,Timeline.Window())
+                                if (!actual.isPlaceholder && actual.mediaItem.mediaId == installed.codecFormatId) {
+                                    val exact = requireNotNull(app.grandvisor.tiled.RollingAtlasClock.windowPosition(
+                                        target,actual.positionInFirstPeriodMs,actual.durationMs)) {
+                                        "Replacement atlas timeline lost the committed playback position"
+                                    }
+                                    if (player.currentPosition != exact) player.seekTo(exact)
+                                    player.playWhenReady = prior.playWhenReady && !remotePlaybackSuspended
+                                    break
                                 }
-                                if (player.currentPosition != exact) player.seekTo(exact)
-                                player.playWhenReady = resume && !remotePlaybackSuspended
-                                break
                             }
+                            // Qualify as soon as Media3 publishes the actual window.
+                            // Check the revision read before the snapshot to cover
+                            // callbacks racing subscription. A lost owner may have
+                            // no timeline callback, so retain a bounded watchdog.
+                            val woke = kotlinx.coroutines.withTimeoutOrNull(200L) {
+                                rollingTimelineRevision.first { it != revision }
+                            }
+                            // Main.immediate can resume inside the listener. Finish
+                            // its bookkeeping before issuing any final seek.
+                            if (woke != null) kotlinx.coroutines.yield()
                         }
-                        // Qualify as soon as Media3 publishes the actual window.
-                        // Check the revision read before the snapshot to cover
-                        // callbacks racing subscription. A lost owner may have
-                        // no timeline callback, so retain a bounded watchdog.
-                        val woke = kotlinx.coroutines.withTimeoutOrNull(200L) {
-                            rollingTimelineRevision.first { it != revision }
+                        true
+                    } ?: false
+                    check(timelineQualified) { "Replacement atlas timeline was not qualified" }
+                } catch (failure: Throwable) {
+                    if (playerOrNull === owner && protectedLiveDashSource === installed &&
+                        installedComposedSource === prepared.mediaSource && !remotePlaybackSuspended) {
+                        protectedLiveDashSource = previous
+                        firstFrameRendered = false
+                        sceneCodecCorrelation.atlasFence.install(priorFence)
+                        val restored = rollbackMediaSource(boundary, prior, failure)
+                        if (restored) {
+                            try { setSpeed(priorSpeed) }
+                            catch (restore: Throwable) { if (restore !== failure) failure.addSuppressed(restore) }
+                        } else {
+                            protectedLiveDashSource = null
+                            try { previous.release() }
+                            catch (retire: Throwable) { if (retire !== failure) failure.addSuppressed(retire) }
                         }
-                        // Main.immediate can resume inside the listener. Finish
-                        // its bookkeeping before issuing any final seek.
-                        if (woke != null) kotlinx.coroutines.yield()
+                        try { installed.release() }
+                        catch (retire: Throwable) { if (retire !== failure) failure.addSuppressed(retire) }
+                    } else {
+                        // The installed candidate has a different owner now. Only
+                        // the detached incumbent still belongs to this attempt.
+                        try { previous.release() }
+                        catch (retire: Throwable) { if (retire !== failure) failure.addSuppressed(retire) }
                     }
-                    true
-                } ?: false
-                check(timelineQualified) { "Replacement atlas timeline was not qualified" }
+                    throw failure
+                }
+                try { onInstalled() } finally { previous.release() }
             } finally { prepared.close() }
         } catch (failure: kotlinx.coroutines.CancellationException) {
             throw failure

@@ -1998,7 +1998,7 @@ class ProductionWiringTests(unittest.TestCase):
         live=state.split("private fun startRealF1DashCapture(",1)[1].split("private fun showProtectedCompositionPresentation(",1)[0]
         self.assertIn("protectedRollingScene===previousScene",live)
         self.assertIn("retainedAudio?.feed===retainedAudioFeed",live)
-        self.assertIn("if(ownsRetainedLive()&&!liveInstallAttempted)",live)
+        self.assertIn("if(canRestoreRetainedLive()&&!liveInstallAttempted)",live)
         initial=live.split("} else if (!composedPlaybackStarted) {",1)[1]
         self.assertLess(initial.index("host.feed.prepareProtectedComposedPlayback"),initial.index("liveReleaseStarted=true"))
         self.assertLess(initial.index("observedActiveVideoDecoders!=0"),initial.index("liveInstallAttempted=true"))
@@ -4589,8 +4589,15 @@ class ProductionWiringTests(unittest.TestCase):
         swap = player.split("internal suspend fun replaceRollingAtlas(",1)[1].split("internal suspend fun publishProtectedComposedOutput",1)[0]
         self.assertLess(swap.index("onInstallStarting()"), swap.index("installPreparedProtectedPlayback("))
         self.assertLess(swap.index("installPreparedProtectedPlayback("),swap.index("onInstalled()"))
-        self.assertLess(swap.index("onInstalled()"),swap.index("val timelineQualified"))
+        self.assertIn("retainPreviousSource = true", swap)
+        self.assertLess(swap.index("check(timelineQualified)"), swap.index("onInstalled()"))
         wait = swap.split("val timelineQualified", 1)[1]
+        rollback = wait.split("} catch (failure: Throwable) {", 1)[1]
+        self.assertLess(rollback.index("playerOrNull === owner && protectedLiveDashSource === installed"),
+                        rollback.index("rollbackMediaSource(boundary, prior, failure)"))
+        self.assertLess(rollback.index("rollbackMediaSource(boundary, prior, failure)"),
+                        rollback.index("installed.release()"))
+        self.assertIn("retainedFeed?.ownsRollingAtlasSource(previousScene?.descriptor?.codecFormatId)", sender)
         self.assertLess(wait.index("val revision = rollingTimelineRevision.value"), wait.index("val timeline = player.currentTimeline"))
         self.assertIn("rollingTimelineRevision.first { it != revision }", wait)
         self.assertNotIn("delay(20L)", wait)
