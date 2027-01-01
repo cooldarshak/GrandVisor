@@ -630,7 +630,7 @@ internal class ProtectedDashResourceStore(
     }
 
     @Synchronized fun replace(next: ProtectedHevcComposedDashPackageBuilder.Package,
-                              preserveSegments: Boolean = false) {
+                              retainedSequences: Set<Long> = emptySet()) {
         check(!retirementUnconfirmed) { "Previous DASH owner retirement is unconfirmed" }
         // The publisher transfers detached, uniquely owned arrays. Reject aliasing
         // before changing the active map; otherwise retiring one name could erase
@@ -665,13 +665,11 @@ internal class ProtectedDashResourceStore(
                 redundant += native
             } else nextResources[name] = Resource(null, native)
         }
-        if (preserveSegments) {
-            current.forEach { (name, resource) ->
-                if (name.endsWith(".m4s")) {
-                    require(name !in nextResources && resource.backing !in nextBackings)
-                    nextResources[name] = resource
-                }
-            }
+        for (sequence in retainedSequences) {
+            val name = "segment-$sequence.m4s"
+            val resource = current.getValue(name)
+            require(name !in nextResources && nextBackings.put(resource.backing, true) == null)
+            nextResources[name] = resource
         }
         // The old window and any retired readers coexist with the candidate
         // until commit. Charge each backing once, even across distinct leases.
@@ -836,7 +834,16 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                     .longValueExactCompat()
                 Math.subtractExact(System.currentTimeMillis(), elapsedMs)
             }
-            val next = ProtectedHevcComposedDashPackageBuilder.build(
+            // An isolated first-camera producer has no programme history.
+            // Carry forward the missing prefix while there is room in the
+            // normal rolling window so Media3 can reopen its earlier URLs.
+            val prefix = if (filledProgrammeLabels != null) {
+                val capacity = (ProtectedOutputHistoryPolicy.MAX_ENTRIES - window.fragments.size).coerceAtLeast(0)
+                publishedMetadata.filter { it.sequenceNumber < first.sequenceNumber }.takeLast(capacity)
+            } else emptyList()
+            val next = if (prefix.isNotEmpty()) resources.buildAppend(
+                prefix, window, widevinePssh, clockAnchor(), clearOutput, codecFormatId, validationOnly = false,
+            ) else ProtectedHevcComposedDashPackageBuilder.build(
                 window = window,
                 widevinePssh = widevinePssh,
                 presentationTimeOffsetTicks = offset,
@@ -849,8 +856,8 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             // No multi-MB copies between validated window and Media3 package.
             // Once published, the resource store is its sole owner and securely
             // zeroes the buffers only when the last reader releases a lease.
-            val descriptors = metadata(window)
-            resources.replace(next)
+            val descriptors = prefix + metadata(window)
+            resources.replace(next, prefix.mapTo(mutableSetOf()) { it.sequenceNumber })
             transferred = true
             publishedMetadata = descriptors
             reservedProgrammeLabel = reserved
@@ -951,7 +958,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                 require(next.effectiveProtection == effectiveProtection && boundaryUs(next) == boundary.presentationTimeUs)
                 val descriptors = publishedMetadata + metadata(window)
                 require(current()) { "Rolling boundary owner changed before publication" }
-                resources.replace(next, preserveSegments = true)
+                resources.replace(next, publishedMetadata.mapTo(mutableSetOf()) { it.sequenceNumber })
                 transferred = true
                 descriptors
             } finally {

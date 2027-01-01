@@ -627,6 +627,11 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                         assertEquals(target, sample(boundary.presentationTimeUs, 8_000L))
                         assertSame(next, fence.submittedDescriptor())
                         assertEquals(programmeClock, sourcePlayer.clockAnchor())
+                        engine.recordAlignedMediaGroup(successorGroup, mediaGroup(init, 3))
+                        val refill = requireNotNull(engine.outputWindow(successorGroup))
+                        val (prefix, suffix) = refill.fragments.partition { it.sequenceNumber < 2L }
+                        prefix.forEach { it.zero() }
+                        sourcePlayer.publish(refill.copy(fragments = suffix), pssh)
                         val reader = sourcePlayer.dataSourceFactory().createDataSource()
                         val read = ByteArray(programmeBytes.size)
                         try {
@@ -639,6 +644,14 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                             }
                             assertArrayEquals(programmeBytes, read)
                         } finally { reader.close() }
+                        engine.recordAlignedMediaGroup(successorGroup, mediaGroup(init, 4))
+                        sourcePlayer.publish(requireNotNull(engine.outputWindow(successorGroup)), pssh)
+                        val expired = sourcePlayer.dataSourceFactory().createDataSource()
+                        try {
+                            assertThrows(java.io.IOException::class.java) {
+                                expired.open(androidx.media3.datasource.DataSpec(Uri.parse("https://example.test/segment-1.m4s")))
+                            }
+                        } finally { expired.close() }
                     } finally {
                         // The successful publication owns the successor buffers.
                         sourcePlayer.release()
