@@ -582,6 +582,16 @@ class PairedResourceTest(unittest.TestCase):
             return dict(dict.fromkeys(DIMENSIONS, "same"), candidate=name, attempts=attempts)
         return [arm("BASELINE", 500000000), arm("QUEUE", 400000000)]
 
+    def test_duplicate_stratum_cannot_hide_an_unrestored_attempt(self):
+        from a12_pairs import matched
+        baseline, candidate = self.strata()
+        extra = dict(candidate, attempts=[dict(candidate["attempts"][0], restored=False)])
+        for order in ([baseline, extra, candidate], [candidate, baseline, extra]):
+            result, = matched(order)
+            self.assertEqual("INCOMPLETE", result["status"])
+            self.assertEqual({"UNMATCHED_OR_AMBIGUOUS": 1}, result["blocked"])
+            self.assertFalse(result["sessionMedians"])
+
     def test_pair_by_owner_and_conditions_never_export_order(self):
         from a12_pairs import matched
         arms = self.strata()

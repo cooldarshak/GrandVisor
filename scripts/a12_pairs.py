@@ -88,9 +88,10 @@ def measure(r):
 
 
 def matched(strata):
-    groups = defaultdict(dict)
+    groups = defaultdict(lambda: defaultdict(list))
     for s in strata:
-        groups[key({d:s[d] for d in DIMENSIONS})][s["candidate"]] = s["attempts"]
+        conditions = key({d: s[d] for d in DIMENSIONS})
+        groups[conditions][s["candidate"]].extend(s["attempts"])
     results = []
     for group, arms in sorted(groups.items()):
         conditions = json.loads(group)
