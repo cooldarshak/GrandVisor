@@ -784,6 +784,14 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             publishedMetadata.lastOrNull()?.sequenceNumber == highestAdvertised) highestAdvertised + 1L else null
     private var effectiveProtection: String? = null
     private var publishedMetadata = emptyList<ProtectedHevcLiveComposition.OutputFragment>()
+    private var reservedProgrammeLabel: String? = null
+    private var filledProgrammeLabels: Set<String>? = null
+
+    private fun stableSourceLabels(window: ProtectedHevcLiveComposition.OutputWindow): Set<String>? {
+        val labels = window.fragments.firstOrNull()?.sourceSizes?.keys?.takeIf { it.isNotEmpty() } ?: return null
+        return labels.toSet().takeIf { expected -> window.fragments.all { it.sourceSizes.keys == expected } }
+    }
+
 
     private fun metadata(window: ProtectedHevcLiveComposition.OutputWindow) =
         window.fragments.map { it.copy(mediaFragment = ByteArray(0), nativeMedia = null, sharedHeapMedia = null,
@@ -805,6 +813,14 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             val first = window.fragments.firstOrNull()
                 ?: throw IllegalArgumentException("No protected output fragments are available")
             val last = window.fragments.last()
+            val labels = stableSourceLabels(window)
+            if (filledProgrammeLabels?.let { it != labels } == true) {
+                throw java.util.concurrent.CancellationException("Reserved programme producer was replaced")
+            }
+            val reserved = if (publishedMetadata.isEmpty() && !clearOutput &&
+                window.sourceGeometry?.let { it.atlasColumns * it.atlasRows == 2 } == true) {
+                labels?.singleOrNull()
+            } else reservedProgrammeLabel
             val timescale = first.timescale
             require(timescale > 0L && window.fragments.all { it.timescale == timescale }) {
                 "Protected output window changes media timescale"
@@ -837,6 +853,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             resources.replace(next)
             transferred = true
             publishedMetadata = descriptors
+            reservedProgrammeLabel = reserved
             highestAdvertised = maxOf(highestAdvertised, last.sequenceNumber)
             effectiveProtection = next.effectiveProtection
             publication = Any()
@@ -920,6 +937,11 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
     ): Boolean {
         if (released || boundary.publication !== publication || boundary.candidate !== window || !current()) return false
         val first = window.fragments.firstOrNull() ?: return false
+        val incoming = stableSourceLabels(window)
+        val programme = reservedProgrammeLabel
+        val fillsReservation = programme != null && incoming?.size == 2 && programme in incoming
+        if (filledProgrammeLabels?.let { it != incoming } == true ||
+            programme != null && filledProgrammeLabels == null && !fillsReservation && incoming != setOf(programme)) return false
         if (first.sequenceNumber != boundary.sequenceNumber || first.baseDecodeTimeTicks != boundary.decodeTimeTicks)
             return false
         val committed = admit {
@@ -940,6 +962,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             }
         } ?: return false
         publishedMetadata = committed
+        if (fillsReservation) filledProgrammeLabels = incoming
         highestAdvertised = committed.last().sequenceNumber
         publication = Any()
         window.fragments.forEach { it.closeRetained() }

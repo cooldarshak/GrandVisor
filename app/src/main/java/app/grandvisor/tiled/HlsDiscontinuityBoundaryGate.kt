@@ -13,8 +13,8 @@ internal class HlsDiscontinuityBoundaryGate {
     private var previousSequences: List<Int>? = null
     private var previousStartUs: Long? = null
 
-    fun accepts(labels: List<String>, sequences: List<Int>, startUs: Long): Boolean {
-        require(labels.size >= 2 && labels.distinct().size == labels.size && labels.size == sequences.size)
+    fun accepts(labels: List<String>, sequences: List<Int>, startUs: Long, allowSingle: Boolean = false): Boolean {
+        require(labels.size >= (if (allowSingle) 1 else 2) && labels.distinct().size == labels.size && labels.size == sequences.size)
         val oldLabels = previousLabels ?: return true
         val oldSequences = previousSequences ?: return true
         val oldStart = previousStartUs ?: return true
@@ -26,8 +26,8 @@ internal class HlsDiscontinuityBoundaryGate {
         return changes.all { it >= 0 } && changes.distinct().size == 1
     }
 
-    fun commit(labels: List<String>, sequences: List<Int>, startUs: Long) {
-        require(accepts(labels, sequences, startUs)) { "Unsynchronized HLS period transition" }
+    fun commit(labels: List<String>, sequences: List<Int>, startUs: Long, allowSingle: Boolean = false) {
+        require(accepts(labels, sequences, startUs, allowSingle)) { "Unsynchronized HLS period transition" }
         previousLabels = labels.toList()
         previousSequences = sequences.toList()
         previousStartUs = startUs

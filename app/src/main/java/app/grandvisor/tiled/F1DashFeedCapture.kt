@@ -232,9 +232,10 @@ internal class F1DashFeedCapture(
                             prerequisiteLanes: Set<Int> = emptySet(),
                             openedOffer: PublishedFeedRead? = null): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
-        require(feeds.size in 2..8 || feeds.singleOrNull()?.let {
+        val reservedProgramme = feeds.singleOrNull()?.let {
             ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
-        } == true) {
+        } == true
+        require(feeds.size in 2..8 || reservedProgramme) {
             "Live protected HEVC composition supports two to eight selected feeds"
         }
         require(feeds.map { it.label }.distinct().size == feeds.size &&
@@ -246,7 +247,8 @@ internal class F1DashFeedCapture(
             withSelected(group, feeds, null, published, prerequisiteLanes = prerequisiteLanes, openedOffer = openedOffer) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item -> publishedCandidates(item, recentSegments(item)) }
-                val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs)
+                val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs,
+                    allowSingle = reservedProgramme)
                     ?: if (selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
                     else throw IOException("Waiting for a common published F1 HEVC segment across selected feeds")
                 val previous = lastCapturedSegmentStartUs
@@ -324,8 +326,12 @@ internal class F1DashFeedCapture(
 
     internal suspend fun capturePublishedSuccessor(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?, publicationOriginMs: Long,
-    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, emptyList(),
-        successor = SuccessorIndex(publicationOriginMs), exactStartUs = exactStartUs)
+        published: List<RollingFeedPreparation> = emptyList(),
+        prerequisiteLanes: Set<Int> = emptySet(),
+        openedOffer: PublishedFeedRead? = null,
+    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, published,
+        successor = SuccessorIndex(publicationOriginMs), exactStartUs = exactStartUs,
+        prerequisiteLanes = prerequisiteLanes, openedOffer = openedOffer)
 
     private suspend fun captureArchive(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, published: List<RollingFeedPreparation>,
@@ -334,9 +340,10 @@ internal class F1DashFeedCapture(
         openedOffer: PublishedFeedRead? = null,
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
-        require(feeds.size in 2..8 || feeds.singleOrNull()?.let {
+        val reservedProgramme = feeds.singleOrNull()?.let {
             ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
-        } == true) {
+        } == true
+        require(feeds.size in 2..8 || reservedProgramme) {
             "Protected archive HEVC composition supports two to eight selected feeds"
         }
         require(playbackPositionMs >= 0L) { "Archive playback position cannot be negative" }
@@ -361,6 +368,7 @@ internal class F1DashFeedCapture(
                     targetTimeUs = exactStartUs ?: Math.multiplyExact(playbackPositionMs, 1_000L),
                     previousStartUs = previous,
                     toleranceUs = segmentTimeToleranceUs,
+                    allowSingle = reservedProgramme,
                 )?.map { SegmentCandidate(it.number, it.absoluteStartUs) }
                     ?: if (selectedWithIndexes.any { it.prepared }) throw PreparedWindowUnavailable()
                     else return@withSelected Snapshot(
@@ -402,6 +410,9 @@ internal class F1DashFeedCapture(
                     selectedWithIndexes.first().manifest.availabilityStartTimeMs.takeIf { origin ->
                         selectedWithIndexes.all { sameLiveOrigin(it, origin) }
                     } else null
+                liveEdgeSuccessorTiming = publishedLiveSuccessorOriginMs?.let {
+                    exactLiveEdgeTiming(selectedWithIndexes, aligned)
+                }
 
                 Snapshot(
                     selectedWidth = chosenSize.first,
@@ -1123,9 +1134,9 @@ internal class F1DashFeedCapture(
     }
 
     private fun findNewestAligned(
-        candidates: List<List<SegmentCandidate>>, afterUs: Long? = null,
+        candidates: List<List<SegmentCandidate>>, afterUs: Long? = null, allowSingle: Boolean = false,
     ): List<SegmentCandidate>? {
-        if (candidates.size < 2 || candidates.any { it.isEmpty() }) return null
+        if (candidates.size < (if (allowSingle) 1 else 2) || candidates.any { it.isEmpty() }) return null
         val master = if (afterUs == null) candidates.first().asReversed() else candidates.first().filter { it.absoluteStartUs > afterUs }
         for (candidate in master) {
             val match = candidates.drop(1).map { window ->

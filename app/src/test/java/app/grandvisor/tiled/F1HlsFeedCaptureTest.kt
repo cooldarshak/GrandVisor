@@ -1352,6 +1352,77 @@ class F1HlsFeedCaptureTest {
         } finally { capture.reset() }
     }
 
+    @Test fun reservedProgrammeSingleLaneReachesProtectionGateWithoutDuplicateReads() = runBlocking {
+        val network = network(1)
+        val capture = F1HlsFeedCapture(network.factory, fullPictures = true)
+        val group = "reserved-single-hls"
+        val programme = feeds(1).single()
+        ProtectedHevcLiveComposition.selectFeeds(group, listOf(programme.label),
+            fullPictures = true, reserveProgrammeSlot = true)
+        try {
+            val result = capture.captureAtPosition(group, listOf(programme), 0)
+            assertEquals(0, result.capturedFeeds)
+            assertTrue(result.failure?.reason.orEmpty().contains("requires a CBCS source"))
+            assertEquals(1, network.requested.count { it.endsWith("master.m3u8") })
+            assertEquals(1, network.requested.count { it.endsWith("video.m3u8") })
+            assertEquals(1, network.requested.count { it.endsWith("init.mp4") })
+            assertEquals(1, network.requested.count { it.endsWith("s0.m4s") })
+            assertNull(ProtectedHevcLiveComposition.outputWindow(group))
+        } finally {
+            capture.reset()
+            ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
+        }
+    }
+
+    @Test fun positionedLiveHlsCutUsesTheProgrammeClock() = runBlocking {
+        val base = 1_735_689_600_000L
+        val original = network(2)
+        val network = Network(original.files.mapValues { (url, bytes) ->
+            if (!url.endsWith("video.m3u8")) bytes else bytes.decodeToString()
+                .replace("#EXT-X-MAP:", "#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z\n#EXT-X-MAP:")
+                .replace("#EXT-X-ENDLIST", "").encodeToByteArray()
+        })
+        val capture = F1ArchiveFeedCapture("test", "auth", "entitled", network.factory)
+        val clock = app.grandvisor.cast.CastLiveProgrammeClock(base, 0L, -base)
+        try {
+            val missing = capture.captureLiveProgramme("exact-live-hls", feeds(2), clock, 500L,
+                exactStartUs = 500_000L)
+            assertEquals(0, missing.capturedFeeds)
+            assertTrue(missing.failure?.retryable == true)
+            assertTrue(network.requested.none { it.endsWith("init.mp4") || it.endsWith(".m4s") })
+            val exact = capture.captureLiveProgramme("exact-live-hls", feeds(2), clock, 0L,
+                exactStartUs = 0L)
+            assertNull(exact.detail, exact.failure)
+            assertEquals(2, exact.capturedFeeds)
+            assertEquals(0L, exact.outputTiming?.startUs)
+            assertTrue(network.requested.any { it.endsWith("s0.m4s") })
+            assertTrue(network.requested.none { it.endsWith("s1.m4s") })
+        } finally {
+            capture.reset()
+            ProtectedHevcLiveComposition.clearSelection("exact-live-hls", discardInitialization = true)
+        }
+    }
+
+    @Test fun exactReplayCutRejectsWrongBoundaryBeforeReadingMediaAndCanRetry() = runBlocking {
+        val network = network(2)
+        val capture = F1ArchiveFeedCapture("test", "auth", "entitled", network.factory)
+        try {
+            val missing = capture.captureAtPosition("exact-cut", feeds(2), 500, exactStartUs = 500_000L)
+            assertEquals(0, missing.capturedFeeds)
+            assertTrue(missing.failure?.retryable == true)
+            assertTrue(network.requested.none { it.endsWith("init.mp4") || it.endsWith(".m4s") })
+            val exact = capture.captureAtPosition("exact-cut", feeds(2), 0, exactStartUs = 0L)
+            assertNull(exact.detail, exact.failure)
+            assertEquals(2, exact.capturedFeeds)
+            assertEquals(0L, exact.alignedSegmentTimeUs)
+            assertTrue(network.requested.any { it.endsWith("s0.m4s") })
+            assertTrue(network.requested.none { it.endsWith("s1.m4s") })
+        } finally {
+            capture.reset()
+            ProtectedHevcLiveComposition.clearSelection("exact-cut", discardInitialization = true)
+        }
+    }
+
     @Test fun capturesNextContiguousHlsSegmentAndReusesTheVodManifests() = runBlocking {
         val network = network(2)
         val capture = F1ArchiveFeedCapture("test", "auth", "entitled", network.factory)

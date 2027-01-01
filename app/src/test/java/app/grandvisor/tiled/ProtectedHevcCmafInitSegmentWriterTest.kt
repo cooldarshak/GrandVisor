@@ -516,8 +516,47 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         val reservedGroup = "reserved-programme"
         engine.selectFeeds(reservedGroup, listOf(labels.first()), fullPictures = true, reserveProgrammeSlot = true)
         try {
-            engine.recordCmafResponse(reservedGroup, labels.first(), init, CmafBoxInspector.inspect(init))
-            engine.recordAlignedMediaGroup(reservedGroup, listOf(mediaGroup(init, 1).first()))
+            val programmeMedia = mediaGroup(init, 1).first().bytes
+            val manifest = """
+                <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT0.24S" minBufferTime="PT0.1S">
+                  <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hev1.1.6.L93.B0">
+                    <Representation id="programme" width="${s.displayWidth}" height="${s.displayHeight}" bandwidth="1000000">
+                      <SegmentTemplate timescale="90000" initialization="init.mp4" media="programme.m4s">
+                        <SegmentTimeline><S t="0" d="${samples.size * 3600}"/></SegmentTimeline>
+                      </SegmentTemplate>
+                    </Representation>
+                  </AdaptationSet></Period>
+                </MPD>
+            """.trimIndent().toByteArray()
+            val observedPaths = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val factory = androidx.media3.datasource.DataSource.Factory {
+                object : androidx.media3.datasource.DataSource by androidx.media3.datasource.ByteArrayDataSource(manifest) {
+                    private lateinit var active: androidx.media3.datasource.ByteArrayDataSource
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        val path = requireNotNull(spec.uri.lastPathSegment)
+                        observedPaths += path
+                        val bytes = when (path) {
+                            "programme.mpd" -> manifest
+                            "init.mp4" -> init
+                            "programme.m4s" -> programmeMedia
+                            else -> throw java.io.IOException("Unexpected fixture path")
+                        }
+                        return androidx.media3.datasource.ByteArrayDataSource(bytes).also { active = it }.open(spec)
+                    }
+                    override fun read(buffer: ByteArray, offset: Int, length: Int) = active.read(buffer, offset, length)
+                    override fun getUri() = active.uri
+                    override fun close() { if (::active.isInitialized) active.close() }
+                }
+            }
+            val programmeCapture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = factory)
+            try {
+                val result = kotlinx.coroutines.runBlocking {
+                    programmeCapture.captureAtPosition(reservedGroup,
+                        listOf(F1DashFeedCapture.Feed(labels.first(), "https://example.test/programme.mpd")), 0L)
+                }
+                assertEquals(result.detail ?: result.compositionStatus, 1, result.capturedFeeds)
+                assertEquals(1, observedPaths.count { it == "programme.m4s" })
+            } finally { programmeCapture.reset() }
             val window = requireNotNull(engine.outputWindow(reservedGroup)) { engine.status(reservedGroup) }
             try {
                 val layout = ProtectedHevcSceneGeometry.fromWindow(window, feeds = 1)
@@ -570,6 +609,10 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                         assertTrue(sourcePlayer.publishAtBoundary(successor, pssh, boundary) {
                             fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)
                         })
+                        val lateProgramme = requireNotNull(engine.outputWindow(reservedGroup))
+                        assertThrows(java.util.concurrent.CancellationException::class.java) {
+                            sourcePlayer.publish(lateProgramme, pssh)
+                        }
                         fun sample(ptsUs: Long, releaseNs: Long): app.grandvisor.scene.VideoScene {
                             fence.codecFrame(format, layout.atlasWidth, layout.atlasHeight,
                                 ptsUs, releaseNs, releaseNs - 1L)

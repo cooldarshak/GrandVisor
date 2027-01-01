@@ -68,8 +68,9 @@ internal class RollingQualitySuccessor(
             val snapshot = if (protocol == ManifestProtocol.DASH) {
                 capture.captureDashSuccessor(group, feeds, positionMs, exactStartUs, liveClock)
             } else if (liveClock == null)
-                capture.captureAtPosition(group, feeds, positionMs, growingReference = growingReference, allowGrowing = true)
-            else capture.captureLiveProgramme(group, feeds, liveClock, positionMs)
+                capture.captureAtPosition(group, feeds, positionMs, growingReference = growingReference,
+                    allowGrowing = true, exactStartUs = exactStartUs)
+            else capture.captureLiveProgramme(group, feeds, liveClock, positionMs, exactStartUs = exactStartUs)
             currentCoroutineContext().ensureActive()
             completed = true
             return snapshot

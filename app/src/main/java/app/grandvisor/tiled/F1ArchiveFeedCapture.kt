@@ -109,6 +109,7 @@ internal class F1ArchiveFeedCapture(
             else -> false
         }
         if (!seeded) return false
+        if (protocol == ManifestProtocol.HLS) usingHls = true
         isolatedGroup = group
         return true
     }
@@ -227,17 +228,19 @@ internal class F1ArchiveFeedCapture(
                                       published: List<RollingFeedPreparation> = emptyList(),
                                       prerequisiteLanes: Set<Int> = emptySet(),
                                       mediaPriority: Set<Int> = emptySet(),
-                                      openedOffer: PublishedFeedRead? = null): F1DashFeedCapture.Snapshot {
+                                      openedOffer: PublishedFeedRead? = null,
+                                      exactHlsStartUs: Long? = null): F1DashFeedCapture.Snapshot {
         beginRollingCapture(group)
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
         if (usingHls) return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false,
-            published = published, prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer)
+            published = published, prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer, exactStartUs = exactHlsStartUs)
+        require(exactHlsStartUs == null) { "Exact DASH live cuts require the successor capture" }
         val snapshot = dash.captureAtPosition(group, feeds, dashPositionMs, published, prerequisiteLanes, openedOffer)
         if (snapshot.failure != null && snapshot.actualManifests.values.any { it == ManifestProtocol.HLS } &&
             snapshot.actualManifests.values.none { it == ManifestProtocol.DASH }) {
             usingHls = true
             return hls.captureAtPosition(group, feeds, hlsPositionMs, live = true, followLiveEdge = false,
-                published = published, prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer)
+                published = published, prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer, exactStartUs = exactHlsStartUs)
         }
         return snapshot
     }
@@ -252,9 +255,11 @@ internal class F1ArchiveFeedCapture(
         prerequisiteLanes: Set<Int> = emptySet(),
         mediaPriority: Set<Int> = emptySet(),
         openedOffer: PublishedFeedRead? = null,
+        exactStartUs: Long? = null,
     ): F1DashFeedCapture.Snapshot {
         val snapshot = captureLiveAtPosition(group, feeds, clock.dashPosition(positionMs), clock.hlsPosition(positionMs),
-            published, prerequisiteLanes, mediaPriority, openedOffer)
+            published, prerequisiteLanes, mediaPriority, openedOffer,
+            exactStartUs?.let { Math.subtractExact(it, Math.multiplyExact(clock.hlsOffsetMs, 1_000L)) })
         val protocol = snapshot.actualManifests.values.toSet().singleOrNull() ?: return snapshot.copy(outputTiming = null)
         val sourceWindow = if (protocol == ManifestProtocol.DASH) dashOutputTiming(group, snapshot) else snapshot.outputTiming
         return snapshot.copy(outputTiming = sourceWindow?.let { clock.windowOnProgrammeClock(it, protocol) })
@@ -273,12 +278,14 @@ internal class F1ArchiveFeedCapture(
                                   published: List<RollingFeedPreparation> = emptyList(),
                                   prerequisiteLanes: Set<Int> = emptySet(),
                                   mediaPriority: Set<Int> = emptySet(),
-                                  openedOffer: PublishedFeedRead? = null): F1DashFeedCapture.Snapshot {
+                                  openedOffer: PublishedFeedRead? = null,
+                                  exactStartUs: Long? = null): F1DashFeedCapture.Snapshot {
         beginRollingCapture(group)
         if (feeds.all { ManifestProtocol.fromUrl(it.manifestUrl) == ManifestProtocol.HLS }) usingHls = true
         if (usingHls) return hls.captureAtPosition(group, feeds, playbackPositionMs,
             growingReference = growingReference, allowGrowing = allowGrowing, published = published,
-            prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer)
+            prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer, exactStartUs = exactStartUs)
+        require(exactStartUs == null) { "Exact DASH replay cuts require the successor capture" }
         val snapshot = dash.captureAtPosition(group, feeds, playbackPositionMs, published, prerequisiteLanes, openedOffer)
         // Extensionless/redirected HLS responses are identified by their bodies, then reparsed
         // by the HLS parser. This opens no extra F1 playback session.
@@ -287,7 +294,7 @@ internal class F1ArchiveFeedCapture(
             usingHls = true
             return hls.captureAtPosition(group, feeds, playbackPositionMs,
                 growingReference = growingReference, allowGrowing = allowGrowing, published = published,
-                prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer)
+                prerequisiteLanes = prerequisiteLanes, mediaPriority = mediaPriority, openedOffer = openedOffer, exactStartUs = exactStartUs)
         }
         val timing = dashOutputTiming(group, snapshot) ?: return snapshot
         return snapshot.copy(outputTiming = timing)

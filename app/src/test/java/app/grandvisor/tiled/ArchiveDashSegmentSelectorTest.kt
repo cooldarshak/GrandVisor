@@ -5,6 +5,23 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ArchiveDashSegmentSelectorTest {
+    @Test fun reservedSingleProgrammeIsOptInAndAdvancesInOrder() {
+        val candidates = listOf(candidate(10, 0), candidate(11, 1_000_000), candidate(12, 2_000_000))
+        val indexed = ArchiveDashSegmentSelector.IndexedWindow(longArrayOf(0, 1_000_000, 2_000_000))
+        assertNull(ArchiveDashSegmentSelector.selectAligned(listOf(candidates), 1_200_000, null, 0))
+        assertNull(ArchiveDashSegmentSelector.selectIndexed(listOf(indexed), 1_200_000, null, 0))
+        assertEquals(listOf(11L), ArchiveDashSegmentSelector.selectAligned(
+            listOf(candidates), 1_200_000, null, 0, allowSingle = true)?.map { it.number })
+        assertEquals(listOf(1L), ArchiveDashSegmentSelector.selectIndexed(
+            listOf(indexed), 1_200_000, null, 0, allowSingle = true)?.map { it.number })
+        assertEquals(listOf(12L), ArchiveDashSegmentSelector.selectAligned(
+            listOf(candidates), 1_800_000, 1_000_000, 0, allowSingle = true)?.map { it.number })
+        assertEquals(listOf(2L), ArchiveDashSegmentSelector.selectIndexed(
+            listOf(indexed), 1_800_000, 1_000_000, 0, allowSingle = true)?.map { it.number })
+        assertNull(ArchiveDashSegmentSelector.selectAligned(emptyList(), 0, null, 0, allowSingle = true))
+        assertNull(ArchiveDashSegmentSelector.selectIndexed(emptyList(), 0, null, 0, allowSingle = true))
+    }
+
     @Test
     fun selectsTheSegmentNearestTheCurrentArchivePositionAcrossFeeds() {
         val selected = ArchiveDashSegmentSelector.selectAligned(

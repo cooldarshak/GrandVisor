@@ -64,13 +64,13 @@ internal object ArchiveDashSegmentSelector {
 
     fun selectIndexed(
         windows:List<IndexedWindow>, targetTimeUs:Long, previousStartUs:Long?,
-        toleranceUs:Long,maximumLeadUs:Long=750_000L
+        toleranceUs:Long,maximumLeadUs:Long=750_000L, allowSingle: Boolean = false
     ):List<Candidate>? {
-        if(windows.size<2||windows.any{it.size==0})return null
+        if(windows.size < (if (allowSingle) 1 else 2) || windows.any{it.size==0})return null
         require(toleranceUs>=0&&maximumLeadUs>=0)
         if(windows.any{!it.valid})return null
         if(windows.any{!it.ordered})return selectAligned(windows.map{it.asCandidates()},
-            targetTimeUs,previousStartUs,toleranceUs,maximumLeadUs)
+            targetTimeUs,previousStartUs,toleranceUs,maximumLeadUs,allowSingle)
         val master=windows.first()
         val latest=latest(targetTimeUs,maximumLeadUs,previousStartUs)?:return null
         var index=if(previousStartUs==null)master.lastAtOrBefore(latest) else master.firstAfter(previousStartUs)
@@ -99,9 +99,10 @@ internal object ArchiveDashSegmentSelector {
         targetTimeUs: Long,
         previousStartUs: Long?,
         toleranceUs: Long,
-        maximumLeadUs: Long = 750_000L
+        maximumLeadUs: Long = 750_000L,
+        allowSingle: Boolean = false,
     ): List<Candidate>? {
-        if (candidateWindows.size < 2 || candidateWindows.any { it.isEmpty() }) return null
+        if (candidateWindows.size < (if (allowSingle) 1 else 2) || candidateWindows.any { it.isEmpty() }) return null
         require(toleranceUs >= 0L && maximumLeadUs >= 0L)
 
         val latestAllowedStartUs = latest(targetTimeUs,maximumLeadUs,previousStartUs) ?: return null

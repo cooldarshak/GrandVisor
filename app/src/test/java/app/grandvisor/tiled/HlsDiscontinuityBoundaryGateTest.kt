@@ -7,6 +7,18 @@ import org.junit.Test
 class HlsDiscontinuityBoundaryGateTest {
     private val labels = listOf("main", "onboard")
 
+    @Test fun oneReservedProgrammeRequiresExplicitAdmissionAndRejectsRewinds() {
+        val gate = HlsDiscontinuityBoundaryGate()
+        val source = listOf("main")
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            gate.accepts(source, listOf(6), 1_000_000L)
+        }
+        gate.commit(source, listOf(6), 1_000_000L, allowSingle = true)
+        assertTrue(gate.accepts(source, listOf(7), 2_000_000L, allowSingle = true))
+        assertFalse(gate.accepts(source, listOf(5), 2_000_000L, allowSingle = true))
+        assertFalse(gate.accepts(listOf("other"), listOf(7), 2_000_000L, allowSingle = true))
+    }
+
     @Test fun independentPlaylistSequenceOffsetsDoNotRejectAlignedMedia() {
         val gate = HlsDiscontinuityBoundaryGate()
         assertTrue(gate.accepts(labels, listOf(6, 27), 6_000_000L))

@@ -94,9 +94,52 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.recordSubmission(surface, current.generation, 8100L))
         assertSame(next, fence.submittedDescriptor())
         assertTrue(fence.drewTimedCrop(old, updated))
+        assertFalse(fence.promoteReservedCamera(wrongAnchor))
+        assertTrue(fence.promoteReservedCamera(next))
+        assertSame(next, fence.installedDescriptor())
+        assertTrue(fence.attachedTo(surface, next))
+        assertEquals(100L, fence.installedSubmissionUs(next))
         val region = VideoScene.OutputBounds(20, 30, 940, 510)
         assertEquals(updated, updated.translatedTo(region).onCanvas(old, region))
         assertSame(updated, updated.onCanvas(old, null))
+    }
+
+    @Test fun reservedCameraCannotBePromotedBeforeItsPictureIsActuallySubmitted() {
+        val fence = SceneAtlasFrameFence()
+        val owner = Any()
+        val surface = Any()
+        val otherSurface = Any()
+        val current = InstalledAtlasDescriptor(owner, listOf("main"), 1920, 1080, 1920, 1088,
+            2, 960, 1088, 960, 1080, emptyList(), 50.0, "same", encodedSlots = 2)
+        val next = InstalledAtlasDescriptor(owner, listOf("main", "driver"), 1920, 1080, 1920, 1088,
+            2, 960, 1088, 960, 1080, emptyList(), 50.0, "same", current.generation)
+        val programme = VideoWindow(1, 0, 0f, 0f, 960f, 540f, 1f)
+        val camera = VideoWindow(2, 1, 480f, 0f, 480f, 270f, 2f)
+        val old = current.scene(960f, 540f, listOf(programme))
+        val target = next.scene(960f, 540f, listOf(programme, camera))
+        fence.install(current, old)
+        assertTrue(fence.attach(surface, current.generation))
+        assertTrue(fence.acknowledgeOutput(surface))
+        assertTrue(fence.stageAtPresentationTime(current, next, target, 100L))
+        assertFalse(fence.promoteReservedCamera(next))
+
+        fence.codecFrame("same", 1920, 1080, 100L, 8000L, 7999L)
+        assertTrue(fence.allows(surface, current.generation, 8000L, 8100L))
+        assertEquals(target, fence.sceneForSample(old))
+        assertFalse(fence.promoteReservedCamera(next))
+        assertFalse(fence.recordSubmission(otherSurface, current.generation, 8100L))
+        assertFalse(fence.promoteReservedCamera(next))
+
+        assertTrue(fence.recordSubmission(surface, current.generation, 8100L))
+        fence.clearFrames()
+        assertFalse(fence.promoteReservedCamera(next))
+        assertSame(current, fence.installedDescriptor())
+        fence.codecFrame("same", 1920, 1080, 101L, 9000L, 8999L)
+        assertTrue(fence.allows(surface, current.generation, 9000L, 9100L))
+        assertEquals(target, fence.sceneForSample(old))
+        assertTrue(fence.recordSubmission(surface, current.generation, 9100L))
+        assertTrue(fence.promoteReservedCamera(next))
+        assertTrue(fence.attachedTo(surface, next))
     }
 
     @Test fun aSeekDuringUnpublishedPreparationDoesNotLeaveTheBoundaryArmed() = with(CropFixture()) {

@@ -205,6 +205,7 @@ class FeedPlayer(
     descriptorOnly: Boolean = false,
     private val deferAvcLoad: Boolean = false,
     private var avcStandbyPreparing: Boolean = false,
+    private val deferredProtectedVideoHost: Boolean = false,
 ) {
     /** Authorized per-channel F1 offer used by the DASH segment-only capture path. */
     @Volatile internal var sourceStream: PlayInfo = stream
@@ -2565,6 +2566,14 @@ class FeedPlayer(
                 try { release() } catch(retire:Exception) { error.addSuppressed(retire) }
                 throw error
             }
+        } else if (deferredProtectedVideoHost) {
+            require(!offlineHudProof && !startWithVideo && stream.licenseUrl != null && !deferClearOrdinaryPrepare)
+            // This owner will only receive a validated composed DASH source.
+            // The original programme player keeps the authorized audio.
+            parkedForArchive = true
+            player.playWhenReady = false
+            buffering = false
+            updateMemoryOwner()
         } else if (deferClearOrdinaryPrepare) {
             // Existing validated clear atlas remains the incumbent. Keep
             // only the source descriptor and idle player shell; opening a

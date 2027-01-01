@@ -4772,6 +4772,23 @@ class ProductionWiringTests(unittest.TestCase):
         switch = sender.split("private fun switchFeed(tile: Tile, channel: Channel, directCandidate:", 1)[1]
         self.assertLess(switch.index("applyPickedFeedBatch("), switch.index("val transition=beginCameraSelection"))
 
+    def test_reserved_protected_live_camera_uses_the_existing_decoder(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        startup = sender.split("val reservedLiveStartup =", 1)[1].split("if (deferredCameras.isNotEmpty())", 1)[0]
+        self.assertIn("startTvLiveCompositionIfEligible(contentId, reserveProgramme = true)", startup)
+        self.assertIn("if (!reserveInitialAtlas && !reservedLiveStartup) applyVideoBudget()", startup)
+        capture = sender.split("private fun startRealF1DashCapture(", 1)[1].split(
+            "private fun showProtectedCompositionPresentation", 1)[0]
+        reserve = capture.index("ProtectedHevcLiveComposition.seedIsolatedSuccessor")
+        read = capture.index("capture.captureNext(group")
+        self.assertLess(reserve, read)
+        handoff = capture.split("if (firstReservedEdit) {", 1)[1].split(
+            "host.feed.replaceRollingAtlas(outputWindow", 1)[0]
+        self.assertIn("host.feed.tryRollingCrop(", handoff)
+        self.assertIn("while (correlation.atlasFence.submittedDescriptor() !== replacement)", handoff)
+        self.assertNotIn("installPreparedProtectedPlayback(", handoff)
+        self.assertIn("submittedAtlas = submittedAtlas", capture)
+
     def test_protected_rolling_capture_cannot_publish_a_newer_camera_request(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         publisher = sender.split("private fun publishInstalledRollingScene(", 1)[1].split("private fun sameRollingAtlasGeometry(", 1)[0]
@@ -4787,7 +4804,7 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn("val request = protectedEditRequest", attempt)
             ownership = attempt.index("protectedEditRequest?.current() == false")
             preflight = attempt.index("protectedEditRequest.readWhileCurrent")
-            publish = attempt.index("rollingTileBinding, " + binding + ", localPublication, outputVersion, rollingCut)")
+            publish = attempt.index("rollingTileBinding, " + binding + ", localPublication, outputVersion, rollingCut")
             self.assertLess(capture, ownership)
             self.assertLess(ownership, preflight)
             self.assertLess(preflight, publish)
@@ -4886,6 +4903,28 @@ class ProductionWiringTests(unittest.TestCase):
         capture = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
         self.assertIn("priority = mediaPriority.ifEmpty { urgentLanes }", capture)
         self.assertIn("prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority", capture)
+
+    def test_first_reserved_protected_camera_uses_contiguous_cut_and_waits_for_draw(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        live = sender.split("private fun startRealF1DashCapture(", 1)[1].split(
+            "private fun showProtectedCompositionPresentation(", 1)[0]
+        # The candidate's timestamp and sequence come from the incumbent
+        # publication. A live-edge sample can jump over the unserved cut.
+        self.assertIn("retainedFeed?.nextRollingSequence(previousScene?.descriptor?.codecFormatId)", live)
+        self.assertIn("priorDashCapture?.publishedLiveSuccessorOriginMs", live)
+        self.assertIn("priorDashCapture?.liveEdgeSuccessorTiming?.endUs", live)
+        self.assertIn("ProtectedHevcLiveComposition.seedIsolatedSuccessor(group, reservedNextSequence)", live)
+        self.assertIn("capture.capturePublishedSuccessor(group, feeds, reservedStartUs / 1_000L,", live)
+        self.assertIn("reservedStartUs, reservedLiveOrigin, probes, localPrerequisites, opened)", live)
+
+        cut = live.split("if (firstReservedEdit) {", 2)[-1].split("} else {", 1)[0]
+        self.assertLess(cut.index("host.feed.tryRollingCrop("), cut.index("submittedDescriptor() !== replacement"))
+        self.assertLess(cut.index("submittedDescriptor() !== replacement"),
+                        cut.index("playbackWork.beginRollingRefreshRetirement(captureTicket)"))
+        self.assertIn("correlation.awaitTimedSubmissionAfter(latch, generation)", cut)
+        self.assertIn("protectedCompositionHost !== host", cut)
+        self.assertIn("submittedAtlas = replacement", cut)
+        self.assertNotIn("replaceRollingAtlas(", cut)
 
     def test_local_rolling_publication_uses_the_checked_window_and_one_prepared_source(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

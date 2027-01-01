@@ -178,6 +178,16 @@ internal class SceneAtlasFrameFence {
         return true
     }
 
+    /** Adopt the exact submitted revision without detaching its codec surface. */
+    @Synchronized fun promoteReservedCamera(target: InstalledAtlasDescriptor): Boolean {
+        val crop = timedCrop ?: return false
+        if (!crop.fillsReservedSlot || crop.target !== target || submittedDescriptor() !== target) return false
+        installed = target
+        publishedScene = crop.scene
+        timedCrop = null
+        return true
+    }
+
     @Synchronized fun stageAdaptive(previous: InstalledAtlasDescriptor, target: InstalledAtlasDescriptor,
                                     scene: VideoScene, startUs: Long, hiddenTileIds: Set<Int> = emptySet(),
                                     source: Any? = null): Boolean {

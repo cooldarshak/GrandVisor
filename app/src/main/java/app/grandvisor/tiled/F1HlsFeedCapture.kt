@@ -2207,13 +2207,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                   published: List<RollingFeedPreparation> = emptyList(),
                                   prerequisiteLanes: Set<Int> = emptySet(),
                                   mediaPriority: Set<Int> = emptySet(),
-                                  openedOffer: PublishedFeedRead? = null): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+                                  openedOffer: PublishedFeedRead? = null,
+                                  exactStartUs: Long? = null): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
         var format: Format? = null
         var stage = "source-manifests"
         val startedMs = android.os.SystemClock.elapsedRealtime()
         val gcAtStart = android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
         val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
         try {
+            require(exactStartUs == null || exactStartUs >= 0L && (!live || !followLiveEdge)) {
+                "Exact boundaries require a non-negative positioned clock"
+            }
             val reservedProgramme = feeds.singleOrNull()?.let {
                 ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
             } == true
@@ -2369,7 +2373,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     else 0L
                 indexedStarts(playlist,offset)
             }
-            val targetUs = if (live && followLiveEdge) windows.minOf {
+            val targetUs = exactStartUs ?: if (live && followLiveEdge) windows.minOf {
                 if(it.size==0)0L else it.start(it.size-1)
             } else Math.multiplyExact(positionMs, 1000)
             val master=windows.first()
@@ -2378,16 +2382,22 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 (master.start(minOf(master.size-1,current+ArchiveBufferPolicy.RETAINED_SEGMENTS-1))-targetUs).coerceAtLeast(0L)
             }
             val aligned = ArchiveDashSegmentSelector.selectIndexed(windows, targetUs, previousStartUs, 250_000,
-                maximumLeadUs = maximumLeadUs)
+                maximumLeadUs = if (exactStartUs == null) maximumLeadUs else 0L, allowSingle = reservedProgramme)
                 ?: return@withContext if (adopted.any { it != null })
                     captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing,
-                        prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority)
+                        prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority, exactStartUs = exactStartUs)
                 else {
                     revalidateMissingHeight(group, feeds, selected)
                     snapshot(group, format, null, 0,
-                        if (previousStartUs == null) CaptureFailure("HLS fragment alignment failure at the archive position", growingOrigin != null) else null,
+                        if (exactStartUs != null) CaptureFailure("Requested HLS boundary is unavailable", true)
+                        else if (previousStartUs == null) CaptureFailure("HLS fragment alignment failure at the archive position", growingOrigin != null)
+                        else null,
                         "Waiting for the next aligned HLS archive segment")
                 }
+            if (exactStartUs != null && aligned.first().absoluteStartUs != exactStartUs) {
+                return@withContext snapshot(group, format, null, 0,
+                    CaptureFailure("Requested HLS boundary is unavailable", true))
+            }
             val segments = playlists.zip(aligned).map { (playlist, candidate) -> playlist.segments[candidate.number.toInt()] }
             if (segments.indices.any { index ->
                     val prepared = adopted.getOrNull(index) ?: return@any false
@@ -2398,7 +2408,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     start / 1000L < prepared.window.firstMs ||
                         Math.addExact(start, segment.durationUs) / 1000L > prepared.window.endMs
                 }) return@withContext captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing,
-                    prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority)
+                    prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority, exactStartUs = exactStartUs)
             // EXT-X-DISCONTINUITY-SEQUENCE is local to each media rendition.
             // Comparing raw numbers across different feeds falsely rejected aligned
             // F1 HLS streams. Instead require a synchronized *change* of period
@@ -2407,7 +2417,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 playlist.discontinuitySequence + segment.relativeDiscontinuitySequence
             }
             val labels = selected.map { it.feed.label }
-            if (!discontinuityGate.accepts(labels, discontinuities, aligned.first().absoluteStartUs)) {
+            if (!discontinuityGate.accepts(labels, discontinuities, aligned.first().absoluteStartUs, allowSingle = reservedProgramme)) {
                 throw PermanentCaptureException("HLS feeds changed discontinuity periods at different segment boundaries")
             }
             if (segments.any { it.hasGapTag }) throw PermanentCaptureException("Selected HLS archive segment is marked as a gap")
@@ -2805,7 +2815,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 composeMs = android.os.SystemClock.elapsedRealtime() - composeStartedMs
                 trial?.rollingGroup(reports.count{it!=null})
-                discontinuityGate.commit(labels, discontinuities, aligned.first().absoluteStartUs)
+                discontinuityGate.commit(labels, discontinuities, aligned.first().absoluteStartUs, allowSingle = reservedProgramme)
                 previousStartUs = aligned.first().absoluteStartUs
                 synchronized(qualityLock) {
                     if (qualityOwner?.first == group && qualityOwner?.second == feeds) qualityCommitted = true
