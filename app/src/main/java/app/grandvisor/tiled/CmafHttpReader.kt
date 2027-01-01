@@ -359,6 +359,12 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         observe(block,used,count)
                         used += count
                         total += count
+                        // The protected planner can work while the next read is
+                        // blocked. Once framing identifies a bounded candidate,
+                        // transfer this partial block instead of filling 32 KiB.
+                        val extent = framing?.declaredTerminalMdatExtent
+                        if (!attemptedDeclaredExtent && protectedPrefix != null &&
+                            extent != null && extent > total && extent <= limit) break
                     }
                     if (used > 0) chunks.add(block) else release(block)
                     // Chunked HTTP can still carry a fully declared terminal

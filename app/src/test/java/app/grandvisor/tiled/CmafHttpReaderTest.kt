@@ -434,6 +434,30 @@ class CmafHttpReaderTest {
         org.junit.Assert.assertTrue(response.coalescedCopyBytes in 1L until original.size.toLong())
     }
 
+    @Test fun unknownProtectedLengthOffersSmallPrefixBeforeTheNextNetworkRead() {
+        val payload = ByteArray(8_192) { 5 }
+        val original = boxHeader(8, "moof") + boxHeader(8 + payload.size, "mdat") + payload
+        var firstPrefix: Int? = null
+        var nextRead = false
+        val httpReader = CmafHttpReader(DataSource.Factory {
+            val source = BytesSource(original, C.LENGTH_UNSET.toLong())
+            object : DataSource by source {
+                private var calls = 0
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (++calls == 2) {
+                        assertEquals(4_096, firstPrefix)
+                        nextRead = true
+                    }
+                    return source.read(buffer, offset, length)
+                }
+            }
+        })
+        val response = httpReader.read(uri, original.size, validateContainerFraming = true,
+            protectedPrefix = { _, committed -> if (firstPrefix == null) firstPrefix = committed })
+        assertTrue(nextRead)
+        assertArrayEquals(original, response.bytes)
+    }
+
     @Test fun trailingBoxRejectsProvisionalIdentityWithoutLosingBytes(){
         val original=declaredMedia()+boxHeader(8,"free")
         var owner:ByteArray?=null
