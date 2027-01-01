@@ -810,6 +810,22 @@ class CampaignCoverageTest(unittest.TestCase):
         self.assertEqual(2, cell["remainingSessions"])
         self.assertEqual(119, sum(c["status"] == "MISSING" for c in result["cells"]))
 
+    def test_live_anchor_rejects_wrong_owner_stale_and_misaligned_samples(self):
+        from a12_qualification import inspect_live_clock
+        base = 1_745_000_000_000
+        anchor = dict(scope="PAIRED_PROGRAMME_SAMPLE", baseMs=base,
+                      samplePositionMs=1000, sampleAgeMs=200, programmeUtcMs=base+1000, private="skip")
+        row = dict(positionMs=1200, liveClock=anchor)
+        self.assertIsNone(inspect_live_clock(row, live=False, remote=True))
+        self.assertIsNone(inspect_live_clock(row, live=True, remote=False))
+        self.assertNotIn("private", inspect_live_clock(row, live=True, remote=True))
+        for field, value in (("sampleAgeMs", 251), ("samplePositionMs", True), ("programmeUtcMs", base), ("scope", "GOOGLE")):
+            invalid = dict(row, liveClock=dict(anchor, **{field: value}))
+            self.assertIsNone(inspect_live_clock(invalid, live=True, remote=True))
+        local = dict(row, liveClock=dict(anchor, scope="LOCAL_MEDIA_WINDOW", sampleAgeMs=0))
+        self.assertIsNone(inspect_live_clock(local, live=True, remote=False))
+        self.assertIsNotNone(inspect_live_clock(dict(local, positionMs=1000), live=True, remote=False))
+
     def test_failures_and_unrestored_rows_stay_visible_by_build(self):
         from a12_qualification import campaign_coverage
         a, b = "a" * 40, "b" * 40

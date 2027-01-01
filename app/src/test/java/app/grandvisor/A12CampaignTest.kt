@@ -7,6 +7,16 @@ import org.junit.Test
 import java.util.UUID
 
 class A12CampaignTest {
+    @Test fun programmeClockPreservesTheObservedPositionAndRejectsStaleOrUnownedScopes() {
+        val base = 1_745_000_000_000L
+        val sample = requireNotNull(A12Campaign.liveClock("PAIRED_PROGRAMME_SAMPLE", base, 1000, 200))
+        assertEquals(base+1000, sample.getLong("programmeUtcMs"))
+        assertEquals(1000L, sample.getLong("samplePositionMs"))
+        assertNull(A12Campaign.liveClock("PAIRED_PROGRAMME_SAMPLE", base, 1000, 251))
+        assertNull(A12Campaign.liveClock("LOCAL_MEDIA_WINDOW", base, 1000, 1))
+        assertNull(A12Campaign.liveClock("GOOGLE", base, 1000, 0))
+    }
+
     @Test fun overlapAndSnapUseProbeStateOnlyDuringTheOwnedDrag() {
         for (saved in listOf(true,false)) {
             assertEquals(saved,A12Campaign.expectedSnap(saved,null))

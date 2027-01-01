@@ -1622,7 +1622,8 @@ class AppState(
     private data class DirectReceiverWallClock(val loadId: String, val epoch: Long, val windowUtcMs: Long, val receivedAtMs: Long)
     private var directReceiverWallClock: DirectReceiverWallClock? = null
     private data class PairedPlaybackClock(val loadId: String, val epoch: Long, val receivedAtMs: Long,
-                                           val wallBaseMs: Long?, val bufferedMs: Long?)
+                                           val wallBaseMs: Long?, val bufferedMs: Long?,
+                                           val samplePositionMs: Long, val advancing: Boolean)
     private var lastPairedPlaybackClock: PairedPlaybackClock? = null
     private data class BakedReceiverPlayhead(val loadId: String, val epoch: Long, val positionMs: Long,
                                              val receivedAtMs: Long, val running: Boolean, val speed: Float)
@@ -3735,7 +3736,8 @@ class AppState(
                     val sampleWallBase = wall.takeIf { it in 946684800000L..4102444800000L }?.minus((time * 1000).toLong())
                     val bufferedMs = body.optLong("bufferedMediaMs", -1L).takeIf { it in 0L..60_000L }
                     lastPairedPlaybackClock = if (packetId == localLoadId && state in 1..2 && !body.optBoolean("buffering", true))
-                        PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(), sampleWallBase, bufferedMs)
+                        PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(),
+                            sampleWallBase, bufferedMs, (time * 1000).toLong(), state == 1)
                     else null
                     if (previousClockEpoch != castTimingEpoch) {
                         castTimingClockProbe.invalidate()
@@ -11874,6 +11876,24 @@ class AppState(
     private fun a12Position() = if (castPlaybackHandedOff) remoteCastClock.positionMs()
         else benchmarkPlaybackOwner?.playerOrNull?.currentPosition ?: -1L
 
+    private fun a12LiveClock(positionMs: Long): JSONObject? {
+        if (!isLive || !playing || playbackSpeed != 1f) return null
+        if (castPlaybackHandedOff) {
+            if (!localChosen || localConnection?.secureSession == null || !castSceneConfirmed ||
+                castReplacementPending || castRemoteBuffering) return null
+            val liveClock = nativeComposedCast?.liveProgrammeClock() ?: return null
+            val sample = pairedPlaybackClock(localLoadId)?.takeIf { it.advancing } ?: return null
+            val base = sample.wallBaseMs?.takeIf { kotlin.math.abs(it-liveClock.utcBaseMs) <= 1L } ?: return null
+            return A12Campaign.liveClock("PAIRED_PROGRAMME_SAMPLE", base, sample.samplePositionMs,
+                android.os.SystemClock.elapsedRealtime()-sample.receivedAtMs)
+        }
+        if (castingActive || bakedCastSession != null || externalDisplayActive) return null
+        val feed = benchmarkPlaybackOwner ?: return null
+        val player = feed.playerOrNull?.takeIf { it.isCurrentMediaItemLive && it.isPlaying } ?: return null
+        if (player.currentPosition !in positionMs..positionMs+20L) return null
+        return A12Campaign.liveClock("LOCAL_MEDIA_WINDOW", feed.windowStartMs() ?: return null, positionMs, 0L)
+    }
+
     private fun a12Entry(positionMs:Long=a12Position()): Triple<Long,Long,Int>? {
         if (castPlaybackHandedOff || positionMs !in 0L..Long.MAX_VALUE/1000L) return null
         // After a splice the original graph still owns audio. Only the
@@ -12575,7 +12595,7 @@ class AppState(
                         run.optInt("frames").takeIf { expected != null })) return false
             }
             val height = actualSourceRendition(main.feed.sourceStream.profileLabel)?.second
-            row.put("positionMs",position).put("process","WARM")
+            row.put("positionMs",position).put("process","WARM").put("liveClock", a12LiveClock(position))
                 .put("networkEpoch",DefaultNetworkEpoch.snapshot().takeIf { it.known }?.generation)
                 .put("programmeHeight",height).put("speedMilli",(playbackSpeed*1000f).toInt())
                 .put("thermal",thermal).put("decoders",observedActiveVideoDecoders)

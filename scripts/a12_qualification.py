@@ -65,6 +65,24 @@ def exact(value, expected):
     return ns(value) and value == expected
 
 
+def inspect_live_clock(row, live, remote):
+    """Validate the owning programme sample without extrapolating its playhead."""
+    sample = row.get("liveClock")
+    if live is not True or not isinstance(sample, dict):
+        return None
+    expected = "PAIRED_PROGRAMME_SAMPLE" if remote else "LOCAL_MEDIA_WINDOW"
+    fields = ("baseMs", "samplePositionMs", "sampleAgeMs", "programmeUtcMs")
+    if sample.get("scope") != expected or not all(ns(sample.get(key)) for key in fields):
+        return None
+    base, position, age, utc = (sample[key] for key in fields)
+    if (not 946684800000 <= base <= utc <= 4102444800000 or not 0 <= position <= 86_400_000
+            or not 0 <= age <= 250 or base+position != utc):
+        return None
+    if not remote and (age != 0 or not exact(row.get("positionMs"), position)):
+        return None
+    return {"scope": expected, **{key: sample[key] for key in fields}}
+
+
 def receiver_bound(row, report, same, remote):
     """A receiver interval is not a sender clock. Only compare sender timestamps."""
     receipt = report.get("receiver")
@@ -547,6 +565,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 pairedReplacement=paired_replacement(row, report, same, remote),
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
+                liveClock=inspect_live_clock(row, live, remote),
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
                 uiWindow={k: report["uiWindow"][k] for k in (
@@ -789,7 +808,9 @@ def campaign_coverage(strata, builds):
                           if displays or submissions or receiver else "UNVERIFIED")
                 cells.append(dict(zip(dimensions, cell), status=status, initiated=len(started),
                                   sessions=len(sessions), displayTimings=displays, submissions=submissions,
-                                  receiverUpperBounds=receiver, gaps=dict(gaps),
+                                  receiverUpperBounds=receiver,
+                                  liveClockSamples=sum(r.get("liveClock") is not None for r in diagnostic) if live else 0,
+                                  gaps=dict(gaps),
                                   failures=dict(Counter(reason for r in rows for reason in r["failures"])),
                                   remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions))))
         reports.append(dict(build=build, sourceSha=revision, scope="EVIDENCE_INVENTORY_ONLY", cells=cells))
@@ -819,6 +840,8 @@ def summarize(paths):
                     # A relay's sender output is still not its receiving display.
                     entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"), secure=cell[2], live=cell[3])
                     entry["observations"].update(content=run.get("content"), main=run.get("main"))
+                    if cell[1] == "GOOGLE":
+                        entry["liveClock"] = None
                     session = row.get("session", run.get("session"))
                     if session and exceeds(row, "intent"):
                         identity = scope + (session, row["intent"])

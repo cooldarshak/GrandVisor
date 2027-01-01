@@ -50,6 +50,16 @@ internal object A12Campaign {
         return expectedPhase == null || actual == expectedPhase
     }
 
+    fun liveClock(scope: String, baseMs: Long, positionMs: Long, ageMs: Long): JSONObject? {
+        if (scope !in setOf("LOCAL_MEDIA_WINDOW", "PAIRED_PROGRAMME_SAMPLE") ||
+            baseMs !in 946684800000L..4102444800000L || positionMs !in 0L..86_400_000L ||
+            ageMs !in 0L..250L || (scope == "LOCAL_MEDIA_WINDOW" && ageMs != 0L)) return null
+        val utc = baseMs + positionMs
+        if (utc > 4102444800000L) return null
+        return JSONObject().put("scope", scope).put("baseMs", baseMs).put("samplePositionMs", positionMs)
+            .put("sampleAgeMs", ageMs).put("programmeUtcMs", utc)
+    }
+
     fun comparisonContext(row: JSONObject): JSONArray? {
         val epoch = row.optLong("networkEpoch",-1)
         val programme = row.optInt("programmeHeight",-1)
