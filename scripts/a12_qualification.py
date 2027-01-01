@@ -180,6 +180,23 @@ def video_stages(row, reads, start, end):
                 readCompletedAfterEndpoint=finish > end)
 
 
+VIDEO_STAGE_KEYS = ("intentToReadNs", "readToOpenNs", "openToInvocationNs",
+                    "invocationToBodyNs", "bodyToEndpointNs")
+
+
+def deadline_breakdown(elapsed, limit, stages):
+    """Describe measured spans without attributing causality to the longest span."""
+    if elapsed is None or elapsed < limit:
+        return None
+    spans = {key: stages.get(key) for key in VIDEO_STAGE_KEYS}
+    if not all(map(ns, spans.values())) or sum(spans.values()) != elapsed:
+        return dict(status="INCOMPLETE_STAGE_TIMING")
+    longest = max(spans.values())
+    return dict(status="MEASURED", scope=stages["scope"], longestNs=longest,
+                longestStages=[key for key, value in spans.items() if value == longest],
+                deadlineOverrunNs=elapsed-limit)
+
+
 def removed_windows_match(row, report):
     """Only credit an exact contraction on the observed output revision."""
     item = report.get("removal")
@@ -381,6 +398,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 history=history, submissionNs=submission,
                 submissionStages=stages if submitted else {}, videoStages=stages if proof else {},
                 videoStageEvidence=stage_evidence,
+                deadlineBreakdown=deadline_breakdown(elapsed, limit, stages if proof else {}),
                 traceLoss=dict(evicted=report.get("evicted") is True, dropped=report.get("dropped"),
                                readersTruncated=report.get("progressiveTruncated") is True),
                 progressiveDelivery=progressive_delivery(row, report, same, remote, secure, live),
@@ -712,8 +730,7 @@ def summarize(paths):
             failureReasons=Counter(reason for r in rows for reason in r["failures"]),
             videoStageEvidence=Counter(r["videoStageEvidence"] for r in started),
             videoStages={k: distribution([r["videoStages"][k] for r in started if k in r["videoStages"]])
-                         for k in ("intentToReadNs", "readToOpenNs", "openToInvocationNs",
-                                   "invocationToBodyNs", "bodyToEndpointNs")},
+                         for k in VIDEO_STAGE_KEYS},
             submissionNs=distribution([r["submissionNs"] for r in started if r["submissionNs"] is not None]),
             senderUpperNs=distribution([r["upperBoundNs"] for r in started if r["upperBoundNs"] is not None]),
             states=Counter(r["state"] for r in rows), failed=sum(bool(r["failures"]) for r in rows),

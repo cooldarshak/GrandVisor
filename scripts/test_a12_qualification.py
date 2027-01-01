@@ -232,6 +232,29 @@ class Qualification(unittest.TestCase):
         row.update(operation="BATCH")
         self.assertEqual({}, assess(row)["videoStages"])
 
+    def test_deadline_breakdown_requires_complete_same_attempt_timing(self):
+        row = attempt(700_000_000)
+        start = row["intentNs"]
+        row.update(operation="ADD", feedCount=2)
+        report = row["report"]
+        report["atIntent"] = dict(incomingCount=1, incomingLane=1, incomingMask=2)
+        report["feeds"].append(dict(report["feeds"][0], source="incoming"))
+        report["reads"] = [dict(role="VIDEO", lane=1, completed=True, requestId=7, bytes=512,
+                                beginNs=start+10, requestOpenNs=start+20, upstreamInvocationNs=start+30,
+                                firstBodyDeliveredNs=start+300_000_000, endNs=start+710_000_000)]
+        for route in ("PHONE", "TV"):
+            for secure in (False, True):
+                for live in (False, True):
+                    with self.subTest(route=route, secure=secure, live=live):
+                        row["route"] = route
+                        result = assess(row, secure=secure, live=live)["deadlineBreakdown"]
+                        self.assertEqual(dict(status="MEASURED", scope="EARLIEST_COMPLETED_INCOMING_READ",
+                                              longestNs=400_000_000, longestStages=["bodyToEndpointNs"],
+                                              deadlineOverrunNs=0), result)
+        report["reads"][0].pop("firstBodyDeliveredNs")
+        self.assertEqual(dict(status="INCOMPLETE_STAGE_TIMING"), assess(row)["deadlineBreakdown"])
+        self.assertIsNone(assess(attempt(699_999_999))["deadlineBreakdown"])
+
     def test_exports_split_history_and_keep_same_intent_on_other_builds(self):
         with TemporaryDirectory() as folder:
             paths = []
