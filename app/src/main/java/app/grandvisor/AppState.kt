@@ -23984,6 +23984,7 @@ class AppState(
         }
     private class NativeDirectorScene(
         val session: app.grandvisor.cast.NativeComposedCastSession,
+        val receiver: app.grandvisor.cast.local.FcastConnection,
         val loadId: String,
         val epoch: Long,
         val selection: List<Triple<Int, String, Boolean>>,
@@ -24671,6 +24672,7 @@ class AppState(
 
     private fun nativeDirectorSceneCurrent(directed: NativeDirectorScene, now: Long): Boolean =
         canDirectPairedAtlas() && directed.session === nativeComposedCast && directed.loadId == localLoadId &&
+            directed.receiver === localConnection &&
             directed.epoch == hudClockEpoch && directed.selection == localCastSelection() &&
             directed.isAuthorized() && settings.directorMode == DirectorMode.AUTO &&
             directed.view in settings.directorViews && directed.sources.size <= directorVisibleRoom() &&
@@ -24855,10 +24857,12 @@ class AppState(
 
     private fun adoptPreparedDirectorLayout(session: app.grandvisor.cast.NativeComposedCastSession,
                                             edit: NativeDirectorPreparation, layout: VideoScene) {
+        val receiver = localConnection ?: return
+        if (edit.publication?.ownsReceiver(receiver) != true) return
         val base = nativeCastScene(session, allowSubset = true) ?: return
         val sources = edit.cameras.associate { it.driver to session.sourceLabels.indexOf(it.offer.profileLabel) }
         val now = android.os.SystemClock.elapsedRealtime()
-        val directed = NativeDirectorScene(session, localLoadId, edit.epoch, localCastSelection(), base, layout, sources,
+        val directed = NativeDirectorScene(session, receiver, localLoadId, edit.epoch, localCastSelection(), base, layout, sources,
             edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
             edit.priorPresentation ?: edit.shot?.takeIf { it.view.allowsDirectorViewingHold }?.let {
                 DirectorShotPresentation().also { it.installed(now) }
@@ -24892,10 +24896,11 @@ class AppState(
 
     private fun selectNativeDirectorScene(epoch: Long, view: DirectorView, sources: Map<String, Int>,
                                           shot: DirectorShot? = null, visits: List<DirectorPitVisit> = emptyList()): Boolean {
+        val receiver = localConnection ?: return false
         val undo = retainedCastUndo ?: return false
         val session = undo.session
-        val current = nativeDirectorScene
         val now = android.os.SystemClock.elapsedRealtime()
+        val current = nativeDirectorScene?.takeIf { nativeDirectorSceneCurrent(it, now) }
         if (sources.isEmpty() || sources.size > directorVisibleRoom() || sources.values.distinct().size != sources.size ||
             pendingRetainedLayout != null || undo.playbackId != localLoadId || session !== nativeComposedCast ||
             now >= undo.retireAtMs || now < nativeDirectorRetryAtMs) return false
@@ -24914,7 +24919,7 @@ class AppState(
         val authorization = sessions[session.contentId] ?: return false
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
         val permission = playOfferEpoch.ticket()
-        val directed = NativeDirectorScene(session, undo.playbackId, epoch, localCastSelection(), base, projection, sources,
+        val directed = NativeDirectorScene(session, receiver, undo.playbackId, epoch, localCastSelection(), base, projection, sources,
             undo.retireAtMs, view, shot, visits,
             shot?.takeIf { view.allowsDirectorViewingHold }?.let {
                 current?.takeIf { old -> old.epoch == epoch && old.shot?.sameEvent(it) == true }?.presentation
@@ -25488,6 +25493,7 @@ class AppState(
                                       sender: com.google.android.gms.cast.framework.CastSession): GoogleDirectorLayout? =
         googleDirectorLayout?.takeIf {
             it.relay === relay && it.load == googleLoadId && it.epoch == hudClockEpoch && it.base == base &&
+                it.publication.ownsReceiver(sender) &&
                 castSceneConfirmed && castPlaybackHandedOff && !castBusy && !castRemoteBuffering &&
                 it.authorized() && settings.directorMode == DirectorMode.AUTO &&
                 it.cameras.size <= directorVisibleRoom() && it.events.all { shot ->

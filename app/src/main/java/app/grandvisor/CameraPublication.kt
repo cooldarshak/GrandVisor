@@ -26,9 +26,12 @@ internal class CameraPublication(
     private var complete = false
     private var earlyRetryUsed = false
 
+    fun ownsReceiver(receiver: Any?): Boolean =
+        if (owner == null) receiver == null else receiver != null && owner.get() === receiver
+
     fun matches(content: Long, epoch: Long, selected: List<Channel>, receiver: Any?): Boolean =
         request.current() && request.content == content && request.epoch == epoch &&
-            (if (owner == null) receiver == null else receiver != null && owner.get() === receiver) &&
+            ownsReceiver(receiver) &&
             ordered == selected && selected.isNotEmpty() && selected.distinct().size == selected.size
 
     fun needsDispatch() = !complete && !pending && request.current()
