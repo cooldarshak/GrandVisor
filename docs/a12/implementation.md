@@ -290,6 +290,8 @@ Local replay and live rolling publication inspect the acquired version's atlas o
 
 For local protected replay and live camera edits, a matching manual request can use the same rolling entry reservation as a Director request when the incumbent capture can overlap. Replay keeps the incumbent through installation for an eligible additive edit. The original request fences preflight acquisition, and the accepted window version and reservation are carried into revision staging. Startup, non-overlapping replacements and quality-only refreshes retain their separate paths. Device coverage and the separate receiver entry check remain open.
 
+The retained protected replay handoff checks programme reserve and decoder ownership before it can freeze the programme or release a video role. Manual and Director edits use the same release guard. For a non-overlapping live replacement, the current implementation disables the active video roles and waits for zero active decoders before installing the new source. That path cannot qualify for uninterrupted main video. It requires a compatible same-decoder handoff or a safe refusal before the selection is committed.
+
 ### Cast preparation and publication after #215
 
 Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.

@@ -18805,7 +18805,7 @@ class AppState(
                     },
                     releaseSources = {
                         validateSelection()
-                        if (directorEdit != null || qualityRefresh) {
+                        if (retainUntilInstall) {
                             val clock = preflightClock()
                             requireRetainedArchiveProgramme(clock)
                             require(stillOwnsRollingVideo() && (qualityRefresh || !capture.clearOutput)) {
@@ -18838,7 +18838,7 @@ class AppState(
                             if (releaseBudgetMs > 0L) {
                                 movingProgramme = clock
                             } else {
-                                if (directorEdit != null || qualityRefresh)
+                                if (retainUntilInstall)
                                     throw IOException("Rolling candidate lost its moving programme window")
                                 val frozen = ArchiveBufferPolicy.freezeCoveredPosition(
                                     lastSnapshot?.outputTiming, clockDuration(clock), lead,
@@ -18862,7 +18862,7 @@ class AppState(
                         // track here would force a decoder restart even for an
                         // adaptive codec. Keep every other video role disabled.
                         keepingVideoRole = stillOwnsRollingVideo()
-                        if ((directorEdit != null || qualityRefresh) && !keepingVideoRole)
+                        if (retainUntilInstall && !keepingVideoRole)
                             throw IOException("Protected Director candidate lost its decoder owner")
                         // The global release gate disables *all* video roles.
                         // Keep the handoff gate, but never arm the all-off gate
