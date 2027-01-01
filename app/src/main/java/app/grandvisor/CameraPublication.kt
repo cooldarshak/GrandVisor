@@ -7,7 +7,16 @@ internal class CameraPublication(
     channels: List<Channel>,
     receiver: Any?,
     val programmeBefore: PlanA31PlaybackEndpoint? = null,
+    naturalDirectorDrivers: Set<String> = emptySet(),
 ) {
+    private val directorDrivers = naturalDirectorDrivers.takeIf {
+        request.priority == 2 && receiver != null &&
+            request.route in setOf(CameraPlaybackOwner.GRANDVISOR_CAST,CameraPlaybackOwner.GOOGLE_CAST)
+    }?.sorted().orEmpty()
+    private var directorMotion: org.json.JSONObject? = null
+
+    fun takeNaturalDirectorMotion(): org.json.JSONObject? = directorMotion.also { directorMotion = null }
+
     private val ordered = channels.toList()
     private val owner = receiver?.let { java.lang.ref.WeakReference(it) }
     private var revision = -1L
@@ -89,6 +98,11 @@ internal class CameraPublication(
             version != revision || nowNs <= sentNs) return null
         if (!request.finishRevision(version, remote=true, observedNs=nowNs)) return null
         complete = true
+        if (directorDrivers.isNotEmpty()) directorMotion = org.json.JSONObject()
+            .put("request",request.id).put("epoch",request.epoch).put("route",request.route.name)
+            .put("revision",revision).put("drivers",directorDrivers.joinToString(","))
+            .put("detectedNs",request.signal).put("senderDispatchNs",sentNs).put("senderReceiptNs",nowNs)
+            .put("evidence","RECEIVER_MOTION_UPPER_BOUND")
         return nowNs - request.signal
     }
 }

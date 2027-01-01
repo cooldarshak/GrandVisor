@@ -36,8 +36,8 @@ internal class DirectorEventCoverage {
 
     // Wall time and replay time have different rates. Use only a matched
     // active event and include the wait for all requested participants.
-    fun signalNs(clock: Long, route: CameraOutput, key: Key): Long? =
-        if (epoch == clock && route == output) active[key]?.receiptNs else null
+    fun signalNs(clock: Long, route: CameraOutput, key: Key, naturalOnly: Boolean = false): Long? =
+        if (epoch == clock && route == output && !(naturalOnly && injected)) active[key]?.receiptNs else null
 
     fun signalNs(clock: Long, route: CameraOutput, view: String, drivers: Set<String>,
                  naturalOnly: Boolean = false): Long? {

@@ -24700,14 +24700,21 @@ class AppState(
         } == true
 
     private fun beginPairedDirectorPublication(content: Long, epoch: Long, signalNs: Long, required: Long,
-                                               connection: app.grandvisor.cast.local.FcastConnection): CameraPublication? {
+                                               connection: app.grandvisor.cast.local.FcastConnection,
+                                               naturalDrivers: Set<String>): CameraPublication? {
         // A Director projection owns its own evidence. Keep any pending
         // manual proof even after its performance deadline has elapsed.
         if (required == 0L || cameraDecisions.current(content,epoch)?.priority == 3 ||
             !cameraDecisions.begin(content,epoch,signalNs,2,required,CameraPlaybackOwner.GRANDVISOR_CAST)) return null
         val request = cameraDecisions.current(content,epoch) ?: return null
-        return CameraPublication(request,tiles.map { it.channel },connection)
+        return CameraPublication(request,tiles.map { it.channel },connection,naturalDirectorDrivers=naturalDrivers)
     }
+
+    private fun naturalReceiverDirectorDrivers(epoch: Long, view: DirectorView, drivers: Set<String>,
+                                               signalNs: Long): Set<String> =
+        drivers.takeIf { !a12Replay &&
+            directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,it,naturalOnly = true) == signalNs
+        }.orEmpty()
 
     private fun sendRetainedDirectorLayout(directed: NativeDirectorScene,
                                            connection: app.grandvisor.cast.local.FcastConnection,
@@ -24722,7 +24729,8 @@ class AppState(
             val required = directed.scene.windows.foldIndexed(0L) { index,mask,window ->
                 if (window.source in directed.sources.values) mask or (1L shl index) else mask
             }
-            beginPairedDirectorPublication(content,directed.epoch,start,required,connection)
+            beginPairedDirectorPublication(content,directed.epoch,start,required,connection,
+                naturalReceiverDirectorDrivers(directed.epoch,directed.view,drivers,start))
                 ?.also { directed.publication = it } ?: return false
         }
         return publication.matches(content,directed.epoch,channels,connection) &&
@@ -24738,6 +24746,7 @@ class AppState(
         val publication = directed.publication ?: return
         if (!publication.matches(directed.session.contentId,directed.epoch,tiles.map { it.channel },localConnection)) return
         val elapsed = publication.receive(directed.loadId,publicationRevision,receivedNs) ?: return
+        publication.takeNaturalDirectorMotion()?.let { logCameraSpan("A12_NATURAL_RECEIVER $it") }
         if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
             "DIRECTOR_PAIRED_COORDINATED kind=${if (directed.retained) "RETAINED" else "REPLACEMENT"} " +
                 "revision=$publicationRevision elapsedMs=${elapsed / 1_000_000.0}")
@@ -24785,7 +24794,8 @@ class AppState(
         val signal = directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,eventDrivers)
             ?.takeIf { it in 1..selectedNs } ?: selectedNs
         val required = ((1L shl offers.size) - 1L) shl selection.size
-        val publication = beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner) ?: return false
+        val publication = beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner,
+            naturalReceiverDirectorDrivers(epoch,view,eventDrivers,signal)) ?: return false
         val cameras = offers.map { (driver, channelId, offer) -> NativeDirectorCamera(nextTileId++, driver, channelId, offer) }
         val edit = NativeDirectorPreparation(view, epoch, cameras, now + CAST_EXTERNAL_HANDOFF_TIMEOUT_MS, shot, visits, publication, {
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
@@ -25460,6 +25470,7 @@ class AppState(
         val base = castVideoScene(relay.session,projection) ?: return
         val directed = currentGoogleDirector(relay,base,sender) ?: return
         val elapsed = directed.publication.receive(googleLoadId,revision,receivedNs) ?: return
+        directed.publication.takeNaturalDirectorMotion()?.let { logCameraSpan("A12_NATURAL_RECEIVER $it") }
         directed.presentation.submitted(android.os.SystemClock.elapsedRealtime())
         if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
             "DIRECTOR_GOOGLE_COORDINATED kind=RETAINED revision=$revision elapsedMs=${elapsed / 1_000_000.0}")
@@ -25529,7 +25540,13 @@ class AppState(
         if (signal !in 1..selectedNs) return null
         if (!cameraDecisions.begin(content,epoch,signal,2,required,CameraPlaybackOwner.GOOGLE_CAST)) return null
         val request = cameraDecisions.current(content,epoch) ?: return null
-        val publication = CameraPublication(request,tiles.map { it.channel },sender)
+        val natural = !a12Replay && shownEvents.isNotEmpty() &&
+            shownEvents.map { shot ->
+                directorEventCoverage.signalNs(epoch,output,DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers),
+                    naturalOnly = true)
+            }.let { signals -> signals.all { it != null } && signals.filterNotNull().minOrNull() == signal }
+        val publication = CameraPublication(request,tiles.map { it.channel },sender,
+            naturalDirectorDrivers=if (natural) cameras.keys else emptySet())
         return GoogleDirectorLayout(relay,googleLoadId,epoch,base,layout,cameras,shownEvents,publication) {
             auth == AuthState.SIGNED_IN && api === account && playOfferEpoch.owns(permission) &&
                 sessions[content] === authorization && network == DefaultNetworkEpoch.snapshot()

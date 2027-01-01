@@ -12,6 +12,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraPublicationTest {
+    @Test fun naturalDirectorMotionExportsOnlyTheOwningReceiverRevisionOnce() {
+        for (route in listOf(CameraPlaybackOwner.GRANDVISOR_CAST, CameraPlaybackOwner.GOOGLE_CAST)) {
+            val decision = CameraDecision { _, _ -> -1 }
+            val signal = System.nanoTime() - 1_000_000L
+            assertTrue(decision.begin(11,7,signal,2,2,route))
+            val request = requireNotNull(decision.current(11,7))
+            val publication = CameraPublication(request,emptyList(),Any(),naturalDirectorDrivers=setOf("44","4"))
+            assertTrue(publication.dispatch("load",2,signal+20))
+            assertNull(publication.receive("old",2,signal+30))
+            assertNull(publication.receive("load",1,signal+30))
+            assertNull(publication.takeNaturalDirectorMotion())
+            assertEquals(40L,publication.receive("load",2,signal+40))
+            val evidence = requireNotNull(publication.takeNaturalDirectorMotion())
+            assertEquals(request.id,evidence.getLong("request"))
+            assertEquals(signal,evidence.getLong("detectedNs"))
+            assertEquals(signal+20,evidence.getLong("senderDispatchNs"))
+            assertEquals("4,44",evidence.getString("drivers"))
+            assertEquals("RECEIVER_MOTION_UPPER_BOUND",evidence.getString("evidence"))
+            assertNull(publication.takeNaturalDirectorMotion())
+            assertNull(publication.receive("load",2,signal+50))
+        }
+    }
+
     @Test fun pairedWireSendRequiresItsStagedRevisionAndCanRetryARefusedSend() {
         val decisions = CameraDecision { _, _ -> -1 }
         val signal = System.nanoTime() - 1_000_000L
