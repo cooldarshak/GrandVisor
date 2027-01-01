@@ -184,7 +184,12 @@ internal object A12Report {
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
             .put("protectedRolling",report.optJSONObject("protectedRolling")?.let { rolling ->
                 rolling.select("intent revision epoch firstNs secondNs firstPtsUs secondPtsUs decoderCount audio scope outputVersion")
-                    .put("sourceRead",rolling.optJSONObject("sourceRead")?.select("outputVersion lane requestId bytes beginNs endNs"))
+                    .put("sourceRead",rolling.optJSONObject("sourceRead")?.let { source ->
+                        val safe = source.select("outputVersion lane requestId bytes beginNs endNs")
+                        for (key in listOf("manifest","initialization"))
+                            safe.put(key,source.optJSONObject(key)?.select("requestId bytes beginNs endNs"))
+                        safe
+                    })
             })
             .put("naturalSignal",report.optJSONObject("a6")?.optJSONObject("naturalSignal")
                 ?.select("intent detectedNs drivers"))

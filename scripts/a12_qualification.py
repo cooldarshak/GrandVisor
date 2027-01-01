@@ -296,8 +296,19 @@ def protected_rolling_submission(row, report, same, secure, remote):
         if (exact(source.get("outputVersion"), receipt["outputVersion"]) and ns(lane) and 0 < lane < 10
                 and exceeds(source, "requestId") and exceeds(source, "bytes")
                 and ns(began) and ns(finished) and tap <= began <= finished <= first):
-            result["sourceRead"] = {key: source[key] for key in
-                                    ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs")}
+            evidence = {key: source[key] for key in ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs")}
+            result["sourceRead"] = evidence
+            result["acquisition"] = "PREREQUISITES_UNVERIFIED"
+            reads = (source.get("manifest"), source.get("initialization"))
+            if all(isinstance(read, dict) and exceeds(read, "requestId") and exceeds(read, "bytes")
+                   and ns(read.get("beginNs")) and ns(read.get("endNs"))
+                   and tap <= read["beginNs"] <= read["endNs"] <= first for read in reads):
+                manifest, initialization = reads
+                if (manifest["endNs"] <= min(began, initialization["beginNs"])
+                        and len({source["requestId"], manifest["requestId"], initialization["requestId"]}) == 3):
+                    result["acquisition"] = "NETWORK_PREREQUISITES_OBSERVED"
+                    for key, read in zip(("manifest", "initialization"), reads):
+                        evidence[key] = {field: read[field] for field in ("requestId", "bytes", "beginNs", "endNs")}
     return result
 
 

@@ -327,7 +327,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         firstUnitObservedAtBodyBytes?.let { observed -> observed < bytes.size } == true
                     })
                     .also {
-                        if (validateContainerFraming && copied == 0L && exact)
+                        if (verifyEnd && copied == 0L && exact)
                             it.observedRequest = (source as? app.grandvisor.OriginRecoveryDataSource)?.observedMediaRequest()
                         returned = bytes
                     }

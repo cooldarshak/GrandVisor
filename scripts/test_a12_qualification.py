@@ -251,6 +251,25 @@ class Qualification(unittest.TestCase):
             self.assertNotIn("sourceRead", assess(row, secure=True)["protectedRolling"])
             source[key] = original
 
+    def test_protected_prerequisites_are_bound_to_the_published_lane(self):
+        row = dict(attempt(320_000_000), arm="COLD")
+        report = row["report"]
+        tap = report["tapMonotonicNs"]
+        source = dict(outputVersion=7, lane=1, requestId=14, bytes=1024, beginNs=tap+7, endNs=tap+20,
+            manifest=dict(requestId=12, bytes=600, beginNs=tap, endNs=tap+6),
+            initialization=dict(requestId=13, bytes=800, beginNs=tap+6, endNs=tap+24))
+        report["protectedRolling"] = dict(intent=row["intent"], revision=9, epoch=2,
+            firstNs=tap+30, secondNs=tap+40, firstPtsUs=30, secondPtsUs=40, decoderCount=1,
+            audio="ADVANCING", scope="PROTECTED_ROLLING_SUBMISSION", outputVersion=7, sourceRead=source)
+        result = assess(row, secure=True)
+        self.assertEqual("NETWORK_PREREQUISITES_OBSERVED", result["protectedRolling"]["acquisition"])
+        self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
+        for change in (dict(requestId=14), dict(beginNs=tap+1), dict(endNs=tap+31)):
+            original = source["initialization"]
+            source["initialization"] = dict(original, **change)
+            self.assertEqual("PREREQUISITES_UNVERIFIED", assess(row, secure=True)["protectedRolling"]["acquisition"])
+            source["initialization"] = original
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

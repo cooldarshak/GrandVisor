@@ -21,8 +21,14 @@ internal class CameraPublication(
     }
 
     fun protectedDashRead(): org.json.JSONObject? = protectedRead?.let { (version, read) ->
+        fun prerequisite(source: app.grandvisor.tiled.F1DashFeedCapture.PrerequisiteRead?) =
+            source?.takeIf { it.beginNs >= request.signal }?.let {
+                org.json.JSONObject().put("requestId",it.requestId).put("bytes",it.bytes)
+                    .put("beginNs",it.beginNs).put("endNs",it.endNs)
+            }
         org.json.JSONObject().put("outputVersion",version).put("lane",read.lane).put("requestId",read.requestId)
             .put("bytes",read.bytes).put("beginNs",read.beginNs).put("endNs",read.endNs)
+            .put("manifest",prerequisite(read.manifest)).put("initialization",prerequisite(read.initialization))
     }
 
     fun takeNaturalDirectorMotion(): org.json.JSONObject? = directorMotion.also { directorMotion = null }

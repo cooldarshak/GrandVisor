@@ -131,6 +131,7 @@ internal class F1DashFeedCapture(
         val initializationUri: androidx.media3.exoplayer.dash.manifest.RangedUri,
         val periodDurationUs: Long,
         val prepared: Boolean = false,
+        val manifestRead: PrerequisiteRead? = null,
     )
 
     private class PreparedWindowUnavailable : IOException()
@@ -182,6 +183,7 @@ internal class F1DashFeedCapture(
         val key: InitializationKey,
         val report: CmafBoxInspector.Report,
         val rollingId: String?,
+        val initializationRead: PrerequisiteRead? = null,
     )
 
     private val httpFactory: DataSource.Factory = dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
@@ -202,8 +204,13 @@ internal class F1DashFeedCapture(
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
     private val initializationByLabel = java.util.concurrent.ConcurrentHashMap<String, InitState>()
     @Volatile private var latestWidevinePssh: ByteArray? = null
+    internal data class PrerequisiteRead(val requestId: Long, val bytes: Int, val beginNs: Long, val endNs: Long)
     internal data class SourceRead(val lane: Int, val requestId: Long, val bytes: Int,
-                                   val beginNs: Long, val endNs: Long)
+                                   val beginNs: Long, val endNs: Long,
+                                   val manifest: PrerequisiteRead? = null, val initialization: PrerequisiteRead? = null)
+
+    private fun CmafHttpReader.Response.prerequisiteRead(beginNs: Long): PrerequisiteRead? =
+        observedRequest?.takeIf { beginNs > 0L }?.let { PrerequisiteRead(it,bytes.size,beginNs,System.nanoTime()) }
     private data class PublishedReads(val group: String, val version: Long, val reads: List<SourceRead>)
     @Volatile private var publishedReads: PublishedReads? = null
 
@@ -773,7 +780,11 @@ internal class F1DashFeedCapture(
                 }
                 coroutineContext.ensureActive()
                 publishedReads = ProtectedHevcLiveComposition.latestOutputVersion(group)?.takeIf { it > priorReadVersion }?.let { version ->
-                    sourceReads?.let { reads -> PublishedReads(group, version, reads.filterNotNull()) }
+                    sourceReads?.let { reads -> PublishedReads(group,version,reads.filterNotNull().map { read ->
+                        val item = feeds[read.lane]
+                        read.copy(manifest = item.manifestRead,
+                            initialization = initializationByLabel[item.feed.label]?.initializationRead)
+                    }) }
                 }
                 rollingSources?.publishVerified(sourceKeys.mapIndexedNotNull { index, key ->
                     handoffBodies[index]?.let { key to it }
@@ -848,12 +859,14 @@ internal class F1DashFeedCapture(
         val cached = if (responseExpiry == null) cachedManifest(feed.manifestUrl, scope) else null
         val fresh:StaticManifest?
         val manifest:DashManifest
+        var manifestRead: PrerequisiteRead? = null
         if(cached!=null){
             fresh=cached
             manifest=cached.manifest
             actualProtocols[feed.label]=ManifestProtocol.DASH
         }else{
             val requested=Uri.parse(feed.manifestUrl)
+            val beginNs = if (app.grandvisor.DiagnosticLogs.recording) System.nanoTime() else 0L
             val response = app.grandvisor.MediaRequestRole.withPrerequisite {
                 reader.read(DataSpec(requested),MAX_MANIFEST_BYTES,verifyEnd=true,
                     cacheMetadata=scope!=null || responseExpiry!=null)
@@ -872,6 +885,7 @@ internal class F1DashFeedCapture(
                     ManifestProtocol.DASH -> DashManifestParser().parse(response.uri,ByteArrayInputStream(bytes))
                 }
             }finally{bytes.fill(0)}
+            manifestRead = response.prerequisiteRead(beginNs)
             responseExpiry?.invoke(response.metadataExpiresAtMs)
             // Static, explicitly cacheable, exact authorized URI, unchanged
             // trial/account/network. No protected or live metadata is reused.
@@ -931,6 +945,7 @@ internal class F1DashFeedCapture(
             baseUrl = base,
             initializationUri = init,
             periodDurationUs = manifest.getPeriodDurationUs(periodIndex),
+            manifestRead = manifestRead,
         )
     }
 
@@ -1053,10 +1068,12 @@ internal class F1DashFeedCapture(
                         val label = item.feed.label
                         val key = initializationKey(group, item)
                         if (initializationByLabel[label]?.key != key) {
+                            var initializationRead: PrerequisiteRead? = null
                             ready[i] = reads.load(i, read = {
                                 app.grandvisor.MediaRequestRole.withPrerequisite {
                                     readBounded(item, item.initializationUri, MAX_INITIALIZATION_BYTES,
-                                        if (positionMs == null) "initialization" else "archive initialization")
+                                        if (positionMs == null) "initialization" else "archive initialization",
+                                        onRead = { initializationRead = it })
                                 }
                             }) { bytes ->
                                 runInterruptible {
@@ -1069,7 +1086,8 @@ internal class F1DashFeedCapture(
                                         "feed=${label.hashCode()} period=${item.periodIndex} height=${format.height} " +
                                             "fps=${format.frameRate} ${HevcArchiveTrace.initialization(report)}"
                                     }
-                                    InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) })
+                                    InitState(key, report, rollingSources?.let { RollingSourceHistory.initializationId(bytes) },
+                                        initializationRead)
                                 }
                             }
                         }
@@ -1179,7 +1197,7 @@ internal class F1DashFeedCapture(
             advertised[feed.label] = loaded.usable.map { it.format.width to it.format.height }.distinct()
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                 "A6_LIVE_PREPARATION protocol=DASH result=ADOPTED")
-            return loaded.copy(feed = feed, prepared = true)
+            return loaded.copy(feed = feed, prepared = true, manifestRead = null)
         }
         return null
     }
@@ -1295,6 +1313,7 @@ internal class F1DashFeedCapture(
         mediaFraming:Boolean=false,
         programmeSegmentGroup: Boolean = false,
         protectedPrefix:((ByteArray,Int)->Unit)?=null,
+        onRead: ((PrerequisiteRead?) -> Unit)? = null,
     ): ByteArray {
         val dataSpec = DashUtil.buildDataSpec(
             feed.representation,
@@ -1304,15 +1323,17 @@ internal class F1DashFeedCapture(
             emptyMap(),
         )
         return readDataSpec(dataSpec, maximumBytes, "${feed.feed.label} $kind", mediaFraming,
-            programmeSegmentGroup=programmeSegmentGroup,protectedPrefix=protectedPrefix)
+            programmeSegmentGroup=programmeSegmentGroup,protectedPrefix=protectedPrefix,onRead=onRead)
     }
 
     private fun readDataSpec(
         dataSpec: DataSpec, maximumBytes: Int, context: String, mediaFraming:Boolean=false,
         programmeSegmentGroup: Boolean = false,
         protectedPrefix:((ByteArray,Int)->Unit)?=null,
-        onOpened: (Uri) -> Unit = {}
+        onOpened: (Uri) -> Unit = {},
+        onRead: ((PrerequisiteRead?) -> Unit)? = null,
     ): ByteArray {
+        val beginNs = if (onRead != null && app.grandvisor.DiagnosticLogs.recording) System.nanoTime() else 0L
         val response = if(mediaFraming) reader.read(dataSpec,maximumBytes,verifyEnd=true,validateContainerFraming=true,
             programmeSegmentGroup=programmeSegmentGroup,protectedPrefix=protectedPrefix)
             else reader.read(dataSpec, maximumBytes, verifyEnd = true)
@@ -1321,6 +1342,7 @@ internal class F1DashFeedCapture(
             throw PermanentCaptureException("$context is too small to contain a CMAF box")
         }
         onOpened(response.uri)
+        onRead?.invoke(response.prerequisiteRead(beginNs))
         return response.bytes
     }
 
