@@ -18589,19 +18589,24 @@ class AppState(
         val overlap = (pendingRemoval || additive || qualityRefresh) &&
             if (directorEdit == null) canOverlapProtectedCapture() else hasProtectedCaptureSlot()
         if ((directorEdit != null || qualityRefresh) && (!overlap || !playbackWork.canRefreshInstalled())) return
-        if (overlap && !wirelessPreparation && successorId == null && protectedCompositionAudioMaster === audioMaster)
-            (playbackWork.capture as? F1ArchiveFeedCapture)?.let { previous ->
-                val retained = directorEdit?.retainedManifests
-                capture.inheritRollingSources(previous, retained)
-            }
+        val incumbentCapture = playbackWork.capture
         val overlapsInstalled = overlap && playbackWork.canRefreshInstalled()
-        if (removalPublication != null && !overlapsInstalled) {
+        if ((removalPublication != null || retainedRolling && localPublication != null) && !overlapsInstalled) {
             message = "The current cameras are still playing. Retry the camera change."
             return
         }
-        val captureTicket=playbackWork.prepareCapture(capture,refreshInstalled=overlap) {
-            ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
-        }
+        if (overlapsInstalled && !wirelessPreparation && successorId == null && protectedCompositionAudioMaster === audioMaster)
+            (incumbentCapture as? F1ArchiveFeedCapture)?.let { previous ->
+                capture.inheritRollingSources(previous, directorEdit?.retainedManifests)
+            }
+        val releaseGroup = { ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true) }
+        val captureTicket = if (overlapsInstalled) {
+            incumbentCapture?.let { playbackWork.prepareRetainedCameraCapture(it, capture, releaseGroup) }
+                ?: run {
+                    capture.reset()
+                    return
+                }
+        } else playbackWork.prepareCapture(capture, afterDrain = releaseGroup)
         if(!playbackWork.ownsCapture(captureTicket))return
         var directorArmed = false
         val protectedEditRequest = localPublication?.request?.takeIf {
@@ -20160,7 +20165,8 @@ class AppState(
             rollingAuthority = liveAuthority,
             rollingSources = liveHistory,
         )
-        if (overlap && liveHistory != null) (playbackWork.capture as? F1DashFeedCapture)?.let { prior ->
+        val incumbentCapture = playbackWork.capture
+        if (overlap && liveHistory != null) (incumbentCapture as? F1DashFeedCapture)?.let { prior ->
             val manifests = directorEdit?.retainedManifests ?: oldTiles.filterNot(retiring::contains)
                 .mapTo(mutableSetOf()) { it.feed.sourceStream.url }
             capture.inheritRetainedInputs(prior, manifests)
@@ -20177,10 +20183,21 @@ class AppState(
                 android.util.Log.w("GrandVisorSingleDecoder", "RESERVED_LIVE_VIDEO_RELEASE_FAILED type=${error.javaClass.simpleName}")
             }
         }
-        val captureTicket=playbackWork.prepareCapture(capture, refreshInstalled = overlap) {
+        val releaseGroup: () -> Unit = {
             try { liveHistory?.close() }
             finally { ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true) }
         }
+        val captureTicket = if (overlap) {
+            incumbentCapture?.let { playbackWork.prepareRetainedCameraCapture(it, capture, releaseGroup) }
+                ?: run {
+                    try { capture.reset() }
+                    finally {
+                        try { liveHistory?.close() }
+                        finally { retireReservedVideo() }
+                    }
+                    return
+                }
+        } else playbackWork.prepareCapture(capture, afterDrain = releaseGroup)
         if (!playbackWork.ownsCapture(captureTicket)) {
             retireReservedVideo()
             return

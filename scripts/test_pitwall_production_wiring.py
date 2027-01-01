@@ -4947,6 +4947,10 @@ class ProductionWiringTests(unittest.TestCase):
                         crop.index("if (published) onPublished()"))
         self.assertIn("requestIsCurrent = handoffRequest::current", cut)
         self.assertIn("caller?.isActive != false && requestIsCurrent()", crop)
+        self.assertIn("playbackWork.prepareRetainedCameraCapture(it, capture, releaseGroup)", live)
+        replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
+            "private suspend fun acquireLocalCompositionWindow(", 1)[0]
+        self.assertIn("prepareRetainedCameraCapture(it, capture, releaseGroup)", replay)
         self.assertLess(crop.index("if (published) onPublished()"), crop.index("return published"))
         self.assertLess(cut.index("submittedDescriptor() !== replacement"),
                         cut.index("playbackWork.beginRollingRefreshRetirement(captureTicket)"))

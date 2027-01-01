@@ -120,18 +120,35 @@ internal class PlaybackWorkCoordinator(
         if(!ownsCapture(ticket)) throw kotlinx.coroutines.CancellationException("Rolling transfer superseded")
     }
 
+    /** A camera edit can prepare alongside its exact incumbent once that
+     * producer is installed. It cannot take the cold replacement path. */
+    fun prepareRetainedCameraCapture(
+        incumbent: CmafCaptureLifecycle,
+        source: CmafCaptureLifecycle,
+        afterDrain: () -> Unit = {},
+    ): CaptureTicket? {
+        val running = currentCapture?.takeIf { it.source === incumbent && source !== incumbent } ?: return null
+        if (!canRefreshInstalled()) return null
+        return installCapture(source, running, afterDrain)
+    }
+
     fun prepareCapture(source: CmafCaptureLifecycle, refreshInstalled:Boolean=false,
                        afterDrain: () -> Unit = {}):CaptureTicket {
-        val old=currentCapture
-        val canRefresh = refreshInstalled && canRefreshInstalled()
-        val owner=Capture(source,latestCleanup,afterDrain)
+        val retained = currentCapture?.takeIf {
+            refreshInstalled && it.source !== source && canRefreshInstalled()
+        }
+        return installCapture(source, retained, afterDrain)
+    }
+
+    private fun installCapture(source: CmafCaptureLifecycle, retained: Capture?, afterDrain: () -> Unit): CaptureTicket {
+        val old = currentCapture
+        val owner = Capture(source, latestCleanup, afterDrain)
         // A cancellation completion may synchronously start an even newer
         // capture. Install the exact successor and its drain chain first.
-        if (canRefresh && old != null && old.source !== source)
-            owner.refreshing=old
-        currentCapture=owner
-        latestCleanup=owner.cleanup
-        if (owner.refreshing==null) old?.let(::retireCapture)
+        owner.refreshing = retained
+        currentCapture = owner
+        latestCleanup = owner.cleanup
+        if (retained == null) old?.let(::retireCapture)
         return owner.ticket
     }
     fun ownsCapture(ticket:CaptureTicket)=currentCapture?.ticket===ticket

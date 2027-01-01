@@ -435,7 +435,9 @@ class PlaybackTimingWorkCoordinatorTest {
         }
         try {
             withTimeout(2000L) { ready.await() }
-            val next = work.prepareCapture(source(),refreshInstalled=true)
+            val candidate = source()
+            assertNull(work.prepareRetainedCameraCapture(source(), candidate))
+            val next = requireNotNull(work.prepareRetainedCameraCapture(incumbent, candidate))
             work.launchCapture(this,next) {
                 assertTrue(work.refreshing(incumbent))
                 work.claimCameraHandoff(next)
@@ -451,9 +453,14 @@ class PlaybackTimingWorkCoordinatorTest {
             withTimeout(2000L) { published.await() }
             assertTrue(work.ownsCapture(next))
             assertFalse(work.canRefreshInstalled())
+            val later = source()
+            assertNull(work.prepareRetainedCameraCapture(candidate, later))
+            assertTrue(work.ownsCapture(next))
             allowDrain.complete(Unit)
             withTimeout(2000L) { refreshable.await() }
             assertTrue(work.canRefreshInstalled())
+            assertNotNull(work.prepareRetainedCameraCapture(candidate, later))
+            assertTrue(work.refreshing(candidate))
         } finally {
             allowDrain.complete(Unit)
             work.cancelCapture()
