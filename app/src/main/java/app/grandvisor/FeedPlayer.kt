@@ -3841,6 +3841,12 @@ class FeedPlayer(
                 true
             } ?: false
             check(timelineQualified) { "Replacement atlas timeline was not qualified" }
+            validatePrepared()
+            check(playerOrNull === owner && protectedLiveDashSource === installed &&
+                installedComposedSource === prepared.mediaSource && !remotePlaybackSuspended) {
+                "Replacement atlas owner changed before commit"
+            }
+            onQualified()
         } catch (failure: Throwable) {
             var incumbentRestored = false
             if (playerOrNull === owner && protectedLiveDashSource === installed &&
@@ -3870,7 +3876,7 @@ class FeedPlayer(
                 throw app.grandvisor.scene.RollingAtlasPreviousSourceRestored(failure)
             throw failure
         }
-        try { onQualified() } finally { previous.release() }
+        previous.release()
     }
 
     /** Publishes a newer live CMAF window without rebuilding the player or DRM session. */

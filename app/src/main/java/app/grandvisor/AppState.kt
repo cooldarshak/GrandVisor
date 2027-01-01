@@ -21233,9 +21233,9 @@ class AppState(
                                     }, onInstalled = {
                                         // The installed window has qualified on Media3.
                                         // Only now may the previous producer be retired.
-                                        liveInstallAttempted = true
                                         playbackWork.claimCameraHandoff(captureTicket)
                                         priorRetirement = playbackWork.beginRollingRefreshRetirement(captureTicket)
+                                        liveInstallAttempted = true
                                     }, planPosition = request?.let { owner ->
                                         { position, offset, duration ->
                                             rollingCut = owner.planRollingCut(outputVersion, position, offset, duration)

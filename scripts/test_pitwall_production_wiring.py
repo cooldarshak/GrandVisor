@@ -4736,6 +4736,10 @@ class ProductionWiringTests(unittest.TestCase):
         )[0]
         self.assertIn("retainPreviousSource = true", swap)
         self.assertLess(swap.index("check(timelineQualified)"), swap.index("onQualified()"))
+        commit = swap.split("check(timelineQualified)", 1)[1].split("} catch (failure: Throwable)", 1)[0]
+        self.assertLess(commit.index("validatePrepared()"), commit.index("onQualified()"))
+        self.assertLess(commit.index("installedComposedSource === prepared.mediaSource"), commit.index("onQualified()"))
+        self.assertIn("throw failure\n        }\n        previous.release()", swap)
         wait = swap.split("val timelineQualified", 1)[1]
         rollback = wait.split("} catch (failure: Throwable) {", 1)[1]
         self.assertLess(rollback.index("playerOrNull === owner && protectedLiveDashSource === installed"),
