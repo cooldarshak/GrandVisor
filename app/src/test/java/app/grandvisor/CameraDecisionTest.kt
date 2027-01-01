@@ -17,6 +17,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun protectedCutRejectsStaleReservationsEvenWhenTheVersionRepeats() {
+        for (native in listOf(false, true)) {
+            val events = mutableListOf<List<Long>>()
+            val decision = CameraDecision { state, event ->
+                when (event[0]) {
+                    1L -> {
+                        state[1] = event[2]
+                        state[2] = event[3]
+                        state[3] = event[5]
+                        state[4] = event[5] + 700_000_000L
+                        if (native) 0 else -1
+                    }
+                    13L -> {
+                        events += event.slice(5..8)
+                        val relative = event[6] - event[7]
+                        if (relative !in 0L until event[8]) 1 else {
+                            state[24] = relative * 1000L
+                            state[34]++
+                            0
+                        }
+                    }
+                    9L -> {
+                        events += event.slice(10..11)
+                        0
+                    }
+                    else -> 0
+                }
+            }
+            assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 2, PROTECTED_ATLAS))
+            val edit = requireNotNull(decision.current(77, 8))
+            assertNull(edit.planRollingCut(8, 1_300, 1_000, 300))
+            val old = requireNotNull(edit.planRollingCut(8, 1_101, 1_000, 300))
+            val current = requireNotNull(edit.planRollingCut(8, 1_109, 1_000, 300))
+            assertEquals(109L, current.windowPositionMs)
+            assertFalse(edit.stageRollingRevision(10, old, 8))
+            assertFalse(edit.stageRollingRevision(10, current, 9))
+            assertFalse(edit.stageRevision(10, remote = false))
+            assertTrue(edit.stageRollingRevision(10, current, 8))
+            if (native) {
+                assertEquals(listOf(8L, 1_109L, 1_000L, 300L), events[2])
+                assertEquals(listOf(8L, 2L), events.last())
+            }
+            assertTrue(edit.finishRevision(10, remote = false, observedNs = System.nanoTime()))
+            assertNull(edit.planRollingCut(8, 1_109, 1_000, 300))
+            assertFalse(edit.stageRollingRevision(11, current, 8))
+        }
+    }
+
     @Test fun supersedingAnAutomaticProtectedReadRetiresOnlyItsPendingCapture() = kotlinx.coroutines.runBlocking<Unit> {
         val decision = CameraDecision { _, _ -> -1 }
         fun begin(priority: Int) = decision.begin(77, 8, System.nanoTime(), priority, 2, PROTECTED_ATLAS)

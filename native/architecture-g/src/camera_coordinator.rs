@@ -38,6 +38,10 @@ const PUBLISHED: usize = 30;
 const CHOICE: usize = 31;
 const START: usize = 32;
 const LANE: usize = 33; // ten masks of exact read origins for current group
+// Protected rolling sources do not use the archive lane array. These words
+// hold the candidate version and reservation within the original request.
+const ROLLING_VERSION: usize = LANE;
+const ROLLING_RESERVATION: usize = LANE + 1;
 const PREVIOUS_BYTES: usize = 43;
 const SKIPPED: usize = 44;
 const LATEST: usize = 45;
@@ -46,6 +50,7 @@ const SESSION: usize = 47;
 // Playback ownership codes are shared with Android's CameraPlaybackOwner.
 // Cast receivers both report revisions, with different authority.
 const GOOGLE_CAST: i64 = 4;
+const PROTECTED_ATLAS: i64 = 2;
 const NS: i64 = 1_000_000;
 const LIMIT: i64 = 700 * NS;
 const REQUESTED: i64 = 1;
@@ -419,6 +424,8 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             if !(1..=GOOGLE_CAST).contains(&route) || route != s[ROUTE] || session != s[SESSION]
                 || required != s[REQUIRED] || revision <= s[PLAN] || s[GROUP] != -1
                 || staged < s[START] || staged < s[FIRST] || staged > now
+                || (route == PROTECTED_ATLAS && (e[10] != s[ROLLING_VERSION]
+                    || e[11] != s[ROLLING_RESERVATION]))
             {
                 return 2;
             }
@@ -459,6 +466,29 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
                 0
             };
             s[PHASE] = FINISHED;
+        }
+        13 if s[PHASE] == REQUESTED && s[ROUTE] == PROTECTED_ATLAS && s[GROUP] == -1 => {
+            // Media3 supplies the validated candidate window and the exact
+            // programme position in its period. Never clamp a missing cut.
+            let [version, period_ms, offset_ms, duration_ms] =
+                <[i64; 4]>::try_from(&e[5..9]).unwrap();
+            let Some(relative_ms) = period_ms.checked_sub(offset_ms) else {
+                return 1;
+            };
+            let (Some(target_us), Some(relative_us)) =
+                (period_ms.checked_mul(1000), relative_ms.checked_mul(1000)) else {
+                return 1;
+            };
+            if version <= 0 || offset_ms < 0 || !(0..duration_ms).contains(&relative_ms) {
+                return 1;
+            }
+            let Some(reservation) = s[ROLLING_RESERVATION].checked_add(1) else {
+                return 1;
+            };
+            s[ROLLING_VERSION] = version;
+            s[ROLLING_RESERVATION] = reservation;
+            s[TARGET] = target_us;
+            s[POSITION] = relative_us;
         }
         _ => return 3,
     }
@@ -627,6 +657,41 @@ mod tests {
             assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, 0, -1));
             assert_ne!(apply(&mut state, &finish), 0);
         }
+    }
+
+    #[test]
+    fn protected_cut_requires_the_exact_window_and_reservation_for_revision() {
+        let mut state = [0; WORDS];
+        let route = PROTECTED_ATLAS;
+        assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 2, 6, route, 40])), 0);
+        let initial = state;
+        for window in [[0, 1100, 1000, 300], [8, 999, 1000, 300], [8, 1300, 1000, 300],
+                       [8, 1100, -1, 300], [8, i64::MAX, 0, i64::MAX]] {
+            assert_eq!(apply(&mut state, &event(13, &window)), 1);
+            assert_eq!(state, initial);
+        }
+        assert_eq!(apply(&mut state, &event(13, &[8, 1101, 1000, 300])), 0);
+        let prior = state[ROLLING_RESERVATION];
+        assert_eq!(apply(&mut state, &event(13, &[8, 1109, 1000, 300])), 0);
+        let reservation = state[ROLLING_RESERVATION];
+        assert_eq!(reservation, prior + 1);
+        assert_eq!((state[TARGET], state[POSITION]), (1_109_000, 109_000));
+        let planned = state;
+        for stale in [[route, 10, 40, 6, 0, 8, prior], [route, 10, 40, 6, 0, 9, reservation],
+                      [route, 10, 40, 6, 0, 0, 0]] {
+            assert_eq!(apply(&mut state, &event(9, &stale)), 2);
+            assert_eq!(state, planned);
+        }
+        assert_eq!(apply(&mut state, &event(9, &[route, 10, 40, 6, 0, 8, reservation])), 0);
+        let pending = state;
+        assert_eq!(apply(&mut state, &event(13, &[9, 1109, 1000, 300])), 3);
+        assert_eq!(state, pending);
+        assert_eq!(apply(&mut state, &event(10, &[route, 10, 40, 6])), 0);
+        assert_eq!((state[VERDICT], state[PUBLISHED], state[DEADLINE]), (0, -1, NS + LIMIT));
+
+        let mut receiver = [0; WORDS];
+        assert_eq!(apply(&mut receiver, &event(1, &[NS, NS, NS, 2, 6, GOOGLE_CAST, 40])), 0);
+        assert_eq!(apply(&mut receiver, &event(13, &[8, 1109, 1000, 300])), 3);
     }
 
     #[test]

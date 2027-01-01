@@ -2238,7 +2238,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(rolling.index("releaseResults.any { !it } || remaining != 0"),rolling.index("tile.feed.stopProtectedComposedPlayback(target, playWhenReady=false, enableVideo=false)"))
         self.assertLess(rolling.index("finiteTransitionRetired = true"),rolling.index("host.feed.installPreparedProtectedPlayback"))
         self.assertIn("restorePositionOverride=frozenFinitePosition",rolling)
-        self.assertIn("((frozenFinitePosition ?: replacementProgrammePosition ?:",rolling)
+        self.assertIn("val startPosition = (frozenFinitePosition ?: replacementProgrammePosition ?:",rolling)
         self.assertIn("val programmePosition = frozenFinitePosition ?: clockPositionOrNull(audioMaster.feed.player)",rolling)
         self.assertIn("frozenFinitePosition = null",rolling)
         self.assertIn("composedArchiveFillingBuffer && frozenFinitePosition == null",rolling)
@@ -2607,7 +2607,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(!inPlace && !host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))", state)
         self.assertLess(state.index("if(!inPlace && !host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))"),
                         state.index("rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)"))
-        installed = state.index("rollingPublication.published(requireNotNull(window.publicationVersion), lastSnapshot?.outputTiming)")
+        installed = state.index("rollingPublication.published(outputVersion, lastSnapshot?.outputTiming)")
         release = state.index("rollingPublication.coversProgramme(", installed)
         poll = state.index("captureProgramme(programmePosition)", installed)
         self.assertLess(installed, release)
@@ -4618,7 +4618,7 @@ class ProductionWiringTests(unittest.TestCase):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         publisher = sender.split("private fun publishInstalledRollingScene(", 1)[1].split("private fun sameRollingAtlasGeometry(", 1)[0]
         self.assertIn("publication: CameraPublication?", publisher)
-        self.assertIn("cameraBinding === edit", publisher)
+        self.assertIn("cameraBinding !== edit", publisher)
         self.assertNotIn("cameraBinding?.takeIf", publisher)
         receipt = sender.split("internal fun onRollingSceneSubmitted(", 1)[1].split("private fun captureRollingCameraPublication(", 1)[0]
         self.assertLess(receipt.index("matchesPublishedLanes(scene, rolling.sourceLabels)"), receipt.index("observeLocalRevision("))
@@ -4628,7 +4628,7 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn("localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }", attempt)
             ownership = attempt.index("directorPreparation?.current() == false")
             preflight = attempt.index("directorPreparation.readWhileCurrent")
-            publish = attempt.index("rollingTileBinding, " + binding + ", localPublication)")
+            publish = attempt.index("rollingTileBinding, " + binding + ", localPublication, outputVersion, rollingCut)")
             self.assertLess(capture, ownership)
             self.assertLess(ownership, preflight)
             self.assertLess(preflight, publish)
@@ -4651,7 +4651,16 @@ class ProductionWiringTests(unittest.TestCase):
         acquire = sender.split("private suspend fun acquireLocalCompositionWindow(", 1)[1].split(
             "private fun startRealF1DashCapture(", 1)[0]
         self.assertIn("if (window?.publicationVersion == version) acquired = window else window?.zero()", acquire)
-        self.assertIn("rollingPublication.published(requireNotNull(window.publicationVersion)", replay)
+        self.assertIn("val outputVersion = requireNotNull(window.publicationVersion)", replay)
+        self.assertIn("rollingPublication.published(outputVersion, lastSnapshot?.outputTiming)", replay)
+        self.assertLess(replay.index("request.planRollingCut(outputVersion,"), replay.index("installPreparedProtectedPlayback("))
+        self.assertIn("stageRollingRevision(descriptor.sourceRevision, rollingCut, outputVersion)", sender)
+        player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
+        live_swap = player.split("internal suspend fun replaceRollingAtlas(", 1)[1].split(
+            "internal suspend fun publishProtectedComposedOutput(", 1)[0]
+        self.assertIn("if (planPosition != null && preflight == null)", live_swap)
+        self.assertLess(live_swap.index("planPosition(target, offset, duration)"),
+                        live_swap.index("installPreparedProtectedPlayback("))
         self.assertNotIn("ProtectedHevcComposedDashPackageBuilder.build(", replay)
         self.assertEqual(1, replay.count("host.feed.prepareProtectedComposedPlayback("))
         preflight = replay.split("releaseSources =", 1)[0]

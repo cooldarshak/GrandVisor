@@ -3662,6 +3662,7 @@ class FeedPlayer(
         widevinePssh: ByteArray?, clearOutput: Boolean,
         onInstallStarting: () -> Unit = {},
         onInstalled: () -> Unit = {},
+        planPosition: ((periodMs: Long, windowOffsetMs: Long, windowDurationMs: Long) -> Long?)? = null,
         validatePrepared: () -> Unit,
     ) {
         var transferred = false
@@ -3680,16 +3681,20 @@ class FeedPlayer(
                 validatePrepared()
                 check(protectedLiveDashSource === previous && !player.currentTimeline.isEmpty)
                 val preflight = prepared.timeline?.getWindow(0, Timeline.Window())
+                if (planPosition != null && preflight == null)
+                    throw app.grandvisor.scene.RollingAtlasWindowNotReady()
                 fun currentProgrammePosition(): Long {
                     check(protectedLiveDashSource === previous && !player.currentTimeline.isEmpty)
                     val current = player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
                     check(!current.isPlaceholder)
                     return Math.addExact(current.positionInFirstPeriodMs, player.currentPosition)
                 }
-                fun candidatePosition(position: Long) = app.grandvisor.tiled.RollingAtlasClock.windowPosition(
-                    position, preflight?.positionInFirstPeriodMs ?: start, preflight?.durationMs ?: end - start)
                 val target = currentProgrammePosition()
-                val proposed = candidatePosition(target) ?: throw app.grandvisor.scene.RollingAtlasWindowNotReady()
+                val offset = preflight?.positionInFirstPeriodMs ?: start
+                val duration = preflight?.durationMs ?: end - start
+                val proposed = (if (planPosition != null) planPosition(target, offset, duration)
+                    else app.grandvisor.tiled.RollingAtlasClock.windowPosition(target, offset, duration))
+                    ?: throw app.grandvisor.scene.RollingAtlasWindowNotReady()
                 val resume = player.playWhenReady
                 onInstallStarting()
                 installPreparedProtectedPlayback(prepared,proposed,playWhenReady=false,validatePrepared=validatePrepared)

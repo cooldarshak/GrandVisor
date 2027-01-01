@@ -894,6 +894,8 @@ class AppState(
         mapping:InstalledClearTileBinding,
         sourceQualities: List<VideoQuality>,
         publication: CameraPublication?,
+        outputVersion: Long? = null,
+        rollingCut: CameraDecision.RollingCut? = null,
     ): app.grandvisor.scene.InstalledAtlasDescriptor {
         val geometry = layout.geometry
         check(mapping.matches(selected.map{it.id to it.feed.sourceStream.profileLabel})) {
@@ -911,9 +913,10 @@ class AppState(
         protectedDirectorSubmission = null
         protectedRollingScene=ProtectedRollingScene(descriptor,layout,binding,sourceQualities.toList()).also { rolling ->
             rolling.publication = publication?.takeIf { edit ->
-                cameraBinding === edit && selected.all { it.contentId == edit.request.content } &&
-                    edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null) &&
-                    edit.request.stageRevision(descriptor.sourceRevision, remote=false)
+                if (cameraBinding !== edit || selected.any { it.contentId != edit.request.content } ||
+                    !edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null)) return@takeIf false
+                if (rollingCut == null) edit.request.stageRevision(descriptor.sourceRevision, remote=false)
+                else outputVersion != null && edit.request.stageRollingRevision(descriptor.sourceRevision, rollingCut, outputVersion)
             }?.also { expirePublication(it, localCameraReceiptTimeoutMs, descriptor.sourceRevision) }
         }
         selectionTransitions.publishInstalled(binding)
@@ -18941,6 +18944,22 @@ class AppState(
                             if (spare == 0L || !playing || browsing || !clock.isPlaying || pressurePausedFeed != null)
                                 movingProgramme=null
                         }
+                        val outputVersion = requireNotNull(window.publicationVersion)
+                        val startPosition = (frozenFinitePosition ?: replacementProgrammePosition ?:
+                            clockPosition(audioMaster.feed.player)) - nextArchiveOrigin
+                        var rollingCut: CameraDecision.RollingCut? = null
+                        val preparedPosition = if (directorEdit == null && !qualityRefresh) startPosition.coerceAtLeast(0L) else {
+                            val timeline = requireNotNull(preparedProtected?.timeline)
+                            val until = timeline.getWindow(0, Timeline.Window())
+                            val request = localPublication?.request?.takeIf { directorEdit != null }
+                            val position = if (request != null) {
+                                rollingCut = request.planRollingCut(outputVersion, startPosition,
+                                    until.positionInFirstPeriodMs, until.durationMs)
+                                rollingCut?.windowPositionMs
+                            } else app.grandvisor.tiled.RollingAtlasClock.windowPosition(
+                                startPosition, until.positionInFirstPeriodMs, until.durationMs)
+                            requireNotNull(position) { "Protected Director candidate no longer covers the programme" }
+                        }
                         if (movingProgramme == null && audioMaster.feed.playerOrNull?.playWhenReady == true)
                             activeTrace()?.rollingPause("INSTALL_HOLD")
                         selectedTiles.forEach {
@@ -18962,16 +18981,6 @@ class AppState(
                         // otherwise the startup cleanup would zero actively
                         // leased Media3 fragments after our zero-copy publisher.
                         movingInstallMs=android.os.SystemClock.elapsedRealtime()
-                        val startPosition = ((frozenFinitePosition ?: replacementProgrammePosition ?:
-                            clockPosition(audioMaster.feed.player)) - nextArchiveOrigin).coerceAtLeast(0L)
-                        val preparedPosition = if (directorEdit == null && !qualityRefresh) startPosition else {
-                            val timeline = requireNotNull(preparedProtected?.timeline)
-                            val until = timeline.getWindow(0, Timeline.Window())
-                            requireNotNull(app.grandvisor.tiled.RollingAtlasClock.windowPosition(
-                                startPosition, until.positionInFirstPeriodMs, until.durationMs)) {
-                                "Protected Director candidate no longer covers the programme"
-                            }
-                        }
                         validateSelection()
                         val planRInstalledAt=android.os.SystemClock.elapsedRealtime()
                         if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
@@ -19027,7 +19036,7 @@ class AppState(
                         composedArchiveOriginMs = nextArchiveOrigin
                         composedLiveProgrammeClock = liveProgrammeClock
                         composedArchiveFillingBuffer = true
-                        rollingPublication.published(requireNotNull(window.publicationVersion), lastSnapshot?.outputTiming)
+                        rollingPublication.published(outputVersion, lastSnapshot?.outputTiming)
                         planRHostInstalledAtMs=planRInstalledAt;planRHostGeneration++
                         archiveCompositionStarting = false
                         showProtectedCompositionPresentation(host, selectedTiles,
@@ -19042,7 +19051,7 @@ class AppState(
                         recordProtectedRenditions(labels, window)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                         val installed = publishInstalledRollingScene(host.feed, labels, scene, selectedTiles,
-                            rollingTileBinding, selectedQualities, localPublication)
+                            rollingTileBinding, selectedQualities, localPublication, outputVersion, rollingCut)
                         installedRepresentationId = installed.codecFormatId
                         if (directorEdit != null && !directorEdit.manualBatch)
                             protectedDirectorSubmission = installed to selectedTiles.map { it.id }.toSet()
@@ -20024,6 +20033,9 @@ class AppState(
                             }
                             requireDirectorProgramme()
                             var priorRetirement: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+                            val outputVersion = requireNotNull(outputWindow.publicationVersion)
+                            var rollingCut: CameraDecision.RollingCut? = null
+                            val request = localPublication?.request?.takeIf { directorEdit != null }
                             published = true
                             host.feed.replaceRollingAtlas(outputWindow, pssh, false,
                                 onInstallStarting = {
@@ -20034,13 +20046,18 @@ class AppState(
                                     liveInstallAttempted = true
                                     playbackWork.claimCameraHandoff(captureTicket)
                                     priorRetirement = playbackWork.beginRollingRefreshRetirement(captureTicket)
+                                }, planPosition = request?.let { owner ->
+                                    { position, offset, duration ->
+                                        rollingCut = owner.planRollingCut(outputVersion, position, offset, duration)
+                                        rollingCut?.windowPositionMs
+                                    }
                                 }, validatePrepared = ::validateLiveSelection)
                             pssh = null
                             val installedAt = android.os.SystemClock.elapsedRealtime()
                             firstFrameDeadline = installedAt + 15_000L
                             planRHostInstalledAtMs = installedAt
                             planRHostGeneration++
-                            recordLivePublication(requireNotNull(latestOutputVersion), sourceTiming, sourceOrigin)
+                            recordLivePublication(outputVersion, sourceTiming, sourceOrigin)
                             recordProtectedRenditions(labels, outputWindow)
                             if (directorEdit != null) {
                                 tiles.removeAll(retiring)
@@ -20054,7 +20071,7 @@ class AppState(
                             }
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                             installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
-                                rollingTileBinding, liveQualities, localPublication).codecFormatId
+                                rollingTileBinding, liveQualities, localPublication, outputVersion, rollingCut).codecFormatId
                             composedPlaybackStarted = true
                             prepareLivePrefixes.set(false)
                             archiveCompositionStarting = false

@@ -3,6 +3,7 @@ package app.grandvisor
 import app.grandvisor.tiled.ArchiveCameraChange
 import app.grandvisor.tiled.ArchiveStartupClock
 import app.grandvisor.tiled.ArchiveTimelineSearch
+import app.grandvisor.tiled.RollingAtlasClock
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -100,6 +101,9 @@ internal class CameraDecision(
     // cut. A delayed callback cannot consume an earlier reservation.
     private var armed: Transfer? = null
 
+    internal class RollingCut internal constructor(val publicationVersion: Long, val windowPositionMs: Long,
+                                                   internal val reservation: Long)
+
     inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long,
                         val requiredMask:Long, val route:CameraPlaybackOwner,
                         val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
@@ -107,6 +111,7 @@ internal class CameraDecision(
         private var observedRevision = -1L
         private var stagedNs = 0L
         private var revisionPending = false
+        private var rollingCut: RollingCut? = null
         private var retiredSignal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         internal fun noteCommit() { committed=true }
         fun awaitingMotion() = committed && current()
@@ -126,13 +131,37 @@ internal class CameraDecision(
             if (awaitingMotion()) invalidate()
         }
 
+        fun planRollingCut(version: Long, positionMs: Long, offsetMs: Long, durationMs: Long): RollingCut? =
+            synchronized(this@CameraDecision) {
+                if (!current() || route != CameraPlaybackOwner.PROTECTED_ATLAS || layoutOnly || revisionPending ||
+                    version <= 0 || positionMs > Long.MAX_VALUE / 1000L) return@synchronized null
+                if (nativeActive) {
+                    if (transition(13L, id, epoch, body = longArrayOf(version, positionMs, offsetMs, durationMs)) != 0)
+                        return@synchronized null
+                    RollingCut(version, state[24] / 1000L, state[34])
+                } else {
+                    val relative = RollingAtlasClock.windowPosition(positionMs, offsetMs, durationMs)
+                        ?: return@synchronized null
+                    RollingCut(version, relative, 0L)
+                }.also { rollingCut = it }
+            }
+
         fun stageRevision(revision:Long, remote:Boolean, stagedAt:Long = System.nanoTime()):Boolean =
+            stageRevision(revision, remote, stagedAt, null, null)
+
+        fun stageRollingRevision(revision: Long, cut: RollingCut, version: Long): Boolean =
+            stageRevision(revision, false, System.nanoTime(), cut, version)
+
+        private fun stageRevision(revision: Long, remote: Boolean, stagedAt: Long,
+                                  cut: RollingCut?, version: Long?): Boolean =
             synchronized(this@CameraDecision) {
                 if (!current() || revision <= 0L || revision <= observedRevision ||
                     route == CameraPlaybackOwner.OTHER || remote != route.remote ||
-                    stagedAt < stagedNs || stagedAt !in signal..System.nanoTime()) return@synchronized false
+                    stagedAt < stagedNs || stagedAt !in signal..System.nanoTime() ||
+                    rollingCut !== cut || cut?.publicationVersion != version) return@synchronized false
                 if (nativeActive && transition(9L,id,epoch,
-                        body=longArrayOf(route.wire,revision,content,requiredMask,stagedAt)) != 0) {
+                        body=longArrayOf(route.wire,revision,content,requiredMask,stagedAt,
+                            version ?: 0L, cut?.reservation ?: 0L)) != 0) {
                     return@synchronized false
                 }
                 observedRevision = revision
