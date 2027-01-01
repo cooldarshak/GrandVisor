@@ -75,6 +75,29 @@ internal object CastRecoveryPolicy {
         expectedId.isNotBlank() && expectedId == actualId && sameConnection && selected && active && !confirmed
 }
 
+/** The standard receiver provides a media clock without a rendered-frame ACK.
+ * Retain the previous relay until matching status shows that clock advancing. */
+internal class StandardGoogleReplacementClock(val loadId: String) {
+    private var lastPositionMs: Long? = null
+
+    fun reset() { lastPositionMs = null }
+
+    fun ready(positionMs: Long?, playing: Boolean, paused: Boolean, buffering: Boolean,
+              expectPlaying: Boolean): Boolean {
+        if (positionMs == null || positionMs < 0L || buffering || !playing) {
+            reset()
+            return positionMs != null && positionMs >= 0L && !buffering && paused && !expectPlaying
+        }
+        if (!expectPlaying) {
+            reset()
+            return false
+        }
+        val previous = lastPositionMs
+        lastPositionMs = positionMs
+        return previous != null && positionMs > previous
+    }
+}
+
 /** Coalesces controls issued before CAF adopts the requested media. A command
  * belongs to one load only and must not operate on an earlier/foreign stream. */
 internal class GooglePendingLoadControls {

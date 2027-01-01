@@ -1904,6 +1904,7 @@ class AppState(
     private var googleSettingsAppliedId: String? = null
     private var googleLoading = false
     private var googleLoadWatchdog: Job? = null
+    private var standardGoogleReplacementClock: app.grandvisor.cast.StandardGoogleReplacementClock? = null
     private var localLoadWatchdog: Job? = null
     private var googleOwnershipWatchdog: Job? = null
 
@@ -1949,6 +1950,7 @@ class AppState(
             if (playbackSpeed != 1f) client.setPlaybackRate(playbackSpeed.toDouble())
         }
         val pending = googlePendingControls.take(googleLoadId, true) ?: return false
+        standardGoogleReplacementClock?.takeIf { it.loadId == googleLoadId }?.reset()
         pending.seekMs?.let { client.seek(it) }
         pending.playing?.let { if (it) client.play() else client.pause() }
         // Wait for the next matching status before accepting a pre-command clock.
@@ -2011,6 +2013,7 @@ class AppState(
             val relay = castRelay ?: return
             val matches = googleCastLoadedUrl == relay.googleCastMediaUrl && currentGoogleMediaMatches(remote)
             if (!matches) {
+                standardGoogleReplacementClock?.takeIf { it.loadId == googleLoadId }?.reset()
                 googleSceneAdoptedLoad = null
                 checkGoogleOwnership(remote)
                 return
@@ -2033,10 +2036,15 @@ class AppState(
                 castStatus = "TV receiver is rendering the phone video layout."
                 message = castStatus
             }
+            val replacementClock = standardGoogleReplacementClock?.takeIf { it.loadId == googleLoadId }
+            if (!googleHasPlayed && replacementClock != null && !replacementClock.ready(
+                    remote.mediaStatus?.streamPosition, remote.isPlaying, remote.isPaused,
+                    remote.isBuffering, expectPlaying = playing)) return
             if (app.grandvisor.cast.CastRecoveryPolicy.canHandOffGoogle(matches,
                     remote.isPlaying || remote.isPaused, usesLayoutCastReceiver, castSceneConfirmed) &&
                 (googleTimingLoadId != googleLoadId || googleTimingAckId == googleLoadId) && !googleHasPlayed) {
                 googleHasPlayed = true
+                standardGoogleReplacementClock = null
                 googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
                 handOffCastPlayback(remote.approximateStreamPosition, remote.streamDuration)
                 if (!usesLayoutCastReceiver) castSceneConfirmed = true
@@ -5189,6 +5197,21 @@ class AppState(
                     !localChosen && castPlaybackHandedOff && castSceneConfirmed && googleHasPlayed &&
                         googlePresentationTransfer == null && ownedGoogleRemoteClient() === originalGoogleReceiver
                 }
+                // All synchronous Google admission failures must happen while
+                // the incumbent relay still owns the receiver. There is no
+                // suspension between this preflight and the load dispatch.
+                if (!localChosen) {
+                    val candidate = requireNotNull(relay)
+                    val problem = googleArchiveLoadAdmissionFailure(candidate, layout, originalGoogleReceiver)
+                    if (problem != null) {
+                        if (needsGoogleArchiveVideoOnlyConsent(googleArchiveTimingDescriptor())) {
+                            castVideoOnlyOffer = true
+                            castPickerOpen = true
+                        }
+                        reportGoogleCastFailure(problem)
+                        return@launch
+                    }
+                }
                 castResources.retireBaked()
                 castResources.retireArchive(relay)
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
@@ -5519,6 +5542,28 @@ class AppState(
     private fun needsGoogleArchiveVideoOnlyConsent(timingDescriptor: JSONObject?): Boolean =
         timingDescriptor == null && (towerOpen || mapMode != MapMode.OFF) && !googleVideoOnlyConsent
 
+    /** Preflight before replacing a healthy relay; all checks are synchronous. */
+    private fun googleArchiveLoadAdmissionFailure(
+        relay: app.grandvisor.cast.SceneCastRelay,
+        scene: VideoScene?,
+        expectedClient: com.google.android.gms.cast.framework.media.RemoteMediaClient?,
+    ): String? {
+        if (localChosen || expectedClient == null || googleCastRemoteClient !== expectedClient ||
+            googleCastSession?.isConnected != true) return "The Cast receiver disconnected before the new stream was ready."
+        if (needsGoogleArchiveVideoOnlyConsent(googleArchiveTimingDescriptor()))
+            return "The TV has no compatible timing overlay receiver. Choose Pitwall Cast or explicitly allow video-only Cast."
+        if (usesLayoutCastReceiver && scene == null) return "The phone video layout is not ready."
+        return try {
+            scene?.let {
+                googleArchiveQualityDescriptor(it, relay.session, relay.programmeLabel, googleTimingNegotiation)
+                app.grandvisor.cast.CastSceneProtocol.encode(it)
+            }
+            null
+        } catch (failure: Exception) {
+            DiagnosticRedaction.redact(failure.message ?: "This TV cannot display the selected archive layout.").take(220)
+        }
+    }
+
     private fun loadGoogleCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay,
         layoutScene: VideoScene? = if (usesLayoutCastReceiver) castVideoScene(relay.session) else null,
@@ -5601,6 +5646,8 @@ class AppState(
         castSceneConfirmed = false
         googleLoading = true; googleHasPlayed = false
         val loadId = googleLoadId
+        standardGoogleReplacementClock = if (!usesLayoutCastReceiver && incumbentRelay != null)
+            app.grandvisor.cast.StandardGoogleReplacementClock(loadId) else null
         val initialRevision = initialMotionScene?.let { scene ->
             val revision = ++retainedLayoutSerial
             if (observeReceiverRevision(revision, scene.windows.size, scene, relay.session.sourceLabels,
@@ -5627,6 +5674,7 @@ class AppState(
 
             googleLoadWatchdog?.cancel()
             googleLoadWatchdog = null
+            standardGoogleReplacementClock = null
             clearGoogleTimingLoad()
             googleLoadId = incumbentId
             googleCastLoadedUrl = incumbent.googleCastMediaUrl
@@ -5664,7 +5712,14 @@ class AppState(
             })
             .build()
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$loadId relay=${relay.diagnosticRelayId} route=GOOGLE_ARCHIVE")
-        watchGoogleLoad(loadId, if (usesLayoutCastReceiver) "CUSTOM_LAYOUT" else "STANDARD_GRID") {
+        val sampleClock: (() -> Boolean)? = standardGoogleReplacementClock?.let { proof ->
+            {
+                !googleLoading && castRelay === relay && googleCastRemoteClient === client &&
+                    standardGoogleReplacementClock === proof && currentGoogleMediaMatches(client) &&
+                    runCatching { client.requestStatus() }.isSuccess
+            }
+        }
+        watchGoogleLoad(loadId, if (usesLayoutCastReceiver) "CUSTOM_LAYOUT" else "STANDARD_GRID", sampleClock) {
             retireFailedCameraLoad()
             restoreIncumbentAfterFailedLoad()
         }
@@ -5939,12 +5994,23 @@ class AppState(
             }
         }
     }
-    private fun watchGoogleLoad(loadId: String, route: String, restoreIncumbent: (() -> Boolean)? = null) {
+    private fun watchGoogleLoad(loadId: String, route: String, sampleClock: (() -> Boolean)? = null,
+                                restoreIncumbent: (() -> Boolean)? = null) {
         googleOwnershipWatchdog?.cancel(); googleOwnershipWatchdog = null
         googleLoadWatchdog?.cancel()
         android.util.Log.i("PitwallCast", "GOOGLE_LOAD_START id=$loadId route=$route")
         googleLoadWatchdog = scope.launch {
-            kotlinx.coroutines.delay(45_000)
+            if (sampleClock == null) kotlinx.coroutines.delay(45_000)
+            else kotlinx.coroutines.withTimeoutOrNull(45_000) {
+                // Cast sends status on state changes and in response to a
+                // request. A steady PLAYING state may send no second clock.
+                var requests = 0
+                while (requests < 12) {
+                    kotlinx.coroutines.delay(500)
+                    if (sampleClock()) requests++
+                }
+                kotlinx.coroutines.awaitCancellation()
+            }
             if (googleLoadId == loadId && !googleHasPlayed && !localChosen) {
                 googleLoadWatchdog = null
                 android.util.Log.w("PitwallCast", "GOOGLE_LOAD_TIMEOUT id=$loadId route=$route loading=$googleLoading layout=$castSceneConfirmed")
@@ -6008,6 +6074,7 @@ class AppState(
         remoteCaptionTracks = emptyList()
         remoteDirectQualityOffers = emptyList(); remoteDirectActual = null; remoteDirectRequested = null
         googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
+        standardGoogleReplacementClock = null
         bakedDirectorClock = null
         googleLoading = false; googleHasPlayed = false
         castBusy = false
@@ -6516,12 +6583,12 @@ class AppState(
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
                     continueProgramme = continueProgramme, director = director, nextLoadId = nextLoadId, cameraEdit = cameraEdit)
                 receiverLoadSent = true
-                if (passive) castCoordinator.noteSelectionAttempt(connection, contentId, attemptedFeeds,
-                    android.os.SystemClock.elapsedRealtime())
                 castResources.retireBaked()
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
                 nativeComposedCast = next; directCast = null; owned = null
+                if (passive) castCoordinator.noteSelectionAttempt(connection, contentId, attemptedFeeds,
+                    android.os.SystemClock.elapsedRealtime())
                 if (preparingNativeCast === next) preparingNativeCast = null
                 startNativeCastPump(next, selected, admittedTarget)
                 startNativeCastSceneUpdates(next)

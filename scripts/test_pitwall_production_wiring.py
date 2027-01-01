@@ -3162,6 +3162,40 @@ class ProductionWiringTests(unittest.TestCase):
         listener = sender.split('"layoutMoving" -> if (!localChosen && googleCastSession === session', 1)[1]
         self.assertLess(listener.index("googleMotionReceipt.receive(session,googleLoadId"), listener.index("googleArchiveLoad = true"))
 
+    def test_native_manual_and_director_edits_cannot_replace_the_playing_programme(self):
+        source = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        validate = source.split("private fun validatePlay(", 1)[1].split("private data class PreparedPlay", 1)[0]
+        self.assertIn('custom?.optBoolean("pitwallCameraMotion") == true && custom.has("pitwallStream")', validate)
+        self.assertIn('custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation")', validate)
+
+        play = source.split("private fun play(body: JSONObject)", 1)[1].split("private suspend fun replayContinuation(", 1)[0]
+        self.assertIn('metadata.has("pitwallStream") && metadata.optBoolean("pitwallCameraMotion")', source)
+        self.assertIn('val continuityRequired = requiresProgrammeContinuity(candidateMetadata)', play)
+        self.assertLess(play.index("require(!requiresProgrammeContinuity(metadata) || retainPrevious && relayPreflight)"),
+                        play.index("stopPlayback()"))
+        self.assertIn('if (!continuityRequired) return true', play)
+        self.assertLess(play.index("require(!continuityRequired) {"),
+                        play.index('requireNotNull(account).authorize(request, prepareSharedProgramme = reserved)'))
+        self.assertLess(play.index("queueReplayCut(candidate, nextBody, continuation"),
+                        play.index("if (continuityRequired) {"))
+        self.assertLess(play.index("if (continuityRequired) {"), play.index("installReplayContinuation("))
+        self.assertIn("!authorizationStarted && retainedLoadRollback === rollback", play)
+        self.assertIn('val edge = if (continuityRequired || continuation?.resized == true) null', play)
+
+
+    def test_standard_google_replacement_waits_for_receiver_clock_before_retiring_the_incumbent(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        status = sender.split("private val googleRemoteCallback =", 1)[1].split("fun openCastPicker", 1)[0]
+        self.assertLess(status.index("replacementClock.ready("), status.index("handOffCastPlayback(remote."))
+        self.assertIn("remote.mediaStatus?.streamPosition", status)
+        self.assertIn("expectPlaying = playing", status)
+        load = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
+        self.assertIn("if (!usesLayoutCastReceiver && incumbentRelay != null)", load)
+        self.assertIn("standardGoogleReplacementClock === proof && currentGoogleMediaMatches(client)", load)
+        self.assertIn("client.requestStatus()", load)
+        resources = contents("app/src/main/java/app/grandvisor/cast/CastResourceCoordinator.kt")
+        self.assertIn("retiredNativePump != null || retiredBaked.isNotEmpty()", resources)
+
     def test_cast_cold_replacements_keep_the_camera_request_that_started_preparation(self):
         base = "app/src/main/java/app/grandvisor/"
         sender = contents(base + "AppState.kt")
@@ -4936,6 +4970,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("continuation.resized || qualityRecovery || addingReservedCamera", receiver)
         self.assertIn("require(!continuityRequired || canQueue)", receiver)
         self.assertIn("continuingProgrammeReady() &&\n                            queueReplayCut", receiver)
+
+    def test_google_archive_preflight_precedes_relay_retirement(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        block = sender.split("val incumbentGoogleRelay = castRelay?.takeIf", 1)[1].split(
+            "} catch (_: kotlinx.coroutines.TimeoutCancellationException)", 1)[0]
+        self.assertLess(block.index("googleArchiveLoadAdmissionFailure(candidate, layout, originalGoogleReceiver)"),
+                        block.index("castResources.retireArchive(relay)"))
+        preflight = sender.split("private fun googleArchiveLoadAdmissionFailure(", 1)[1].split(
+            "private fun loadGoogleCastMedia(", 1)[0]
+        for condition in ("googleCastRemoteClient !== expectedClient", "needsGoogleArchiveVideoOnlyConsent",
+                          "usesLayoutCastReceiver && scene == null", "googleArchiveQualityDescriptor",
+                          "CastSceneProtocol.encode"):
+            self.assertIn(condition, preflight)
+        self.assertNotIn("releaseCastRelay(", preflight)
 
     def test_a12_protected_replay_qualification_owns_a_cancelled_candidate_through_refill(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

@@ -71,7 +71,7 @@ internal class CastResourceCoordinator(private val scope: CoroutineScope,
     }
     val active get() = archive != null || baked != null || native != null || direct != null
     val hasRetiredMedia get() = retirementAdmissionFailed || retiredArchive.isNotEmpty() || retiredNative.isNotEmpty() ||
-        retiredBaked.isNotEmpty() || closingBaked.hasPending() || closingArchive.hasPending() || closingNative.hasPending()
+        retiredNativePump != null || retiredBaked.isNotEmpty() || closingBaked.hasPending() || closingArchive.hasPending() || closingNative.hasPending()
 
     /** A second replacement before confirmation would accumulate unbounded media. */
     fun ensureReplacementCapacity() {

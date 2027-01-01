@@ -3,6 +3,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastRecoveryPolicyTest {
+    @Test fun standardReplacementNeedsAReceiverClockAdvanceWhileTheProgrammeIsPlaying() {
+        val clock = StandardGoogleReplacementClock("candidate")
+        fun sample(position: Long?, moving: Boolean = true, paused: Boolean = false,
+                   buffering: Boolean = false, expectPlaying: Boolean = true) =
+            clock.ready(position, moving, paused, buffering, expectPlaying)
+        assertFalse(sample(null))
+        assertFalse(sample(1_000L))
+        assertFalse(sample(1_000L))
+        assertFalse(sample(1_100L, buffering = true))
+        assertFalse(sample(1_100L))
+        assertTrue(sample(1_200L))
+        clock.reset()
+        assertFalse(sample(2_000L))
+        assertFalse(sample(2_000L, moving = false, paused = true))
+        assertTrue(sample(2_000L, moving = false, paused = true, expectPlaying = false))
+    }
+
     @Test fun archiveDispatchRemainsWithinTheValidatedSuffix() {
         assertEquals(1000L, CastRecoveryPolicy.validatedArchivePosition(1000L, 1000L, 3000L))
         assertEquals(2999L, CastRecoveryPolicy.validatedArchivePosition(1000L, 2999L, 3000L))

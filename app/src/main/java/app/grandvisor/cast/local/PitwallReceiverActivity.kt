@@ -977,6 +977,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                 "Automatic cameras require a compatible paired programme continuation"
             }
         }
+        // Marked native camera changes must continue the current paired programme.
+        // Clear archive camera receipts have a separate playback path.
+        if (custom?.optBoolean("pitwallCameraMotion") == true && custom.has("pitwallStream")) {
+            require(pitwallPeer && direct == null && (prepareOnly || requestedScene != null) &&
+                custom.optInt("pitwallProgrammeChannel", -1) > 0 &&
+                (custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation"))) {
+                "A camera edit requires a compatible paired programme continuation"
+            }
+        }
         val qualityResize = custom?.optBoolean("pitwallQualityResize") == true
         require(!qualityResize || custom?.optBoolean("pitwallQualityRecovery") == true)
         if (custom?.optBoolean("pitwallQualityRecovery") == true) {
@@ -1321,6 +1330,10 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
     }
 
+    private fun requiresProgrammeContinuity(metadata: JSONObject): Boolean =
+        metadata.optBoolean("pitwallAutomaticCamera") || metadata.optBoolean("pitwallQualityRecovery") ||
+            (metadata.has("pitwallStream") && metadata.optBoolean("pitwallCameraMotion"))
+
     private fun play(body: JSONObject) {
         val receivedMs=SystemClock.elapsedRealtime()
         check(!receiverRetirementUnverified) { "Previous video decoder release was not confirmed; restart the TV receiver." }
@@ -1337,6 +1350,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             val relayPreflight = (retainPrevious || extendedNative || metadata.optBoolean("pitwallReservedProgramme")) &&
                 pitwallPeer && !metadata.optBoolean("pitwallDirect") &&
                 body.getString("container").lowercase() in setOf("application/x-mpegurl", "application/vnd.apple.mpegurl", "application/dash+xml")
+            require(!requiresProgrammeContinuity(metadata) || retainPrevious && relayPreflight) {
+                "A camera edit requires an active rendered programme"
+            }
             PreparedPlay(metadata, authorization, if (relayPreflight) relayDataFactory(body, preflight = true) else null)
         } catch (error: Exception) {
             if (!rejectUnvalidatedPlay(body)) throw error
@@ -1415,7 +1431,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             try {
                 val preparationStartedMs = receivedMs
                 val automaticCamera = candidate.automatic
-                val continuityRequired = automaticCamera || addingReservedCamera
+                val continuityRequired = requiresProgrammeContinuity(candidateMetadata) || addingReservedCamera
                 val liveContinuationId = candidateMetadata.optString("pitwallLiveContinuation")
                 val liveContinuation = liveContinuationId.isNotBlank()
                 val continuationId = liveContinuationId.ifEmpty { candidateMetadata.optString("pitwallReplayContinuation") }
@@ -1464,7 +1480,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         confirmedNativeAudio != null && confirmedNativeAudio == NativeAudioControl.initialIndex(old) &&
                         currentProgramme > 0 && currentProgramme == candidateMetadata.optInt("pitwallProgrammeChannel", -1)
                 }
-                require(continuingProgrammeReady()) { "The current TV programme cannot stage an automatic camera" }
+                require(continuingProgrammeReady()) { "The current TV programme cannot stage a camera without interruption" }
                 val activeGrant = widevine
                 val reusableAccount = request?.takeIf { replayOrigin != null }?.let { activeGrant?.continuationAccount(it.contentId) }
                     ?.takeIf { it.matchesCurrent(this@PitwallReceiverActivity) }
@@ -1867,15 +1883,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                         if (aligned != null) Log.i("PitwallReceiver", "CAST_REPLAY_NATIVE_CUT load=${candidate.id} positionMs=$cut")
                     }
                 }
-                // A fresh automatic addition must not fall through to setMediaSource,
-                // which mutes the incumbent while a new track is selected. Retain
-                // the playing programme instead. Explicit changes and recovery keep
-                // their ordinary continuation path.
+                // Never fall through to setMediaSource for a marked camera edit:
+                // it can interrupt the incumbent while selecting a new track.
                 if (continuityRequired) {
                     if (qualityRecovery) throw java.io.IOException("No uninterrupted receiver quality cut")
                     if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
                         "CAST_CAMERA_RETAIN owner=PAIRED_RECEIVER live=$liveContinuation protected=${request != null} " +
-                            "resized=${continuation?.resized} previousIdr=UNAVAILABLE_PERIOD_HANDOFF")
+                            "automatic=$automaticCamera resized=${continuation?.resized} previousIdr=UNAVAILABLE_PERIOD_HANDOFF")
                     throw java.io.IOException("No uninterrupted receiver camera cut")
                 }
                 preparedStartMs = replayOrigin?.let { origin -> inspectedTimeline?.position(origin, requested.positionMs) }
