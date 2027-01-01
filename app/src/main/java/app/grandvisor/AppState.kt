@@ -16341,7 +16341,8 @@ class AppState(
             if (!preserveProgramme || previousScene == null) return
             val player = host.feed.playerOrNull ?: return
             val start = android.os.SystemClock.elapsedRealtime()
-            PreparedTimelineAwaiter.awaitClock(player, 2_500L, recheckMs = 32L) {
+            PreparedTimelineAwaiter.awaitClock(player, 2_500L,
+                stateChanges = androidx.compose.runtime.snapshotFlow { playing }) {
                 validateSelection()
                 !app.grandvisor.tiled.ArchiveCameraChange.awaitResume(
                     host.feed.archiveSceneSession === previousScene && host.feed.playerOrNull === player,

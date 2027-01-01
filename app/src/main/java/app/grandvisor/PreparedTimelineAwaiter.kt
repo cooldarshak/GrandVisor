@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel as EventChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,6 +29,7 @@ internal object PreparedTimelineAwaiter {
         recheckMs: Long? = null,
         wakeAtMs: Long? = null,
         current: () -> Boolean = { true },
+        stateChanges: Flow<Boolean>? = null,
         ready: () -> Boolean,
     ): Boolean {
         require(recheckMs == null || recheckMs > 0)
@@ -64,15 +66,25 @@ internal object PreparedTimelineAwaiter {
                     .send()
             }
             withTimeoutOrNull(budgetMs) {
-                while (true) {
-                    if (!current()) return@withTimeoutOrNull false
-                    if (ready()) break
-                    player.playerError?.let { throw IOException("Programme clock unavailable", it) }
-                    // Buffer depth and detached owners can change without a Media3 event.
-                    if (recheckMs == null) wake.receive()
-                    else withTimeoutOrNull(recheckMs) { wake.receive() }
+                coroutineScope {
+                    val monitor = stateChanges?.let { changes ->
+                        launch(start = CoroutineStart.UNDISPATCHED) {
+                            changes.collect { wake.trySend(Unit) }
+                        }
+                    }
+                    try {
+                        while (current()) {
+                            if (ready()) return@coroutineScope true
+                            player.playerError?.let { throw IOException("Programme clock unavailable", it) }
+                            // Buffer depth and detached owners can change without a Media3 event.
+                            if (recheckMs == null) wake.receive()
+                            else withTimeoutOrNull(recheckMs) { wake.receive() }
+                        }
+                        false
+                    } finally {
+                        monitor?.cancel()
+                    }
                 }
-                true
             } ?: (current() && ready())
         } finally {
             positionMessage?.cancel()

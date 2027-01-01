@@ -41,6 +41,27 @@ class PreparedTimelineAwaiterTest {
         } finally { player.release() }
     }
 
+    @Test fun resumeStateWakesAnEventOnlyWaitAndRechecksOwnership() = runBlocking {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+        try {
+            val resumed = kotlinx.coroutines.flow.MutableStateFlow(false)
+            var owned = true
+            fun waitForResume() = async(start = CoroutineStart.UNDISPATCHED) {
+                PreparedTimelineAwaiter.awaitClock(player, 5_000L, current = { owned },
+                    stateChanges = resumed) { resumed.value }
+            }
+            val pending = waitForResume()
+            assertFalse(pending.isCompleted)
+            resumed.value = true
+            assertTrue(withTimeout(1_500L) { pending.await() })
+            resumed.value = false
+            val replaced = waitForResume()
+            owned = false
+            resumed.value = true
+            assertFalse(withTimeout(1_500L) { replaced.await() })
+        } finally { player.release() }
+    }
+
     @Test fun emptyRequiredSetNeverCertifiesTimeline() = runBlocking {
         assertFalse(PreparedTimelineAwaiter.await(emptyList(), 50, { true }, "empty"))
     }
