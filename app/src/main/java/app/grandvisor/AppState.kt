@@ -14470,7 +14470,7 @@ class AppState(
                 pendingLane = early)
             freed.size == 1 && adds.isEmpty() -> removeSelected(freed.single(), actionTrace)
             freed.size == 1 && adds.size == 1 && !(!fromStart && directCandidate == null &&
-                preparedArchive == null && canStageMixedRollingEdit(freed)) ->
+                preparedArchive == null && canStageMixedRollingEdit(freed, hasAdditions = true)) ->
                 switchFeed(freed.single(), adds.single(), directCandidate, actionTrace, preparedArchive)
             else -> applyPickedFeedBatch(sheet.contentId, freed, adds, fromStart, actionTrace)
         }
@@ -15446,7 +15446,7 @@ class AppState(
             if (!currentSelection()) return@taskWithJob
             mayReorder = false
             if (single && !fromStart && adds.isNotEmpty() && failures.isEmpty() &&
-                replacementOffers.size == plan.replacements.size && canStageMixedRollingEdit(freed) &&
+                replacementOffers.size == plan.replacements.size && canStageMixedRollingEdit(freed, hasAdditions = true) &&
                 stageMixedRollingEdit(contentId, freed, offers, transition, actionTrace, requestedPublication, ::currentSelection))
                 return@taskWithJob
             if (single && !fromStart && adds.isNotEmpty() && requiresRetainedProtectedCameraEdit(contentId)) {
@@ -15465,7 +15465,7 @@ class AppState(
             // uses the same staged publication as a mixed retained edit.
             if (single && !fromStart && isLive && adds.isEmpty() && replacementOffers.isEmpty() &&
                 retainsProtectedProgrammeOnRemoval(contentId, freed)) {
-                if (!canStageMixedRollingEdit(freed) ||
+                if (!canStageMixedRollingEdit(freed, hasAdditions = false) ||
                     !stageMixedRollingEdit(contentId, freed, emptyMap(), transition, actionTrace,
                         requestedPublication, ::currentSelection))
                     message = "The current cameras are still playing. Retry the camera change."
@@ -20838,11 +20838,11 @@ class AppState(
                     it !== protectedCompositionHost && it !== protectedCompositionAudioMaster
             }
 
-    private fun canStageMixedRollingEdit(retiring: List<Tile>): Boolean =
+    private fun canStageMixedRollingEdit(retiring: List<Tile>, hasAdditions: Boolean): Boolean =
         playbackDecoderPreference == DecoderMode.SINGLE && protectedRollingSceneActive &&
             !castingActive && !castPlaybackHandedOff && !castBusy && !isTclG09() &&
             protectedCompositionAudioMaster?.feed?.sourceStream?.licenseUrl != null &&
-            retiring.isNotEmpty() && retiring.all { tile ->
+            (hasAdditions || retiring.isNotEmpty()) && retiring.all { tile ->
                 tile in tiles && !tile.audible && !tile.pinned && tile !== protectedCompositionHost &&
                     tile !== protectedCompositionAudioMaster && tile.id != focusTileId && tile.id != bigTileId
             }

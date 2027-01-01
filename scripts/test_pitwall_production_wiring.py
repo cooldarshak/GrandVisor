@@ -4688,6 +4688,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn(gate, sender)
         refusal = sender.index(gate)
         self.assertLess(sender.index("stageMixedRollingEdit(contentId, freed, offers"), refusal)
+        admission = sender.split("private fun canStageMixedRollingEdit(", 1)[1].split("private fun stageMixedRollingEdit(", 1)[0]
+        self.assertIn("canStageMixedRollingEdit(freed, hasAdditions = true)", sender[:refusal])
+        self.assertIn("(hasAdditions || retiring.isNotEmpty())", admission)
+        self.assertIn("retiring.all { tile ->", admission)
         self.assertLess(refusal, sender.index("stagedAdds.sortBy", refusal))
         addition = sender.index("if (manualProtected && manualAdmission == null)")
         self.assertLess(addition, sender.index("draft += Tile", addition))
