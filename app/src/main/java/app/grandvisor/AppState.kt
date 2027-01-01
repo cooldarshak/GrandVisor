@@ -24507,7 +24507,8 @@ class AppState(
         val protectedComposed = protectedDirectorPolicy(programme) != null
         val graph = singleDecoderScenePlayer?.archiveVideoGraph
         val block = when {
-            selectionTransitions.pending != null || cameraPublication != null -> "SELECTION_BUSY"
+            selectionTransitions.pending != null || cameraPublication != null ||
+                cameraDecisions.higherPriorityPending(programme.contentId, hudClockEpoch, 2) -> "SELECTION_BUSY"
             protectedComposed && tiles.size - expired.size < 2 -> "PROTECTED_PROGRAMME_REQUIRED"
             protectedComposed || runningIndependentDirector(programme) -> null
             else -> finiteProjectionBlock(expired, false, false, graph?.adaptiveVideoEligible == true,
@@ -24540,6 +24541,7 @@ class AppState(
                                              existingIntent: Boolean = false): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < directorProtectedRetireRetryAtMs || selectionTransitions.pending != null ||
+            cameraDecisions.higherPriorityPending(programme.contentId, hudClockEpoch, 2) ||
             expired.isEmpty() || tiles.size - expired.size < 2 || expired.any { !isTemporaryDirectorOnboard(it) }) return false
         val scene = protectedRollingScene ?: return false
         val retiring = expired.associateWith { it.feed }
@@ -24566,6 +24568,7 @@ class AppState(
             },
             wanted = {
                 playing && !browsing && !arranging && !benchmarkSeekPending &&
+                    !cameraDecisions.higherPriorityPending(programme.contentId, clockEpoch, 2) &&
                     (!eventClose || settings.directorMode != DirectorMode.AUTO || expired.none { tile ->
                         val driver = tile.channel.racingNumber?.toString()
                         directorCoverageShots.any { driver in it.drivers } ||
@@ -24674,6 +24677,7 @@ class AppState(
         canDirectPairedAtlas() && directed.session === nativeComposedCast && directed.loadId == localLoadId &&
             directed.receiver === localConnection &&
             directed.epoch == hudClockEpoch && directed.selection == localCastSelection() &&
+            cameraDecisions.current(directed.session.contentId, directed.epoch)?.priority != 3 &&
             directed.isAuthorized() && settings.directorMode == DirectorMode.AUTO &&
             directed.view in settings.directorViews && directed.sources.size <= directorVisibleRoom() &&
             playing && !castRemoteBuffering &&
