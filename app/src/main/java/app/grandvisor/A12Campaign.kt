@@ -150,8 +150,16 @@ internal object A12Campaign {
 
     fun hasNaturalSignal(row: JSONObject): Boolean {
         val signal = row.optJSONObject("naturalSignal") ?: return false
-        return row.opt("injected") == false && matchesNaturalSignal(signal,row.optLong("intent",-1),
-            row.optLong("intentNs",-1)) && signal.optString("drivers") == row.optString("driver")
+        val report = row.optJSONObject("report") ?: return false
+        val captured = report.optJSONObject("naturalSignal") ?: return false
+        val intent = row.optLong("intent", -1L)
+        val detected = row.optLong("intentNs", -1L)
+        val drivers = signal.optString("drivers")
+        return row.opt("injected") == false && report.optLong("intent", -1L) == intent &&
+            report.optJSONObject("a7")?.optLong("intent", -1L) == intent &&
+            detected <= report.optLong("tapMonotonicNs", -1L) &&
+            matchesNaturalSignal(signal, intent, detected) && matchesNaturalSignal(captured, intent, detected) &&
+            captured.optString("drivers") == drivers && row.optString("driver") == drivers
     }
 
     fun naturalGap(expected:String,actual:String):String? {

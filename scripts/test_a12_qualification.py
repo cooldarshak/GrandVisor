@@ -529,7 +529,15 @@ class Qualification(unittest.TestCase):
         self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=True))["gaps"])
         self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=False))["gaps"])
         row.update(injected=False, driver="44", naturalSignal=dict(intent=row["intent"], detectedNs=row["intentNs"], drivers="44"))
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
+        row["report"]["naturalSignal"] = dict(row["naturalSignal"])
         self.assertNotIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
+        row["report"]["naturalSignal"]["drivers"] = "16"
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
+        row["report"]["naturalSignal"]["drivers"] = "44"
+        row["report"]["intent"] += 1
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
+        row["report"]["intent"] -= 1
         row["naturalSignal"]["intent"] += 1
         self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
 

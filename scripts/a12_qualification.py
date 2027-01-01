@@ -388,11 +388,12 @@ def assess(row, remote=False, *, secure=False, live=False):
     if row.get("operation") == "DIRECTOR_NATURAL":
         signal = row.get("naturalSignal")
         drivers = signal.get("drivers") if isinstance(signal, dict) else None
-        if (row.get("injected") is not False or not isinstance(signal, dict)
-                or not exceeds(row, "intent") or not exceeds(row, "intentNs")
-                or not exact(signal.get("intent"), row["intent"])
-                or not exact(signal.get("detectedNs"), row["intentNs"])
-                or not isinstance(drivers, str) or drivers != row.get("driver")
+        captured = report.get("naturalSignal")
+        if (row.get("injected") is not False or not same or not isinstance(signal, dict)
+                or not isinstance(captured, dict) or not ns(tap) or not ns(start) or not 0 < start <= tap
+                or not exact(signal.get("intent"), intent) or not exact(captured.get("intent"), intent)
+                or not exact(signal.get("detectedNs"), start) or not exact(captured.get("detectedNs"), start)
+                or not isinstance(drivers, str) or drivers != row.get("driver") or drivers != captured.get("drivers")
                 or not all(1 <= len(driver) <= 3 and driver.isascii() and driver.isdecimal()
                            for driver in drivers.split(","))):
             gaps.append("NATURAL_EVENT_UNVERIFIED")

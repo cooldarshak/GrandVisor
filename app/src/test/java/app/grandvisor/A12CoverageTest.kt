@@ -103,8 +103,14 @@ class A12CoverageTest {
         fun row(i:Int) = attempt(i).put("operation","DIRECTOR_NATURAL").put("controller","DIRECTOR")
         val natural = row(2).put("injected",false).put("driver","44").put("naturalSignal",
             JSONObject().put("intent",2).put("detectedNs",100L).put("drivers","44"))
+        assertTrue(!A12Campaign.hasNaturalSignal(natural))
+        natural.getJSONObject("report").put("tapMonotonicNs",110L)
+            .put("naturalSignal", JSONObject(natural.getJSONObject("naturalSignal").toString()))
         val data=coverage("PHONE",row(1).put("injected",true),natural,row(3).put("injected",false))
         assertTrue(A12Campaign.hasNaturalSignal(natural))
+        val stale = JSONObject(natural.toString())
+        stale.getJSONObject("report").getJSONObject("naturalSignal").put("drivers", "16")
+        assertTrue(!A12Campaign.hasNaturalSignal(stale))
         assertTrue(!A12Campaign.hasNaturalSignal(JSONObject(natural.toString()).put("intent",9)))
         val detail=data.detail()
         assertEquals(setOf("NATURAL","INJECTED","UNVERIFIED"),
