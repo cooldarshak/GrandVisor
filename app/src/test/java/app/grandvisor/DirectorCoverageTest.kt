@@ -6,6 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,6 +24,20 @@ class DirectorCoverageTest {
         assertEquals(setOf("4","63"),retainedDirectorCameras(shots,setOf("31"),available,3).keys)
         assertEquals(2,retainedDirectorCameras(shots,emptySet(),available + ("63" to 3),3).size)
         assertTrue(retainedDirectorCameras(shots,emptySet(),available,0).isEmpty())
+    }
+
+    @Test fun injectedEventCannotSupplyNaturalReceiptForIdenticalLaterKey() {
+        val coverage = DirectorEventCoverage()
+        val route = CameraOutput(CameraOutput.Route.PHONE,false,false,false)
+        val key = DirectorEventCoverage.Key(DirectorView.PREDICTOR,1_000L,listOf("4"))
+        val evidence = DirectorEventCoverage.Evidence.LOCAL_SUBMISSION
+        coverage.sampleOwned(2,route,1_000L,setOf(key),emptySet(),evidence,null,injected = true) {}
+        assertNotNull(coverage.signalNs(2,route,key))
+        assertNull(coverage.signalNs(2,route,key.view.name,setOf("4"),naturalOnly = true))
+        val ends = mutableListOf<DirectorEventCoverage.Result>()
+        coverage.sampleOwned(2,route,1_100L,setOf(key),emptySet(),evidence,null,report = ends::add)
+        assertEquals("DISCONTINUITY", ends.single().reason)
+        assertNotNull(coverage.signalNs(2,route,key.view.name,setOf("4"),naturalOnly = true))
     }
 
     @Test fun overlappingReceiverEventsKeepDistinctOriginalSignalBindings() {

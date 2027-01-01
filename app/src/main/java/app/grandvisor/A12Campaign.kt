@@ -137,6 +137,23 @@ internal object A12Campaign {
         return if (run.optString("matchedInputs")==signature) null else "UNPAIRED_READINESS"
     }
 
+    fun matchesNaturalSignal(signal: JSONObject, intent: Long, detected: Long): Boolean {
+        fun integer(key: String) = when (val value = signal.opt(key)) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> -1L
+        }
+        val drivers = signal.opt("drivers") as? String ?: return false
+        return intent > 0 && detected > 0 && integer("intent") == intent && integer("detectedNs") == detected &&
+            drivers.split(',').all { it.length in 1..3 && it.all { digit -> digit in '0'..'9' } }
+    }
+
+    fun hasNaturalSignal(row: JSONObject): Boolean {
+        val signal = row.optJSONObject("naturalSignal") ?: return false
+        return row.opt("injected") == false && matchesNaturalSignal(signal,row.optLong("intent",-1),
+            row.optLong("intentNs",-1)) && signal.optString("drivers") == row.optString("driver")
+    }
+
     fun naturalGap(expected:String,actual:String):String? {
         val targets=expected.split(',').filter { it.isNotBlank() }.toSet()
         val visible=actual.split(',').filter { it.isNotBlank() }.toSet()

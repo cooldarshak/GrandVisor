@@ -32,14 +32,16 @@ internal class DirectorEventCoverage {
     private var output: CameraOutput? = null
     private var receiver: ReceiverOwner? = null
     private var scope: Evidence? = null
+    private var injected = false
 
     // Wall time and replay time have different rates. Use only a matched
     // active event and include the wait for all requested participants.
     fun signalNs(clock: Long, route: CameraOutput, key: Key): Long? =
         if (epoch == clock && route == output) active[key]?.receiptNs else null
 
-    fun signalNs(clock: Long, route: CameraOutput, view: String, drivers: Set<String>): Long? {
-        if (epoch != clock || route != output || drivers.isEmpty()) return null
+    fun signalNs(clock: Long, route: CameraOutput, view: String, drivers: Set<String>,
+                 naturalOnly: Boolean = false): Long? {
+        if (epoch != clock || route != output || drivers.isEmpty() || naturalOnly && injected) return null
         return drivers.minOf { driver ->
             // Do not allocate a filtered map on every driver admission.
             // Two matching events have ambiguous ownership.
@@ -60,16 +62,17 @@ internal class DirectorEventCoverage {
 
     fun sample(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>,
                submitted: Set<String>, report: (Result) -> Unit) =
-        sampleOwned(clock, route, utc, keys, submitted, Evidence.LOCAL_SUBMISSION, null, report)
+        sampleOwned(clock, route, utc, keys, submitted, Evidence.LOCAL_SUBMISSION, null, report = report)
 
     fun sampleOwned(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>, submitted: Set<String>,
-                    evidence: Evidence, receiver: ReceiverOwner?, report: (Result) -> Unit) {
+                    evidence: Evidence, receiver: ReceiverOwner?, injected: Boolean = false, report: (Result) -> Unit) {
         val reset = epoch != clock || output != route || this.receiver != receiver ||
-            scope != evidence || active.values.any { utc < it.last }
+            scope != evidence || this.injected != injected || active.values.any { utc < it.last }
         epoch = clock
         output = route
         this.receiver = receiver
         scope = evidence
+        this.injected = injected
         val entries = active.iterator()
         while (entries.hasNext()) {
             val (key,visit) = entries.next()

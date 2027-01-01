@@ -208,7 +208,7 @@ internal class A12Coverage(private val current: JSONObject) {
                 row.optString("arm"),op,row.optString("controller",if (op.startsWith("DIRECTOR")) "DIRECTOR" else "PICKER"),
                 readiness,when {
                     row.optBoolean("injected") -> "INJECTED"
-                    op=="DIRECTOR_NATURAL" && row.opt("injected")==false -> "NATURAL"
+                    op=="DIRECTOR_NATURAL" && A12Campaign.hasNaturalSignal(row) -> "NATURAL"
                     op.startsWith("DIRECTOR") -> "UNVERIFIED"
                     else -> "PICKER"
                 },row.optString("origin","UNKNOWN"),row.optInt("feedCount"),if (exp=="E6") run.optInt("frames") else 0)

@@ -12937,6 +12937,7 @@ class AppState(
             val injected=c.operation!="DIRECTOR_NATURAL"
             if (injected && output.live) return "LIVE_PAIR_UNAVAILABLE"
             val before=latestSelectionId
+            val observationStart = System.nanoTime()
             row.put("injected",injected)
             val participants=chosen.map { it.racingNumber.toString() }
             val op=c.operation
@@ -13030,7 +13031,7 @@ class AppState(
                         kotlinx.coroutines.delay(50)
                     }
                 }
-                val result=observe(row,terminal,title,chosen.takeIf { injected })
+                val result=observe(row,terminal,title,chosen.takeIf { injected }, observationStart.takeUnless { injected })
                 if (op=="DIRECTOR_PIT" && valid()) mapTimeMs()?.let { exit ->
                     val epoch=hudClockEpoch
                     val frame=DirectorPitFrame(emptyList(),participants.associateWith { exit })
@@ -13047,7 +13048,8 @@ class AppState(
             }
         }
 
-        private suspend fun observe(row:JSONObject,id:Long,title:String,target:List<Channel>?):String {
+        private suspend fun observe(row:JSONObject,id:Long,title:String,target:List<Channel>?,
+                                    naturalObservationStart: Long? = null):String {
             row.put("intent",id)
             val start=row.optLong("intentNs",-1)
             val report=kotlinx.coroutines.withTimeoutOrNull(30000L) {
@@ -13074,6 +13076,15 @@ class AppState(
                 }
                 completedSelection(id)
             } ?: return "MOTION_TIMEOUT"
+            if (naturalObservationStart != null) {
+                val signal = report.optJSONObject("a6")?.optJSONObject("naturalSignal")
+                val detected = signal?.optLong("detectedNs", -1L) ?: -1L
+                if (signal == null || !A12Campaign.matchesNaturalSignal(signal, id, detected) ||
+                    detected !in naturalObservationStart..report.optLong("tapMonotonicNs", -1L))
+                    return "NATURAL_EVENT_UNVERIFIED"
+                row.put("naturalSignal",signal).put("driver",signal.getString("drivers"))
+                    .put("intentNs",detected).put("initiated",true)
+            }
             val chosen=tiles.filter { it!==main }
             val targetMatches = target == null || chosen.map { it.channel }.toSet() == target.toSet()
             row.put("actualDriver",chosen.joinToString(",") { it.channel.racingNumber.toString() })
@@ -13082,7 +13093,7 @@ class AppState(
                 row.put("requestedHeight",qualityFor(it).targetHeight)
                 row.put("actualHeight",actualSourceRendition(it.feed.sourceStream.profileLabel)?.second)
             }
-            if (row.optString("controller")=="DIRECTOR") {
+            if (naturalObservationStart == null && row.optString("controller")=="DIRECTOR") {
                 val tap=report.optLong("tapMonotonicNs",-1)
                 val wait=report.optJSONObject("a6")?.optDouble("detectionToTraceMs")
                 if (tap>0 && wait!=null && wait.isFinite() && wait in 0.0..120000.0) {
@@ -14337,6 +14348,7 @@ class AppState(
                 .put("device",if (constrainedTv) "TV_CONSTRAINED" else if (isTv) "TV" else "PHONE")
                 .put("live",isLive).put("ceiling",trace.preparation)
                 .put("detectionToTraceMs",trace.directorWaitMs)
+                .put("naturalSignal",trace.naturalDirectorSignal)
                 .put("controller",trace.controller).put("route",trace.route).put("speed",trace.speedAtIntent)
                 .put("visible",tiles.size).put("decoders",observedActiveVideoDecoders)
             if (pick != null) {
@@ -14464,8 +14476,13 @@ class AppState(
         if (trace.controller == "DIRECTOR") {
             val incoming = channels.filter { channel -> tiles.none { it.channel == channel && it.contentId == contentId } }
             val view = if (origin == "DIRECTOR_PIT_OPEN") "PIT_STOPS" else origin.removePrefix("DIRECTOR_VIEW_")
-            trace.directorWaitMs = directorEventCoverage.waitMillis(hudClockEpoch,cameraOutput(),view,
-                incoming.mapNotNullTo(mutableSetOf()) { it.racingNumber?.toString() },trace.startNs)
+            val incomingDrivers = incoming.mapNotNullTo(linkedSetOf()) { it.racingNumber?.toString() }
+            val signalNs = directorEventCoverage.signalNs(hudClockEpoch,cameraOutput(),view,incomingDrivers)
+                ?.takeIf { it in 1..trace.startNs }
+            trace.directorWaitMs = signalNs?.let { (trace.startNs - it) / 1e6 }
+            if (signalNs != null && !a12Replay && directorEventCoverage.signalNs(hudClockEpoch,cameraOutput(),view,
+                    incomingDrivers,naturalOnly = true) == signalNs) trace.naturalDirectorSignal = JSONObject()
+                .put("intent",trace.id).put("detectedNs",signalNs).put("drivers",incomingDrivers.joinToString(","))
             if (incoming.size == 1 && trace.route == "LOCAL_ATLAS" && !isLive) {
                 val draft = FeedPicker(contentId,"Director evidence").apply { selected.addAll(incoming) }
                 pickerReadiness(draft,trace.startNs,director=true)?.let { snapshot ->
@@ -25695,7 +25712,7 @@ class AppState(
         if (wakeReceiver) castSceneWake.value++
         directorCoverageRequests.observe(epoch,route,now,keys,submitted)
         // First detection anchors production deadlines even without a diagnostic recording.
-        directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,receiver) { r ->
+        directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,receiver,injected = a12Replay) { r ->
             if (!DiagnosticLogs.recording) return@sampleOwned
             android.util.Log.i("GrandVisorDirector","DIRECTOR_EVENT_COVERAGE view=${r.key.view} " +
                 "drivers=${r.key.drivers.joinToString(",")} eventUtc=${r.key.utc} detectedUtc=${r.detected} " +

@@ -101,7 +101,11 @@ class A12CoverageTest {
 
     @Test fun naturalAndInjectedReceiptsNeverShareEvidence() {
         fun row(i:Int) = attempt(i).put("operation","DIRECTOR_NATURAL").put("controller","DIRECTOR")
-        val data=coverage("PHONE",row(1).put("injected",true),row(2).put("injected",false),row(3))
+        val natural = row(2).put("injected",false).put("driver","44").put("naturalSignal",
+            JSONObject().put("intent",2).put("detectedNs",100L).put("drivers","44"))
+        val data=coverage("PHONE",row(1).put("injected",true),natural,row(3).put("injected",false))
+        assertTrue(A12Campaign.hasNaturalSignal(natural))
+        assertTrue(!A12Campaign.hasNaturalSignal(JSONObject(natural.toString()).put("intent",9)))
         val detail=data.detail()
         assertEquals(setOf("NATURAL","INJECTED","UNVERIFIED"),
             (0 until detail.length()).map { detail.getJSONObject(it).getString("signal") }.toSet())

@@ -385,8 +385,17 @@ def assess(row, remote=False, *, secure=False, live=False):
         gaps.append("RESIDENCY_AT_ADOPTION")
     if row.get("operation") != "REMOVE" and row.get("arm") == "METADATA":
         gaps.append("METADATA_REUSE_AND_FRESH_BODY")
-    if row.get("operation") == "DIRECTOR_NATURAL" and row.get("injected") is not False:
-        gaps.append("NATURAL_EVENT_UNVERIFIED")
+    if row.get("operation") == "DIRECTOR_NATURAL":
+        signal = row.get("naturalSignal")
+        drivers = signal.get("drivers") if isinstance(signal, dict) else None
+        if (row.get("injected") is not False or not isinstance(signal, dict)
+                or not exceeds(row, "intent") or not exceeds(row, "intentNs")
+                or not exact(signal.get("intent"), row["intent"])
+                or not exact(signal.get("detectedNs"), row["intentNs"])
+                or not isinstance(drivers, str) or drivers != row.get("driver")
+                or not all(1 <= len(driver) <= 3 and driver.isascii() and driver.isdecimal()
+                           for driver in drivers.split(","))):
+            gaps.append("NATURAL_EVENT_UNVERIFIED")
     if row.get("experiment") == "E6" and (verified_phase(row, row.get("actualPhase")) is None or
                                             not exact(row.get("phase"), row["actualPhase"])):
         gaps.append("PHASE")

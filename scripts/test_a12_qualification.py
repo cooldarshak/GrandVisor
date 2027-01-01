@@ -527,7 +527,11 @@ class Qualification(unittest.TestCase):
         row = dict(attempt(1000), operation="DIRECTOR_NATURAL")
         self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
         self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=True))["gaps"])
-        self.assertNotIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=False))["gaps"])
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(dict(row, injected=False))["gaps"])
+        row.update(injected=False, driver="44", naturalSignal=dict(intent=row["intent"], detectedNs=row["intentNs"], drivers="44"))
+        self.assertNotIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
+        row["naturalSignal"]["intent"] += 1
+        self.assertIn("NATURAL_EVENT_UNVERIFIED", assess(row)["gaps"])
 
     def test_removal_does_not_claim_fresh_network(self):
         row = dict(attempt(1000), arm="COLD", operation="REMOVE")

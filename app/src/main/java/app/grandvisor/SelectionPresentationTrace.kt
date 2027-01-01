@@ -27,6 +27,7 @@ internal class SelectionPresentationTrace(
     var submittedProgressiveReader: String? = null
     val switchTiming = A4SwitchTiming(startNs, intent = id)
     var directorWaitMs: Double? = null
+    var naturalDirectorSignal: JSONObject? = null
     var controller: String = "OTHER"
     var route: String = "UNKNOWN"
     var preparation: String = "UNKNOWN"
