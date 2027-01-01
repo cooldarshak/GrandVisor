@@ -248,6 +248,10 @@ class AppState(
         }
     private var cameraUndoJob: Job? = null
     private var submittedClearScene: app.grandvisor.scene.VideoScene? = null
+    private class ClearSelectionWake(val host: FeedPlayer) {
+        val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    }
+    private var clearSelectionWake: ClearSelectionWake? = null
     private var stableClearScene: Pair<app.grandvisor.scene.InstalledAtlasDescriptor,app.grandvisor.scene.VideoScene>? = null
     private class VideoSplicePreview(val atlas: app.grandvisor.scene.InstalledAtlasDescriptor, val slots: Set<Int>) {
         val submitted = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -414,6 +418,8 @@ class AppState(
         val atlas = host.installedArchiveAtlas ?: return
         if (isInstalledClearSceneOwner(host, atlas) && scene.atlasGeneration == atlas.generation) {
             submittedClearScene = scene
+            if (scene.sourceRevision == atlas.sourceRevision)
+                clearSelectionWake?.takeIf { it.host === host }?.let { it.revision.value++ }
             observeSolvedLayout(host,atlas,scene)
             pickerLane?.takeIf { it.installed && scene.sourceRevision == atlas.sourceRevision }?.let { lane ->
                 host.sceneCodecCorrelation.atlasFence.installedSubmissionUs(atlas)?.let { lane.clock.observe(it, System.nanoTime()) }
@@ -18187,6 +18193,43 @@ class AppState(
                 // Projection can move the installed player to another tile
                 // without replacing its session. Follow that exact player only.
                 val installedOwner = host.feed
+                fun selectionReady(): Boolean {
+                    if (!selectionLayoutPending || !playbackWork.ownsCapture(captureTicket) ||
+                        host.feed !== installedOwner || host !in tiles ||
+                        installedOwner.archiveSceneSession !== prepared ||
+                        !installedOwner.hasRenderedFirstFrame || observedActiveVideoDecoders != 1) return false
+                    val atlas = installedOwner.installedArchiveAtlas ?: return false
+                    val scene = submittedClearScene ?: return false
+                    return isInstalledClearSceneOwner(installedOwner, atlas) &&
+                        scene.atlasGeneration == atlas.generation && scene.sourceRevision == atlas.sourceRevision
+                }
+                fun settleSelection() {
+                    selectionLayoutPending = false
+                    onSelectionInstalled?.invoke()
+                }
+                val readinessWakeJob = if (selectionLayoutPending) {
+                    val wake = ClearSelectionWake(installedOwner)
+                    clearSelectionWake = wake
+                    launch {
+                        try {
+                            // Either the codec or the matching draw can arrive first.
+                            kotlinx.coroutines.flow.combine(
+                                androidx.compose.runtime.snapshotFlow {
+                                    installedOwner.hasRenderedFirstFrame to observedActiveVideoDecoders
+                                }, wake.revision
+                            ) { _, _ -> Unit }.first {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    if (selectionReady()) {
+                                        settleSelection()
+                                        true
+                                    } else !selectionLayoutPending
+                                }
+                            }
+                        } finally {
+                            if (clearSelectionWake === wake) clearSelectionWake = null
+                        }
+                    }
+                } else null
                 while (true) {
                     if (host.feed !== installedOwner || host !in tiles) {
                         host = protectedCompositionHost?.takeIf { it in tiles && it.feed === installedOwner }
@@ -18223,14 +18266,9 @@ class AppState(
                     if (host.feed.hasRenderedFirstFrame && prepared?.compactTrialActive == true &&
                         prepared?.compactTrialCodecConfigured(host.feed.activeVideoDecoderName) != true)
                         throw IOException("Compact atlas codec identity was not independently confirmed")
-                    if (selectionLayoutPending && host.feed.archiveSceneSession === prepared &&
-                        host.feed.hasRenderedFirstFrame && observedActiveVideoDecoders == 1) {
-                        val atlas = host.feed.installedArchiveAtlas
-                        val scene = submittedClearScene
-                        if (atlas != null && scene?.atlasGeneration == atlas.generation && scene.sourceRevision == atlas.sourceRevision) {
-                            selectionLayoutPending = false
-                            onSelectionInstalled?.invoke()
-                        }
+                    if (selectionReady()) {
+                        readinessWakeJob?.cancel()
+                        settleSelection()
                     }
                     phase = when {
                         host.feed.player.playbackState == Player.STATE_ENDED -> "ENDED"
@@ -27113,6 +27151,15 @@ class AppState(
             val onlyMetadata = headersOnly || dueIn != null && projected == null
             val initial = projected ?: upcoming ?: currentParent?.takeIf { onlyMetadata } ?: continue
             val url = stream.authorizedHlsCandidateUrl ?: stream.url
+            if (!experiment && !small) {
+                val foreground = CameraRequest(content, channel, director, epoch, displayGeneration,
+                    castGeneration, permission.generation, network, scopeKey, url, height,
+                    initial.programmeStartUs, initial.durationUs)
+                if (selectedInputs.coversScheduledWork(foreground, metadataOnly = onlyMetadata)) {
+                    accepted = true
+                    continue
+                }
+            }
             val key = CameraParent(epoch,content,network,stream,height,initial.programmeStartUs,initial.durationUs,
                 permission.generation,output,media,scopeKey,small,onlyMetadata)
             val driver = channel.racingNumber

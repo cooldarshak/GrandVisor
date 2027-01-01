@@ -5016,6 +5016,22 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn(condition, preflight)
         self.assertNotIn("releaseCastRelay(", preflight)
 
+    def test_a12_finite_selection_uses_codec_and_exact_scene_events(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        callback = sender.split("internal fun onClearSceneSubmitted(", 1)[1].split(
+            "internal fun projectedSelectionReady(", 1)[0]
+        self.assertIn("clearSelectionWake?.takeIf { it.host === host }", callback)
+        self.assertIn("scene.sourceRevision == atlas.sourceRevision", callback)
+        self.assertNotIn("settleSelection()", callback)
+        waiter = sender.split("fun selectionReady(): Boolean", 1)[1].split("} catch (backend:", 1)[0]
+        for check in ("playbackWork.ownsCapture(captureTicket)", "host.feed !== installedOwner",
+                      "installedOwner.archiveSceneSession !== prepared", "observedActiveVideoDecoders != 1",
+                      "isInstalledClearSceneOwner(installedOwner, atlas)", "scene.atlasGeneration == atlas.generation",
+                      "scene.sourceRevision == atlas.sourceRevision", "snapshotFlow", "wake.revision",
+                      "if (clearSelectionWake === wake)", "readinessWakeJob?.cancel()",
+                      "kotlinx.coroutines.delay(500L)"):
+            self.assertIn(check, waiter)
+
     def test_a12_exact_range_replay_has_one_guarded_publication_before_origin_returns(self):
         prefix = "app/src/main/java/app/grandvisor/"
         dash = contents(prefix + "tiled/F1DashFeedCapture.kt")

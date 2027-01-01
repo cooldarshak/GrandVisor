@@ -52,6 +52,17 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
         return true
     }
 
+    /** Scheduling inspection only. Speculation must not retain foreground
+     * work or change its priority when the last real subscriber withdraws. */
+    fun coversScheduledWork(key: CameraRequest, metadataOnly: Boolean): Boolean {
+        val exact = identity(key)
+        if (!metadataOnly) return key.hasMediaParent && exact in interests && workers.active(exact)
+        val prerequisites = exact.prerequisites()
+        return interests.keys.any { resource ->
+            resource.prerequisites() == prerequisites && workers.active(resource)
+        }
+    }
+
     /** An offer can share metadata before its exact media window is known.
      * A different parent cannot displace an early read for the right window. */
     fun activePrerequisites(key: CameraRequest): Boolean {

@@ -161,6 +161,30 @@ class A11DeliveryTest {
         }
     }
 
+    @Test fun speculativeSchedulingRecognizesExactForegroundWorkWithoutRetainingIt() = runBlocking<Unit> {
+        val broker = CameraInputBroker()
+        val key = CameraRequest(1, Channel("Driver", 1, racingNumber = 77), false, 1, 2, 3, 4,
+            "net", "scope", "private", 540, 55, 22)
+        val started = CompletableDeferred<Unit>()
+        try {
+            assertTrue(broker.submit(this, key, 100, 1, { throw it }) {
+                started.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            })
+            withTimeout(1_000L) { started.await() }
+            assertTrue(broker.coversScheduledWork(key, metadataOnly = false))
+            assertTrue(broker.coversScheduledWork(key.copy(parentUs = 77), metadataOnly = true))
+            assertFalse(broker.coversScheduledWork(key.copy(parentUs = 77), metadataOnly = false))
+            assertFalse(broker.coversScheduledWork(key.copy(scope = "other"), metadataOnly = true))
+            assertFalse(broker.coversScheduledWork(key.copy(height = 720), metadataOnly = false))
+            broker.retain { false }
+            withTimeout(1_000L) { while (!broker.drained()) yield() }
+            assertFalse(broker.coversScheduledWork(key, metadataOnly = false))
+        } finally {
+            broker.clear()
+        }
+    }
+
     @Test fun dismissingPickerDoesNotCancelAppliedBodyButLastSubscriberDoes() = runBlocking<Unit> {
         val broker=CameraInputBroker()
         val draft=CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,
