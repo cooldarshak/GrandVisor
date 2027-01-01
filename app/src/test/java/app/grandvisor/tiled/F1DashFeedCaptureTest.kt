@@ -27,6 +27,39 @@ class F1DashFeedCaptureTest {
         F1DashFeedCapture.Feed(it, "https://example.test/$it$suffix?token=NEVER_LOG")
     }
 
+    @Test fun oneProgrammeManifestRequiresAnExactReservedSelection() = runBlocking {
+        val group = "reserved-programme"
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val manifest = "#EXTM3U\n#EXT-X-VERSION:7\n".toByteArray()
+        val capture = F1DashFeedCapture("test", "auth", "entitled",
+            dataSourceFactory = DataSource.Factory {
+                val source = ByteArrayDataSource(manifest)
+                object : DataSource by source {
+                    override fun open(spec: androidx.media3.datasource.DataSpec): Long {
+                        requests.add(requireNotNull(spec.uri.lastPathSegment))
+                        return source.open(spec)
+                    }
+                }
+            })
+        val (programme, other) = feeds()
+        try {
+            assertTrue(runCatching { capture.captureAtPosition(group, listOf(programme), 0) }
+                .exceptionOrNull() is IllegalArgumentException)
+            ProtectedHevcLiveComposition.selectFeeds(group, listOf(programme.label),
+                fullPictures = true, reserveProgrammeSlot = true)
+            assertTrue(runCatching { capture.captureAtPosition(group, listOf(other), 0) }
+                .exceptionOrNull() is IllegalArgumentException)
+            assertTrue(requests.isEmpty())
+            val result = capture.captureAtPosition(group, listOf(programme), 0)
+            assertEquals(mapOf(programme.label to ManifestProtocol.HLS), result.actualManifests)
+            assertEquals(listOf(programme.label), requests.toList())
+            assertNull(ProtectedHevcLiveComposition.latestOutputVersion(group))
+        } finally {
+            capture.reset()
+            ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
+        }
+    }
+
     @Test fun extensionlessHlsResponseFailsPermanentlyWithoutDecoderHandoff() = runBlocking {
         val capture = capture("#EXTM3U\n#EXT-X-VERSION:7\n")
         val snapshot = capture.captureAtPosition("test-hls", feeds(), 0)

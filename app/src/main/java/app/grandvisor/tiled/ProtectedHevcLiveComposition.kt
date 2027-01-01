@@ -339,6 +339,11 @@ internal object ProtectedHevcLiveComposition {
 
     // An overlapping local preflight must never evict a Cast or other
     // composition group. The coordinator permits only one retiring producer.
+    internal fun reservesProgrammeSlot(group: String, label: String): Boolean =
+        sessionIndex[group]?.let { session ->
+            !session.retired && session.reserveProgrammeSlot && session.labels.singleOrNull() == label
+        } == true
+
     fun hasSpareSession():Boolean = sessionIndex.size < MAX_SESSIONS
 
     /** Only codec parameters for an empty successor slot. Candidate media,

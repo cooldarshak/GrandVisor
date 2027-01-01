@@ -2214,7 +2214,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val gcAtStart = android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
         val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
         try {
-            require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
+            val reservedProgramme = feeds.singleOrNull()?.let {
+                ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
+            } == true
+            require((feeds.size in 2..8 || reservedProgramme) && feeds.map { it.label }.distinct().size == feeds.size)
             bindQualityOwner(group, feeds)
             val urgentLanes=app.grandvisor.CameraDemand.rollingBatch(feeds.size)
             val metadataPriority = prerequisiteLanes.ifEmpty { urgentLanes }
@@ -2307,6 +2310,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     stage = "per-feed-hevc-rendition"
                     chooseCommon(ladders, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
                         ?: maximumHeight.takeIf { it <= 1080 },
+                        feedCount = if (reservedProgramme) 2 else ladders.size,
                         minimumHeight = minimumCaptureHeight, manualHeight = manualHeight)
                 }
                 val renditionReport = "REAL_HLS_RENDITIONS policy=${if (individual) "PER_FEED" else "COMMON"} " +
@@ -2681,6 +2685,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     }
                 }
                 val clear = tracks.all { !it.encrypted }
+                if (reservedProgramme && clear) {
+                    throw PermanentCaptureException("A reserved protected programme slot requires a CBCS source")
+                }
                 if (!clear && tracks.any { !it.encrypted || it.protectionScheme != "cbcs" }) {
                     throw PermanentCaptureException(
                         "HLS composition needs all-clear HEVC or compatible CBCS HEVC; mixed protection is unsupported"

@@ -232,7 +232,9 @@ internal class F1DashFeedCapture(
                             prerequisiteLanes: Set<Int> = emptySet(),
                             openedOffer: PublishedFeedRead? = null): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
-        require(feeds.size in 2..8) {
+        require(feeds.size in 2..8 || feeds.singleOrNull()?.let {
+            ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
+        } == true) {
             "Live protected HEVC composition supports two to eight selected feeds"
         }
         require(feeds.map { it.label }.distinct().size == feeds.size &&
@@ -332,7 +334,9 @@ internal class F1DashFeedCapture(
         openedOffer: PublishedFeedRead? = null,
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
-        require(feeds.size in 2..8) {
+        require(feeds.size in 2..8 || feeds.singleOrNull()?.let {
+            ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
+        } == true) {
             "Protected archive HEVC composition supports two to eight selected feeds"
         }
         require(playbackPositionMs >= 0L) { "Archive playback position cannot be negative" }
@@ -872,7 +876,10 @@ internal class F1DashFeedCapture(
         val common = if (caps.distinct().size == 1) {
             val byLane = order.associateWith { index -> async(start = start) { source(feeds[index]) } }
             val loaded = feeds.indices.map { byLane.getValue(it).await() }
-            val size = chooseCommonHevcSize(loaded, caps.first())
+            val reservedProgramme = feeds.singleOrNull()?.let {
+                ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
+            } == true
+            val size = chooseCommonHevcSize(loaded, caps.first(), if (reservedProgramme) 2 else loaded.size)
                 ?: throw PermanentCaptureException("Selected feeds expose no common HEVC rendition within the decoder atlas")
             loaded.map { selectRepresentation(it, it.representationFor(size.first, size.second, group)) }
         } else null
@@ -950,7 +957,9 @@ internal class F1DashFeedCapture(
         capture(resolved.awaitAll()) { initialization.await() }
     }
 
-    private fun chooseCommonHevcSize(feeds: List<LoadedFeed>, manualHeight: Int?): Pair<Int, Int>? {
+    private fun chooseCommonHevcSize(
+        feeds: List<LoadedFeed>, manualHeight: Int?, codedSlots: Int = feeds.size,
+    ): Pair<Int, Int>? {
         val common = feeds.map { loaded ->
             loaded.usable
                 .map { it.format.width to it.format.height }
@@ -961,7 +970,7 @@ internal class F1DashFeedCapture(
             if (feeds.all { loaded -> loaded.usable.any { it.format.height == manualHeight } } &&
                 common.none { it.second == manualHeight })
                 throw PermanentCaptureException("Requested ${manualHeight}p feeds have incompatible advertised geometries or capture bounds")
-            return HevcArchiveRenditionPlan.chooseManual(common, manualHeight, minimumVideoHeight, feeds.size, 4096)
+            return HevcArchiveRenditionPlan.chooseManual(common, manualHeight, minimumVideoHeight, codedSlots, 4096)
         }
         // Existing hard capture bounds and compatibility remain authoritative.
         // A soft Auto preference only applies to the common route.
@@ -970,8 +979,8 @@ internal class F1DashFeedCapture(
             loaded.usable
                 .map { Triple(it.format.width, it.format.height, it.format.bitrate) }
         }) else emptyMap()
-        return if (maximumVideoHeight <= 1080 || minimumVideoHeight > 0 || preferred != null || autoBandwidthBps != null)
-            HevcArchiveRenditionPlan.choose(common, preferred ?: maximumVideoHeight, minimumVideoHeight, feeds.size, 4096,
+        return if (codedSlots != feeds.size || maximumVideoHeight <= 1080 || minimumVideoHeight > 0 || preferred != null || autoBandwidthBps != null)
+            HevcArchiveRenditionPlan.choose(common, preferred ?: maximumVideoHeight, minimumVideoHeight, codedSlots, 4096,
                 costs, autoBandwidthBps)
         else common.maxWithOrNull(compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first })
     }
