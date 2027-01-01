@@ -20826,9 +20826,9 @@ class AppState(
         if (protectedCompositionHost != null || castingActive || castBusy || castPlaybackHandedOff ||
             externalDisplayActive || externalDisplayRequested) return false
         val programme = tiles.singleOrNull() ?: return false
-        val feed = programme.feed
-        return programme.contentId == contentId && programme.audible && feed.sourceStream.licenseUrl != null &&
-            feed.hasRenderedFirstFrame && feed.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1
+        // Decoder counters are transient during startup, buffering and codec recovery.
+        // The selected programme still owns playback through those transitions.
+        return programme.contentId == contentId && programme.audible && programme.feed.sourceStream.licenseUrl != null
     }
 
     private fun retainsProtectedProgrammeOnRemoval(content: Long, retiring: List<Tile>): Boolean =

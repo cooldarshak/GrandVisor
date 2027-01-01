@@ -4673,7 +4673,13 @@ class ProductionWiringTests(unittest.TestCase):
 
     def test_first_protected_camera_refuses_before_decoder_handoff(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
-        self.assertIn("private fun hasStandaloneProtectedProgramme(contentId: Long)", sender)
+        owner = sender.split("private fun hasStandaloneProtectedProgramme(contentId: Long)", 1)[1].split(
+            "private fun retainsProtectedProgrammeOnRemoval(", 1
+        )[0]
+        self.assertIn("programme.feed.sourceStream.licenseUrl != null", owner)
+        self.assertIn("castPlaybackHandedOff", owner)
+        self.assertNotIn("hasRenderedFirstFrame", owner)
+        self.assertNotIn("activeVideoDecoderCount", owner)
         batch = sender.split("internal fun applyPickedFeedBatch(", 1)[1]
         self.assertLess(batch.index("hasStandaloneProtectedProgramme(contentId)"), batch.index("val rebaseOwner"))
         addition = sender.split("private fun addFeeds(", 1)[1]
