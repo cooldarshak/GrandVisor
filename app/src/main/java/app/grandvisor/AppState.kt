@@ -31671,16 +31671,14 @@ class AppState(
                 // Coalesce same-turn choices before checking receiver ownership.
                 kotlinx.coroutines.yield()
                 val ready = kotlinx.coroutines.withTimeoutOrNull(remaining()) {
-                    while (sameOwner() && (castBusy || castReplacementPending)) {
-                        // Wake on observable changes. Retirement of a native owner
-                        // can finish without changing Compose state.
-                        if (!castBusy && retainedLocalLoad == null) kotlinx.coroutines.delay(100L)
-                        else kotlinx.coroutines.withTimeoutOrNull(500L) {
-                            androidx.compose.runtime.snapshotFlow { !castBusy && retainedLocalLoad == null }
-                                .first { it }
-                        }
-                    }
-                    sameOwner()
+                    app.grandvisor.cast.awaitCastQualityAdmission(
+                        ownerChanges = androidx.compose.runtime.snapshotFlow {
+                            sameOwner() to (!castBusy && retainedLocalLoad == null)
+                        },
+                        retirementWake = castSceneWake,
+                        sameOwner = ::sameOwner,
+                        transitionPending = { castBusy || castReplacementPending }
+                    )
                 }
                 if (ready == null && sameOwner()) {
                     message = "The TV quality transition has not finished. Retry Cast to apply the selected quality."

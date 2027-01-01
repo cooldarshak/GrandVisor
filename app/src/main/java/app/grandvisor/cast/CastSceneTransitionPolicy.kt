@@ -1,6 +1,9 @@
 package app.grandvisor.cast
 
 import app.grandvisor.scene.VideoScene
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 /** The receiver accepts new authenticated source geometry without changing feed identity. */
 internal object CastSceneTransitionPolicy {
@@ -67,3 +70,19 @@ internal object BakedQualityTransitionPolicy {
     ): Boolean = !preparing && installedArchive != null && installedArchive !== previousArchive &&
         firstFrame && activeDecoders == 1 && playing
 }
+
+
+/** Retirement callbacks can wake a request but only the live owner and
+ * inventory can admit it. Compose signals cover selection and busy state. */
+internal suspend fun awaitCastQualityAdmission(
+    ownerChanges: Flow<Pair<Boolean, Boolean>>,
+    retirementWake: Flow<Long>,
+    sameOwner: () -> Boolean,
+    transitionPending: () -> Boolean,
+): Boolean = ownerChanges.combine(retirementWake) { _, _ ->
+    when {
+        !sameOwner() -> false
+        !transitionPending() -> true
+        else -> null
+    }
+}.first { it != null } == true

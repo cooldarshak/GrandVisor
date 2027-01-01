@@ -5,6 +5,7 @@ import app.grandvisor.scene.VideoSourceRect
 import app.grandvisor.scene.VideoWindow
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.async
 
 class CastSceneTransitionPolicyTest {
     private fun scene(width: Int, height: Int) = VideoScene(1920f, 1080f,
@@ -133,6 +134,28 @@ class CastSceneTransitionPolicyTest {
 }
 
 class BakedQualityTransitionPolicyTest {
+    @Test fun retirementWakeOnlyAdmitsTheCurrentOwnerAfterTheInventoryClears() = kotlinx.coroutines.runBlocking {
+        val ownerChanges = kotlinx.coroutines.flow.MutableStateFlow(true to false)
+        val wake = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        var sameOwner = true
+        var pending = true
+        suspend fun await() = awaitCastQualityAdmission(ownerChanges,wake,{ sameOwner },{ pending })
+
+        val retired = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { await() }
+        wake.value++
+        kotlinx.coroutines.yield()
+        assertFalse(retired.isCompleted)
+        pending = false
+        wake.value++
+        kotlinx.coroutines.withTimeout(1_000L) { assertTrue(retired.await()) }
+
+        pending = true
+        val replaced = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { await() }
+        sameOwner = false
+        ownerChanges.value = false to true
+        kotlinx.coroutines.withTimeout(1_000L) { assertFalse(replaced.await()) }
+    }
+
     @Test fun waitsForReplacementArchiveAndItsOwnReadyDecoder() {
         val previous = Any()
         val installed = Any()
