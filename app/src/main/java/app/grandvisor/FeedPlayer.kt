@@ -3635,6 +3635,7 @@ class FeedPlayer(
     /** Try one in-place, time-qualified crop change. A false result leaves
      * ownership with the caller for its normal validated replacement path.
      * The player, surface, media item, audio and codec input ID never change. */
+    /** [requestIsCurrent] is read on the I/O dispatcher under the DASH source lock. */
     internal suspend fun tryRollingCrop(
         window: ProtectedHevcLiveComposition.OutputWindow,
         pssh: ByteArray?,
@@ -3643,9 +3644,11 @@ class FeedPlayer(
         next: app.grandvisor.scene.InstalledAtlasDescriptor,
         submitted: app.grandvisor.scene.VideoScene,
         target: app.grandvisor.scene.VideoScene,
+        requestIsCurrent: () -> Boolean = { true },
         onPublished: () -> Unit = {},
         validate: () -> Unit,
     ): Boolean {
+        val caller = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val source = protectedLiveDashSource ?: return false
         if (!canKeepRollingVideoRole(current, clear)) return false
         val boundary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -3662,7 +3665,7 @@ class FeedPlayer(
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     published = source.publishAtBoundary(window, pssh, boundary) {
-                        protectedLiveDashSource === source &&
+                        caller?.isActive != false && requestIsCurrent() && protectedLiveDashSource === source &&
                             fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)
                     }
                 }

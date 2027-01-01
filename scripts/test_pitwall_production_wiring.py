@@ -4945,6 +4945,8 @@ class ProductionWiringTests(unittest.TestCase):
                         crop.index("published = source.publishAtBoundary"))
         self.assertLess(crop.index("published = source.publishAtBoundary"),
                         crop.index("if (published) onPublished()"))
+        self.assertIn("requestIsCurrent = handoffRequest::current", cut)
+        self.assertIn("caller?.isActive != false && requestIsCurrent()", crop)
         self.assertLess(crop.index("if (published) onPublished()"), crop.index("return published"))
         self.assertLess(cut.index("submittedDescriptor() !== replacement"),
                         cut.index("playbackWork.beginRollingRefreshRetirement(captureTicket)"))

@@ -20531,8 +20531,10 @@ class AppState(
                                 val correlation = host.feed.sceneCodecCorrelation
                                 val after = correlation.latestSubmittedFrame()?.latchNs ?: 0L
                                 compositionHandoffOwner = capture
-                                check(requireNotNull(request).current() && host.feed.tryRollingCrop(
+                                val handoffRequest = requireNotNull(request)
+                                check(handoffRequest.current() && host.feed.tryRollingCrop(
                                     outputWindow, pssh, false, incumbent.descriptor, replacement, submitted, nextScene,
+                                    requestIsCurrent = handoffRequest::current,
                                     onPublished = {
                                         published = true
                                         liveInstallAttempted = true
