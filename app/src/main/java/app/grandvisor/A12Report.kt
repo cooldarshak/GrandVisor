@@ -532,7 +532,7 @@ internal object A12Report {
                 if (!coverage.include(checkpoint)) continue
                 val serial = java.util.UUID.fromString(checkpoint.getString("id")).toString()
                 val prefix = "runs/$serial-${checkpoint.optInt("part")}/"
-                val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build sourceSha seed state restored frames single round candidate")
+                val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build sourceSha content main seed state restored frames single round candidate")
                     .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
                     .put("progressiveScope","MEDIA3_COMPLETE_FIRST_UNIT")
                     .put("progressiveClock","ELAPSED_REALTIME_MS")
@@ -554,7 +554,7 @@ internal object A12Report {
                     val name = "events-$index.jsonl"
                     logs.put(name)
                     write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery")
+                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
                             .put("report",row.optJSONObject("report")).put("run",serial).toString()
                     })
                 }

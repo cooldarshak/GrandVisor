@@ -33,6 +33,59 @@ internal object A12Campaign {
         if (start<0 || positionUs !in start until end || end-start>512_000_000L) return null
         return ((positionUs-start)*frames/(end-start)).toInt()
     }
+
+    /** Recheck the indexed position immediately before a scripted Apply.
+     * Finding an eligible phase earlier in setup is not dispatch evidence. */
+    fun recordEntryAtIntent(row: JSONObject, positionMs: Long, entry: Triple<Long,Long,Int>?,
+                            expectedPhase: Int? = null, expectedFrames: Int? = null): Boolean {
+        val now = positionMs.takeIf { it in 0..Long.MAX_VALUE / 1_000L }?.times(1_000L)
+        val actual = if (entry != null && now != null && (expectedFrames == null || entry.third == expectedFrames))
+            phaseAt(now,entry,entry.third,settled = true) else null
+        for (key in listOf("entryUs","entryEndUs","entryFrames","offsetUs","actualPhase")) row.remove(key)
+        row.put("phaseIndexed",entry != null).put("phaseReady",actual != null &&
+            (expectedPhase == null || actual == expectedPhase))
+        if (entry != null && now != null && actual != null)
+            row.put("entryUs",entry.first).put("entryEndUs",entry.second).put("entryFrames",entry.third)
+                .put("offsetUs",now-entry.first).put("actualPhase",actual)
+        return expectedPhase == null || actual == expectedPhase
+    }
+
+    fun comparisonContext(row: JSONObject): JSONArray? {
+        val epoch = row.optLong("networkEpoch",-1)
+        val programme = row.optInt("programmeHeight",-1)
+        val thermal = row.optInt("thermal",-1)
+        if (epoch < 0 || programme <= 0 || thermal < 0 || row.optInt("decoders") != 1 ||
+            row.optString("process") != "WARM" || row.optInt("speedMilli") != 1_000 ||
+            row.optString("map").isBlank() || row.opt("tower") !is Boolean) return null
+        return JSONArray(listOf(epoch,programme,thermal,row.optString("map"),row.getBoolean("tower")))
+    }
+
+    fun verifiedDispatchPhase(row: JSONObject): Int? {
+        val start = row.optLong("entryUs",-1)
+        val end = row.optLong("entryEndUs",-1)
+        val frames = row.optInt("entryFrames")
+        val position = row.optLong("positionMs",-1)
+        if (row.opt("phaseIndexed") != true || row.opt("phaseReady") != true ||
+            position !in 0..Long.MAX_VALUE / 1_000L) return null
+        val now = position*1_000L
+        val actual = phaseAt(now,Triple(start,end,frames),frames,settled = true) ?: return null
+        return actual.takeIf { row.optInt("actualPhase",-1)==it && row.optLong("offsetUs",-1)==now-start }
+    }
+
+    fun residentPairKey(row: JSONObject): String? {
+        val environment = comparisonContext(row) ?: return null
+        val entry = row.optLong("entryUs",-1)
+        val end = row.optLong("entryEndUs",-1)
+        val frames = row.optInt("entryFrames")
+        val phase = verifiedDispatchPhase(row) ?: return null
+        val driver = row.optString("driver")
+        val actual = row.optInt("actualHeight")
+        val requested = row.optInt("requestedHeight",-1)
+        if (driver.isBlank() || driver != row.optString("actualDriver") ||
+            actual <= 0 || requested < 0 || requested != 0 && requested != actual || row.optInt("feedCount") != 2)
+            return null
+        return JSONArray(listOf(entry,end,frames,phase,driver,actual,requested)).put(environment).toString()
+    }
     // An unseen camera is only a candidate. Qualification still requires
     // the complete network chain and body provenance from the displayed lane.
     fun isolateCold(c:A12Case) = c.experiment=="E3" && c.arm=="COLD" && !c.director
@@ -71,12 +124,15 @@ internal object A12Campaign {
         val driver=row.optString("driver")
         val actual=row.optInt("actualHeight")
         val requested=row.optInt("requestedHeight",-1)
+        val environment = comparisonContext(row) ?: return "UNPAIRED_READINESS"
+        val phase = verifiedDispatchPhase(row) ?: return "UNPAIRED_READINESS"
         if (!comparable || a7.opt("senderOnly")!=false || report.optInt("dropped")!=0 ||
             row.optInt("feedCount")!=2 || !run.has("matchedDriver") || driver.toIntOrNull()!=run.optInt("matchedDriver",-1) ||
-            driver!=row.optString("actualDriver") || actual<=0 || requested<0 || requested>0 && actual!=requested ||
-            row.optString("map").isBlank() || row.opt("tower") !is Boolean) return "UNPAIRED_READINESS"
-        val signature=JSONArray(listOf(driver,actual,requested,row.optString("map"),row.getBoolean("tower"),
-            readiness,origin,history,a7.optString("missingAtApply"))).toString()
+            driver!=row.optString("actualDriver") || actual<=0 || requested<0 || requested>0 && actual!=requested)
+            return "UNPAIRED_READINESS"
+        val signature=JSONArray(listOf(driver,actual,requested,readiness,origin,history,a7.optString("missingAtApply"),
+            row.optLong("entryUs"),row.optLong("entryEndUs"),row.optInt("entryFrames"),phase))
+            .put(environment).toString()
         if (!run.has("matchedInputs")) run.put("matchedInputs",signature)
         return if (run.optString("matchedInputs")==signature) null else "UNPAIRED_READINESS"
     }
@@ -348,7 +404,8 @@ internal class A12Journal(private val folder: File) {
     }
     companion object {
         private const val LIMIT = 4L*1024*1024
-        private val PART_OWNER_FIELDS = listOf("surface", "route", "secure", "live", "remote", "ownerMode", "device", "session")
+        private val PART_OWNER_FIELDS = listOf("surface", "route", "secure", "live", "remote", "ownerMode", "device", "session",
+            "content", "main")
     }
 }
 

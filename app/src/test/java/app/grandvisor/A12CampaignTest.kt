@@ -301,6 +301,10 @@ class A12CampaignTest {
     private fun matchedRow() = JSONObject().put("driver","44").put("actualDriver","44")
         .put("actualHeight",540).put("requestedHeight",540).put("feedCount",2).put("positionMs",30000L)
         .put("map","OFF").put("tower",false).put("origin","COLD")
+        .put("networkEpoch",7L).put("programmeHeight",1080).put("thermal",0).put("decoders",1)
+        .put("process","WARM").put("speedMilli",1000)
+        .put("entryUs",30000000L).put("entryEndUs",31920000L).put("entryFrames",96)
+        .put("phaseIndexed",true).put("phaseReady",true).put("actualPhase",0).put("offsetUs",0L)
         .put("report",JSONObject().put("a7",JSONObject().put("category","FRESH_NETWORK")
             .put("senderOnly",false).put("missingAtApply","MASTER").put("bodyHistory","UNSEEN_IN_EPOCH")))
 
@@ -338,6 +342,32 @@ class A12CampaignTest {
         a7.put("category","FRESH_NETWORK")
         row.put("actualHeight",360)
         assertEquals("UNPAIRED_READINESS",A12Campaign.matchedGap(run,row,false,false))
+    }
+
+    @Test fun compareResidentAndMetadataAtTheSameObservedEntryAndProgrammeConditions() {
+        val baseline = matchedRow()
+        val key = requireNotNull(A12Campaign.residentPairKey(baseline))
+        val withinFrame = JSONObject(baseline.toString()).put("positionMs",30010L).put("offsetUs",10000L)
+        assertEquals(key,A12Campaign.residentPairKey(withinFrame))
+        assertNull(A12Campaign.residentPairKey(JSONObject(baseline.toString()).put("offsetUs",1L)))
+        assertNull(A12Campaign.residentPairKey(JSONObject(baseline.toString()).apply { remove("networkEpoch") }))
+        assertTrue(key != A12Campaign.residentPairKey(JSONObject(baseline.toString()).put("networkEpoch",8L)))
+        assertTrue(key != A12Campaign.residentPairKey(JSONObject(baseline.toString()).put("programmeHeight",720)))
+    }
+
+    @Test fun aSelectedSetupPhaseMustStillBePresentAtApply() {
+        val row = JSONObject()
+        val window = Triple(30000000L,31920000L,96)
+        assertTrue(A12Campaign.recordEntryAtIntent(row,30010L,window,expectedPhase=0,expectedFrames=96))
+        row.put("positionMs",30010L)
+        assertEquals(0,A12Campaign.verifiedDispatchPhase(row))
+        assertFalse(A12Campaign.recordEntryAtIntent(row,30020L,window,expectedPhase=0,expectedFrames=96))
+        row.put("positionMs",30020L)
+        assertEquals(1,row.getInt("actualPhase"))
+        assertFalse(row.getBoolean("phaseReady"))
+        assertNull(A12Campaign.verifiedDispatchPhase(row))
+        assertFalse(A12Campaign.recordEntryAtIntent(row,30020L,null,expectedPhase=0,expectedFrames=96))
+        assertFalse(row.has("entryUs"))
     }
 
     @Test fun naturalCoverageRequiresWitnessedDriversAndSeparatesPartialPublication() {

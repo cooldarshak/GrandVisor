@@ -277,8 +277,8 @@ internal class A12Coverage(private val current: JSONObject) {
             val revokeResources = count.resources.add(row,confirmed)
             val phase = row.optInt("actualPhase",-1)
             val indexed = k.experiment=="E6" && k.phaseCount in 2..512 && phase in 0 until k.phaseCount &&
-                row.optBoolean("phaseIndexed") && row.optBoolean("phaseReady") &&
-                row.optLong("entryUs",-1) >= 0 && row.optLong("offsetUs",-1) >= 0
+                row.optInt("entryFrames")==k.phaseCount && row.optInt("phase",-1)==phase &&
+                A12Campaign.verifiedDispatchPhase(row)==phase
             val realisedPhase = phase.takeIf { indexed }
             count.update(observation,realisedPhase,1)
             val gap = failed!=null || state!="OBSERVED" || !confirmed || k.arm=="MATCHED" ||

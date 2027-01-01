@@ -7,11 +7,47 @@ import json
 DIMENSIONS = ("surface", "route", "secure", "live", "build", "sourceSha", "mode", "receiverOwned", "device", "qualification",
               "experiment", "arm", "operation", "controller", "feedCount", "readiness", "history", "injected", "phaseCount")
 CONDITIONS = ("actualDriver", "positionMs", "requestedHeight", "actualHeight", "map", "tower",
-              "thermal", "decoders", "process", "round")
+              "thermal", "decoders", "process", "round", "content", "main", "networkEpoch",
+              "programmeHeight", "speedMilli")
 
 
 def key(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def verified_phase(obs, phase):
+    if obs.get("phaseReady") is not True or obs.get("phaseIndexed") is not True:
+        return None
+    metadata = tuple(obs.get(k) for k in ("entryUs", "entryEndUs", "entryFrames", "positionMs", "offsetUs"))
+    if any(type(x) is not int or x < 0 for x in metadata) or type(phase) is not int:
+        return None
+    start, end, frames, position, offset = metadata
+    if (not 2 <= frames <= 512 or not 0 < end-start <= 512_000_000 or
+            offset != position*1000-start or not 0 <= offset < end-start or phase != offset*frames//(end-start)):
+        return None
+    return start, end, frames, phase
+
+
+def workload_key(row, conditions):
+    obs = row["observations"]
+    actual = [obs.get(k) for k in CONDITIONS]
+    if any(x is None or x == "" for x in (row["run"], row["session"], *actual)):
+        return None
+    integer_fields = ("positionMs", "content", "main", "networkEpoch", "thermal", "programmeHeight",
+                      "speedMilli", "decoders", "requestedHeight", "actualHeight", "round")
+    if (any(type(obs[k]) is not int or obs[k] < 0 for k in integer_fields) or
+            type(obs["tower"]) is not bool or obs["process"] != "WARM" or obs["decoders"] != 1 or
+            obs["speedMilli"] != 1000 or obs["programmeHeight"] <= 0 or obs["actualHeight"] <= 0):
+        return None
+    if conditions.get("live") is True:
+        return None
+    phase = row["actualPhase"]
+    if conditions.get("experiment") in ("E1", "E2", "E4", "E6"):
+        entry = verified_phase(obs, phase)
+        if entry is None:
+            return None
+        actual[CONDITIONS.index("positionMs")] = entry
+    return key([row["run"], row["session"], phase, *actual])
 
 
 def comparison(pairs):
@@ -57,17 +93,17 @@ def matched(strata):
         groups[key({d:s[d] for d in DIMENSIONS})][s["candidate"]] = s["attempts"]
     results = []
     for group, arms in sorted(groups.items()):
+        conditions = json.loads(group)
         for name in sorted(k for k in arms if isinstance(k, str) and k and k != "BASELINE"):
             blocked = Counter()
             by_case = defaultdict(lambda: defaultdict(list))
             for arm in ("BASELINE", name):
                 for r in arms.get(arm, []):
-                    obs = r["observations"]
-                    workload = [r["run"], r["session"], r["actualPhase"]] + [obs.get(k) for k in CONDITIONS]
-                    if any(x is None or x == "" for x in workload[0:2]+workload[3:]):
+                    workload = workload_key(r, conditions)
+                    if workload is None:
                         blocked["MISSING_WORKLOAD"] += 1
                         continue
-                    by_case[key(workload)][arm].append(r)
+                    by_case[workload][arm].append(r)
             metrics = defaultdict(lambda: defaultdict(list))
             for pair in by_case.values():
                 if len(pair["BASELINE"]) != 1 or len(pair[name]) != 1:
@@ -91,6 +127,6 @@ def matched(strata):
                 for field, sessions in metrics.items():
                     summary[field] = comparison([(median(v[0] for v in samples), median(v[1] for v in samples))
                                                  for samples in sessions.values()])
-            results.append(dict(json.loads(group), candidate=name, blocked=blocked,
+            results.append(dict(conditions, candidate=name, blocked=blocked,
                                 status="DESCRIPTIVE_ONLY" if summary else "INCOMPLETE", sessionMedians=summary))
     return results

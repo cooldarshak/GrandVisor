@@ -9,6 +9,7 @@ from statistics import median
 from zipfile import BadZipFile, ZipFile
 
 from a11_qualification import CELLS
+from a12_pairs import matched, verified_phase
 
 EXPERIMENTS = tuple(f"E{i}" for i in range(1, 7))
 CEILING = 700_000_000
@@ -325,7 +326,8 @@ def assess(row, remote=False):
         gaps.append("METADATA_REUSE_AND_FRESH_BODY")
     if row.get("operation") == "DIRECTOR_NATURAL" and row.get("injected") is not False:
         gaps.append("NATURAL_EVENT_UNVERIFIED")
-    if row.get("experiment") == "E6" and (not ns(row.get("actualPhase")) or not exact(row.get("phase"), row["actualPhase"])):
+    if row.get("experiment") == "E6" and (verified_phase(row, row.get("actualPhase")) is None or
+                                            not exact(row.get("phase"), row["actualPhase"])):
         gaps.append("PHASE")
     overrun = max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None
     if partial:
@@ -346,7 +348,8 @@ def assess(row, remote=False):
                     if isinstance(report.get("uiWindow"), dict) and ns(report["uiWindow"].get(k))},
                 observations={k: row[k] for k in ("round", "attemptCpuMs", "attemptWallNs", "continuity", "driver", "actualDriver", "requestedHeight", "actualHeight",
                               "positionMs", "phase", "offsetUs", "entryUs", "map", "tower", "thermal", "pssKb",
-                              "decoders", "bufferMs", "setupNs", "injected", "process", "readyNs") if k in row})
+                              "decoders", "bufferMs", "setupNs", "injected", "process", "readyNs", "entryEndUs",
+                              "entryFrames", "phaseIndexed", "phaseReady", "networkEpoch", "programmeHeight", "speedMilli") if k in row})
 
 
 def unique_keys(pairs):
@@ -418,7 +421,8 @@ def _scan(path):
                     or (cast and mode == "LOCAL")
                     or (not cast and mode in ("BAKED", "RECEIVER", "COMPOSED", "RELAY"))
                     or any(type(run[k]) is not bool for k in ("restored", "qualification", "truncated") if k in run)
-                    or any(not ns(run[k]) for k in ("build", "frames") if k in run)
+                    or any(not ns(run[k]) for k in ("build", "frames", "content") if k in run)
+                    or ("main" in run and (type(run["main"]) is not int or run["main"] < -1))
                     or any(not isinstance(run[k], str) for k in ("ownerMode", "device", "session") if k in run)):
                 raise ValueError("owner")
             rows = []
@@ -558,7 +562,8 @@ def summarize(paths):
             for run, rows in parts:
                 cell = tuple(run[k] for k in ("surface", "route", "secure", "live"))
                 source_sha = run.get("sourceSha", "UNKNOWN")
-                scope = (cell, run.get("build"), source_sha, run.get("device"), run.get("ownerMode"), run["remote"])
+                scope = (cell, run.get("build"), source_sha, run.get("device"), run.get("ownerMode"), run["remote"],
+                         run.get("content"), run.get("main"))
                 owner = scope + (run.get("session"), run["id"])
                 part = run.get("part", 0)
                 entries = []
@@ -566,6 +571,7 @@ def summarize(paths):
                     key = cell + (row["experiment"],)
                     # A relay's sender output is still not its receiving display.
                     entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"))
+                    entry["observations"].update(content=run.get("content"), main=run.get("main"))
                     session = row.get("session", run.get("session"))
                     if session and exceeds(row, "intent"):
                         identity = scope + (session, row["intent"])
@@ -685,7 +691,6 @@ def summarize(paths):
                 high = losses[counters["process"]]
                 for key in LOSS_COUNTERS:
                     high[key] = max(high[key], counters[key])
-    from a12_pairs import matched
     def cells(grid):
         return [dict(surface=s, route=r, secure=p, live=l, experiment=e, status=status)
                 for (s, r, p, l, e), status in sorted(grid.items())]

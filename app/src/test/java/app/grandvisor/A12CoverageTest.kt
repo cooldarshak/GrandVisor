@@ -158,8 +158,10 @@ class A12CoverageTest {
 
     @Test fun conflictingReceiptRevokesTimingProgrammeResourcesAndPhaseOnlyOnce() {
         fun row(id: Int, moving: Long, phase: Int) = attempt(id).apply {
-            put("experiment","E6").put("actualPhase",phase).put("phaseIndexed",true).put("phaseReady",true)
-                .put("entryUs",400L).put("offsetUs",20L).put("elapsedNs",moving-100L)
+            put("experiment","E6").put("phase",phase).put("actualPhase",phase)
+                .put("phaseIndexed",true).put("phaseReady",true).put("positionMs",1L+phase)
+                .put("entryUs",1000L).put("entryEndUs",25000L).put("entryFrames",24)
+                .put("offsetUs",phase*1000L).put("elapsedNs",moving-100L)
                 .put("continuity","Observed").put("attemptCpuMs",2L).put("attemptWallNs",100L).put("pssKb",30L)
             val report = getJSONObject("report").put("confirmedMovingNs",moving)
                 .put("uiWindow",JSONObject().put("p95Ms",10).put("frames",12)
@@ -222,8 +224,9 @@ class A12CoverageTest {
     }
 
     @Test fun phaseCoverageRequiresAnIndexedReadyEntry() {
-        fun phase(id:Int) = attempt(id).put("experiment","E6").put("actualPhase",id)
-            .put("phaseIndexed",true).put("phaseReady",true).put("entryUs",400L).put("offsetUs",20L)
+        fun phase(id:Int) = attempt(id).put("experiment","E6").put("phase",id).put("actualPhase",id)
+            .put("phaseIndexed",true).put("phaseReady",true).put("positionMs",1L+id)
+            .put("entryUs",1000L).put("entryEndUs",25000L).put("entryFrames",24).put("offsetUs",id*1000L)
         val rows = JSONArray().put(phase(1)).put(phase(2).put("phaseReady",false))
             .put(phase(3).put("phaseIndexed",false)).put(phase(4).apply { remove("entryUs") })
         val run = JSONObject().put("route","TV").put("frames",24).put("attempts",rows)

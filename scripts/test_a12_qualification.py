@@ -497,7 +497,8 @@ class PairedResourceTest(unittest.TestCase):
             attempts = []
             for session in range(6):
                 obs = dict.fromkeys(CONDITIONS, 1)
-                obs.update(continuity="Observed", attemptCpuMs=30, attemptWallNs=1000000000, pssKb=14000)
+                obs.update(continuity="Observed", attemptCpuMs=30, attemptWallNs=1000000000, pssKb=14000,
+                           process="WARM", tower=False, speedMilli=1000)
                 attempts.append(dict(run="run"+str(session), session=str(session), observations=obs,
                     uiWindow=dict(frames=40, lostReports=0, overDeadline=1, p95Ms=15, stalls100Ms=0),
                     actualPhase=None, initiated=True, gaps=[], failures=[], restored=True, state="OBSERVED",
@@ -545,3 +546,31 @@ class PairedResourceTest(unittest.TestCase):
         self.assertEqual("INCOMPLETE", result["status"])
         self.assertEqual({"UNMATCHED_OR_AMBIGUOUS": 6}, result["blocked"])
         self.assertFalse(result["sessionMedians"])
+
+    def test_indexed_arms_use_the_verified_parent_and_phase_at_dispatch(self):
+        from a12_pairs import matched
+        arms = self.strata()
+        for index, arm in enumerate(arms):
+            arm["experiment"] = "E6"
+            for r in arm["attempts"]:
+                r["actualPhase"] = 1
+                r["observations"].update(phaseIndexed=True, phaseReady=True, entryUs=1_000_000,
+                                         entryEndUs=2_920_000, entryFrames=96, positionMs=1020+index,
+                                         offsetUs=20000+index*1000)
+        result, = matched(arms)
+        self.assertEqual("DESCRIPTIVE_ONLY", result["status"])
+        victim = arms[1]["attempts"][0]["observations"]
+        victim.update(positionMs=1040, offsetUs=40000)
+        result, = matched(arms)
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertEqual(1, result["blocked"]["MISSING_WORKLOAD"])
+        self.assertFalse(result["sessionMedians"])
+
+    def test_different_programme_or_network_cannot_supply_the_missing_arm(self):
+        from a12_pairs import matched
+        for field in ("content", "main", "networkEpoch", "programmeHeight"):
+            arms = self.strata()
+            arms[1]["attempts"][0]["observations"][field] += 1
+            result, = matched(arms)
+            self.assertEqual("INCOMPLETE", result["status"])
+            self.assertFalse(result["sessionMedians"])

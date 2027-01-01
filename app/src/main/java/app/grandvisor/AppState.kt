@@ -12074,6 +12074,23 @@ class AppState(
             }
         }
 
+        private fun markCameraIntent(row: JSONObject, c: A12Case? = null, recordEntry: Boolean = false): Boolean {
+            val position = a12Position()
+            if (recordEntry || c?.experiment=="E6" || c?.arm=="MATCHED") {
+                val expected = c?.takeIf { it.experiment=="E6" && it.phase>=0 }?.phase
+                if (!A12Campaign.recordEntryAtIntent(row,position,a12Entry(position),expected,
+                        run.optInt("frames").takeIf { expected != null })) return false
+            }
+            val height = actualSourceRendition(main.feed.sourceStream.profileLabel)?.second
+            row.put("positionMs",position).put("process","WARM")
+                .put("networkEpoch",DefaultNetworkEpoch.snapshot().takeIf { it.known }?.generation)
+                .put("programmeHeight",height).put("speedMilli",(playbackSpeed*1000f).toInt())
+                .put("thermal",thermal).put("decoders",observedActiveVideoDecoders)
+                .put("map",mapMode.name).put("tower",towerOpen)
+                .put("initiated",true).put("intentNs",System.nanoTime())
+            return true
+        }
+
         private suspend fun attempt(c:A12Case, row:JSONObject, title:String): String {
             if (!waitFor { settled() }) return "SETUP_TIMEOUT"
             val previous=tiles.filter { it!==main }.map { it.channel }
@@ -12269,21 +12286,14 @@ class AppState(
             if (c.arm=="MATCHED" && !output.live && !output.remote && !run.has("matchedPosition"))
                 run.put("matchedPosition",a12Position())
             if (c.director) return director(c,row,additions,title)
-            if (paired) {
-                val position=a12Position()
-                if (!run.has("pairedPosition")) run.put("pairedPosition",position)
-                a12Entry()?.let { (start,end,frames) ->
-                    val offset=position*1000L-start
-                    if (offset>=0 && offset<end-start) row.put("entryUs",start)
-                        .put("offsetUs",offset).put("actualPhase",(offset*frames/(end-start)).toInt())
-                }
-            }
             val before=latestSelectionId
             val draft=FeedPicker(content,"Camera timing",output.live)
             draft.channels=channelsFor(main)
             picker=draft
             try {
-                row.put("initiated",true).put("intentNs",System.nanoTime()).put("positionMs",a12Position())
+                if (!markCameraIntent(row,c,recordEntry = paired)) return "INDEX_OR_PHASE_CHANGED_BEFORE_APPLY"
+                if (paired && !run.has("pairedPosition") && !output.live && owner=="LOCAL")
+                    run.put("pairedPosition",row.optLong("positionMs",-1L))
                 removals.forEach { togglePick(it) }
                 additions.forEach { togglePick(it) }
                 if (draft.selected.toSet()!=additions.toSet() || draft.removing.toSet()!=removals.toSet())
@@ -12310,8 +12320,8 @@ class AppState(
                 picker=sheet
                 try {
                     used.add(channel)
-                    record.put("driver",channel.racingNumber.toString()).put("initiated",true)
-                        .put("intentNs",System.nanoTime())
+                    record.put("driver",channel.racingNumber.toString())
+                    markCameraIntent(record)
                     removed.forEach { togglePick(it.channel) }
                     togglePick(channel)
                     if (sheet.selected.singleOrNull()!=channel || sheet.removing.size!=removed.size) return null
@@ -12533,8 +12543,8 @@ class AppState(
                         if (directorPitEnabled()) directorPitVisits.map { it.driver } else emptyList()
                     val offered=drivers.filter { it.racingNumber.toString() in eligible }
                     if (offered.isEmpty()) return
-                    row.put("initiated",true).put("intentNs",System.nanoTime()).put("positionMs",a12Position())
-                        .put("driver",offered.joinToString(",") { it.racingNumber.toString() })
+                    markCameraIntent(row,c)
+                    row.put("driver",offered.joinToString(",") { it.racingNumber.toString() })
                     used.addAll(offered)
                 }
                 val found=kotlinx.coroutines.withTimeoutOrNull(if (injected) 15000L else 45000L) {
@@ -12552,8 +12562,7 @@ class AppState(
                                 staleSuppressed=op=="DIRECTOR_STALE"
                                 return@withTimeoutOrNull false
                             }
-                            if (!row.optBoolean("initiated")) row.put("initiated",true).put("intentNs",System.nanoTime())
-                                .put("positionMs",a12Position())
+                            if (!row.optBoolean("initiated")) markCameraIntent(row,c)
                             val epoch=hudClockEpoch
                             applyDirectorCoverageTick(epoch,time,shots,false,pits)
                             if (pits!=null) applyDirectorPitTick(epoch,pits)
@@ -12681,9 +12690,8 @@ class AppState(
                     }
                 }
                 val pairable=row.optString("experiment") in setOf("E1","E2") && row.optString("operation")=="ADD"
-                val pairKey=if (pairable && !output.live && row.has("actualPhase") && row.optInt("actualHeight")>0)
-                    listOf("entryUs","actualPhase","driver","actualHeight","requestedHeight","feedCount","tower","map")
-                        .joinToString("|") { row.optString(it) } else null
+                val pairKey=if (pairable && !output.live && owner=="LOCAL") A12Campaign.residentPairKey(row)
+                    else null
                 if (pairable && pairKey!=null && proof?.qualifiedCount==1 && !run.has("pairedProof"))
                     run.put("pairedProof",pairKey)
                 val natural=if (row.optString("operation")=="DIRECTOR_NATURAL")
