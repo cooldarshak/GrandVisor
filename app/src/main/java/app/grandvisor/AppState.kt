@@ -22451,28 +22451,41 @@ class AppState(
             fun needsTiming(id: Long) = timingContentId != id || timing == null && timingWork.timingJob?.isActive != true
             if (startupProgramme != null) {
                 // Keep optional offer and timing work off the cold startup path.
+                val source = startupProgramme.feed
+                fun currentStartup() = currentAddition() && tiles.singleOrNull() === startupProgramme &&
+                    startupProgramme.feed === source && (archiveCompositionStarting || source.archiveVideoGraph != null) &&
+                    !(settings.decoderMode == DecoderMode.SINGLE &&
+                        playbackDecoderPreference == DecoderMode.MULTIPLE && matchesOrdinaryAvcArchive())
+                fun programmeReady(): Boolean {
+                    val presentation = hasClearStartupPresentation()
+                    val programme = runningClearProgramme(contentId, allowDirectorOutput = presentation)
+                    if (programme !== source) return false
+                    val player = programme.playerOrNull ?: return false
+                    val generation = programme.installedArchiveAtlas?.generation
+                    val outputReady = if (presentation) externalProgrammeFrameReady(startupProgramme)
+                        else generation != null && submittedClearScene?.atlasGeneration == generation
+                    return app.grandvisor.tiled.archiveStartupCanRestoreCameras(outputReady,
+                        !programme.recoveringProgramme && programme.programmeAudioReady(mutedAll),
+                        observedActiveVideoDecoders, player.totalBufferedDuration, player.playbackParameters.speed)
+                }
                 val ready = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                    while (selectionTransitions.isPending(transition) &&
-                        tiles.singleOrNull() === startupProgramme && startupProgramme.audible &&
-                        clearProgrammeStartupOutputAllowed() && !inPip && !benchmarkSeekPending) {
-                        if (settings.decoderMode == DecoderMode.SINGLE &&
-                            playbackDecoderPreference == DecoderMode.MULTIPLE && matchesOrdinaryAvcArchive()) {
-                            return@withTimeoutOrNull false
+                    while (currentStartup()) {
+                        val player = source.playerOrNull
+                        if (player == null) {
+                            // Descriptor materialization has no player events yet.
+                            kotlinx.coroutines.withTimeoutOrNull(100L) {
+                                androidx.compose.runtime.snapshotFlow { !currentStartup() || source.playerOrNull != null }
+                                    .first { it }
+                            }
+                            continue
                         }
-                        if (!currentAddition()) return@withTimeoutOrNull false
-                        val presentation = hasClearStartupPresentation()
-                        val programme = runningClearProgramme(contentId, allowDirectorOutput = presentation)
-                        if (programme != null && programme === startupProgramme.feed) {
-                            val generation = programme.installedArchiveAtlas?.generation
-                            val outputReady = if (presentation) externalProgrammeFrameReady(startupProgramme)
-                                else generation != null && submittedClearScene?.atlasGeneration == generation
-                            if (app.grandvisor.tiled.archiveStartupCanRestoreCameras(outputReady,
-                                    !programme.recoveringProgramme && programme.programmeAudioReady(mutedAll),
-                                    observedActiveVideoDecoders, programme.player.totalBufferedDuration,
-                                    programme.player.playbackParameters.speed)) return@withTimeoutOrNull true
-                        }
-                        if (!archiveCompositionStarting && startupProgramme.feed.archiveVideoGraph == null) break
-                        kotlinx.coroutines.delay(25L)
+                        fun ownsClock() = currentStartup() && source.playerOrNull === player && player.playerError == null
+                        if (PreparedTimelineAwaiter.awaitClock(
+                                player, budgetMs = 30_000L, recheckMs = 100L, current = ::ownsClock,
+                                stateChanges = androidx.compose.runtime.snapshotFlow { !ownsClock() || programmeReady() },
+                                ready = ::programmeReady,
+                            )) return@withTimeoutOrNull true
+                        if (source.playerOrNull === player) break
                     }
                     false
                 }
