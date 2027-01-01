@@ -4935,6 +4935,17 @@ class ProductionWiringTests(unittest.TestCase):
 
         cut = live.split("if (firstReservedEdit) {", 2)[-1].split("} else {", 1)[0]
         self.assertLess(cut.index("host.feed.tryRollingCrop("), cut.index("submittedDescriptor() !== replacement"))
+        callback = cut.split("onPublished = {", 1)[1].split("validateLiveSelection()", 1)[0]
+        self.assertLess(callback.index("published = true"), callback.index("liveInstallAttempted = true"))
+        self.assertIn("if (playbackWork.ownsCapture(captureTicket))", callback)
+        self.assertIn("playbackWork.claimCameraHandoff(captureTicket)", callback)
+        crop = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt").split(
+            "internal suspend fun tryRollingCrop(", 1)[1].split("private fun captureRollingProgrammeClock(", 1)[0]
+        self.assertLess(crop.index("withContext(kotlinx.coroutines.NonCancellable)"),
+                        crop.index("published = source.publishAtBoundary"))
+        self.assertLess(crop.index("published = source.publishAtBoundary"),
+                        crop.index("if (published) onPublished()"))
+        self.assertLess(crop.index("if (published) onPublished()"), crop.index("return published"))
         self.assertLess(cut.index("submittedDescriptor() !== replacement"),
                         cut.index("playbackWork.beginRollingRefreshRetirement(captureTicket)"))
         self.assertIn("correlation.awaitTimedSubmissionAfter(latch, generation)", cut)

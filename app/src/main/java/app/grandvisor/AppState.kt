@@ -20532,14 +20532,17 @@ class AppState(
                                 val after = correlation.latestSubmittedFrame()?.latchNs ?: 0L
                                 compositionHandoffOwner = capture
                                 check(requireNotNull(request).current() && host.feed.tryRollingCrop(
-                                    outputWindow, pssh, false, incumbent.descriptor, replacement, submitted, nextScene
+                                    outputWindow, pssh, false, incumbent.descriptor, replacement, submitted, nextScene,
+                                    onPublished = {
+                                        published = true
+                                        liveInstallAttempted = true
+                                        if (playbackWork.ownsCapture(captureTicket))
+                                            playbackWork.claimCameraHandoff(captureTicket)
+                                    },
                                 ) {
                                     validateLiveSelection()
                                     requireDirectorProgramme()
                                 }) { "The first camera missed the unserved protected boundary" }
-                                published = true
-                                liveInstallAttempted = true
-                                playbackWork.claimCameraHandoff(captureTicket)
                                 var latch = after
                                 while (correlation.atlasFence.submittedDescriptor() !== replacement) {
                                     if (!playbackWork.ownsCapture(captureTicket) || protectedCompositionHost !== host)

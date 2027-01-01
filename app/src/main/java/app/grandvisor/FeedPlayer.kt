@@ -3643,6 +3643,7 @@ class FeedPlayer(
         next: app.grandvisor.scene.InstalledAtlasDescriptor,
         submitted: app.grandvisor.scene.VideoScene,
         target: app.grandvisor.scene.VideoScene,
+        onPublished: () -> Unit = {},
         validate: () -> Unit,
     ): Boolean {
         val source = protectedLiveDashSource ?: return false
@@ -3665,6 +3666,9 @@ class FeedPlayer(
                             fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)
                     }
                 }
+                // The resource store already owns the suffix. Register that
+                // ownership before cancellation returns control to the caller.
+                if (published) onPublished()
             }
             if (published && DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "A11_ROLLING_CROP firstUs=${boundary.presentationTimeUs} group=${boundary.sequenceNumber} state=PUBLISHED")
