@@ -727,6 +727,8 @@ class AppState(
         val binding = bindingFor(atlas) ?: return false
         return tiles.all { binding.tiles.source(it.id, it.feed.sourceStream.profileLabel) != null }
     }
+    private data class ProtectedLiveBoundary(val originMs: Long, val endUs: Long, val nextSequence: Long)
+
     private data class ProtectedRollingScene(
         val descriptor: app.grandvisor.scene.InstalledAtlasDescriptor,
         val layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout,
@@ -737,6 +739,7 @@ class AppState(
         var submitted: app.grandvisor.scene.VideoScene? = null
         var crop: RollingCrop? = null
         var publication: CameraPublication? = null
+        var liveBoundary: ProtectedLiveBoundary? = null
         val publishedLayout get() = crop?.layout ?: layout
         val sourceLabels: List<String> get() = descriptor.sourceLabels
     }
@@ -20010,7 +20013,7 @@ class AppState(
             reserveProgramme && !liveSelectionSharesOffer(contentId, sessionTiles.map { it.feed.sourceStream })) return false
         logStitchingEngine(NativeStitchingSelection.Path.LIVE)
         startRealF1DashCapture(contentId, labels, retainedOutput = output, reserveProgramme = reserveProgramme)
-        return true
+        return !reserveProgramme || reservedArchiveStartupOwner?.let { it === playbackWork.capture } == true
     }
 
     /**
@@ -20097,12 +20100,15 @@ class AppState(
             it.sourceLabels.size == 1 && it.encodedSlots == 2
         } == true && retainedHost === detachedProtectedVideoHost()
         if (firstReservedEdit && (directorEdit == null || liveDraft.size != 1 || retiring.isNotEmpty())) return
-        val reservedNextSequence = if (firstReservedEdit) {
-            retainedFeed?.nextRollingSequence(previousScene?.descriptor?.codecFormatId) ?: return
+        val reservedBoundary = if (firstReservedEdit) {
+            val scene = previousScene ?: return
+            val boundary = scene.liveBoundary ?: return
+            if (retainedFeed?.nextRollingSequence(scene.descriptor.codecFormatId) != boundary.nextSequence) return
+            boundary
         } else null
-        val priorDashCapture = playbackWork.capture as? F1DashFeedCapture
-        val reservedLiveOrigin = if (firstReservedEdit) priorDashCapture?.publishedLiveSuccessorOriginMs ?: return else null
-        val reservedStartUs = if (firstReservedEdit) priorDashCapture?.liveEdgeSuccessorTiming?.endUs ?: return else null
+        val reservedNextSequence = reservedBoundary?.nextSequence
+        val reservedLiveOrigin = reservedBoundary?.originMs
+        val reservedStartUs = reservedBoundary?.endUs
 
         val overlap = retainLive && playbackWork.canRefreshInstalled() && hasProtectedCaptureSlot()
         var liveInstallAttempted=false
@@ -20162,14 +20168,24 @@ class AppState(
         val group = "live-content-$contentId-${java.util.UUID.randomUUID()}"
         val reservedVideo = reservedAudio?.let(::createDetachedProtectedVideoHost)
         var reservedVideoInstalled = false
+        var reservedReleaseAttempted = false
+        fun retireReservedVideo() {
+            val owner = reservedVideo?.feed ?: return
+            if (reservedReleaseAttempted || owner.terminalPlayerReleased) return
+            reservedReleaseAttempted = true
+            retirePlaybackOwners(listOf(owner), { it.release() }) { error ->
+                android.util.Log.w("GrandVisorSingleDecoder", "RESERVED_LIVE_VIDEO_RELEASE_FAILED type=${error.javaClass.simpleName}")
+            }
+        }
         val captureTicket=playbackWork.prepareCapture(capture, refreshInstalled = overlap) {
             try { liveHistory?.close() }
             finally { ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true) }
         }
         if (!playbackWork.ownsCapture(captureTicket)) {
-            reservedVideo?.feed?.release()
+            retireReservedVideo()
             return
         }
+        if (reservedVideo != null) reservedArchiveStartupOwner = capture
         val host = reservedVideo ?: retainedHost ?: selectedTiles.firstOrNull { !it.audible } ?: selectedTiles.first()
         val audioTile = reservedAudio ?: retainedAudio ?: selectedTiles.firstOrNull { it !== host && it.audible }
         if (audioTile != null && host.audible) setAudio(audioTile)
@@ -20226,13 +20242,15 @@ class AppState(
         val launched = playbackWork.launchCapture(scope,captureTicket, onRetirementFailure = {
             retireLiveDirectorDraft()
             archiveCompositionStarting = false
-            if (reservedAudio != null && tiles.singleOrNull() === reservedAudio)
+            if (reservedArchiveStartupOwner === capture) reservedArchiveStartupOwner = null
+            if (reservedAudio != null && tiles.singleOrNull() === reservedAudio && observedActiveVideoDecoders == 0)
                 resumeLocalSingleFallback(selectedTiles, reservedAudio)
             singleDecoderFailure = "Previous composition resources could not be retired safely. Restart Pitwall before retrying single decoder."
             message = singleDecoderFailure
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
         }, onCompletion = {
-            if (!reservedVideoInstalled) reservedVideo?.feed?.release()
+            if (reservedArchiveStartupOwner === capture) reservedArchiveStartupOwner = null
+            if (!reservedVideoInstalled) retireReservedVideo()
         }) {
             var lastMessage: String? = null
             var expandedVerifiedGeometry: app.grandvisor.tiled.ProtectedHevcSceneGeometry.DecoderRequirements? = null
@@ -20240,6 +20258,7 @@ class AppState(
             var firstFrameDeadline:Long?=null
             fun recoverLiveOwner(){
                 if(playbackWork.capture!==capture)return
+                if (reservedArchiveStartupOwner === capture) reservedArchiveStartupOwner = null
                 if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                 if(compositionHandoffOwner===capture)compositionHandoffOwner=null
                 if(canRestoreRetainedLive()&&!liveInstallAttempted){
@@ -20253,7 +20272,12 @@ class AppState(
                 if(liveInstallAttempted||composedPlaybackStarted){
                     if(protectedCompositionHost!=null)
                         stopProtectedCompositionPresentation(keepSourceVideoDisabled=true)
-                    else host.feed.stopProtectedComposedPlayback(playWhenReady=false,enableVideo=false)
+                    else if (reservedVideo == null)
+                        host.feed.stopProtectedComposedPlayback(playWhenReady=false,enableVideo=false)
+                }
+                if (reservedVideo != null) {
+                    if (!reservedVideoInstalled) retireReservedVideo()
+                    if (!reservedVideo.feed.terminalPlayerReleased) return
                 }
                 // Never admit another decoder while a different retired source
                 // still reports an active codec. The ordinary fallback policy
@@ -20274,6 +20298,15 @@ class AppState(
             fun recordLivePublication(version: Long, timing: CmafWindowTiming?, origin: Long?) {
                 publication.published(version, timing)
                 installedLiveOrigin = origin.takeIf { timing != null }
+            }
+            fun recordReservedLiveBoundary(timing: CmafWindowTiming?, origin: Long?) {
+                val scene = protectedRollingScene ?: return
+                val descriptor = scene.descriptor
+                if (descriptor.owner !== host.feed || scene.sourceLabels.size != 1 ||
+                    descriptor.encodedSlots != 2) return
+                val sequence = host.feed.nextRollingSequence(descriptor.codecFormatId)
+                scene.liveBoundary = if (timing != null && origin != null && sequence != null)
+                    ProtectedLiveBoundary(origin, timing.endUs, sequence) else null
             }
             suspend fun recoverLiveEdgeQuality(): Boolean {
                 if (liveQualityAttempted || !composedPlaybackStarted || !isLive ||
@@ -20620,10 +20653,12 @@ class AppState(
                                 showProtectedCompositionPresentation(host, selectedTiles, audioTile, sceneLayout = true)
                                 check(protectedCompositionHost===host)
                                 reservedVideoInstalled = reservedVideo != null
+                                if (reservedArchiveStartupOwner === capture) reservedArchiveStartupOwner = null
                                 recordProtectedRenditions(labels,outputWindow)
                                 if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                                 installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
                                     rollingTileBinding, liveQualities, localPublication).codecFormatId
+                                recordReservedLiveBoundary(sourceTiming, sourceOrigin)
                                 singleDecoderFallbackTileId=null
                                 archiveCompositionStarting=false
                                 composedPlaybackStarted=true
@@ -20667,6 +20702,7 @@ class AppState(
                                 throw kotlinx.coroutines.CancellationException("Live source owner replaced")
                             validateLiveSelection()
                             recordLivePublication(requireNotNull(latestOutputVersion), sourceTiming, sourceOrigin)
+                            recordReservedLiveBoundary(sourceTiming, sourceOrigin)
                             if (playbackWork.capture === capture) recordProtectedRenditions(labels, outputWindow)
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles,
                                 alternate?.capture?.offeredSourceDimensions ?: capture.offeredSourceDimensions)
@@ -20725,7 +20761,7 @@ class AppState(
                     if (canRestoreRetainedLive() && !liveInstallAttempted && playbackWork.restoreRollingRefresh(captureTicket))
                         archiveCompositionStarting = false
                     else recoverLiveOwner()
-                    if ((directorEdit == null && !qualityRefresh) || liveInstallAttempted) {
+                    if ((directorEdit == null && !qualityRefresh) || directorEdit?.manualBatch == true || liveInstallAttempted) {
                         singleDecoderFailure="Protected live playback failed: $reason"
                         message=singleDecoderFailure
                     }

@@ -4910,9 +4910,25 @@ class ProductionWiringTests(unittest.TestCase):
             "private fun showProtectedCompositionPresentation(", 1)[0]
         # The candidate's timestamp and sequence come from the incumbent
         # publication. A live-edge sample can jump over the unserved cut.
-        self.assertIn("retainedFeed?.nextRollingSequence(previousScene?.descriptor?.codecFormatId)", live)
-        self.assertIn("priorDashCapture?.publishedLiveSuccessorOriginMs", live)
-        self.assertIn("priorDashCapture?.liveEdgeSuccessorTiming?.endUs", live)
+        self.assertIn("return !reserveProgramme || reservedArchiveStartupOwner?.let { it === playbackWork.capture } == true", sender)
+        self.assertIn("if (reservedVideo != null) reservedArchiveStartupOwner = capture", live)
+        self.assertLess(live.index("reservedArchiveStartupOwner = capture"),
+                        live.index("val launched = playbackWork.launchCapture"))
+        recovery = live.split("fun recoverLiveOwner()", 1)[1].split("val publication =", 1)[0]
+        self.assertLess(recovery.index("reservedArchiveStartupOwner = null"),
+                        recovery.index("resumeLocalSingleFallback"))
+        self.assertLess(recovery.index("if (!reservedVideo.feed.terminalPlayerReleased) return"),
+                        recovery.index("resumeLocalSingleFallback"))
+        admission = live.split("val reservedBoundary =", 1)[1].split("val overlap =", 1)[0]
+        self.assertIn("scene.liveBoundary ?: return", admission)
+        self.assertIn("retainedFeed?.nextRollingSequence(scene.descriptor.codecFormatId) != boundary.nextSequence", admission)
+        self.assertIn("reservedBoundary?.originMs", admission)
+        self.assertIn("reservedBoundary?.endUs", admission)
+        self.assertNotIn("liveEdgeSuccessorTiming", admission)
+        self.assertIn("ProtectedLiveBoundary(origin, timing.endUs, sequence)", live)
+        self.assertEqual(2, live.count("recordReservedLiveBoundary(sourceTiming, sourceOrigin)"))
+        self.assertLess(live.index("recordReservedLiveBoundary(sourceTiming, sourceOrigin)"),
+                        live.index("playbackWork.allowRollingRefresh(captureTicket)", live.index("recordReservedLiveBoundary(sourceTiming, sourceOrigin)")))
         self.assertIn("ProtectedHevcLiveComposition.seedIsolatedSuccessor(group, reservedNextSequence)", live)
         self.assertIn("capture.capturePublishedSuccessor(group, feeds, reservedStartUs / 1_000L,", live)
         self.assertIn("reservedStartUs, reservedLiveOrigin, probes, localPrerequisites, opened)", live)
