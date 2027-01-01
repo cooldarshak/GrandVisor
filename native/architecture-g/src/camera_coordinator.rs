@@ -743,6 +743,20 @@ mod tests {
     }
 
     #[test]
+    fn protected_contraction_keeps_its_request_clock_without_incoming_lanes() {
+        let mut state = [0; WORDS];
+        let route = PROTECTED_ATLAS;
+        assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 3, 0, route, 40])), 0);
+        assert_eq!(apply(&mut state, &event(14, &[3, 0])), 1);
+        assert_eq!(apply(&mut state, &event(13, &[8, 1109, 1000, 300])), 0);
+        let reserved = state[ROLLING_RESERVATION];
+        assert_eq!(apply(&mut state, &event(9, &[route, 10, 40, 0, 0, 8, reserved - 1])), 2);
+        assert_eq!(apply(&mut state, &event(9, &[route, 10, 40, 0, 0, 8, reserved])), 0);
+        assert_eq!(apply(&mut state, &event(10, &[route, 10, 40, 0])), 0);
+        assert_eq!((state[START], state[DEADLINE], state[VERDICT]), (NS, NS + LIMIT, 0));
+    }
+
+    #[test]
     fn withdrawn_revision_rejects_late_evidence_and_preserves_retry_deadline() {
         for route in 1..=GOOGLE_CAST {
             let mut state = [0; WORDS];
