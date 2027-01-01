@@ -3188,12 +3188,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(consent, archive.index("loadGoogleCastMedia(requireNotNull(relay)"))
         self.assertLess(archive.index("val incumbentGoogleRelay"), archive.index("castResources.retireArchive(relay)"))
         google = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
-        restore = google.split("fun restoreIncumbentAfterRejection()", 1)[1].split("val media = ", 1)[0]
+        restore = google.split("fun restoreIncumbentAfterFailedLoad()", 1)[1].split("val media = ", 1)[0]
         self.assertIn("googleLoadId != loadId", restore)
         self.assertIn("googleCastSession !== incumbentSession", restore)
         self.assertLess(restore.index("CastRecoveryPolicy.matchesGoogleLoad"), restore.index("castResources.restoreLocalMedia"))
         self.assertLess(restore.index("castResources.restoreLocalMedia"), restore.index("googleLoadId = incumbentId"))
-        self.assertEqual(google.count("if (!restoreIncumbentAfterRejection())"), 2)
+        self.assertEqual(google.count("if (!restoreIncumbentAfterFailedLoad())"), 2)
+        timeout_callback = google.split('watchGoogleLoad(loadId, if (usesLayoutCastReceiver)', 1)[1].split(
+            "val startPosition", 1)[0]
+        self.assertLess(timeout_callback.index("retireFailedCameraLoad()"),
+                        timeout_callback.index("restoreIncumbentAfterFailedLoad()"))
+        watchdog = sender.split("private fun watchGoogleLoad(", 1)[1].split("private fun failGoogleCastLoad(", 1)[0]
+        self.assertLess(watchdog.index("googleLoadId == loadId && !googleHasPlayed && !localChosen"),
+                        watchdog.index("restoreIncumbent?.invoke()"))
+        self.assertLess(watchdog.index("restoreIncumbent?.invoke()"), watchdog.index("failGoogleCastLoad("))
 
     def test_cast_archive_load_waits_for_concurrent_validation_and_correlates_the_new_load(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

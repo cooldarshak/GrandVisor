@@ -5482,7 +5482,7 @@ class AppState(
         fun retireFailedCameraLoad() {
             if (initialRevision != null) cameraEdit?.expireDispatch(loadId, initialRevision)
         }
-        fun restoreIncumbentAfterRejection(): Boolean {
+        fun restoreIncumbentAfterFailedLoad(): Boolean {
             val incumbent = incumbentRelay ?: return false
             if (incumbentSession == null || localChosen || !castPlaybackHandedOff || castRelay !== relay || googleLoadId != loadId ||
                 googleCastSession !== incumbentSession || googleCastRemoteClient !== client ||
@@ -5528,7 +5528,10 @@ class AppState(
             })
             .build()
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$loadId relay=${relay.diagnosticRelayId} route=GOOGLE_ARCHIVE")
-        watchGoogleLoad(loadId, if (usesLayoutCastReceiver) "CUSTOM_LAYOUT" else "STANDARD_GRID")
+        watchGoogleLoad(loadId, if (usesLayoutCastReceiver) "CUSTOM_LAYOUT" else "STANDARD_GRID") {
+            retireFailedCameraLoad()
+            restoreIncumbentAfterFailedLoad()
+        }
         val startPosition = castFramePositionMs.coerceAtLeast(0L)
         remoteCastClock.update(startPosition, playing, playbackSpeed, relay.session.durationUs / 1000)
         runCatching {
@@ -5551,13 +5554,13 @@ class AppState(
                     message = castStatus
                 } else {
                     retireFailedCameraLoad()
-                    if (!restoreIncumbentAfterRejection())
+                    if (!restoreIncumbentAfterFailedLoad())
                         failGoogleCastLoad("Google Cast could not load the composed stream (status ${result.status.statusCode}).")
                 }
             }
         }.onFailure { error ->
             retireFailedCameraLoad()
-            if (!restoreIncumbentAfterRejection())
+            if (!restoreIncumbentAfterFailedLoad())
                 failGoogleCastLoad("Google Cast load failed: ${DiagnosticRedaction.redact(error.message ?: error.javaClass.simpleName).take(160)}")
         }
     }
@@ -5781,7 +5784,7 @@ class AppState(
             }
         }
     }
-    private fun watchGoogleLoad(loadId: String, route: String) {
+    private fun watchGoogleLoad(loadId: String, route: String, restoreIncumbent: (() -> Boolean)? = null) {
         googleOwnershipWatchdog?.cancel(); googleOwnershipWatchdog = null
         googleLoadWatchdog?.cancel()
         android.util.Log.i("PitwallCast", "GOOGLE_LOAD_START id=$loadId route=$route")
@@ -5790,7 +5793,8 @@ class AppState(
             if (googleLoadId == loadId && !googleHasPlayed && !localChosen) {
                 googleLoadWatchdog = null
                 android.util.Log.w("PitwallCast", "GOOGLE_LOAD_TIMEOUT id=$loadId route=$route loading=$googleLoading layout=$castSceneConfirmed")
-                failGoogleCastLoad("The TV did not confirm playback. Playback returned to this device.")
+                if (restoreIncumbent?.invoke() != true)
+                    failGoogleCastLoad("The TV did not confirm playback. Playback returned to this device.")
             }
         }
     }
