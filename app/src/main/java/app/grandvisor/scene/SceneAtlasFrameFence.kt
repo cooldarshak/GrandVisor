@@ -155,11 +155,26 @@ internal class SceneAtlasFrameFence {
         return true
     }
 
+    @Synchronized fun ownsUnservedBoundary(next: InstalledAtlasDescriptor, firstUs: Long): Boolean {
+        val crop = timedCrop ?: return false
+        return crop.target === next && crop.firstUs == firstUs && crop.cancellable &&
+            highestCallbackUs < firstUs && outputAcknowledged && surface != null
+    }
+
     /** Only the owner of an unused reservation may roll it back. */
     @Synchronized fun cancelAtPresentationTime(next: InstalledAtlasDescriptor): Boolean {
         val crop = timedCrop ?: return false
         if (crop.target !== next || !crop.cancellable || highestCallbackUs >= crop.firstUs) return false
         timedCrop = null
+        return true
+    }
+
+    /** The DASH publisher has confirmed that this suffix never became readable. */
+    @Synchronized fun discardUnpublishedBoundary(next: InstalledAtlasDescriptor): Boolean {
+        val crop = timedCrop ?: return false
+        if (crop.target !== next) return false
+        timedCrop = null
+        sampleScene = publishedScene
         return true
     }
 

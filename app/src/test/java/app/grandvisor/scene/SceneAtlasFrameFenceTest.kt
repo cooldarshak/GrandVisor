@@ -77,6 +77,9 @@ class SceneAtlasFrameFenceTest {
         assertFalse(fence.stageAtPresentationTime(current, wrongAnchor,
             wrongAnchor.scene(960f, 540f, updated.windows), 100L))
         assertTrue(fence.stageAtPresentationTime(current, next, updated, 100L))
+        assertTrue(fence.ownsUnservedBoundary(next, 100L))
+        assertFalse(fence.ownsUnservedBoundary(next, 101L))
+        assertFalse(fence.ownsUnservedBoundary(wrongAnchor, 100L))
 
         fence.codecFrame("same", 1920, 1080, 99L, 6000L, 5999L)
         assertTrue(fence.allows(surface, current.generation, 6000L, 6100L))
@@ -85,11 +88,21 @@ class SceneAtlasFrameFenceTest {
         assertSame(current, fence.submittedDescriptor())
 
         fence.codecFrame("same", 1920, 1080, 100L, 8000L, 7999L)
+        assertFalse(fence.ownsUnservedBoundary(next, 100L))
         assertTrue(fence.allows(surface, current.generation, 8000L, 8100L))
         assertEquals(updated, fence.sceneForSample(old))
         assertTrue(fence.recordSubmission(surface, current.generation, 8100L))
         assertSame(next, fence.submittedDescriptor())
         assertTrue(fence.drewTimedCrop(old, updated))
+    }
+
+    @Test fun aSeekDuringUnpublishedPreparationDoesNotLeaveTheBoundaryArmed() = with(CropFixture()) {
+        assertTrue(fence.stageAtPresentationTime(current, next, updated, 100L))
+        fence.clearFrames()
+        assertFalse(fence.ownsUnservedBoundary(next, 100L))
+        assertFalse(fence.discardUnpublishedBoundary(target()))
+        assertTrue(fence.discardUnpublishedBoundary(next))
+        assertTrue(fence.canReinstallInput(current))
     }
 
     @Test fun boundCropRequiresAuthorizedRevisionAndUniqueOnTimeMetadata() {

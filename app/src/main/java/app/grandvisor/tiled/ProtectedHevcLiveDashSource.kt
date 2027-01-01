@@ -916,8 +916,9 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
         window: ProtectedHevcLiveComposition.OutputWindow,
         widevinePssh: ByteArray?,
         boundary: RollingDashBoundary,
+        current: () -> Boolean = { true },
     ): Boolean {
-        if (released || boundary.publication !== publication || boundary.candidate !== window) return false
+        if (released || boundary.publication !== publication || boundary.candidate !== window || !current()) return false
         val first = window.fragments.firstOrNull() ?: return false
         if (first.sequenceNumber != boundary.sequenceNumber || first.baseDecodeTimeTicks != boundary.decodeTimeTicks)
             return false
@@ -927,6 +928,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             try {
                 require(next.effectiveProtection == effectiveProtection && boundaryUs(next) == boundary.presentationTimeUs)
                 val descriptors = publishedMetadata + metadata(window)
+                require(current()) { "Rolling boundary owner changed before publication" }
                 resources.replace(next, preserveSegments = true)
                 transferred = true
                 descriptors

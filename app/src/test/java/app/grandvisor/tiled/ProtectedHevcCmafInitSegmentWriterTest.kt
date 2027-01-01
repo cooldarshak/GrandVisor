@@ -402,6 +402,10 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                 assertEquals(40_000L, boundary.presentationTimeUs)
                 if (!isClear) assertTrue(!source.publishAtBoundary(next, byteArrayOf(4), boundary))
                 assertArrayEquals(init, next.initializationSegment)
+                var ownershipChecks = 0
+                assertTrue(!source.publishAtBoundary(next, pssh, boundary) { ++ownershipChecks == 1 })
+                assertEquals(2, ownershipChecks)
+                assertArrayEquals(init, next.initializationSegment)
                 assertTrue(source.publishAtBoundary(next, pssh, boundary))
                 assertTrue(!source.publishAtBoundary(next, pssh, boundary))
                 val manifest = read(open("manifest.mpd")).decodeToString()

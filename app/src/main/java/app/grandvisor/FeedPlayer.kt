@@ -3651,15 +3651,17 @@ class FeedPlayer(
             // while the resource store atomically exchanges its MPD.
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    if (protectedLiveDashSource === source)
-                        published = source.publishAtBoundary(window, pssh, boundary)
+                    published = source.publishAtBoundary(window, pssh, boundary) {
+                        protectedLiveDashSource === source &&
+                            fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)
+                    }
                 }
             }
             if (published && DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "A11_ROLLING_CROP firstUs=${boundary.presentationTimeUs} group=${boundary.sequenceNumber} state=PUBLISHED")
             return published
         } finally {
-            if (!published) fence.cancelAtPresentationTime(next)
+            if (!published) fence.discardUnpublishedBoundary(next)
         }
     }
 
