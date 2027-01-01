@@ -3625,12 +3625,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                         !isDirectPlayback() && !isBakedPlayback()
                     if (correlation != null && descriptor != null && current != null &&
                         connection?.secureSession != null && (nativeProgrammeAudio || archiveDraw) && renderingReported) {
+                        val archiveAudioObserved = archiveDraw && descriptor.owner === current &&
+                            current.currentMediaItem?.mediaId == id && current.audioFormat != null
+                        val audioObserved = nativeProgrammeAudio || archiveAudioObserved
                         put(if (archiveDraw) "archiveDrawSample" else "programmeSample",JSONObject()
                             .put("ptsUs",correlation.atlasFence.installedSubmissionUs(descriptor) ?: -1L)
-                            .put("audible",!archiveDraw && current.isPlaying && current.volume > 0f && confirmedNativeAudio != null)
-                            .put("dropsAudio",if (archiveDraw) -1L else programmeUnderruns)
-                            .put("sinkErrors",if (archiveDraw) -1L else programmeSinkErrors)
-                            .put("trackEvents",if (archiveDraw) -1L else programmeTrackEvents)
+                            .put("audible",current.isPlaying && current.volume > 0f &&
+                                (archiveAudioObserved || nativeProgrammeAudio && confirmedNativeAudio != null))
+                            .put("dropsAudio",if (audioObserved) programmeUnderruns else -1L)
+                            .put("sinkErrors",if (audioObserved) programmeSinkErrors else -1L)
+                            .put("trackEvents",if (audioObserved) programmeTrackEvents else -1L)
                             .put("breaks",correlation.outputBreaks)
                             .put("decoderSerial",videoDecoderSerial).apply {
                                 val draw = pairedDraw

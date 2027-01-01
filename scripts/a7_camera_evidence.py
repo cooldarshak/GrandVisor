@@ -461,8 +461,15 @@ def report(source):
                 stages["lane" + status[1].title()] += 1
         if "A11_RECEIVER_SAMPLE " in line:
             stages["receiverDrawIntervals"] += 1
+            if " audioEvidence=CONFIGURATION_ONLY " in line:
+                stages["receiverAudioConfigurationOnly"] += 1
             if re.search(r"\b(?:(?:drops|underruns)=[1-9]\d*|sameDecoder=false|audioEnabled=false)\b", line):
                 stages["receiverDrawWarnings"] += 1
+        if "A11_PAIRED_CAMERA_REPLACEMENT " in line:
+            audio = re.search(r"\baudioHealthy=(true|false|null)\b", line)
+            if audio:
+                stages[{"true": "pairedCameraAudioStable", "false": "pairedCameraAudioCounterChange",
+                        "null": "pairedCameraAudioUnmeasured"}[audio[1]]] += 1
         if re.search(r"\bCAST_SCENE_EARLY_RETRY route=GOOGLE revision=[1-9]\d{0,18}(?:\s|$)", line):
             stages["googleSceneEarlyRetries"] += 1
         if "A11_WORKER " in line:

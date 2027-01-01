@@ -13775,6 +13775,7 @@ class AppState(
                     .put("videoDecoders",packet.optInt("videoDecoders",-1)).put("sameDecoder",packet.opt("sameDecoder") as? Boolean)
                     .put("underruns",packet.optInt("underruns",-1)).put("drops",packet.optInt("drops",-1))
                     .put("audioEnabled",packet.opt("audioEnabled") as? Boolean)
+                if (googleArchiveLoad) pending.receipt?.put("audioEvidence", "CONFIGURATION_ONLY")
                 A12Trace.event(pending.trace.id,"receiverReply",receivedNs,"revision" to pending.revision)
             }
         }
@@ -13783,7 +13784,8 @@ class AppState(
                 "revision=${packet.optLong("layoutRevision")} ptsDeltaUs=${packet.optLong("nextPtsUs")-packet.optLong("firstPtsUs")} " +
                 "decoders=${packet.optInt("videoDecoders",-1)} sameDecoder=${packet.opt("sameDecoder") as? Boolean} " +
                 "drops=${packet.optInt("drops",-1)} underruns=${packet.optInt("underruns",-1)} " +
-                "audioEnabled=${packet.opt("audioEnabled") as? Boolean} scope=DRAW_INTERVAL " +
+                "audioEnabled=${packet.opt("audioEnabled") as? Boolean} " +
+                (if (googleArchiveLoad) "audioEvidence=CONFIGURATION_ONLY " else "") + "scope=DRAW_INTERVAL " +
                 "firstNs=${span?.firstNs} motionNs=${span?.motionNs} residualNs=${span?.residualNs}")
         val observation=cameraObservation ?: return
         if (!observingCameraChanges || cameraOutput()!=observation.owner) return

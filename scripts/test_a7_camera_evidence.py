@@ -213,6 +213,16 @@ class CameraEvidenceTest(unittest.TestCase):
                          dict(ended=3,shownTogether=2,firstTogetherMedianMs=405))
         self.assertEqual(result["directorInterruptedEvents"], {"PHONE/false/false":1})
 
+    def test_receiver_audio_configuration_is_distinct_from_counter_evidence(self):
+        result = report([
+            "A11_RECEIVER_SAMPLE route=GOOGLE audioEvidence=CONFIGURATION_ONLY scope=DRAW_INTERVAL",
+            *[f"A11_PAIRED_CAMERA_REPLACEMENT audioHealthy={state} scope=DRAW_INTERVAL"
+              for state in ("true", "false", "null")],
+        ])["deliveryLogCounts"]
+        for key in ("receiverAudioConfigurationOnly", "pairedCameraAudioStable",
+                    "pairedCameraAudioCounterChange", "pairedCameraAudioUnmeasured"):
+            self.assertEqual(1, result[key])
+
     def test_director_coverage_preserves_injected_natural_and_legacy_origin(self):
         base = ("DIRECTOR_EVENT_COVERAGE view=PIT_STOPS firstTogetherMs=120 reason=ENDED "
                 "route=GRANDVISOR protected=false live=false")
