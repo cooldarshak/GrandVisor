@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSourceUtil
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import java.nio.ByteBuffer
@@ -296,47 +297,62 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                 request.copy(baseDecodeTimeTicks = 903_600L, sequenceNumber = 2L))
             val tail = box("free", byteArrayOf(7))
             val originUri = Uri.parse("https://fixture.invalid/segment.m4s")
-            val origin = ByteArrayDataSource(next + tail)
             val endpointUri = Uri.parse("https://fixture.invalid/segment-2.m4s")
-            val first = ByteArray(next.size)
             val player = endpoint.dataSourceFactory().createDataSource()
             val incumbent = endpoint.dataSourceFactory().createDataSource()
+            val fullBody = next + tail
+            var originBytes = 0
+            var originEnded = false
+            var offered = 0
+            val reader = CmafHttpReader(DataSource.Factory {
+                val origin = ByteArrayDataSource(fullBody)
+                object : DataSource by origin {
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                        val count = origin.read(buffer, offset, if (originBytes == 0) minOf(next.size, length) else length)
+                        if (count > 0) originBytes += count
+                        if (count == C.RESULT_END_OF_INPUT) originEnded = true
+                        return count
+                    }
+                }
+            })
             try {
-                assertEquals((next.size + tail.size).toLong(), origin.open(DataSpec(originUri)))
-                assertEquals(first.size, origin.read(first, 0, first.size))
-                val framing = CmafStreamingFraming(next.size + tail.size)
-                framing.accept(first, 0, first.size)
-                assertEquals(first.size, framing.firstFramedMediaEnd)
-                ProtectedHevcCmafSampleExtractor.extract(init, first, setOf(0)).use { verified ->
-                    assertEquals(903_600L, verified.baseDecodeTimeTicks)
-                    assertArrayEquals(sample, verified.samples.single().sampleBytes)
-                }
-                val suffix = ProtectedHevcLiveComposition.OutputWindow(
-                    init.copyOf(), listOf(window.fragments.single().copy(
-                        sequenceNumber = 2L, mediaFragment = first.copyOf(), baseDecodeTimeTicks = 903_600L)))
-                var appended = false
-                try {
-                    val boundary = requireNotNull(endpoint.nextUnservedBoundary(suffix, pssh, endpoint.codecFormatId, anchor))
-                    assertEquals(media.size.toLong(),
-                        incumbent.open(DataSpec(Uri.parse("https://fixture.invalid/segment-1.m4s"))))
-                    assertTrue(!endpoint.publishAtBoundary(suffix, pssh, boundary) { false })
-                    assertThrows(java.io.IOException::class.java) { player.open(DataSpec(endpointUri)) }
-                    appended = endpoint.publishAtBoundary(suffix, pssh, boundary)
-                    assertTrue(appended)
-                    assertEquals(next.size.toLong(), player.open(DataSpec(endpointUri)))
-                    assertArrayEquals(next, DataSourceUtil.readToEnd(player))
-                    assertArrayEquals(expectedMedia, DataSourceUtil.readToEnd(incumbent))
-                } finally {
-                    if (!appended) suffix.zero()
-                }
-                val remaining = ByteArray(tail.size)
-                assertEquals(tail.size, origin.read(remaining, 0, remaining.size))
-                assertArrayEquals(tail, remaining)
-                assertEquals(C.RESULT_END_OF_INPUT, origin.read(remaining, 0, 1))
+                val response = reader.read(DataSpec(originUri), fullBody.size, verifyEnd = true,
+                    validateContainerFraming = true, onFramedProtectedUnit = { candidate ->
+                        offered++
+                        assertEquals(next.size, originBytes)
+                        assertTrue(!originEnded)
+                        val first = candidate.takeBytes()
+                        assertArrayEquals(next, first)
+                        ProtectedHevcCmafSampleExtractor.extract(init, first, setOf(0)).use { verified ->
+                            assertEquals(903_600L, verified.baseDecodeTimeTicks)
+                            assertArrayEquals(sample, verified.samples.single().sampleBytes)
+                        }
+                        val suffix = ProtectedHevcLiveComposition.OutputWindow(
+                            init.copyOf(), listOf(window.fragments.single().copy(
+                                sequenceNumber = 2L, mediaFragment = first, baseDecodeTimeTicks = 903_600L)))
+                        var appended = false
+                        try {
+                            val boundary = requireNotNull(endpoint.nextUnservedBoundary(suffix, pssh, endpoint.codecFormatId, anchor))
+                            assertEquals(media.size.toLong(),
+                                incumbent.open(DataSpec(Uri.parse("https://fixture.invalid/segment-1.m4s"))))
+                            assertTrue(!endpoint.publishAtBoundary(suffix, pssh, boundary) { false })
+                            assertThrows(java.io.IOException::class.java) { player.open(DataSpec(endpointUri)) }
+                            appended = endpoint.publishAtBoundary(suffix, pssh, boundary)
+                            assertTrue(appended)
+                            assertEquals(next.size.toLong(), player.open(DataSpec(endpointUri)))
+                            assertArrayEquals(next, DataSourceUtil.readToEnd(player))
+                            assertArrayEquals(expectedMedia, DataSourceUtil.readToEnd(incumbent))
+                        } finally {
+                            if (!appended) suffix.zero()
+                        }
+                    })
+                assertEquals(1, offered)
+                assertTrue(originEnded)
+                assertEquals(fullBody.size, originBytes)
+                assertArrayEquals(fullBody, response.bytes)
             } finally {
                 incumbent.close()
                 player.close()
-                origin.close()
             }
         } finally { endpoint.release() }
         val pkg = ProtectedHevcComposedDashPackageBuilder.build(

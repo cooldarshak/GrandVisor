@@ -7,6 +7,8 @@ import androidx.media3.datasource.DataSpec
 
 /** Bounded authorised reads only. Does not request keys or interpret licence endpoints. */
 internal class CmafHttpReader(private val factory: DataSource.Factory, private val traceArchive: Boolean) {
+    private companion object { const val MAX_EARLY_PROTECTED_UNIT_BYTES = 2 * 1024 * 1024 }
+
     constructor(factory: DataSource.Factory) : this(factory, traceArchive = false)
 
     fun prioritizeProgramme() {
@@ -70,6 +72,16 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             switchRead=switchRead,clearFlight=clearFlight,playbackReadCancelled=playbackReadCancelled)
     }
 
+    /** Independently owned transport bytes, before sample or decoder validation.
+     * A consumer takes ownership once or closes the copy without exposing it. */
+    internal class FramedProtectedCandidate internal constructor(private var bytes: ByteArray?) : AutoCloseable {
+        fun takeBytes(): ByteArray = checkNotNull(bytes).also { bytes = null }
+        override fun close() {
+            bytes?.fill(0)
+            bytes = null
+        }
+    }
+
     /** Shared DASH/HLS path; don't reconstruct a DASH DataSpec and lose request flags. */
     fun read(spec: DataSpec, limit: Int, verifyEnd: Boolean = false, speculative: Boolean = false,
              cacheMetadata: Boolean = false,validateClearFraming:Boolean=false,
@@ -80,13 +92,17 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
              recoveryPriority: app.grandvisor.OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false,
              switchRead: app.grandvisor.A4SwitchTiming.Read? = null,
              clearFlight: ArchiveFragmentFlights.Publisher? = null,
-             playbackReadCancelled: (() -> Boolean)? = null): Response {
+             playbackReadCancelled: (() -> Boolean)? = null,
+             onFramedProtectedUnit: ((FramedProtectedCandidate) -> Unit)? = null): Response {
         val uri = spec.uri
         val length = spec.length
         require(spec.position >= 0 && (length == C.LENGTH_UNSET.toLong() || length in 1..limit.toLong())) {
             "CMAF byte range is invalid or exceeds its capture limit"
         }
         require(limit > 0) { "CMAF capture budget must be positive" }
+        require(onFramedProtectedUnit == null || validateContainerFraming && !validateClearFraming && verifyEnd) {
+            "Early protected framing requires full-response verification"
+        }
         val traceEpoch = if (traceArchive) HevcArchiveTrace.captureEpoch() else null
         val traceId = traceEpoch?.let { HevcArchiveTrace.nextId() }
         val startNs = if (traceId != null) System.nanoTime() else 0L
@@ -186,7 +202,23 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             // Range experiments and progressive native clear rewriting stay
             // restricted to the explicitly clear, verified source path above.
             val validateFraming=validateClearFraming||validateContainerFraming
-            val framing=if(validateFraming&&(earlyIndex||app.grandvisor.PlanRProduction.earlyInspection))CmafStreamingFraming(limit)else null
+            val framing = if (validateFraming &&
+                (earlyIndex || app.grandvisor.PlanRProduction.earlyInspection || onFramedProtectedUnit != null))
+                CmafStreamingFraming(limit) else null
+            var framedUnitOffered = false
+            fun eligibleFramedExtent(committed: Int): Int? =
+                framing?.firstFramedMediaEnd?.takeIf {
+                    onFramedProtectedUnit != null && !framedUnitOffered && it <= committed &&
+                        it <= MAX_EARLY_PROTECTED_UNIT_BYTES && source.uri == uri
+                }
+            fun offerOwnedFramedUnit(bytes: ByteArray) {
+                framedUnitOffered = true
+                FramedProtectedCandidate(bytes).use(requireNotNull(onFramedProtectedUnit))
+            }
+            fun offerFramedProtectedUnit(bytes: ByteArray, committed: Int) {
+                val extent = eligibleFramedExtent(committed) ?: return
+                offerOwnedFramedUnit(bytes.copyOf(extent))
+            }
             fun verifyDeferred(bytes:ByteArray,count:Int){
                 if(!validateFraming||framing!=null)return
                 try{
@@ -322,6 +354,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                             }
                         }
                         offerProtected(exact,readAt)
+                        offerFramedProtectedUnit(exact, readAt)
                     }
                     finishFraming()
                     verifyDeferred(exact,exact.size)
@@ -378,18 +411,52 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         // blocked. Once framing identifies a bounded candidate,
                         // transfer this partial block instead of filling 32 KiB.
                         val extent = framing?.declaredTerminalMdatExtent
-                        if (!attemptedDeclaredExtent && protectedPrefix != null &&
-                            extent != null && extent > total && extent <= limit) break
+                        if (eligibleFramedExtent(total) != null) break
+                        if (!attemptedDeclaredExtent && extent != null && extent <= limit &&
+                            (protectedPrefix != null && extent > total ||
+                                onFramedProtectedUnit != null && extent >= total && extent <= MAX_EARLY_PROTECTED_UNIT_BYTES)) break
                     }
-                    if (used > 0) chunks.add(block) else release(block)
+                    val readyExtent = eligibleFramedExtent(total)
+                    val hasFollowingBytes = readyExtent != null && framing?.declaredTerminalMdatExtent == null
+                    if (used == 0) {
+                        release(block)
+                    } else if (!eof && hasFollowingBytes && used < block.size) {
+                        val compact = allocate(used)
+                        block.copyInto(compact, endIndex = used)
+                        release(block)
+                        chunks.add(compact)
+                        provisionalCopyBytes += used.toLong()
+                    } else {
+                        chunks.add(block)
+                    }
+                    if (hasFollowingBytes && readyExtent != null) {
+                        // The read also contained some following bytes. Copy
+                        // only the first unit, then continue the original read.
+                        val first = allocate(readyExtent)
+                        var copied = 0
+                        for (chunk in chunks) {
+                            val count = minOf(chunk.size, readyExtent - copied)
+                            chunk.copyInto(first, copied, 0, count)
+                            copied += count
+                            if (copied == readyExtent) break
+                        }
+                        check(copied == readyExtent)
+                        check(owned.remove(first))
+                        charge?.remove(first.size)
+                        offerOwnedFramedUnit(first)
+                    }
                     // Chunked HTTP can still carry a fully declared terminal
                     // CMAF mdat. Its bounded extent is sufficient to allocate
                     // a provisional exact owner, not to accept the response.
                     // Both clear and protected candidates need actual EOF
                     // plus their ordinary complete-fragment proof.
                     val extent=framing?.declaredTerminalMdatExtent
-                    if(!eof&&!attemptedDeclaredExtent&&(protectedPrefix!=null||progressive!=null&&validateClearFraming)&&
-                        extent!=null&&extent.toLong() in (total.toLong()+1L)..limit.toLong()){
+                    val borrowExtent = extent != null && extent > total && extent <= limit &&
+                        (protectedPrefix != null || progressive != null && validateClearFraming)
+                    val copyExtent = extent != null && extent in total..minOf(limit, MAX_EARLY_PROTECTED_UNIT_BYTES) &&
+                        onFramedProtectedUnit != null
+                    if (!eof && !attemptedDeclaredExtent && (borrowExtent || copyExtent)) {
+                        checkNotNull(extent)
                         attemptedDeclaredExtent=true
                         val candidate=allocate(extent)
                         var copied=0
@@ -406,6 +473,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         declare(candidate,false)
                         offerProgressive(candidate,0,total,arrivedAt)
                         offerProtected(candidate,total)
+                        offerFramedProtectedUnit(candidate, total)
                         while(total<candidate.size){
                             if(Thread.currentThread().isInterrupted)
                                 throw java.io.InterruptedIOException("CMAF read cancelled")
@@ -418,6 +486,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                             offerProgressive(candidate,total,count,readAt)
                             total+=count
                             offerProtected(candidate,total)
+                            offerFramedProtectedUnit(candidate, total)
                         }
                         val probe=allocate(1)
                         var transferredProbe=false

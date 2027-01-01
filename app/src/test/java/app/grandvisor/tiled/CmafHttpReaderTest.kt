@@ -493,6 +493,36 @@ class CmafHttpReaderTest {
         assertEquals(null, read(4_080, byteArrayOf()).firstUnitBytesBeforeTail)
     }
 
+    @Test fun protectedCandidateOwnsOnlyTheFirstUnitWhenTheReadAlsoContainsTailBytes() {
+        val first = boxHeader(8, "moof") + boxHeader(24, "mdat") + ByteArray(16) { 7 }
+        val complete = first + boxHeader(8, "free")
+        for (reported in listOf(complete.size.toLong(), C.LENGTH_UNSET.toLong())) {
+            var detached: ByteArray? = null
+            var callbacks = 0
+            val response = reader(complete, reported).read(DataSpec(uri), complete.size,
+                verifyEnd = true, validateContainerFraming = true, onFramedProtectedUnit = {
+                    callbacks++
+                    detached = it.takeBytes()
+                    assertThrows(IllegalStateException::class.java) { it.takeBytes() }
+                })
+            assertEquals(1, callbacks)
+            assertArrayEquals(first, detached)
+            assertArrayEquals(complete, response.bytes)
+            requireNotNull(detached).fill(0)
+            assertArrayEquals(complete, response.bytes)
+        }
+    }
+
+    @Test fun redirectedProtectedResponseDoesNotOfferACandidate() {
+        val first = boxHeader(8, "moof") + boxHeader(24, "mdat") + ByteArray(16)
+        val redirected = Uri.parse("https://f1.example/other.m4s")
+        val capture = CmafHttpReader(DataSource.Factory { BytesSource(first, first.size.toLong(), finalUri = redirected) })
+        val response = capture.read(DataSpec(uri), first.size, verifyEnd = true,
+            validateContainerFraming = true, onFramedProtectedUnit = { error("Redirected response offered an early unit") })
+        assertEquals(redirected, response.uri)
+        assertArrayEquals(first, response.bytes)
+    }
+
     @Test fun trailingBoxRejectsProvisionalIdentityWithoutLosingBytes(){
         val original=declaredMedia()+boxHeader(8,"free")
         var owner:ByteArray?=null
