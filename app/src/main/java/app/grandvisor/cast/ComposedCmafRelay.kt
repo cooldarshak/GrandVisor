@@ -163,9 +163,11 @@ internal class ComposedCmafRelay(address: String, private val peer: InetAddress?
                 else -> "video/mp4"
             }
             val length = selected.length
+            val fragmentReceipt = if (request[0] == "GET" && range == null && composedVideoFragment.matches(name))
+                "$RELAY_VIDEO_RECEIPT_HEADER: ${body.diagnosticId}\r\n" else ""
             val extra = if (range != null) "Content-Range: bytes $start-$end/${body.size}\r\n" else ""
             output.write(("HTTP/1.1 ${if (range == null) "200 OK" else "206 Partial Content"}\r\nContent-Type: $mime\r\n" +
-                "Content-Length: $length\r\n${cors}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n$extra\r\n").toByteArray())
+                "Content-Length: $length\r\n${cors}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n$extra$fragmentReceipt\r\n").toByteArray())
             if (request[0] == "GET") body.writeTo(output, start, length)
             output.flush()
             // The last byte has been handed to the socket. Release the
@@ -212,3 +214,6 @@ internal class ComposedCmafRelay(address: String, private val peer: InetAddress?
         }
     }
 }
+
+internal const val RELAY_VIDEO_RECEIPT_HEADER = "X-GrandVisor-Video-Receipt"
+private val composedVideoFragment = Regex("segment-[0-9]+[.]m4s")

@@ -30,10 +30,23 @@ class ComposedCmafRelayTest {
                 2560, 1472, 10, 1, 1, 0, 1)).publish(relay)
             assertTrue(get("/manifest.mpd").first.startsWith("HTTP/1.1 404"))
             val path = uri.path.substringBeforeLast('/') + "/segment-1.m4s"
-            assertArrayEquals(bytes, get(path).second)
+            fun receipt(response: Pair<String, ByteArray>): String? {
+                val headers = response.first.lineSequence().drop(1).associate {
+                    it.substringBefore(":") to listOf(it.substringAfter(":").trim())
+                }
+                return app.grandvisor.cast.local.ReceiverVideoRead.relayResource(headers, response.second.size.toLong())
+            }
+            val complete = get(path)
+            assertArrayEquals(bytes, complete.second)
+            val firstReceipt = requireNotNull(receipt(complete))
+            assertEquals(firstReceipt, receipt(get(path)))
             val ranged = get(path, "bytes=15-29")
             assertTrue(ranged.first.startsWith("HTTP/1.1 206"))
             assertArrayEquals(bytes.copyOfRange(15, 30), ranged.second)
+            assertNull(receipt(ranged))
+            relay.publishResources(mapOf("manifest.mpd" to "<MPD/>".toByteArray(),
+                "segment-1.m4s" to bytes.copyOf()))
+            assertNotEquals(firstReceipt, requireNotNull(receipt(get(path))))
             assertTrue(get(path, "bytes=900-999").first.startsWith("HTTP/1.1 416"))
             assertTrue(get(path, "bytes=999999999999999999999-").first.startsWith("HTTP/1.1 416"))
             assertTrue(get(path, "bytes=0-999999999999999999999").first.startsWith("HTTP/1.1 416"))

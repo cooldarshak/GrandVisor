@@ -20,6 +20,7 @@ internal class RelayResourceStore(
         val backing: Any get() = heap ?: requireNotNull(native).storageIdentity
         val diskBacked get() = native is BakedCastDiskStore.Lease
         val exclusive get() = heap != null && identity === heap
+        val diagnosticId: String by lazy { java.util.UUID.randomUUID().toString() }
         var current = true
         var readers = 0
     }
@@ -36,7 +37,9 @@ internal class RelayResourceStore(
     @Synchronized fun retirementVerified(): Boolean = closed && !retirementFailed && current.isEmpty() && readers == 0 && pinned.isEmpty()
 
     class Lease internal constructor(private val heap: ByteArray?, private val release: () -> Unit,
-                                     private val native: app.grandvisor.tiled.FragmentReadLease? = null) : AutoCloseable {
+                                     private val native: app.grandvisor.tiled.FragmentReadLease? = null,
+                                     private val diagnosticIdentity: () -> String) : AutoCloseable {
+        val diagnosticId get() = diagnosticIdentity()
         val size = heap?.size ?: requireNotNull(native).size
         private var closed = false
         @Synchronized fun writeTo(output: OutputStream, start: Int, count: Int) {
@@ -204,7 +207,7 @@ internal class RelayResourceStore(
                 }
                 recordMemory()
             }
-        }, entry.native))
+        }, entry.native, { entry.diagnosticId }))
     }
 
     /** Only withdraw expired retired clear TS, never an active playlist or

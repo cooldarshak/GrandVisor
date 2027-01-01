@@ -2,10 +2,22 @@ package app.grandvisor.cast.local
 
 import org.json.JSONObject
 
-internal data class ReceiverVideoRead(val requestId: Long, val completedMs: Long, val bytes: Long) {
+internal data class ReceiverVideoRead(val requestId: Long, val completedMs: Long, val bytes: Long,
+                                      val relayResourceId: String? = null) {
     fun json() = JSONObject().put("requestId",requestId).put("completedMs",completedMs).put("bytes",bytes)
+        .put("relayResourceId",relayResourceId)
 
     companion object {
+        private val resourceId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+        fun relayResource(headers: Map<String, List<String>>, consumedBytes: Long): String? {
+            fun value(name: String) = headers.entries.filter { it.key.equals(name, ignoreCase = true) }
+                .singleOrNull()?.value?.singleOrNull()
+            if (value("Content-Length")?.toLongOrNull() != consumedBytes || consumedBytes <= 0 ||
+                headers.keys.any { it.equals("Content-Range", ignoreCase = true) }) return null
+            return value(app.grandvisor.cast.RELAY_VIDEO_RECEIPT_HEADER)?.takeIf(resourceId::matches)
+        }
+
         fun decode(packet: JSONObject?, sampleMs: Long): ReceiverVideoRead? {
             fun number(key: String): Long? = when (val value = packet?.opt(key)) {
                 is Int -> value.toLong()
@@ -16,6 +28,7 @@ internal data class ReceiverVideoRead(val requestId: Long, val completedMs: Long
                 number("requestId")?.takeIf { it > 0L } ?: return null,
                 number("completedMs")?.takeIf { it in 0L..sampleMs } ?: return null,
                 number("bytes")?.takeIf { it > 0L } ?: return null,
+                packet?.optString("relayResourceId")?.takeIf(resourceId::matches),
             )
         }
     }

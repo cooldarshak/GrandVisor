@@ -2844,7 +2844,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (load !in receiverVideoReads) {
                         if (receiverVideoReads.size >= 4) receiverVideoReads.remove(receiverVideoReads.keys.first())
                         receiverVideoReads[load] = ReceiverVideoRead(loadEventInfo.loadTaskId,
-                            loadEventInfo.elapsedRealtimeMs,loadEventInfo.bytesLoaded)
+                            loadEventInfo.elapsedRealtimeMs, loadEventInfo.bytesLoaded,
+                            ReceiverVideoRead.relayResource(loadEventInfo.responseHeaders, loadEventInfo.bytesLoaded))
                     }
                 }
             }
