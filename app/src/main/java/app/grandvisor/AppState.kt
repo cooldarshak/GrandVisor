@@ -19937,12 +19937,14 @@ class AppState(
                         val planRInstalledAt=android.os.SystemClock.elapsedRealtime()
                         if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                         val prepared = requireNotNull(preparedProtected)
-                        if (protectedEditRequest != null) {
+                        if (retainUntilInstall) {
                             try {
                                 host.feed.installQualifiedRollingReplacement(prepared, preparedPosition, startPosition,
-                                    planPosition = { position, offset, duration ->
-                                        rollingCut = protectedEditRequest.planRollingCut(outputVersion, position, offset, duration)
-                                        rollingCut?.windowPositionMs
+                                    planPosition = protectedEditRequest?.let { request ->
+                                        { position, offset, duration ->
+                                            rollingCut = request.planRollingCut(outputVersion, position, offset, duration)
+                                            rollingCut?.windowPositionMs
+                                        }
                                     }, programmePositionAtQualification = {
                                         check(audioMaster.feed.playerOrNull === movingProgramme &&
                                             movingProgramme?.isPlaying == true) {

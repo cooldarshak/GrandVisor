@@ -5057,6 +5057,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_retained_rolling_replay_installs_require_the_actual_media3_timeline(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        route = state.split("val prepared = requireNotNull(preparedProtected)", 1)[1].split(
+            "playbackWork.claimCameraHandoff(captureTicket)", 1)[0]
+        self.assertIn("val retainUntilInstall = directorEdit != null || qualityRefresh || protectedEditRequest != null", state)
+        self.assertIn("if (retainUntilInstall) {", route)
+        self.assertLess(route.index("installQualifiedRollingReplacement"), route.index("installPreparedProtectedPlayback"))
+        self.assertIn("programmePositionAtQualification", route)
+        self.assertIn("onQualified = { retainedInstallAttempted = true }", route)
+        self.assertIn("host.feed.ownsRollingAtlasSource(previousRollingAtlas?.codecFormatId)", route)
+
     def test_a125_failed_manual_rolling_edit_keeps_untouched_programme(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
         proof = state.split("fun incumbentUntouchedByEdit()", 1)[1].split("fun requireRetainedArchiveProgramme", 1)[0]
