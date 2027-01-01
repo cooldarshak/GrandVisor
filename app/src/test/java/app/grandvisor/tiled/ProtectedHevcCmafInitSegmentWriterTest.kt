@@ -530,6 +530,48 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                 assertEquals(setOf(labels.first()), window.fragments.single().sourceSizes.keys)
                 ProtectedHevcCmafInitSegmentWriter.requireProtectedSignallingPreserved(
                     init, window.initializationSegment, "reserved programme slot")
+                val sourcePlayer = ProtectedHevcLiveDashSource()
+                val successorGroup = "reserved-programme-first-camera"
+                try {
+                    val programmeBytes = window.fragments.single().copyMediaBytes()
+                    val pssh = byteArrayOf(1, 2, 3)
+                    sourcePlayer.publish(requireNotNull(engine.outputWindow(reservedGroup)), pssh)
+                    val programmeClock = sourcePlayer.clockAnchor()
+                    engine.selectFeeds(successorGroup, labels, fullPictures = true)
+                    labels.forEach { engine.recordCmafResponse(successorGroup, it, init, CmafBoxInspector.inspect(init)) }
+                    engine.recordAlignedMediaGroup(successorGroup, mediaGroup(init, 1))
+                    engine.recordAlignedMediaGroup(successorGroup, mediaGroup(init, 2))
+                    val produced = requireNotNull(engine.outputWindow(successorGroup)) { engine.status(successorGroup) }
+                    val successor = produced.copy(fragments = listOf(produced.fragments.last()))
+                    try {
+                        val nextLayout = ProtectedHevcSceneGeometry.fromWindow(successor, feeds = 2)
+                        assertEquals(layout, nextLayout)
+                        val boundary = requireNotNull(sourcePlayer.nextUnservedBoundary(
+                            successor, pssh, sourcePlayer.codecFormatId, programmeClock))
+                        assertEquals(240_000L, boundary.presentationTimeUs)
+                        assertTrue(sourcePlayer.publishAtBoundary(successor, pssh, boundary))
+                        assertEquals(programmeClock, sourcePlayer.clockAnchor())
+                        val reader = sourcePlayer.dataSourceFactory().createDataSource()
+                        val read = ByteArray(programmeBytes.size)
+                        try {
+                            reader.open(androidx.media3.datasource.DataSpec(Uri.parse("https://example.test/segment-1.m4s")))
+                            var offset = 0
+                            while (offset < read.size) {
+                                val count = reader.read(read, offset, read.size - offset)
+                                assertTrue(count > 0)
+                                offset += count
+                            }
+                            assertArrayEquals(programmeBytes, read)
+                        } finally { reader.close() }
+                    } finally {
+                        // The successful publication owns the successor buffers.
+                        sourcePlayer.release()
+                        produced.zero()
+                    }
+                } finally {
+                    sourcePlayer.release()
+                    engine.clearSelection(successorGroup, discardInitialization = true)
+                }
             } finally { window.zero() }
         } finally { engine.clearSelection(reservedGroup, discardInitialization = true) }
         engine.selectFeeds(group,labels,fullPictures=true)
