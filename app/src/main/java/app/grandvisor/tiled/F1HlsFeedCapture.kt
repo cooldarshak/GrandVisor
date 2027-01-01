@@ -2201,6 +2201,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     var programmes: Map<String, HlsProgrammeContext> = emptyMap()
         private set
 
+    internal data class FiniteProtectedReplay(
+        val programme: String,
+        val rendition: Uri,
+        val originUs: Long,
+        val discontinuity: Int,
+        val initializationId: String,
+        val mediaOffsetUs: Long,
+    ) {
+        fun accepts(successor: FiniteProtectedReplay?, startsUs: List<Long>, boundaryUs: Long): Boolean =
+            this == successor && startsUs.size == 2 && startsUs.all { it == boundaryUs }
+    }
+
+    @Volatile internal var finiteProtectedReplay: FiniteProtectedReplay? = null
+        private set
+
     suspend fun captureAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, live: Boolean = false, followLiveEdge: Boolean = true,
                                   growingReference: GrowingHlsClock.Reference? = null,
                                   allowGrowing: Boolean = false,
@@ -2208,7 +2223,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                   prerequisiteLanes: Set<Int> = emptySet(),
                                   mediaPriority: Set<Int> = emptySet(),
                                   openedOffer: PublishedFeedRead? = null,
-                                  exactStartUs: Long? = null): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+                                  exactStartUs: Long? = null,
+                                  retainedReplay: FiniteProtectedReplay? = null): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
         var format: Format? = null
         var stage = "source-manifests"
         val startedMs = android.os.SystemClock.elapsedRealtime()
@@ -2218,6 +2234,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             require(exactStartUs == null || exactStartUs >= 0L && (!live || !followLiveEdge)) {
                 "Exact boundaries require a non-negative positioned clock"
             }
+            require(retainedReplay == null || !live && !allowGrowing && exactStartUs != null && feeds.size == 2)
             val reservedProgramme = feeds.singleOrNull()?.let {
                 ProtectedHevcLiveComposition.reservesProgrammeSlot(group, it.label)
             } == true
@@ -2385,7 +2402,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 maximumLeadUs = if (exactStartUs == null) maximumLeadUs else 0L, allowSingle = reservedProgramme)
                 ?: return@withContext if (adopted.any { it != null })
                     captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing,
-                        prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority, exactStartUs = exactStartUs)
+                        prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority, exactStartUs = exactStartUs,
+                        retainedReplay = retainedReplay)
                 else {
                     revalidateMissingHeight(group, feeds, selected)
                     snapshot(group, format, null, 0,
@@ -2408,7 +2426,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     start / 1000L < prepared.window.firstMs ||
                         Math.addExact(start, segment.durationUs) / 1000L > prepared.window.endMs
                 }) return@withContext captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing,
-                    prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority, exactStartUs = exactStartUs)
+                    prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority, exactStartUs = exactStartUs,
+                        retainedReplay = retainedReplay)
             // EXT-X-DISCONTINUITY-SEQUENCE is local to each media rendition.
             // Comparing raw numbers across different feeds falsely rejected aligned
             // F1 HLS streams. Instead require a synchronized *change* of period
@@ -2746,7 +2765,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
                 val composeStartedMs = android.os.SystemClock.elapsedRealtime()
                 stage = "video-fragment-clock"
-                if (mediaToArchiveOffsetUs == null) {
+                if (mediaToArchiveOffsetUs == null || retainedReplay != null) {
                     val inspected = fragmentProfiles.first()
                     if (inspected.errors.isNotEmpty()) {
                         throw PermanentCaptureException("${selected.first().feed.label}: initial CMAF media fragment failed structural inspection")
@@ -2764,9 +2783,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         ?: throw PermanentCaptureException("${selected.first().feed.label}: video fragment has no base decode time")
                     val timescale = tracks.first().timescale
                         ?: throw PermanentCaptureException("${selected.first().feed.label}: video track timescale is missing")
-                    mediaToArchiveOffsetUs = aligned.first().absoluteStartUs -
-                        CmafWindowTiming.ticksToUs(decodeTicks, timescale)
+                    val offset = aligned.first().absoluteStartUs - CmafWindowTiming.ticksToUs(decodeTicks, timescale)
+                    if (retainedReplay != null && offset != retainedReplay.mediaOffsetUs)
+                        throw PermanentCaptureException("Protected HLS programme decode clock changed at the cut")
+                    mediaToArchiveOffsetUs = offset
                 }
+                val finiteReplay = if ((reservedProgramme || retainedReplay != null) && !clear && !live &&
+                    playlists.all { it.hasEndTag && it.hasProgramDateTime }) {
+                    FiniteProtectedReplay(labels.first(), selected.first().uri, masterStartUs, discontinuities.first(),
+                        RollingSourceHistory.initializationId(inits.first().bytes), requireNotNull(mediaToArchiveOffsetUs))
+                } else null
+                if (retainedReplay != null && !retainedReplay.accepts(finiteReplay,
+                        aligned.map { it.absoluteStartUs }, requireNotNull(exactStartUs)))
+                    throw PermanentCaptureException("Protected HLS feeds do not preserve the installed programme boundary")
                 stage = if (clear) "clear-hevc-tile-composition" else "cbcs-hevc-tile-composition"
                 // Both clear and CBCS composition are CPU-bound. Neither should
                 // run on the IO/network dispatcher that schedules later fragments.
@@ -2817,6 +2846,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 trial?.rollingGroup(reports.count{it!=null})
                 discontinuityGate.commit(labels, discontinuities, aligned.first().absoluteStartUs, allowSingle = reservedProgramme)
                 previousStartUs = aligned.first().absoluteStartUs
+                finiteProtectedReplay = finiteReplay
                 synchronized(qualityLock) {
                     if (qualityOwner?.first == group && qualityOwner?.second == feeds) qualityCommitted = true
                 }
@@ -2903,6 +2933,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
         metadataSchedulerShadow?.close()
         programmes = emptyMap()
+        finiteProtectedReplay = null
         synchronized(initializations) {
             initializations.values.forEach { it.bytes.fill(0) }
             initializations.clear()

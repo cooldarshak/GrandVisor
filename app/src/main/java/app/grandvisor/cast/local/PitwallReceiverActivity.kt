@@ -1037,20 +1037,24 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun rejectUnvalidatedPlay(body: JSONObject?): Boolean {
         val peer = connection ?: return false
         if (!approved || peer.secureSession == null || receiverRetirementUnverified) return false
-        // A malformed request cannot claim an in-flight load or interrupt its setup.
-        if (pendingAuthorization != null || loadingRequested) return true
-        val current = player ?: return false
+        val inFlight = pendingAuthorization
+        val busy = inFlight != null || loadingRequested
+        val current = player ?: return busy
         if (!active || !renderingReported || current.playerError != null ||
-            (current.playbackState != Player.STATE_READY && current.playbackState != Player.STATE_BUFFERING)) return false
+            (current.playbackState != Player.STATE_READY && current.playbackState != Player.STATE_BUFFERING)) return busy
+        val retainedId = playbackId()
+        // Only a separately identified request can be rejected while another
+        // replacement owns the queue. Leave its status and playback intact.
+        if (busy && (inFlight == null || current.currentMediaItem?.mediaId != retainedId)) return true
         val candidateId = body?.optJSONObject("metadata")?.optJSONObject("custom")?.opt("playbackId") as? String
         val message = "Invalid replacement request; previous playback retained"
-        val receipt = FcastProtocol.retainedLoadError(playbackId(), candidateId, message)
+        val receipt = FcastProtocol.retainedLoadError(retainedId, candidateId, message, inFlight?.id)
         if (receipt != null) {
-            status = message
+            if (!busy) status = message
             peer.send(FcastProtocol.ERROR, receipt)
         }
         Log.w("PitwallReceiver", "REPLACEMENT_LOAD_VALIDATION_REJECTED retained=true matchedCandidate=${receipt != null}")
-        sendPlayback()
+        if (!busy) sendPlayback()
         return true
     }
 
@@ -2278,7 +2282,12 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun queuedWindowMatches(queue: QueuedReplayCut, window: Timeline.Window): Boolean {
-        if (queue.rollback.resizeBaseline?.let(::matchesQualityResizeBaseline) == false) return false
+        val incumbent = queue.rollback
+        if (player !== incumbent.owner || pendingAuthorization !== queue.request ||
+            connection !== incumbent.connection || !approved || destroyed ||
+            widevine !== incumbent.grant || DefaultNetworkEpoch.snapshot() != incumbent.network ||
+            decoderCount != 1 || videoDecoderSerial != queue.decoderSerial ||
+            incumbent.resizeBaseline?.let(::matchesQualityResizeBaseline) == false) return false
         val manifest = window.manifest as? DashManifest ?: return false
         val format = runCatching { nativeRelayVideoFormat(manifest) }.getOrNull() ?: return false
         val programme = queue.rollback.programmeIndex ?: return false
@@ -2951,8 +2960,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     outgoing.durationUs > 0L &&
                     Math.addExact(outgoing.positionInFirstPeriodUs, outgoing.durationUs) == queued.cut.oldPeriodEndUs &&
                     queued.candidateSource.activePeriodStartUs == queued.candidatePeriodStartUs &&
-                    queuedWindowMatches(queued, window) && DefaultNetworkEpoch.snapshot() == queued.rollback.network &&
-                    connection === queued.rollback.connection && widevine === queued.rollback.grant
+                    queuedWindowMatches(queued, window)
                 adoptQueuedReplay(queued, valid)
             }
 

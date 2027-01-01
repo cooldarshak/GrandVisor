@@ -2052,8 +2052,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("api.multiPlay(",account)
         self.assertLess(play.index("rejectUnvalidatedPlay(body)"),play.index("stopPlayback()"))
         early_refusal=receiver.split("private fun rejectUnvalidatedPlay(",1)[1].split("private fun beginRequestedLoad(",1)[0]
-        self.assertIn("if (pendingAuthorization != null || loadingRequested) return true",early_refusal)
-        self.assertIn("FcastProtocol.retainedLoadError(playbackId(), candidateId, message)",early_refusal)
+        self.assertIn("if (busy && (inFlight == null || current.currentMediaItem?.mediaId != retainedId)) return true",early_refusal)
+        self.assertIn("FcastProtocol.retainedLoadError(retainedId, candidateId, message, inFlight?.id)",early_refusal)
         self.assertNotIn("stopPlayback()",early_refusal)
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("if(request!=null){"))
         self.assertLess(play.index("rollback.checkingReplacement = false"),play.index(authorize))
@@ -4034,7 +4034,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('if (qualityRecovery) throw java.io.IOException("No uninterrupted receiver quality cut")', receiver)
         confirmation = receiver.split("private fun reportRendering()", 1)[1].split("renderingReported = true", 1)[0]
         self.assertIn("decoderCount == 1 && videoDecoderSerial == baseline.decoderSerial", receiver)
-        self.assertIn("queue.rollback.resizeBaseline?.let(::matchesQualityResizeBaseline) == false", receiver)
+        self.assertIn("incumbent.resizeBaseline?.let(::matchesQualityResizeBaseline) == false", receiver)
         self.assertIn("!matchesQualityResizeBaseline(baseline)", confirmation)
         self.assertIn('ProgrammeSinkTrace.verdict(baseline.pcm, after) != "ADVANCING"', confirmation)
         self.assertIn('recoverReceiverContinuation("QUALITY_RESIZE_CONTINUITY")', confirmation)
@@ -5016,6 +5016,43 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn(condition, preflight)
         self.assertNotIn("releaseCastRelay(", preflight)
 
+    def test_a12_finite_protected_hls_successor_keeps_exact_programme_anchor(self):
+        hls = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
+        archive = contents("app/src/main/java/app/grandvisor/tiled/F1ArchiveFeedCapture.kt")
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        self.assertIn("exactStartUs = startUs, retainedReplay = retained", archive)
+        self.assertIn("playlists.all { it.hasEndTag && it.hasProgramDateTime }", hls)
+        self.assertIn("offset != retainedReplay.mediaOffsetUs", hls)
+        self.assertIn("RollingSourceHistory.initializationId(inits.first().bytes)", hls)
+        self.assertIn("startsUs.all { it == boundaryUs }", hls)
+        self.assertLess(hls.index("!retainedReplay.accepts(finiteReplay"),
+                        hls.index('stage = if (clear) "clear-hevc-tile-composition"'))
+        self.assertIn("capture.seedIsolatedSuccessor(group, sequence, boundary.protocol)", sender)
+        self.assertIn("snapshot.outputTiming?.startUs == cut.endUs", sender)
+
+    def test_a12_paired_invalid_load_preserves_incumbent_and_pending_load(self):
+        source = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        part = source.split("private fun rejectUnvalidatedPlay(", 1)[1].split(
+            "private fun beginRequestedLoad(", 1)[0]
+        self.assertLess(part.index("current.currentMediaItem?.mediaId != retainedId"),
+                        part.index("retainedLoadError(retainedId, candidateId, message, inFlight?.id)"))
+        self.assertIn("if (!busy) status = message", part)
+        self.assertIn("if (!busy) sendPlayback()", part)
+        self.assertNotIn("pendingAuthorization =", part)
+        self.assertNotIn("abortQueuedReplay", part)
+
+    def test_a12_paired_cut_checks_incumbent_ownership_before_transition(self):
+        source = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        validate = source.split("private fun queuedWindowMatches(", 1)[1].split(
+            "private fun adoptQueuedReplay(", 1)[0]
+        for guard in ("player !== incumbent.owner", "pendingAuthorization !== queue.request",
+                      "connection !== incumbent.connection", "widevine !== incumbent.grant",
+                      "DefaultNetworkEpoch.snapshot() != incumbent.network", "decoderCount != 1",
+                      "videoDecoderSerial != queue.decoderSerial"):
+            self.assertLess(validate.index(guard), validate.index("window.manifest"))
+        self.assertIn("queuedWindowMatches(queued, window)", source)
+        self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
+
     def test_a12_reserved_local_startup_recovery_preserves_programme_owner(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         live = sender.split("fun recoverLiveOwner()", 1)[1].split("val publication =", 1)[0]
@@ -5073,13 +5110,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val videoFeed = benchmarkPlaybackOwner ?: audioFeed", startup)
         self.assertIn("val reserveProtectedReplay = (!cameraSuiteRunning || a12ReservedReplayContent == contentId)", sender)
         self.assertIn("liveSelectionSharesOffer(contentId, listOf(offer))", sender)
-        self.assertIn("ManifestProtocol.fromUrl(offer.url) == ManifestProtocol.DASH", sender)
+        self.assertIn("ManifestProtocol.fromUrl(offer.url) in setOf(ManifestProtocol.DASH, ManifestProtocol.HLS)", sender)
         self.assertIn("protectedRollingScene === installed.first", sender)
         self.assertIn('row.put("reservedReplayOwnerAtAdd", retainsStart)', sender)
         replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
             "private suspend fun acquireLocalCompositionWindow(", 1)[0]
         cut = replay.split("if (firstReservedReplay) {", 1)[1].split("var directorArmed = false", 1)[0]
-        self.assertIn("capture.captureDashSuccessor(group, feeds, cut.endUs / 1_000L, cut.endUs, null)", cut)
+        self.assertIn("captureSuccessor(cut.endUs, allowEarly = true)", cut)
+        self.assertIn("capture.captureReservedHlsReplaySuccessor", cut)
+        self.assertIn("capture.captureDashSuccessor(group, feeds, startUs / 1_000L, startUs, null, onEarly)", cut)
         self.assertIn("requestIsCurrent = request::current", cut)
         self.assertLess(cut.index("fence.suppressPublishedReservedCamera(replacement)"),
                         cut.index("promoteSuppressedReservedCamera(replacement)"))
@@ -5101,7 +5140,7 @@ class ProductionWiringTests(unittest.TestCase):
         recovery = live.split("fun recoverLiveOwner()", 1)[1].split("val publication =", 1)[0]
         self.assertLess(recovery.index("reservedArchiveStartupOwner = null"),
                         recovery.index("resumeLocalSingleFallback"))
-        self.assertLess(recovery.index("if (!reservedVideo.feed.terminalPlayerReleased) return"),
+        self.assertLess(recovery.index("if (reservedVideo.feed.terminalPlayerReleased && observedActiveVideoDecoders == 0"),
                         recovery.index("resumeLocalSingleFallback"))
         admission = live.split("val reservedBoundary =", 1)[1].split("val overlap =", 1)[0]
         self.assertIn("scene.liveBoundary ?: return", admission)

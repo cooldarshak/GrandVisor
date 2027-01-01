@@ -18796,9 +18796,14 @@ class AppState(
         }
         if (reservedReplayOwner != null && (directorEdit == null || directorDraft.size != 1 ||
                 retiringIds.isNotEmpty() || liveProgrammeClock != null || isLive)) return
-        val priorReplayCapture = (playbackWork.capture as? F1ArchiveFeedCapture)
-            ?.takeIf { reservedReplayOwner?.replayCut?.protocol == ManifestProtocol.DASH && fixedDash && it.finiteDashSuccessorReady && !it.clearOutput }
-        val firstReservedReplay = priorReplayCapture != null
+        val priorReplayCapture = playbackWork.capture as? F1ArchiveFeedCapture
+        val replayProtocol = reservedReplayOwner?.replayCut?.protocol
+        val retainedHlsReplay = priorReplayCapture?.finiteProtectedHlsReplay()
+        val firstReservedReplay = when (replayProtocol) {
+            ManifestProtocol.DASH -> fixedDash && priorReplayCapture?.finiteDashSuccessorReady == true
+            ManifestProtocol.HLS -> growingHlsCandidate && retainedHlsReplay?.programme == labels.first()
+            else -> false
+        }
         val reservedReplayCut = reservedReplayOwner?.replayCut?.takeIf {
             firstReservedReplay && host.feed.nextRollingSequence(reservedReplayOwner?.descriptor?.codecFormatId) == it.nextSequence
         }
@@ -18852,7 +18857,7 @@ class AppState(
                 else null
             try {
                 return if (liveProgrammeClock == null) capture.captureAtPosition(group, feeds, positionMs,
-                    growingReference = growingReference(), allowGrowing = true, published = probes,
+                    growingReference = growingReference(), allowGrowing = !reserveProgramme, published = probes,
                     prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes, openedOffer = openedOffer)
                 else capture.captureLiveProgramme(group, feeds, liveProgrammeClock, positionMs, published = probes,
                     prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes, openedOffer = openedOffer)
@@ -18942,14 +18947,21 @@ class AppState(
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         ProtectedHevcLiveComposition.selectProductionFeeds(group, labels, nativeContext = context,
                             fullPictures = true, localNativeHeader = true, requireFreeSlot = true)
-                        check(capture.seedIsolatedSuccessor(group, sequence, ManifestProtocol.DASH))
+                        check(capture.seedIsolatedSuccessor(group, sequence, boundary.protocol))
                     }
                     val early = kotlinx.coroutines.CompletableDeferred<F1DashFeedCapture.Snapshot>()
-                    val authoritative = async {
-                        capture.captureDashSuccessor(group, feeds, cut.endUs / 1_000L, cut.endUs, null) {
-                            if (it.outputTiming?.startUs == cut.endUs && request.current()) early.complete(it)
+                    suspend fun captureSuccessor(startUs: Long, allowEarly: Boolean = false): F1DashFeedCapture.Snapshot =
+                        if (boundary.protocol == ManifestProtocol.HLS) {
+                            capture.captureReservedHlsReplaySuccessor(group, feeds, startUs, requireNotNull(retainedHlsReplay))
+                        } else {
+                            val onEarly: ((F1DashFeedCapture.Snapshot) -> Unit)? = if (allowEarly) {
+                                { snapshot ->
+                                    if (snapshot.outputTiming?.startUs == startUs && request.current()) early.complete(snapshot)
+                                }
+                            } else null
+                            capture.captureDashSuccessor(group, feeds, startUs / 1_000L, startUs, null, onEarly)
                         }
-                    }
+                    val authoritative = async { captureSuccessor(cut.endUs, allowEarly = true) }
                     originJob = authoritative
                     retirementWatch = launch {
                         request.awaitRetirement()
@@ -18996,14 +19008,14 @@ class AppState(
                                 val confirmed = authoritative.await()
                                 check(confirmed.failure == null && confirmed.capturedFeeds == feeds.size &&
                                     confirmed.outputTiming == snapshot.outputTiming) {
-                                    "The authoritative protected DASH response did not confirm the published unit"
+                                    "The authoritative protected response did not confirm the published unit"
                                 }
                                 var nextStart = requireNotNull(confirmed.outputTiming).endUs
                                 while (playbackWork.ownsCapture(captureTicket) && protectedCompositionHost === host &&
                                     host.feed === oldVideo && audioPlayer?.playbackState != Player.STATE_ENDED) {
                                     val duration = audioPlayer?.duration ?: C.TIME_UNSET
                                     if (duration > 0L && nextStart / 1_000L >= duration) break
-                                    val next = capture.captureDashSuccessor(group, feeds, nextStart / 1_000L, nextStart, null)
+                                    val next = captureSuccessor(nextStart)
                                     next.failure?.takeUnless { it.retryable }?.let { throw IOException(it.reason) }
                                     val timing = next.outputTiming
                                     if (next.capturedFeeds == feeds.size && next.alignedSegmentTimeUs == nextStart &&
@@ -19615,6 +19627,8 @@ class AppState(
                                 throw IOException("Wireless playback protection changed during preparation")
                             if (reserveProgramme && capture.clearOutput)
                                 throw IOException("Reserved protected startup requires CBCS video")
+                            if (reserveProgramme && growingHlsCandidate && capture.finiteProtectedHlsReplay() == null)
+                                throw IOException("Reserved protected HLS startup requires a finite timestamped programme")
                             val licenses = selectedTiles.map { it.feed.sourceStream.licenseUrl }
                             if (!capture.clearOutput && !protectedFeedsShareLicense(licenses)) {
                                 throw app.grandvisor.tiled.PermanentCaptureException("Protected feeds need the same authorised Widevine license endpoint.")
@@ -20548,7 +20562,7 @@ class AppState(
         val programme = tiles.singleOrNull() ?: return false
         if (programme.contentId != contentId || !programme.audible ||
             programme.feed.sourceStream.licenseUrl == null || programme.feed.showingVideo ||
-            ManifestProtocol.fromUrl(programme.feed.sourceStream.url) != ManifestProtocol.DASH ||
+            ManifestProtocol.fromUrl(programme.feed.sourceStream.url) !in setOf(ManifestProtocol.DASH, ManifestProtocol.HLS) ||
             observedActiveVideoDecoders != 0 || archiveCompositionStarting || protectedCompositionHost != null ||
             settings.decoderMode != DecoderMode.SINGLE || decoderMode != DecoderMode.SINGLE ||
             !settings.nativeRustStitching || contentId !in knownArchiveContentIds || inPip ||
@@ -22497,7 +22511,7 @@ class AppState(
                 !castingActive && !castBusy && !castPlaybackHandedOff &&
                 (contentId in knownLiveContentIds || liveNow.any { it.contentId == contentId }) &&
                 streams.singleOrNull()?.second?.licenseUrl != null
-            // Reserve the protected programme only for a supported local DASH
+            // Reserve the protected programme only for a supported local replay
             // offer. A12's baseline remains an ordinary-player control; its
             // acquisition arm explicitly selects this same production path.
             val initialReplayLayout = if (pendingResume?.contentId != contentId) defaultLayoutMode else layoutMode
@@ -22510,7 +22524,7 @@ class AppState(
                 !archiveCompositionStarting && protectedCompositionHost == null && observedActiveVideoDecoders == 0 &&
                 initialReplayLayout != LayoutMode.CUSTOM && initialReplayLayout != LayoutMode.TILE_TEST &&
                 initialReplayLayout != LayoutMode.SINGLE_DECODER_TEST && streams.single().second.let { offer ->
-                    offer.licenseUrl != null && ManifestProtocol.fromUrl(offer.url) == ManifestProtocol.DASH &&
+                    offer.licenseUrl != null && ManifestProtocol.fromUrl(offer.url) in setOf(ManifestProtocol.DASH, ManifestProtocol.HLS) &&
                         liveSelectionSharesOffer(contentId, listOf(offer))
                 }
             val reserveInitialAtlas = first && streams.size == 1 && requestedMode == DecoderMode.SINGLE &&

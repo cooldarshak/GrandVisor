@@ -19,6 +19,22 @@ import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 class F1DashFeedCaptureTest {
+    @Test fun finiteProtectedHlsSuccessorNeedsTheSameProgrammeAndBothExactStarts() {
+        val boundary = 1_920_000L
+        val starts = listOf(boundary, boundary)
+        val retained = F1HlsFeedCapture.FiniteProtectedReplay("programme",
+            android.net.Uri.parse("https://example.test/programme.m3u8"), 90_000_000L, 3, "init-id", -42_000L)
+        assertTrue(retained.accepts(retained.copy(), starts, boundary))
+        assertFalse(retained.accepts(null, starts, boundary))
+        assertFalse(retained.accepts(retained, listOf(boundary, boundary + 1), boundary))
+        assertFalse(retained.accepts(retained, listOf(boundary), boundary))
+        assertFalse(retained.accepts(retained.copy(originUs = 91_000_000L), starts, boundary))
+        assertFalse(retained.accepts(retained.copy(discontinuity = 4), starts, boundary))
+        assertFalse(retained.accepts(retained.copy(initializationId = "other-init"), starts, boundary))
+        assertFalse(retained.accepts(retained.copy(mediaOffsetUs = -41_999L), starts, boundary))
+        assertFalse(retained.accepts(retained.copy(programme = "different"), starts, boundary))
+    }
+
     private fun capture(body: String) = F1DashFeedCapture(
         "GrandVisor-test", "test-auth", "test-entitlement",
         dataSourceFactory = DataSource.Factory { ByteArrayDataSource(body.toByteArray()) }

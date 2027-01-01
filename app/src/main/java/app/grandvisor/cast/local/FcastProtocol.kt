@@ -36,8 +36,10 @@ internal object FcastProtocol {
 
     data class Packet(val opcode: Int, val body: JSONObject? = null)
 
-    fun retainedLoadError(previousId: String, candidateId: String?, message: String): JSONObject? {
-        if (candidateId == null || !validReplacementPair(previousId, candidateId)) return null
+    fun retainedLoadError(previousId: String, candidateId: String?, message: String,
+                          protectedCandidateId: String? = null): JSONObject? {
+        if (candidateId == null || candidateId == protectedCandidateId ||
+            !validReplacementPair(previousId, candidateId)) return null
         return JSONObject().put("message", message).put("playbackId", candidateId)
             .put("retainedPlaybackId", previousId)
     }

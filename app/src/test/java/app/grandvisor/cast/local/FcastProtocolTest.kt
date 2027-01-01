@@ -32,6 +32,15 @@ class FcastProtocolTest {
         assertNull(FcastProtocol.retainedLoadError("", "candidate", "refused"))
     }
 
+    @Test fun malformedThirdLoadCannotRejectThePendingReplacement() {
+        val error = requireNotNull(FcastProtocol.retainedLoadError("A", "C", "refused", protectedCandidateId = "B"))
+        assertEquals("A", error.getString("retainedPlaybackId"))
+        assertEquals("C", error.getString("playbackId"))
+        for (unsafeId in listOf("A", "B", null)) {
+            assertNull(FcastProtocol.retainedLoadError("A", unsafeId, "refused", protectedCandidateId = "B"))
+        }
+    }
+
     @Test fun replacementCancellationMatchesBothLoadIds() {
         val request = JSONObject().put("action", "cancelReplacement")
             .put("retainedPlaybackId", "incumbent").put("playbackId", "candidate")

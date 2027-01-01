@@ -114,6 +114,16 @@ internal class F1ArchiveFeedCapture(
         return true
     }
 
+    internal fun finiteProtectedHlsReplay() = if (usingHls) hls.finiteProtectedReplay else null
+
+    internal suspend fun captureReservedHlsReplaySuccessor(group: String, feeds: List<F1DashFeedCapture.Feed>,
+                                                            startUs: Long, retained: F1HlsFeedCapture.FiniteProtectedReplay):
+        F1DashFeedCapture.Snapshot {
+        check(isolatedGroup == group && usingHls)
+        beginRollingCapture(group)
+        return hls.captureAtPosition(group, feeds, startUs / 1_000L, exactStartUs = startUs, retainedReplay = retained)
+    }
+
     internal suspend fun captureDashSuccessor(group: String, feeds: List<F1DashFeedCapture.Feed>,
                                               positionMs: Long, exactStartUs: Long?,
                                               clock: app.grandvisor.cast.CastLiveProgrammeClock?,
