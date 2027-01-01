@@ -789,6 +789,42 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CampaignCoverageTest(unittest.TestCase):
+    def test_receiver_upper_bound_does_not_fill_physical_or_local_cells(self):
+        from a12_qualification import campaign_coverage
+        source = "a" * 40
+        row = dict(initiated=True, restored=True, state="OBSERVED", gaps=[], failures=[],
+                   elapsedNs=None, submissionNs=None, upperBoundNs=450_000_000,
+                   receiverContinuity={"decoder": "OBSERVED", "audioSinkProgress": "OBSERVED"},
+                   session="one")
+        candidate = dict(surface="TV", route="GRANDVISOR", secure=True, live=True, experiment="E3",
+                         build=220, sourceSha=source, attempts=[row])
+        result, = campaign_coverage([candidate], [(220, source)])
+        self.assertEqual(120, len(result["cells"]))
+        cell = next(c for c in result["cells"] if all(c[k] == candidate[k]
+                    for k in ("surface", "route", "secure", "live", "experiment")))
+        self.assertEqual(1, cell["receiverUpperBounds"])
+        self.assertEqual(0, cell["displayTimings"])
+        self.assertEqual("PHYSICAL_REQUIRED", cell["status"])
+        self.assertEqual(99, cell["remainingAttempts"])
+        self.assertEqual(2, cell["remainingSessions"])
+        self.assertEqual(119, sum(c["status"] == "MISSING" for c in result["cells"]))
+
+    def test_failures_and_unrestored_rows_stay_visible_by_build(self):
+        from a12_qualification import campaign_coverage
+        a, b = "a" * 40, "b" * 40
+        row = dict(initiated=True, restored=False, state="OBSERVED", gaps=["CLOCK"], failures=["TIMEOUT"],
+                   elapsedNs=230_000_000, submissionNs=None, upperBoundNs=None, session="one")
+        cell = dict(surface="MOBILE", route="PHONE", secure=False, live=True, experiment="E4")
+        results = campaign_coverage([dict(cell, build=1, sourceSha=a, attempts=[row])], [(1, a), (1, b)])
+        reported = [next(c for c in report["cells"] if all(c[k] == v for k, v in cell.items()))
+                    for report in results]
+        self.assertEqual(["UNVERIFIED", "MISSING"], [c["status"] for c in reported])
+        self.assertEqual({"TIMEOUT": 1}, reported[0]["failures"])
+        self.assertEqual({"CLOCK": 1, "RESTORATION": 1}, reported[0]["gaps"])
+        self.assertEqual(0, reported[0]["displayTimings"])
+
+
 class PairedResourceTest(unittest.TestCase):
     def strata(self):
         from a12_pairs import CONDITIONS, DIMENSIONS
@@ -804,6 +840,16 @@ class PairedResourceTest(unittest.TestCase):
                     elapsedNs=delay, inclusiveNs=delay+10))
             return dict(dict.fromkeys(DIMENSIONS, "same"), candidate=name, attempts=attempts)
         return [arm("BASELINE", 500000000), arm("QUEUE", 400000000)]
+
+    def test_live_rows_cannot_pair_by_coincident_player_position(self):
+        from a12_pairs import matched
+        arms = self.strata()
+        for arm in arms:
+            arm["live"] = True
+        result, = matched(arms)
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertEqual({"UNVERIFIED_LIVE_CLOCK": 12}, result["blocked"])
+        self.assertFalse(result["sessionMedians"])
 
     def test_duplicate_stratum_cannot_hide_an_unrestored_attempt(self):
         from a12_pairs import matched

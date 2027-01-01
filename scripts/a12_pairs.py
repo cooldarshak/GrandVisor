@@ -102,7 +102,8 @@ def matched(strata):
                 for r in arms.get(arm, []):
                     workload = workload_key(r, conditions)
                     if workload is None:
-                        blocked["MISSING_WORKLOAD"] += 1
+                        reason = "UNVERIFIED_LIVE_CLOCK" if conditions.get("live") is True else "MISSING_WORKLOAD"
+                        blocked[reason] += 1
                         continue
                     by_case[workload][arm].append(r)
             metrics = defaultdict(lambda: defaultdict(list))

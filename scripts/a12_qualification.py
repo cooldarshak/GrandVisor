@@ -755,6 +755,47 @@ def control_evidence(run):
                 hudControlGap=run.get("hudControlGap"), traceLoss=loss, a11=run.get("a11"))
 
 
+def campaign_coverage(strata, builds):
+    """Inventory live and receiver-owned evidence by build without pooling strata for qualification."""
+    dimensions = ("surface", "route", "secure", "live", "experiment")
+    inventory = defaultdict(list)
+    for stratum in strata:
+        key = (stratum["build"], stratum["sourceSha"], *(stratum[k] for k in dimensions))
+        inventory[key].extend(stratum["attempts"])
+
+    reports = []
+    for build, revision in sorted(builds, key=canonical):
+        cells = []
+        for surface, route, secure, live in sorted(CELLS):
+            remote = route in ("GRANDVISOR", "GOOGLE")
+            if not live and not remote:
+                continue
+            for experiment in EXPERIMENTS:
+                cell = (surface, route, secure, live, experiment)
+                rows = inventory.get((build, revision, *cell), ())
+                started = [r for r in rows if r["initiated"]]
+                sessions = {r["session"] for r in started if r["session"]}
+                intact = [r for r in started if r["restored"] and r["state"] == "OBSERVED"
+                          and not r["gaps"] and not r["failures"]]
+                # Submissions and returned draw receipts remain countable diagnostics
+                # even when the cold owner or display qualification is still missing.
+                diagnostic = [r for r in started if r["restored"] and r["state"] == "OBSERVED"]
+                displays = sum(r["elapsedNs"] is not None for r in intact) if not remote else 0
+                submissions = sum(r["submissionNs"] is not None for r in diagnostic) if not remote else 0
+                receiver = sum(r["upperBoundNs"] is not None for r in diagnostic) if remote else 0
+                gaps = Counter(reason for r in rows for reason in r["gaps"])
+                gaps.update("RESTORATION" for r in started if not r["restored"])
+                status = ("MISSING" if not rows else "PHYSICAL_REQUIRED"
+                          if displays or submissions or receiver else "UNVERIFIED")
+                cells.append(dict(zip(dimensions, cell), status=status, initiated=len(started),
+                                  sessions=len(sessions), displayTimings=displays, submissions=submissions,
+                                  receiverUpperBounds=receiver, gaps=dict(gaps),
+                                  failures=dict(Counter(reason for r in rows for reason in r["failures"])),
+                                  remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions))))
+        reports.append(dict(build=build, sourceSha=revision, scope="EVIDENCE_INVENTORY_ONLY", cells=cells))
+    return reports
+
+
 def summarize(paths):
     matrix = {cell + (exp,): "Open" for cell in CELLS for exp in EXPERIMENTS}
     build_matrices = {}
@@ -903,7 +944,8 @@ def summarize(paths):
                 for (s, r, p, l, e), status in sorted(grid.items())]
 
     return dict(controls=controls, processTraceLoss=dict(sorted(losses.items())),
-                pairedResources=matched(results), incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
+                pairedResources=matched(results), campaignCoverage=campaign_coverage(results, build_matrices),
+                incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
                 matrix=cells(matrix), matricesByBuild=[
                     dict(build=build, sourceSha=source, matrix=cells(build_matrices[build, source]))
                     for build, source in sorted(build_matrices, key=canonical)])
