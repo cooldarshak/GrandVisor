@@ -685,6 +685,8 @@ internal object ProtectedHevcLiveComposition {
         val acceptsPrefixes:Boolean
         fun prefix(label:String, bytes:ByteArray, committed:Int)
         fun prepare(item: AlignedMedia)
+        /** Own the offered copy only on success. This never publishes output. */
+        fun stageFirstUnit(item: AlignedMedia): Boolean
         fun commit(media: List<AlignedMedia>)
         fun confirmColdInitializations(verified:List<CmafBoxInspector.Report>):Boolean=false
     }
@@ -1002,6 +1004,8 @@ internal object ProtectedHevcLiveComposition {
         private var coldCommitted=false
         private data class Candidate(val item: AlignedMedia, val window: PreparedWindow)
         private val prepared = linkedMapOf<String, Candidate>()
+        private val firstUnits = mutableMapOf<String, Candidate>()
+        private val pendingFirstUnits = mutableSetOf<String>()
         private class PrefixState(val cursor:ProtectedHevcCmafSampleExtractor.PrefixExtraction,
                                   val builder:SampleWindowBuilder):AutoCloseable {
             override fun close(){try{cursor.close()}finally{builder.close()}}
@@ -1196,6 +1200,41 @@ internal object ProtectedHevcLiveComposition {
             }
         }
 
+        override fun stageFirstUnit(item: AlignedMedia): Boolean {
+            synchronized(this) {
+                if (!acceptsPrefixes || !current() || item.label !in session.labels ||
+                    item.label in firstUnits || firstUnits.size + pendingFirstUnits.size >= 2 ||
+                    !pendingFirstUnits.add(item.label)) return false
+            }
+            var snapshot: FeedState? = null
+            var pending: PreparedWindow? = null
+            return try {
+                val state = synchronized(ProtectedHevcLiveComposition) {
+                    requireCaptureCurrent(::current)
+                    session.feeds.getValue(item.label).inputSnapshot()
+                }
+                snapshot = state
+                if (item.report.initializationSegmentPresent || item.report.errors.isNotEmpty() ||
+                    item.report.fragments.singleOrNull()?.trackId != state.track?.trackId) return false
+                val window = prepareMediaFragment(state, item.bytes, item.report, ::current)
+                pending = window
+                synchronized(this) {
+                    if (!current() || !acceptsPrefixes || item.label in prepared) return false
+                    firstUnits[item.label] = Candidate(item, window)
+                    pending = null
+                    true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                false // The authoritative response still follows the existing path.
+            } finally {
+                pending?.close()
+                snapshot?.clearAll()
+                synchronized(this) { pendingFirstUnits.remove(item.label) }
+            }
+        }
+
         override fun prepare(item: AlignedMedia) {
             // Full responses can arrive without a final prefix callback.
             // Mark completion before waiting on the composition monitor.
@@ -1205,6 +1244,19 @@ internal object ProtectedHevcLiveComposition {
             try {
                 val stagedWindow=synchronized(this) {
                     requireCaptureCurrent(::current)
+                    firstUnits.remove(item.label)?.let { first ->
+                        val exact = first.item.report == item.report && first.item.bytes.contentEquals(item.bytes)
+                        first.item.bytes.fill(0)
+                        if (exact) {
+                            prefixes.remove(item.label)?.close()
+                            prefixInputs.remove(item.label)?.clearAll()
+                            check(item.label !in prepared)
+                            prepared[item.label] = Candidate(item, first.window)
+                            stageAlignedPictures()
+                            return
+                        }
+                        first.window.close()
+                    }
                     val state = prefixInputs.remove(item.label) ?: synchronized(ProtectedHevcLiveComposition) {
                         requireCaptureCurrent(::current)
                         session.feeds.getValue(item.label).inputSnapshot()
@@ -1308,6 +1360,11 @@ internal object ProtectedHevcLiveComposition {
                     prefixes.clear()
                     prepared.values.forEach { it.window.close() }
                     prepared.clear()
+                    firstUnits.values.forEach {
+                        it.window.close()
+                        it.item.bytes.fill(0)
+                    }
+                    firstUnits.clear()
                 }finally{
                     prefixInputs.values.forEach(FeedState::clearAll)
                     prefixInputs.clear()

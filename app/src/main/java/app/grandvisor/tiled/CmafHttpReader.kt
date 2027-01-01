@@ -353,8 +353,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                                 }
                             }
                         }
-                        offerProtected(exact,readAt)
                         offerFramedProtectedUnit(exact, readAt)
+                        offerProtected(exact,readAt)
                     }
                     finishFraming()
                     verifyDeferred(exact,exact.size)
@@ -472,8 +472,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         val arrivedAt=System.nanoTime()
                         declare(candidate,false)
                         offerProgressive(candidate,0,total,arrivedAt)
-                        offerProtected(candidate,total)
                         offerFramedProtectedUnit(candidate, total)
+                        offerProtected(candidate,total)
                         while(total<candidate.size){
                             if(Thread.currentThread().isInterrupted)
                                 throw java.io.InterruptedIOException("CMAF read cancelled")
@@ -485,8 +485,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                             observe(candidate,total,count)
                             offerProgressive(candidate,total,count,readAt)
                             total+=count
-                            offerProtected(candidate,total)
                             offerFramedProtectedUnit(candidate, total)
+                            offerProtected(candidate,total)
                         }
                         val probe=allocate(1)
                         var transferredProbe=false

@@ -2457,7 +2457,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('"protectedProgressiveFragments" to "MEASURED_PROTECTED_NATIVE_PREFIX"',qualification)
         self.assertIn("for((key,label) in evidence)if(steady(key)>0L)return if(startupFallbacks>0L)",qualification)
         self.assertIn('{key->steadyDelta.optLong(key)}, {key->startupNetwork.optLong(key)}',benchmark)
-        self.assertIn("(protectedPrefix!=null||progressive!=null&&validateClearFraming)",reader)
+        self.assertIn("(protectedPrefix != null || progressive != null && validateClearFraming)",reader)
         self.assertIn("declare(candidate,false)",reader)
         self.assertIn("offerProgressive(candidate,total,count,readAt)",reader)
         self.assertIn("progressive is AsyncClearPrefix && validateClearFraming",reader)
@@ -2492,7 +2492,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(early.index("prefixInputs.remove(item.label)"),extraction)
         self.assertLess(early.index("snapshot=state"),extraction)
         self.assertIn("prefixInputs.values.forEach(FeedState::clearAll)",early)
-        self.assertLess(extraction,early.index("prepared[item.label] = Candidate(item, window)"))
+        self.assertLess(extraction,early.index("prepared[item.label] = Candidate(item, window)", extraction))
         commit=early.index("publishPrepared(session,session.labels.map { prepared.getValue(it).window })")
         self.assertLess(early.index("candidate.bytes === item.bytes && candidate.report === item.report"),commit)
         self.assertLess(extraction,commit)
@@ -2518,11 +2518,16 @@ class ProductionWiringTests(unittest.TestCase):
                                 aligned.index("if (retained == null) runInterruptible { freshRead() }"))
                 self.assertLess(aligned.index("if (retained == null) runInterruptible { freshRead() }"),
                                 aligned.index("init?.await()"))
-                self.assertIn("committed == bytes.size && inspected == null && initializationVerified.get()", aligned)
+                self.assertIn("committed == bytes.size && inspected == null && firstUnitPreparation == null", aligned)
                 self.assertIn("bytes === owned[index] && initState === sourceInit", aligned)
                 self.assertIn("val inspection = async(Dispatchers.Default)", aligned)
                 self.assertIn("inspection.invokeOnCompletion { inspectors.release() }", aligned)
                 self.assertIn("reports[index] = inspection.await()", aligned)
+                self.assertIn("onFramedProtectedUnit = offerFirstUnit", aligned)
+                self.assertLess(aligned.index("firstUnitPreparation?.await()"),
+                                aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
+                self.assertIn("first.item.report == item.report && first.item.bytes.contentEquals(item.bytes)", protected)
+
                 self.assertLess(aligned.index("init?.await()"),
                                 aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
                 self.assertIn("CmafBoxInspector.inspect(bytes, init.report)", aligned)

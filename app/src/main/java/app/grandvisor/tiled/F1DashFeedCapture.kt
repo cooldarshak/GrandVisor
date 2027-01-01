@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.dash.manifest.Period
 import androidx.media3.exoplayer.dash.manifest.Representation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -497,6 +498,7 @@ internal class F1DashFeedCapture(
         val reports = arrayOfNulls<CmafBoxInspector.Report>(feeds.size)
         val reusedEarlyInspection = BooleanArray(feeds.size)
         val firstUnitBeforeTail = BooleanArray(feeds.size)
+        val firstUnitPrepared = BooleanArray(feeds.size)
         val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
         val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(feeds.size)
         val reusedSources = BooleanArray(feeds.size)
@@ -570,6 +572,7 @@ internal class F1DashFeedCapture(
                             key?.let { rollingSources?.read(it) }?.also { owned[index] = it.bytes }
                         }
                         var inspected: Triple<ByteArray, InitState, Deferred<CmafBoxInspector.Report?>>? = null
+                        var firstUnitPreparation: Deferred<Unit>? = null
                         fun freshRead() {
                             inspected = null
                             if (!initializationVerified.get()) mediaReadStartedBeforeInitialization.set(true)
@@ -580,7 +583,8 @@ internal class F1DashFeedCapture(
                                 // Only the full bounded array may be inspected. The
                                 // result remains private until the ordinary EOF probe
                                 // and exact initialization/array identity checks pass.
-                                if (committed == bytes.size && inspected == null && initializationVerified.get()) {
+                                if (committed == bytes.size && inspected == null && firstUnitPreparation == null &&
+                                    initializationVerified.get()) {
                                     val initState = initializationByLabel[feed.feed.label]
                                     if (initState != null && inspectors.tryAcquire()) {
                                         // The body is no longer writable by the HTTP
@@ -602,9 +606,38 @@ internal class F1DashFeedCapture(
                                     }
                                 }
                             }
+                            val offerFirstUnit: ((CmafHttpReader.FramedProtectedCandidate) -> Unit)? =
+                                if (!archive || prefix == null) null else offer@{ candidate ->
+                                    val tx = currentTransaction.get()?.takeIf { it.acceptsPrefixes } ?: return@offer
+                                    val initState = initializationByLabel[feed.feed.label] ?: return@offer
+                                    if (!initializationVerified.get() || !inspectors.tryAcquire()) return@offer
+                                    val bytes = candidate.takeBytes()
+                                    var transferred = false
+                                    val task = async(Dispatchers.Default, start = CoroutineStart.LAZY) unit@{
+                                        val report = try {
+                                            inspectAlignedDashBody(bytes, initState)
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (_: RuntimeException) {
+                                            return@unit
+                                        }
+                                        if (initializationByLabel[feed.feed.label] === initState) {
+                                            transferred = tx.stageFirstUnit(
+                                                ProtectedHevcLiveComposition.AlignedMedia(feed.feed.label, bytes, report))
+                                            firstUnitPrepared[index] = transferred
+                                        }
+                                    }
+                                    task.invokeOnCompletion {
+                                        if (!transferred) bytes.fill(0)
+                                        inspectors.release()
+                                    }
+                                    firstUnitPreparation = task
+                                    task.start()
+                                }
                             val response = reader.read(request, MAX_MEDIA_FRAGMENT_BYTES, verifyEnd = true,
                                 cacheMetadata = key != null, validateContainerFraming = true,
-                                programmeSegmentGroup = archive, protectedPrefix = inspectBeforeEnd)
+                                programmeSegmentGroup = archive, protectedPrefix = inspectBeforeEnd,
+                                onFramedProtectedUnit = offerFirstUnit)
                             owned[index] = response.bytes
                             firstUnitBeforeTail[index] = response.firstUnitBytesBeforeTail != null
                             if (response.bytes.size < 8)
@@ -635,6 +668,7 @@ internal class F1DashFeedCapture(
                                 requireNotNull(sourceInit.rollingId), fetched.expiresAtMs)
                         }
                         if (early) {
+                            firstUnitPreparation?.await()
                             inspected?.let { (bytes, initState, inspection) ->
                                 if (bytes === owned[index] && initState === sourceInit) {
                                     reports[index] = inspection.await()
@@ -699,6 +733,7 @@ internal class F1DashFeedCapture(
                 "fetchMs=$fetchMs composeMs=$composeMs retainedSources=${reusedSources.count { it }} " +
                 "reusedEarlyInspection=${reusedEarlyInspection.count { it }} " +
                 "originFirstFramedUnitBeforeTail=${firstUnitBeforeTail.count { it }} " +
+                "firstUnitPrepared=${firstUnitPrepared.count { it }} " +
                 "sourceBytes=${owned.sumOf { it?.size?.toLong() ?: 0L }}")
             return labels
         } finally {
