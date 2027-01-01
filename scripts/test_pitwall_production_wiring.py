@@ -5016,6 +5016,20 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn(condition, preflight)
         self.assertNotIn("releaseCastRelay(", preflight)
 
+    def test_a12_reserved_local_startup_recovery_preserves_programme_owner(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        live = sender.split("fun recoverLiveOwner()", 1)[1].split("val publication =", 1)[0]
+        reserved = live.split("if (reservedVideo != null) {", 1)[1].split(
+            "// Never admit another decoder", 1)[0]
+        self.assertIn("reservedAudio?.feed === reservedProgrammeFeed", reserved)
+        self.assertIn("terminalPlayerReleased && observedActiveVideoDecoders == 0", reserved)
+        self.assertNotIn("playWhenReady=false", reserved)
+        self.assertTrue(reserved.rstrip().endswith("return\n                }"))
+        replay = sender.split("var reservedRetirementFailed = false", 1)[1].split(
+            "data class PreparedWindow", 1)[0]
+        self.assertIn("tiles.singleOrNull()?.feed === reservedProgrammeFeed", replay)
+        self.assertIn("!reservedRetirementFailed", replay)
+
     def test_a12_finite_selection_uses_codec_and_exact_scene_events(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         callback = sender.split("internal fun onClearSceneSubmitted(", 1)[1].split(

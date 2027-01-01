@@ -18742,6 +18742,7 @@ class AppState(
                 protectedCompositionHost == null && selectedTiles == tiles && it.audible &&
                 it.feed.sourceStream.licenseUrl != null && !it.feed.showingVideo && observedActiveVideoDecoders == 0
         } ?: return else null
+        val reservedProgrammeFeed = reservedAudio?.feed
         val reservedVideo = reservedAudio?.let(::createDetachedProtectedVideoHost)
         var transferredReservedVideo = false
         var installedReservedVideo = false
@@ -19439,7 +19440,8 @@ class AppState(
                     reservedArchiveStartupOwner = null
                     if (!reservedRetirementFailed && !installedReservedVideo &&
                         reservedVideo?.feed?.terminalPlayerReleased == true && observedActiveVideoDecoders == 0 &&
-                        protectedCompositionHost == null && tiles.singleOrNull() === reservedAudio &&
+                        protectedCompositionHost == null && tiles.singleOrNull()?.feed === reservedProgrammeFeed &&
+                        reservedProgrammeFeed != null && tiles.singleOrNull() === reservedAudio &&
                         (playbackWork.capture == null || playbackWork.capture === capture)) {
                         resumeLocalSingleFallback(selectedTiles, reservedAudio)
                     }
@@ -20742,6 +20744,7 @@ class AppState(
             capture.inheritRetainedInputs(prior, manifests)
         }
         val group = "live-content-$contentId-${java.util.UUID.randomUUID()}"
+        val reservedProgrammeFeed = reservedAudio?.feed
         val reservedVideo = reservedAudio?.let(::createDetachedProtectedVideoHost)
         var reservedVideoInstalled = false
         var reservedReleaseAttempted = false
@@ -20830,8 +20833,6 @@ class AppState(
             retireLiveDirectorDraft()
             archiveCompositionStarting = false
             if (reservedArchiveStartupOwner === capture) reservedArchiveStartupOwner = null
-            if (reservedAudio != null && tiles.singleOrNull() === reservedAudio && observedActiveVideoDecoders == 0)
-                resumeLocalSingleFallback(selectedTiles, reservedAudio)
             singleDecoderFailure = "Previous composition resources could not be retired safely. Restart Pitwall before retrying single decoder."
             message = singleDecoderFailure
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
@@ -20864,7 +20865,14 @@ class AppState(
                 }
                 if (reservedVideo != null) {
                     if (!reservedVideoInstalled) retireReservedVideo()
-                    if (!reservedVideo.feed.terminalPlayerReleased) return
+                    if (reservedVideo.feed.terminalPlayerReleased && observedActiveVideoDecoders == 0 &&
+                        reservedProgrammeFeed != null && tiles.singleOrNull() === reservedAudio &&
+                        reservedAudio?.feed === reservedProgrammeFeed) {
+                        resumeLocalSingleFallback(selectedTiles, reservedAudio)
+                    }
+                    // This capture owns video only. An unconfirmed retirement
+                    // or a changed route must not pause the programme audio.
+                    return
                 }
                 // Never admit another decoder while a different retired source
                 // still reports an active codec. The ordinary fallback policy
