@@ -3460,6 +3460,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("!player.isCurrentMediaItemLive || !player.isCurrentMediaItemSeekable", position)
         self.assertIn("directorLiveJoinPosition", position)
 
+    def test_live_cast_handback_waits_for_receiver_clock_and_media_events(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        direct = sender.split("private fun stageExternalArchiveHandback(", 1)[1].split(
+            "private suspend fun stageExternalNativeArchive(", 1)[0]
+        self.assertIn("stateChanges = pairedClockRevision.map { current() }", direct)
+        self.assertLess(direct.index("if (!aligned || !current())"), direct.index("feed.seekFromControls(target)"))
+        native = sender.split("private suspend fun stageExternalNativeArchive(", 1)[1].split(
+            "private suspend fun stageExternalBakedArchive(", 1)[0]
+        self.assertIn("PreparedTimelineAwaiter.awaitClock(audio, CAST_EXTERNAL_HANDOFF_TIMEOUT_MS", native)
+        self.assertNotIn("while (current() && audio.playbackState != Player.STATE_READY", native)
+        self.assertLess(native.index("if (!audioReady || !current()"), native.index("val target = exactTarget()"))
+
     def test_clear_wireless_google_transfer_primes_paused_and_waits_for_aligned_rendering(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         load = sender.split("private fun loadGoogleCastMedia(", 1)[1].split(

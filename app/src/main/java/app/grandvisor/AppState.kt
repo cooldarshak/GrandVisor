@@ -40,6 +40,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -2423,12 +2424,12 @@ class AppState(
                 feed.prepareAfterRemoteHandback()
                 val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                     if (directLive) {
-                        var target = externalHandoffPosition(handoff, player)
-                        while (target == null && current() && player.playerError == null) {
-                            kotlinx.coroutines.delay(40L)
-                            target = externalHandoffPosition(handoff, player)
+                        val aligned = PreparedTimelineAwaiter.awaitClock(player, CAST_EXTERNAL_HANDOFF_TIMEOUT_MS,
+                            current = ::current, stateChanges = pairedClockRevision.map { current() }) {
+                            player.playerError == null && externalHandoffPosition(handoff, player) != null
                         }
-                        if (!current() || target == null) return@withTimeoutOrNull false
+                        if (!aligned || !current()) return@withTimeoutOrNull false
+                        val target = externalHandoffPosition(handoff, player) ?: return@withTimeoutOrNull false
                         feed.seekFromControls(target)
                     }
                     feed.setProtectedCompositionVideoRole(true, canvasW.toInt(), canvasH.toInt())
@@ -2504,8 +2505,11 @@ class AppState(
         exactTarget()?.let(programme::seekFromControls)
         programme.prepareAfterRemoteHandback()
         val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
-            while (current() && audio.playbackState != Player.STATE_READY && audio.playerError == null) kotlinx.coroutines.delay(40L)
-            if (!current() || audio.playerError != null || audio.isCurrentMediaItemLive != native.relay.live)
+            val audioReady = PreparedTimelineAwaiter.awaitClock(audio, CAST_EXTERNAL_HANDOFF_TIMEOUT_MS,
+                current = ::current, stateChanges = androidx.compose.runtime.snapshotFlow { current() }) {
+                audio.playbackState == Player.STATE_READY && audio.playerError == null
+            }
+            if (!audioReady || !current() || audio.playerError != null || audio.isCurrentMediaItemLive != native.relay.live)
                 return@withTimeoutOrNull false
             val target = exactTarget() ?: return@withTimeoutOrNull false
             if (!audio.isCurrentMediaItemSeekable || target >= audio.duration) return@withTimeoutOrNull false
