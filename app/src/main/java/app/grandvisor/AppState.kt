@@ -1545,6 +1545,7 @@ class AppState(
         val session: app.grandvisor.cast.NativeComposedCastSession,
         val connection: app.grandvisor.cast.local.FcastConnection,
         val submission: RetainedLayoutSubmission,
+        val clockEpoch: Long,
         val sentAtMs: Long,
         val scene: VideoScene,
         val selection: List<Triple<Int, String, Boolean>>,
@@ -1564,6 +1565,7 @@ class AppState(
     private fun retainedLayoutWait(pending: PendingRetainedLayout, now: Long): RetainedLayoutSubmission.Wait =
         pending.submission.waitState(localLoadId,
             pending.session === nativeComposedCast && pending.connection === localConnection &&
+                pending.clockEpoch == castTimingEpoch &&
                 pending.selection == localCastSelection() && castSceneConfirmed &&
                 tiles.all { it.contentId == pending.session.contentId && pending.session.ownsInstalledOffer(it.feed.sourceStream) } &&
                 (pending.directorScene == null || nativeDirectorScene === pending.directorScene &&
@@ -1572,12 +1574,11 @@ class AppState(
 
     private fun retireRetainedLayout(pending: PendingRetainedLayout, wait: RetainedLayoutSubmission.Wait, now: Long) {
         if (pendingRetainedLayout !== pending || wait == RetainedLayoutSubmission.Wait.CURRENT) return
-        if (pairedMotionReceipt.cancelPending(pending.submission.revision)) {
-            if (pending.directorScene == null) {
-                if (wait == RetainedLayoutSubmission.Wait.EXPIRED)
-                    cameraBinding?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
-                else cameraBinding?.cancelDispatch(pending.submission.playbackId, pending.submission.revision)
-            }
+        pairedMotionReceipt.cancelPending(pending.submission.revision)
+        if (pending.directorScene == null) {
+            if (wait == RetainedLayoutSubmission.Wait.EXPIRED)
+                cameraBinding?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
+            else cameraBinding?.cancelDispatch(pending.submission.playbackId, pending.submission.revision)
         }
         pending.directorScene?.publication?.expireDispatch(pending.submission.playbackId, pending.submission.revision)
         pendingRetainedLayout = null
@@ -7128,27 +7129,33 @@ class AppState(
                             model.windows.all { window -> installed?.windows?.any {
                                 it.id == window.id && it.source == window.source
                             } == true }
-                        val awaitingDecision = directed == null && canRetain && localRetainedLayoutReceiptSupported &&
-                            matchingReceiverPublication()?.needsDispatch() == true &&
-                            matchesPublishedLanes(model, session.sourceLabels)
+                        val decision = if (directed == null && canRetain && localRetainedLayoutReceiptSupported &&
+                            matchesPublishedLanes(model, session.sourceLabels))
+                            matchingReceiverPublication()?.takeIf { it.needsDispatch() } else null
+                        val awaitingDecision = decision != null
                         if ((model != shown || awaitingDecision) && (!changesVisibility || canRetain)) {
                             val connection = localConnection
                             val receipt = if ((changesVisibility || directed != null || awaitingDecision) && localRetainedLayoutReceiptSupported &&
                                 localLoadId.isNotBlank() && connection?.secureSession != null)
                                 RetainedLayoutSubmission(localLoadId, ++retainedLayoutSerial, model.windows.size) else null
                             fun send() = sendLocalCastScene(model, changesVisibility || directed != null || awaitingDecision, receipt?.revision)
-                            val sent = if (directed != null && directed.retained && !directed.presented)
-                                receipt != null && connection != null && sendRetainedDirectorLayout(directed,connection,receipt,::send)
-                            else send()
+                            val sent = when {
+                                directed != null && directed.retained && !directed.presented ->
+                                    receipt != null && connection != null && sendRetainedDirectorLayout(directed,connection,receipt,::send)
+                                decision != null -> receipt != null &&
+                                    decision.dispatchTo(receipt.playbackId, receipt.revision, System.nanoTime(), ::send)
+                                else -> send()
+                            }
                             if (sent) {
                                 if (receipt != null && connection != null) {
-                                    if (directed == null) observeReceiverRevision(receipt.revision,receipt.visibleWindows,model,session.sourceLabels)
+                                    if (directed == null) observeReceiverRevision(receipt.revision,receipt.visibleWindows,model,session.sourceLabels,
+                                        stagedPublication = decision)
                                     else directed.exposure.expect(receipt.revision)
                                     pairedMotionReceipt.request(connection,localLoadId,receipt.revision,receipt.visibleWindows,
                                         android.os.SystemClock.elapsedRealtime(),app.grandvisor.cast.motionLanes(model), sourceScene = model)
                                 } else pairedMotionReceipt.cancel()
                                 pendingRetainedLayout = if (receipt != null && connection != null)
-                                    PendingRetainedLayout(session, connection, receipt, android.os.SystemClock.elapsedRealtime(),
+                                    PendingRetainedLayout(session, connection, receipt, castTimingEpoch, android.os.SystemClock.elapsedRealtime(),
                                         model, localCastSelection(), directed) else null
                                 if (changesVisibility && DiagnosticLogs.recording)
                                     android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT load=$localLoadId " +
@@ -13752,7 +13759,8 @@ class AppState(
 
     private fun observeReceiverRevision(revision:Long, windows:Int, scene: VideoScene? = null,
                                         labels: List<String>? = null, googleArchiveLoad: Boolean = false,
-                                        installedWindowIds: Map<Int,Int> = emptyMap()): Boolean {
+                                        installedWindowIds: Map<Int,Int> = emptyMap(),
+                                        stagedPublication: CameraPublication? = null): Boolean {
         trialRevision = revision
         dispatchedTrial = cameraObservation?.let { java.lang.ref.WeakReference(it) }
         // A baked image has no individually attributable lanes.
@@ -13760,7 +13768,8 @@ class AppState(
         if (scene != null && labels != null) {
             if (tiles.size != windows || !matchesPublishedLanes(scene,labels,installedWindowIds)) return false
             matchingReceiverPublication(googleArchiveLoad)?.let { binding ->
-                dispatched = binding.dispatch(if (localChosen) localLoadId else googleLoadId, revision, System.nanoTime())
+                dispatched = binding === stagedPublication ||
+                    binding.dispatch(if (localChosen) localLoadId else googleLoadId, revision, System.nanoTime())
                 if (dispatched)
                     expirePublication(binding, 15_001L, revision, remote = true)
             }
