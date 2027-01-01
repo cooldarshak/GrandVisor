@@ -10,7 +10,7 @@ import org.json.JSONObject
 internal class A12ProgressiveDelivery(
     private val intent: Long, private val atlas: Long, private val group: Int, private val epoch: Long,
 ) {
-    private val reader = java.util.UUID.randomUUID().toString()
+    internal val reader = java.util.UUID.randomUUID().toString()
     private var available = -1L
     private var firstSize = 0
     private var units = 0
@@ -99,6 +99,7 @@ internal class A12ProgressiveDelivery(
                 val queue = report.optJSONObject("cameraQueue")
                 val group = queue?.optInt("group",-1) ?: -1
                 val epoch = report.optLong("submittedProgressiveEpoch",-1L)
+                val submittedReader = report.optString("submittedProgressiveReader")
                 var matches = 0
                 var status = "SUBMITTED_READER_UNAVAILABLE"
                 for (n in 0 until readers.length()) {
@@ -111,7 +112,8 @@ internal class A12ProgressiveDelivery(
                         }
                     }
                     if (group >= 0 && epoch >= 0L && proof.optInt("group",-1) == group &&
-                        proof.optLong("epoch",-1L) == epoch) {
+                        proof.optLong("epoch",-1L) == epoch && submittedReader.isNotEmpty() &&
+                        proof.optString("reader") == submittedReader) {
                         matches++
                         status = proof.optString("status")
                     }

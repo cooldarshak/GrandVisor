@@ -194,6 +194,22 @@ internal class HevcArchiveVodSession(
     }
     private val preparingPrefix = java.util.concurrent.atomic.AtomicReference<PrefixSupply?>()
     private val progressiveResource = java.util.concurrent.atomic.AtomicReference<ProgressiveParent?>()
+    private data class ProgressiveReadReceipt(val group: Int, val epoch: Long, val token: String?)
+    private val progressiveReadReceipt = java.util.concurrent.atomic.AtomicReference<ProgressiveReadReceipt?>()
+
+    private fun recordProgressiveDelivery(group: Int, epoch: Long, token: String?) {
+        val parent = progressiveResource.get() ?: return
+        if (parent.number != group || parent.epoch != epoch || epoch != productionEpoch) return
+        progressiveReadReceipt.updateAndGet { previous ->
+            val sameParent = previous?.group == group && previous.epoch == epoch
+            ProgressiveReadReceipt(group, epoch, if (!sameParent || previous?.token == token) token else null)
+        }
+    }
+
+    internal fun progressiveReaderForSubmission(group: Int, epoch: Long): String? =
+        progressiveReadReceipt.get()?.takeIf {
+            it.group == group && it.epoch == epoch && epoch == productionEpoch
+        }?.token
 
     /** Only the admitted parent owns the progressive byte layout. A retry in
      * that generation must see the same layout, including fragment headers. */
@@ -5732,8 +5748,11 @@ $segments
                     // clear the seek after a positive read and both owner checks.
                     val owner=progressiveOwner ?: deliverySession
                     val storage=progressive?.readIdentity ?: resource?.storageIdentity
-                    if (owner!=null && storage!=null)
-                        owner.noteSeekRead(requireNotNull(deliveryNumber),deliveryProduction,storage,count)
+                    if (owner!=null && storage!=null) {
+                        val number = requireNotNull(deliveryNumber)
+                        owner.recordProgressiveDelivery(number, deliveryProduction, progressive?.deliveryToken)
+                        owner.noteSeekRead(number,deliveryProduction,storage,count)
+                    }
                 }
                 count
             }

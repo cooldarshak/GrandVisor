@@ -166,6 +166,7 @@ internal object A12Report {
             }))
             .put("progressiveTruncated",trace?.optBoolean("progressiveTruncated") == true)
             .put("submittedProgressiveEpoch",report.opt("submittedProgressiveEpoch") as? Number)
+            .put("submittedProgressiveReader",report.opt("submittedProgressiveReader") as? String)
             .put("submittedStage",report.optLong("submittedStageId",-1L) > 0L)
             .put("stagesCreatedProcessWide",trace?.optLong("stagesCreatedProcessWide",-1L))
             .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(

@@ -219,7 +219,44 @@ def complete_feeds(row, report, start, end):
     return True
 
 
-def assess(row, remote=False):
+def progressive_delivery(row, report, same, remote, secure=False, live=False):
+    claim = row.get("progressiveDelivery")
+    if claim not in ("CONSUMED_BEFORE_EOF", "CONSUMED_AFTER_EOF", "SAME_CLOCK_TICK"):
+        return claim
+    if remote or "receiver" in report or (report.get("a7") or {}).get("senderOnly") is not False:
+        return "RECEIVER_CONSUMPTION_UNAVAILABLE"
+    if secure:
+        return "PROTECTED_PREFIX_UNAVAILABLE"
+    if live:
+        return "LIVE_PREFIX_UNAVAILABLE"
+    if not same:
+        return "INTENT_UNAVAILABLE"
+    if not exact(report.get("dropped"), 0) or report.get("progressiveTruncated") is True:
+        return "TRACE_TRUNCATED"
+    token = report.get("submittedProgressiveReader")
+    epoch = report.get("submittedProgressiveEpoch")
+    queue = report.get("cameraQueue")
+    group = queue.get("group") if isinstance(queue, dict) else None
+    readers = report.get("progressiveReaders")
+    if not (isinstance(token, str) and token and ns(epoch) and ns(group) and isinstance(readers, list)):
+        return "SUBMITTED_READER_UNAVAILABLE"
+    matches = [proof for proof in readers if isinstance(proof, dict) and proof.get("reader") == token
+               and exact(proof.get("intent"), row["intent"]) and exact(proof.get("epoch"), epoch)
+               and exact(proof.get("group"), group)]
+    if len(matches) != 1:
+        return "AMBIGUOUS_RETRY" if matches else "SUBMITTED_READER_UNAVAILABLE"
+    proof = matches[0]
+    ready, read, eof = (proof.get(key) for key in
+                        ("firstUnitReadyMs", "firstUnitConsumedMs", "lastSourceByteMs"))
+    if not (proof.get("parentVerified") is True and proof.get("status") == claim
+            and all(ns(value) and value > 0 for value in (ready, read, eof)) and ready <= read):
+        return "INVALID_PROGRESSIVE_EVIDENCE"
+    measured = ("CONSUMED_BEFORE_EOF" if read < eof else
+                "CONSUMED_AFTER_EOF" if read > eof else "SAME_CLOCK_TICK")
+    return measured if measured == claim else "INVALID_PROGRESSIVE_EVIDENCE"
+
+
+def assess(row, remote=False, *, secure=False, live=False):
     report = row.get("report") or {}
     a7 = report.get("a7") or {}
     start, tap = row.get("intentNs"), report.get("tapMonotonicNs")
@@ -346,7 +383,8 @@ def assess(row, remote=False):
                 videoStageEvidence=stage_evidence,
                 traceLoss=dict(evicted=report.get("evicted") is True, dropped=report.get("dropped"),
                                readersTruncated=report.get("progressiveTruncated") is True),
-                progressiveDelivery=row.get("progressiveDelivery"), progressiveReaders=report.get("progressiveReaders", []),
+                progressiveDelivery=progressive_delivery(row, report, same, remote, secure, live),
+                progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
@@ -577,7 +615,7 @@ def summarize(paths):
                 for row in rows:
                     key = cell + (row["experiment"],)
                     # A relay's sender output is still not its receiving display.
-                    entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"))
+                    entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"), secure=cell[2], live=cell[3])
                     entry["observations"].update(content=run.get("content"), main=run.get("main"))
                     session = row.get("session", run.get("session"))
                     if session and exceeds(row, "intent"):

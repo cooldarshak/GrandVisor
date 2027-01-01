@@ -11,6 +11,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun queuedReplacementRequiresACompleteContiguousPredecessor() {
+        assertTrue(ArchiveCameraChange.retainsQueuePrefix(true, 1_920_000L, 1_920_000L, 7, 7))
+        assertFalse(ArchiveCameraChange.retainsQueuePrefix(false, 1_920_000L, 1_920_000L, 7, 7))
+        assertFalse(ArchiveCameraChange.retainsQueuePrefix(true, 1_900_000L, 1_920_000L, 7, 7))
+        assertFalse(ArchiveCameraChange.retainsQueuePrefix(true, 1_940_000L, 1_920_000L, 7, 7))
+        assertFalse(ArchiveCameraChange.retainsQueuePrefix(true, 1_920_000L, 1_920_000L, 6, 7))
+    }
+
     @Test fun comparableOriginRescuesOnlyWhileTwoReadsFitAndProgrammeHasPriority() {
         fun rescue(cost:Long?=200L,available:Long=350L,reserve:Long=5600L,
                    workers:Int=1,busy:Int=0,room:Boolean=true,speed:Float=1f) =

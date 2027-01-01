@@ -34,6 +34,30 @@ def attempt(duration, index=1, category="FRESH_NETWORK"):
 
 
 class Qualification(unittest.TestCase):
+    def test_progressive_delivery_uses_exact_submitted_retry_and_measured_order(self):
+        row = attempt(300_000_000)
+        row.update(experiment="E2", progressiveDelivery="CONSUMED_AFTER_EOF")
+        report = row["report"]
+        proof = dict(intent=1, group=2, epoch=3, reader="submitted", parentVerified=True,
+                     status="CONSUMED_AFTER_EOF", firstUnitReadyMs=10, firstUnitConsumedMs=30,
+                     lastSourceByteMs=20)
+        earlier = dict(proof, reader="earlier", status="CONSUMED_BEFORE_EOF", firstUnitConsumedMs=15)
+        report.update(cameraQueue=dict(group=2), submittedProgressiveEpoch=3,
+                      submittedProgressiveReader="submitted", progressiveReaders=[earlier, proof])
+
+        def delivery(**route):
+            return assess(row, **route)["progressiveDelivery"]
+
+        self.assertEqual("CONSUMED_AFTER_EOF", delivery())
+        self.assertEqual("PROTECTED_PREFIX_UNAVAILABLE", delivery(secure=True))
+        self.assertEqual("LIVE_PREFIX_UNAVAILABLE", delivery(live=True))
+        self.assertEqual("RECEIVER_CONSUMPTION_UNAVAILABLE", delivery(remote=True))
+        row["progressiveDelivery"] = "CONSUMED_BEFORE_EOF"
+        proof["status"] = row["progressiveDelivery"]
+        self.assertEqual("INVALID_PROGRESSIVE_EVIDENCE", delivery())
+        report.pop("submittedProgressiveReader")
+        self.assertEqual("SUBMITTED_READER_UNAVAILABLE", delivery())
+
     def test_physical_checkpoint_source_and_owner_scope_are_independent(self):
         with TemporaryDirectory() as folder:
             def checkpoint(name, source_sha, mode, restored, state="OBSERVED", **changes):

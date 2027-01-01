@@ -10,6 +10,28 @@ import org.junit.Test
 private val journalIds = java.util.concurrent.atomic.AtomicLong(998877L)
 
 class A12ReportTest {
+    @Test fun progressiveQualificationUsesTheSubmittedReaderAcrossSameParentRetries() {
+        fun reader(id: String, status: String) = JSONObject().put("reader", id).put("intent", 9)
+            .put("group", 4).put("epoch", 3).put("status", status)
+        val report = JSONObject().put("intent", 9)
+            .put("a7", JSONObject().put("senderOnly", false))
+            .put("cameraQueue", JSONObject().put("group", 4))
+            .put("submittedProgressiveEpoch", 3)
+            .put("progressiveReaders", JSONArray().put(reader("old", "CONSUMED_BEFORE_EOF"))
+                .put(reader("actual", "CONSUMED_AFTER_EOF")))
+        val row = JSONObject().put("initiated", true).put("intent", 9)
+            .put("experiment", "E2").put("report", report)
+        val run = JSONObject().put("route", "PHONE").put("attempts", JSONArray().put(row))
+        A12ProgressiveDelivery.checkpoint(run)
+        assertEquals("SUBMITTED_READER_UNAVAILABLE", row.getString("progressiveDelivery"))
+        report.put("submittedProgressiveReader", "actual")
+        A12ProgressiveDelivery.checkpoint(run)
+        assertEquals("CONSUMED_AFTER_EOF", row.getString("progressiveDelivery"))
+        run.put("secure", true)
+        A12ProgressiveDelivery.checkpoint(run)
+        assertEquals("PROTECTED_PREFIX_UNAVAILABLE", row.getString("progressiveDelivery"))
+    }
+
     @Test fun progressiveSummarySeparatesMissingStagesFromDeclinedAdoptions() {
         val events = JSONArray()
         for (step in listOf("prefixStageWindowMiss", "prefixStageWindowMiss", "prefixStageAdoptionDeclined",

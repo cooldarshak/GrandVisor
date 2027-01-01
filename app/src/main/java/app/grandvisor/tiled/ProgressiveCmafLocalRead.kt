@@ -129,6 +129,7 @@ internal class ProgressiveCmafLocalRead(
     // epoch and prefix digest happen to match the previous resource.
     internal val readIdentity = Any()
     private var delivery: app.grandvisor.A12ProgressiveDelivery? = null
+    internal val deliveryToken get() = delivery?.reader
     @Volatile private var firstUnitCopied = false
 
     // Bound before dispatching the producer. A retry gets a fresh receipt.

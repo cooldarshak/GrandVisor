@@ -24,6 +24,7 @@ internal class SelectionPresentationTrace(
     var submittedStageId:Long? = null
     var submittedCutUs: Long? = null
     var submittedProgressiveEpoch: Long? = null
+    var submittedProgressiveReader: String? = null
     val switchTiming = A4SwitchTiming(startNs, intent = id)
     var directorWaitMs: Double? = null
     var controller: String = "OTHER"

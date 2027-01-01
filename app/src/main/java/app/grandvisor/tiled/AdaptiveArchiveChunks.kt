@@ -146,7 +146,12 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                     if (cut == null) (it as? ArchiveGopChunk)?.internal != true else it.startTimeUs == cut }
                 // A renderer can read ahead. ChunkSampleStream checks its actual
                 // read index again before discarding anything.
-                return if (first > 0 && queue[first].startTimeUs > positionUs &&
+                if (first <= 0) return queue.size
+                val prefix = queue[first - 1]
+                val replacement = queue[first]
+                return if (replacement.startTimeUs == plan.startUs && replacement.startTimeUs > positionUs &&
+                    ArchiveCameraChange.retainsQueuePrefix(prefix.isLoadCompleted, prefix.endTimeUs,
+                        plan.startUs, prefix.nextChunkIndex, replacement.chunkIndex) &&
                     discardSpec(positionUs) === plan) first else queue.size
             }
 

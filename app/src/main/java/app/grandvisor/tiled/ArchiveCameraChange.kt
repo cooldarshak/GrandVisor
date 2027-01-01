@@ -183,6 +183,10 @@ internal object ArchiveCameraChange {
     // Leave room for another render/render-to-loader dispatch. A missing
     // watermark allows the standard lead only, never a shortened handoff.
     const val UNREAD_MARGIN_US = 60_000L
+    fun retainsQueuePrefix(prefixComplete: Boolean, prefixEndUs: Long, cutUs: Long,
+                           nextIndex: Long, cutIndex: Long): Boolean =
+        prefixComplete && prefixEndUs == cutUs && nextIndex == cutIndex
+
     fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > UNREAD_MARGIN_US
 
     /** Unlike admission, an armed cut has no extra lead requirement. Do

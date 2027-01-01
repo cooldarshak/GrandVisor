@@ -13892,6 +13892,7 @@ class AppState(
                 it.put("submittedCutUs", cut)
                 it.put("submittedStageId",trace.submittedStageId ?: JSONObject.NULL)
                 it.put("submittedProgressiveEpoch", trace.submittedProgressiveEpoch ?: JSONObject.NULL)
+                it.put("submittedProgressiveReader", trace.submittedProgressiveReader ?: JSONObject.NULL)
                 logCameraSpan("A11_SUBMISSION trace=${trace.id} cutUs=$cut epoch=${trace.submittedProgressiveEpoch} outcome=$reason stage=${trace.submittedStageId}")
             }
             if (reason == "MOVING_REQUESTED_ATLAS") {
@@ -17227,6 +17228,9 @@ class AppState(
                                                 armedShadow?.let { CameraCoordinator.submitted(it,boundary.startUs) }
                                                 actionTrace?.let { A12Trace.event(it.id,"submitted",System.nanoTime(),"cutUs" to boundary.startUs) }
                                                 actionTrace?.submittedProgressiveEpoch = boundary.progressiveEpoch
+                                                actionTrace?.submittedProgressiveReader = boundary.progressiveEpoch?.let {
+                                                    boundary.source.progressiveReaderForSubmission(boundary.group, it)
+                                                }
                                                 actionTrace?.recordCameraQueue(previousVideoGraph.localVideoSplice.timing(session), resumedNs)
                                                 videoSpliceReady=true
                                                 return@release
