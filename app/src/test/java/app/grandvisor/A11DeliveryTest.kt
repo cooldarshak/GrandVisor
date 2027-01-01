@@ -91,6 +91,47 @@ class A11DeliveryTest {
         assertEquals(1,starts)
     }
 
+    @Test fun manualJoinPromotesAnExistingQueuedDirectorReadWithoutRestartingIt() = runBlocking<Unit> {
+        val broker = CameraInputBroker()
+        fun key(id: Int) = CameraRequest(1, Channel("Driver $id", id, racingNumber = id), true,
+            1, 2, 3, 4, "net", "scope", "offer-$id", 540, 55, 22)
+        val permits = List(2) { CompletableDeferred<Unit>() }
+        val entered = List(2) { CompletableDeferred<Unit>() }
+        val readOrder = kotlinx.coroutines.channels.Channel<Int>(2)
+        try {
+            for (index in permits.indices) {
+                assertTrue(broker.submit(this, key(index + 1), 100L, 2, { throw it }) {
+                    withContext(NonCancellable) {
+                        entered[index].complete(Unit)
+                        permits[index].await()
+                    }
+                })
+            }
+            withTimeout(2_000L) { entered.forEach { it.await() } }
+            broker.clear()
+            val earlier = key(3)
+            val promoted = key(4)
+            assertTrue(broker.submit(this, earlier, 101L, 2, { throw it }) { readOrder.send(3) })
+            assertTrue(broker.submit(this, promoted, 102L, 2, { throw it }) { readOrder.send(4) })
+            yield()
+            assertTrue(broker.active(promoted.copy(director = false)))
+            permits[0].complete(Unit)
+            withTimeout(2_000L) {
+                assertEquals(4, readOrder.receive())
+                assertEquals(3, readOrder.receive())
+                while (!broker.drained()) {
+                    permits[1].complete(Unit)
+                    yield()
+                }
+            }
+            assertTrue(readOrder.tryReceive().isFailure)
+        } finally {
+            permits.forEach { it.complete(Unit) }
+            broker.clear()
+            readOrder.close()
+        }
+    }
+
     @Test fun selectedPrerequisitesCanBeSharedBeforeAKnownParentWithoutClaimingVideo() = runBlocking<Unit> {
         val broker = CameraInputBroker()
         val camera = CameraRequest(1,Channel("Driver",1,racingNumber=77),false,1,2,3,4,

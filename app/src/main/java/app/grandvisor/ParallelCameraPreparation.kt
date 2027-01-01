@@ -82,6 +82,7 @@ internal class ParallelCameraPreparation<K : Any>(
 
     fun submit(scope: CoroutineScope, key: K, now: Long, limit: Int,
                failed: (Exception) -> Unit, priority: CameraDecision.ReadPriority = CameraDecision.ReadPriority.SPECULATIVE,
+               queuedPriority: (() -> CameraDecision.ReadPriority)? = null,
                run: suspend () -> Unit): Boolean {
         val budget = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
         if (scope.coroutineContext[Job]?.isActive==false) {
@@ -114,7 +115,9 @@ internal class ParallelCameraPreparation<K : Any>(
                 // distinct keys and owns the original deadline across retries.
                 val queuedMs=(System.nanoTime()-enqueued).coerceAtLeast(0L)/1_000_000L
                 val done = withTimeoutOrNull(remaining-queuedMs) {
-                    permits.acquire { order }
+                    permits.acquire {
+                        queuedPriority?.invoke()?.let { CameraDecision.readOrder(it, first, budget) } ?: order
+                    }
                     try {
                         val elapsedMs = (System.nanoTime() - enqueued).coerceAtLeast(0L) / 1_000_000L
                         if (elapsedMs >= remaining) return@withTimeoutOrNull false

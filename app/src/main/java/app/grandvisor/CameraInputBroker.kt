@@ -92,7 +92,12 @@ internal class CameraInputBroker(observe:(CameraRequest,String,Long)->Unit = { _
                     "A11_READ_FAILURE source=DISPATCH driver=${key.channel.racingNumber} parentUs=${key.parentUs} " +
                         CameraFailureEvidence.describe(error))
                 failed(error)
-            },priority,run)
+            }, priority, queuedPriority = {
+                // Re-rank the existing waiter. Its original deadline and
+                // network ownership survive a manual join or dismissal.
+                if (subscribers.any { !it.director }) CameraDecision.ReadPriority.MANUAL
+                else CameraDecision.ReadPriority.DIRECTOR
+            }, run = run)
             return accepted
         } finally {
             if (!accepted && interests[resource] === subscribers) interests.remove(resource)
