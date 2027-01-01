@@ -37,7 +37,10 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                    // end-listed source samples. Never used for a playlist,
                    // authorization, init data, HTTP freshness or picker offer.
                    val clearMediaUntilMs: Long = 0L,
-                   val diagnosticReadId: Long? = null) {
+                   val diagnosticReadId: Long? = null,
+                   /** A complete first moof/mdat was framed in a read which
+                    * preceded more response bytes. No sample or decoder proof. */
+                   internal val firstUnitBytesBeforeTail: Int? = null) {
         internal fun closeCharge() { charge?.close() }
         internal fun transferCharge(owner: Any): Boolean {
             charge ?: return false
@@ -190,6 +193,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                     CmafStreamingFraming(limit).also{it.accept(bytes,0,count);it.finish()}
                 }catch(error:IllegalArgumentException){throw PermanentCaptureException("Invalid complete clear CMAF framing")}
             }
+            var framedBodyBytes = 0
+            var firstUnitObservedAtBodyBytes: Int? = null
             fun observe(buffer:ByteArray,offset:Int,count:Int){
                 switchRead?.received(count)
                 if (traceId != null) {
@@ -197,8 +202,16 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                     if (firstBodyNs == 0L) firstBodyNs = lastBodyNs
                     transferredBytes += count.toLong()
                 }
-                try{framing?.accept(buffer,offset,count)}
-                catch(error:IllegalArgumentException){throw PermanentCaptureException("Invalid clear CMAF framing")}
+                try {
+                    framing?.let { parser ->
+                        parser.accept(buffer, offset, count)
+                        framedBodyBytes += count
+                        if (firstUnitObservedAtBodyBytes == null && parser.firstFramedMediaEnd != null)
+                            firstUnitObservedAtBodyBytes = framedBodyBytes
+                    }
+                } catch (_: IllegalArgumentException) {
+                    throw PermanentCaptureException("Invalid CMAF framing")
+                }
             }
             fun finishFraming(){
                 try{framing?.finish()}
@@ -252,7 +265,9 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                 }
                 return Response(finalUri ?: uri, bytes, copied, remaining, charge, expiry, outcome, snapshot,
                     if (snapshot > 0L) freshnessStart + FiniteArchiveMetadataReuse.PLAYBACK_WINDOW_MS else 0L,
-                    traceId)
+                    traceId, framing?.firstFramedMediaEnd?.takeIf {
+                        firstUnitObservedAtBodyBytes?.let { observed -> observed < bytes.size } == true
+                    })
                     .also { returned = bytes }
             }
             if (size > limit) throw PermanentCaptureException("CMAF response exceeds its capture limit")

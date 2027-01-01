@@ -496,6 +496,7 @@ internal class F1DashFeedCapture(
         val owned = arrayOfNulls<ByteArray>(feeds.size)
         val reports = arrayOfNulls<CmafBoxInspector.Report>(feeds.size)
         val reusedEarlyInspection = BooleanArray(feeds.size)
+        val firstUnitBeforeTail = BooleanArray(feeds.size)
         val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
         val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(feeds.size)
         val reusedSources = BooleanArray(feeds.size)
@@ -605,6 +606,7 @@ internal class F1DashFeedCapture(
                                 cacheMetadata = key != null, validateContainerFraming = true,
                                 programmeSegmentGroup = archive, protectedPrefix = inspectBeforeEnd)
                             owned[index] = response.bytes
+                            firstUnitBeforeTail[index] = response.firstUnitBytesBeforeTail != null
                             if (response.bytes.size < 8)
                                 throw PermanentCaptureException("${feed.feed.label}: media fragment is too small to contain a CMAF box")
                             if (key != null && response.uri == key.media &&
@@ -696,6 +698,7 @@ internal class F1DashFeedCapture(
                 "compositionWorker=BELOW_UI_PRIORITY " +
                 "fetchMs=$fetchMs composeMs=$composeMs retainedSources=${reusedSources.count { it }} " +
                 "reusedEarlyInspection=${reusedEarlyInspection.count { it }} " +
+                "originFirstFramedUnitBeforeTail=${firstUnitBeforeTail.count { it }} " +
                 "sourceBytes=${owned.sumOf { it?.size?.toLong() ?: 0L }}")
             return labels
         } finally {

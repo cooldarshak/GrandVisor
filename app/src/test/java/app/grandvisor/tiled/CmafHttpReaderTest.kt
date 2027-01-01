@@ -482,6 +482,17 @@ class CmafHttpReaderTest {
         assertSame(completePrefix, response.bytes)
     }
 
+    @Test fun originFramingEvidenceRequiresBytesInALaterRead() {
+        fun read(payloadSize: Int, trailing: ByteArray): CmafHttpReader.Response {
+            val media = boxHeader(8, "moof") + boxHeader(8 + payloadSize, "mdat") + ByteArray(payloadSize) + trailing
+            return reader(media, media.size.toLong()).read(DataSpec.Builder().setUri(uri).build(), media.size,
+                verifyEnd = true, validateContainerFraming = true)
+        }
+        assertEquals(4_096, read(4_080, boxHeader(8, "free")).firstUnitBytesBeforeTail)
+        assertEquals(null, read(16, boxHeader(8, "free")).firstUnitBytesBeforeTail)
+        assertEquals(null, read(4_080, byteArrayOf()).firstUnitBytesBeforeTail)
+    }
+
     @Test fun trailingBoxRejectsProvisionalIdentityWithoutLosingBytes(){
         val original=declaredMedia()+boxHeader(8,"free")
         var owner:ByteArray?=null
