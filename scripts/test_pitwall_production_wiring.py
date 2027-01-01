@@ -2516,8 +2516,8 @@ class ProductionWiringTests(unittest.TestCase):
                                 aligned.index("currentTransaction.set(it)"))
                 self.assertLess(aligned.index("val response = reader.read(request, MAX_MEDIA_FRAGMENT_BYTES"),
                                 aligned.index("if (retained == null) runInterruptible { freshRead() }"))
-                self.assertLess(aligned.index("if (retained == null) runInterruptible { freshRead() }"),
-                                aligned.index("init?.await()"))
+                read = aligned.index("if (retained == null) runInterruptible { freshRead() }")
+                self.assertLess(read, aligned.index("init?.await()", read))
                 self.assertIn("committed == bytes.size && inspected == null && firstUnitPreparation == null", aligned)
                 self.assertIn("bytes === owned[index] && initState === sourceInit", aligned)
                 self.assertIn("val inspection = async(Dispatchers.Default)", aligned)
@@ -5016,6 +5016,24 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn(condition, preflight)
         self.assertNotIn("releaseCastRelay(", preflight)
 
+    def test_a12_exact_range_replay_has_one_guarded_publication_before_origin_returns(self):
+        prefix = "app/src/main/java/app/grandvisor/"
+        dash = contents(prefix + "tiled/F1DashFeedCapture.kt")
+        composition = contents(prefix + "tiled/ProtectedHevcLiveComposition.kt")
+        sender = contents(prefix + "AppState.kt")
+        player = contents(prefix + "FeedPlayer.kt")
+        self.assertIn("onExactEarlyOutput != null && candidate.exactBoundedRange", dash)
+        self.assertIn("val exact = indexedOffer && exactDuration", dash)
+        self.assertIn("if (tx.commitExactFirstUnits()) onExactEarlyOutput?.invoke()", dash)
+        self.assertIn("picture.nalUnitType !in 19..20", composition)
+        self.assertIn("if (firstUnitsCommitted) return@synchronized", composition)
+        cut = sender.split("if (firstReservedReplay) {", 1)[1].split("var directorArmed = false", 1)[0]
+        self.assertLess(cut.index("early.onAwait { it }"), cut.index("oldVideo.tryRollingCrop("))
+        self.assertLess(cut.index("oldVideo.tryRollingCrop("), cut.index("val confirmed = authoritative.await()"))
+        self.assertIn("confirmed.outputTiming == snapshot.outputTiming", cut)
+        self.assertIn("gate.attempt(key)", player)
+        self.assertIn("fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)", player)
+
     def test_a12_protected_replay_qualification_owns_a_cancelled_candidate_through_refill(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         startup = sender.split("private suspend fun startup(row:JSONObject)", 1)[1].split("private suspend fun director(", 1)[0]
@@ -5078,8 +5096,8 @@ class ProductionWiringTests(unittest.TestCase):
         crop = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt").split(
             "internal suspend fun tryRollingCrop(", 1)[1].split("private fun captureRollingProgrammeClock(", 1)[0]
         self.assertLess(crop.index("withContext(kotlinx.coroutines.NonCancellable)"),
-                        crop.index("published = source.publishAtBoundary"))
-        self.assertLess(crop.index("published = source.publishAtBoundary"),
+                        crop.index("fun publish(): Boolean = source.publishAtBoundary"))
+        self.assertLess(crop.index("fun publish(): Boolean = source.publishAtBoundary"),
                         crop.index("if (published) onPublished()"))
         self.assertIn("requestIsCurrent = handoffRequest::current", cut)
         self.assertIn("caller?.isActive != false && requestIsCurrent()", crop)

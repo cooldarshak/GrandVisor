@@ -7,7 +7,20 @@ import androidx.media3.datasource.DataSpec
 
 /** Bounded authorised reads only. Does not request keys or interpret licence endpoints. */
 internal class CmafHttpReader(private val factory: DataSource.Factory, private val traceArchive: Boolean) {
-    private companion object { const val MAX_EARLY_PROTECTED_UNIT_BYTES = 2 * 1024 * 1024 }
+    internal companion object {
+        private const val MAX_EARLY_PROTECTED_UNIT_BYTES = 2 * 1024 * 1024
+        internal fun exactProtectedRange(position: Long, length: Long, openedSize: Long,
+                                         status: Int?, headers: Map<String, List<String>>): Boolean {
+            if (position < 0 || length <= 0 || position > Long.MAX_VALUE - length ||
+                openedSize != length || status != 206) return false
+            fun header(name: String) = headers.entries.filter { it.key.equals(name, true) }.flatMap { it.value }
+            if (header("Content-Encoding").any { !it.equals("identity", true) }) return false
+            val range = header("Content-Range").singleOrNull() ?: return false
+            val prefix = "bytes $position-${position + length - 1}/"
+            return range.startsWith(prefix) && range.removePrefix(prefix).toLongOrNull()
+                ?.let { it >= position + length } == true
+        }
+    }
 
     constructor(factory: DataSource.Factory) : this(factory, traceArchive = false)
 
@@ -74,7 +87,9 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
 
     /** Independently owned transport bytes, before sample or decoder validation.
      * A consumer takes ownership once or closes the copy without exposing it. */
-    internal class FramedProtectedCandidate internal constructor(private var bytes: ByteArray?) : AutoCloseable {
+    internal class FramedProtectedCandidate internal constructor(
+        private var bytes: ByteArray?, val exactBoundedRange: Boolean,
+    ) : AutoCloseable {
         fun takeBytes(): ByteArray = checkNotNull(bytes).also { bytes = null }
         override fun close() {
             bytes?.fill(0)
@@ -206,6 +221,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                 (earlyIndex || app.grandvisor.PlanRProduction.earlyInspection || onFramedProtectedUnit != null))
                 CmafStreamingFraming(limit) else null
             var framedUnitOffered = false
+            var verifiedBoundedRange = false
             fun eligibleFramedExtent(committed: Int): Int? =
                 framing?.firstFramedMediaEnd?.takeIf {
                     onFramedProtectedUnit != null && !framedUnitOffered && it <= committed &&
@@ -213,7 +229,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                 }
             fun offerOwnedFramedUnit(bytes: ByteArray) {
                 framedUnitOffered = true
-                FramedProtectedCandidate(bytes).use(requireNotNull(onFramedProtectedUnit))
+                FramedProtectedCandidate(bytes, verifiedBoundedRange && source.uri == uri &&
+                    bytes.size.toLong() == length).use(requireNotNull(onFramedProtectedUnit))
             }
             fun offerFramedProtectedUnit(bytes: ByteArray, committed: Int) {
                 val extent = eligibleFramedExtent(committed) ?: return
@@ -251,7 +268,13 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             }
             val requestStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
             val size = source.open(spec)
-            val responseHeaders = if (traceId != null || cacheMetadata) source.responseHeaders else emptyMap()
+            val responseHeaders = if (traceId != null || cacheMetadata || onFramedProtectedUnit != null)
+                source.responseHeaders else emptyMap()
+            if (onFramedProtectedUnit != null) {
+                val status = (source as? app.grandvisor.PlanRHttpStatus)?.planRResponseCode()
+                    ?: (source as? androidx.media3.datasource.HttpDataSource)?.responseCode
+                verifiedBoundedRange = source.uri == uri && exactProtectedRange(spec.position, length, size, status, responseHeaders)
+            }
             if (traceId != null) {
                 openedNs = System.nanoTime()
                 declaredBytes = size

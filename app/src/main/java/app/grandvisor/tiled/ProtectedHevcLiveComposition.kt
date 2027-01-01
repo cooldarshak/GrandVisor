@@ -686,7 +686,8 @@ internal object ProtectedHevcLiveComposition {
         fun prefix(label:String, bytes:ByteArray, committed:Int)
         fun prepare(item: AlignedMedia)
         /** Own the offered copy only on success. This never publishes output. */
-        fun stageFirstUnit(item: AlignedMedia): Boolean
+        fun stageFirstUnit(item: AlignedMedia, exactIndexedUnit: Boolean = false): Boolean
+        fun commitExactFirstUnits(): Boolean
         /** Reuse only after the authoritative read returns the identical body. */
         fun matchFirstUnit(label: String, body: ByteArray, init: CmafBoxInspector.Report): CmafBoxInspector.Report?
         fun commit(media: List<AlignedMedia>)
@@ -997,20 +998,22 @@ internal object ProtectedHevcLiveComposition {
 
     private class EarlyAlignedPreparation(
         private val session: Session,
-        private val revisions: List<Long>,
+        revisions: List<Long>,
         private val isCurrent: () -> Boolean,
         private val coldOwner:Any?=null,
         prepareProtectedPrefixes: Boolean = false,
     ) : AlignedPreparation {
+        @Volatile private var revisions = revisions
         private var coldConfirmed=false
         private var coldCommitted=false
         private data class Candidate(val item: AlignedMedia, val window: PreparedWindow)
         private val prepared = linkedMapOf<String, Candidate>()
-        private class FirstUnit(val candidate: Candidate) {
+        private class FirstUnit(val candidate: Candidate, val exactIndexedUnit: Boolean) {
             var matchedBody: ByteArray? = null
         }
         private val firstUnits = mutableMapOf<String, FirstUnit>()
         private val pendingFirstUnits = mutableSetOf<String>()
+        private var firstUnitsCommitted = false
         private class PrefixState(val cursor:ProtectedHevcCmafSampleExtractor.PrefixExtraction,
                                   val builder:SampleWindowBuilder):AutoCloseable {
             override fun close(){try{cursor.close()}finally{builder.close()}}
@@ -1205,9 +1208,9 @@ internal object ProtectedHevcLiveComposition {
             }
         }
 
-        override fun stageFirstUnit(item: AlignedMedia): Boolean {
+        override fun stageFirstUnit(item: AlignedMedia, exactIndexedUnit: Boolean): Boolean {
             synchronized(this) {
-                if (!acceptsPrefixes || !current() || item.label !in session.labels ||
+                if ((!acceptsPrefixes && !exactIndexedUnit) || !current() || item.label !in session.labels ||
                     item.label in firstUnits || firstUnits.size + pendingFirstUnits.size >= 2 ||
                     !pendingFirstUnits.add(item.label)) return false
             }
@@ -1224,8 +1227,8 @@ internal object ProtectedHevcLiveComposition {
                 val window = prepareMediaFragment(state, item.bytes, item.report, ::current)
                 pending = window
                 synchronized(this) {
-                    if (!current() || !acceptsPrefixes || item.label in prepared) return false
-                    firstUnits[item.label] = FirstUnit(Candidate(item, window))
+                    if (!current() || !acceptsPrefixes && !exactIndexedUnit || item.label in prepared) return false
+                    firstUnits[item.label] = FirstUnit(Candidate(item, window), exactIndexedUnit)
                     pending = null
                     true
                 }
@@ -1238,6 +1241,47 @@ internal object ProtectedHevcLiveComposition {
                 snapshot?.clearAll()
                 synchronized(this) { pendingFirstUnits.remove(item.label) }
             }
+        }
+
+        @Synchronized
+        override fun commitExactFirstUnits(): Boolean = synchronized(ProtectedHevcLiveComposition) {
+            // Only an isolated, empty successor may publish this way. No
+            // prefetched or already submitted programme window is replaced.
+            if (!current() || coldOwner != null || session.composedFragments != 0L ||
+                firstUnitsCommitted || prepared.isNotEmpty() || firstUnits.keys != session.labels.toSet()) return false
+            val windows = session.labels.map { label ->
+                val staged = firstUnits.getValue(label)
+                val picture = staged.candidate.window.pictures.firstOrNull()?.picture ?: return false
+                if (!staged.exactIndexedUnit || picture.nalUnitType !in 19..20) return false
+                staged.candidate.window
+            }
+            try {
+                publishPrepared(session, windows) {
+                    // Staging these exact windows advances their revisions under
+                    // the composition monitor. Keep external invalidation active.
+                    revisions = session.labels.map { session.feeds.getValue(it).sourceRevision }
+                    tryCompose(session, isCurrent = ::current)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (session.composedFragments != 0L) throw error
+            } finally {
+                // A rejected attempt also clears its own speculative windows.
+                revisions = session.labels.map { session.feeds.getValue(it).sourceRevision }
+            }
+            firstUnitsCommitted = session.composedFragments != 0L
+            if (!firstUnitsCommitted) {
+                // Stage transferred the speculative windows to the private
+                // session. Do not reuse them during authoritative fallback.
+                firstUnits.values.forEach {
+                    it.candidate.window.close()
+                    it.candidate.item.bytes.fill(0)
+                }
+                firstUnits.clear()
+                session.lastFailure = null
+            }
+            firstUnitsCommitted
         }
 
         @Synchronized
@@ -1265,12 +1309,13 @@ internal object ProtectedHevcLiveComposition {
                         val first = staged.candidate
                         val exact = staged.matchedBody === item.bytes && first.item.report === item.report
                         first.item.bytes.fill(0)
+                        require(!firstUnitsCommitted || exact) { "Authoritative DASH body differs from the indexed unit" }
                         if (exact) {
                             prefixes.remove(item.label)?.close()
                             prefixInputs.remove(item.label)?.clearAll()
                             check(item.label !in prepared)
                             prepared[item.label] = Candidate(item, first.window)
-                            stageAlignedPictures()
+                            if (!firstUnitsCommitted) stageAlignedPictures()
                             return
                         }
                         first.window.close()
@@ -1341,6 +1386,7 @@ internal object ProtectedHevcLiveComposition {
                     candidate != null && candidate.bytes === item.bytes && candidate.report === item.report
                 }) { "Early prepared media identity changed" }
                 requireCaptureCurrent(::current)
+                if (firstUnitsCommitted) return@synchronized
                 // No POC cursor advances until every selected source has
                 // passed the strict extractor and the final identity check.
                 val version=session.composedFragments

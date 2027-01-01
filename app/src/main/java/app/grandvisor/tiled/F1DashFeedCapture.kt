@@ -323,8 +323,9 @@ internal class F1DashFeedCapture(
 
     internal suspend fun captureFiniteSuccessor(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?,
+        onExactEarlyOutput: ((Snapshot) -> Unit)? = null,
     ): Snapshot = captureArchive(group, feeds, playbackPositionMs, emptyList(),
-        successor = SuccessorIndex(), exactStartUs = exactStartUs)
+        successor = SuccessorIndex(), exactStartUs = exactStartUs, onExactEarlyOutput = onExactEarlyOutput)
 
     internal suspend fun capturePublishedSuccessor(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?, publicationOriginMs: Long,
@@ -340,6 +341,7 @@ internal class F1DashFeedCapture(
         successor: SuccessorIndex? = null, exactStartUs: Long? = null,
         prerequisiteLanes: Set<Int> = emptySet(),
         openedOffer: PublishedFeedRead? = null,
+        onExactEarlyOutput: ((Snapshot) -> Unit)? = null,
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         val reservedProgramme = feeds.singleOrNull()?.let {
@@ -398,10 +400,22 @@ internal class F1DashFeedCapture(
                 }
                 if (!publishedAlignment && !finiteAlignment && selectedWithIndexes.any { it.prepared })
                     throw PreparedWindowUnavailable()
+                val exactEarly = onExactEarlyOutput?.takeIf {
+                    finiteAlignment && successor != null && successor.publicationOriginMs == null &&
+                        exactStartUs != null && feeds.size == 2 && aligned.all { unit -> unit.absoluteStartUs == exactStartUs }
+                }
                 val media = captureAlignedMedia(group, selectedWithIndexes, aligned, archive = true,
                     waitForInitialization = awaitInitialization,
                     overlapInitialization = publishedAlignment ||
-                        finiteAlignment && selectedWithIndexes.all { it.index.isExplicit })
+                        finiteAlignment && selectedWithIndexes.all { it.index.isExplicit },
+                    onExactEarlyOutput = exactEarly?.let { callback ->
+                        {
+                            callback(Snapshot(chosenSize.first, chosenSize.second,
+                                selectedWithIndexes.first().representation.format.codecs,
+                                aligned.first().absoluteStartUs, feeds.size,
+                                ProtectedHevcLiveComposition.status(group), actualManifests = actualProtocols.toMap()))
+                        }
+                    })
                 ProtectedHevcLiveComposition.rejectionReason(group)?.let {
                     throw PermanentCaptureException("HEVC/CMAF composition rejected: $it")
                 }
@@ -492,6 +506,7 @@ internal class F1DashFeedCapture(
         archive: Boolean,
         waitForInitialization: suspend () -> Unit,
         overlapInitialization: Boolean,
+        onExactEarlyOutput: (() -> Unit)? = null,
     ): List<String> {
         require(feeds.size == aligned.size)
         val owned = arrayOfNulls<ByteArray>(feeds.size)
@@ -607,30 +622,49 @@ internal class F1DashFeedCapture(
                                 }
                             }
                             val offerFirstUnit: ((CmafHttpReader.FramedProtectedCandidate) -> Unit)? =
-                                if (!archive || prefix == null) null else offer@{ candidate ->
-                                    val tx = currentTransaction.get()?.takeIf { it.acceptsPrefixes } ?: return@offer
-                                    val initState = initializationByLabel[feed.feed.label] ?: return@offer
-                                    if (!initializationVerified.get() || !inspectors.tryAcquire()) return@offer
+                                if (!archive || prefix == null && onExactEarlyOutput == null) null else offer@{ candidate ->
+                                    val indexedOffer = onExactEarlyOutput != null && candidate.exactBoundedRange
+                                    if (!indexedOffer && currentTransaction.get()?.acceptsPrefixes != true) return@offer
                                     val bytes = candidate.takeBytes()
                                     var transferred = false
                                     val task = async(Dispatchers.Default, start = CoroutineStart.LAZY) unit@{
-                                        val report = try {
-                                            inspectAlignedDashBody(bytes, initState)
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                            throw cancelled
-                                        } catch (_: RuntimeException) {
-                                            return@unit
-                                        }
-                                        if (initializationByLabel[feed.feed.label] === initState) {
-                                            transferred = tx.stageFirstUnit(
-                                                ProtectedHevcLiveComposition.AlignedMedia(feed.feed.label, bytes, report))
-                                            firstUnitPrepared[index] = transferred
+                                        // Cold media can beat initialization. Its
+                                        // private bounded copy waits without a CPU permit.
+                                        init?.await()
+                                        val tx = currentTransaction.get() ?: return@unit
+                                        val initState = initializationByLabel[feed.feed.label] ?: return@unit
+                                        if (!initializationVerified.get() || !inspectors.tryAcquire()) return@unit
+                                        try {
+                                            val report = try {
+                                                inspectAlignedDashBody(bytes, initState)
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (_: RuntimeException) {
+                                                return@unit
+                                            }
+                                            val durationUs = feed.index.getDurationUs(aligned[index].number, feed.periodDurationUs)
+                                            val fragment = report.fragments.singleOrNull()
+                                            val exactDuration = fragment?.timescale?.let { scale ->
+                                                fragment.totalDurationTicks?.let { ticks ->
+                                                    scale > 0 && ticks > 0 && durationUs > 0 &&
+                                                        java.math.BigInteger.valueOf(ticks) * java.math.BigInteger.valueOf(1_000_000L) ==
+                                                        java.math.BigInteger.valueOf(durationUs) * java.math.BigInteger.valueOf(scale)
+                                                }
+                                            } == true
+                                            val exact = indexedOffer && exactDuration
+                                            if (initializationByLabel[feed.feed.label] === initState) {
+                                                transferred = tx.stageFirstUnit(
+                                                    ProtectedHevcLiveComposition.AlignedMedia(feed.feed.label, bytes, report), exact)
+                                                firstUnitPrepared[index] = transferred
+                                            }
+                                            if (transferred && exact) withContext(compositionDispatcher) {
+                                                if (tx.commitExactFirstUnits()) onExactEarlyOutput?.invoke()
+                                            }
+                                        } finally {
+                                            inspectors.release()
                                         }
                                     }
-                                    task.invokeOnCompletion {
-                                        if (!transferred) bytes.fill(0)
-                                        inspectors.release()
-                                    }
+                                    task.invokeOnCompletion { if (!transferred) bytes.fill(0) }
                                     firstUnitPreparation = task
                                     task.start()
                                 }

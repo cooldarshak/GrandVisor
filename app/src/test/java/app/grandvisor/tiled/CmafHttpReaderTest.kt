@@ -513,6 +513,42 @@ class CmafHttpReaderTest {
         }
     }
 
+    @Test fun protectedCandidateRequiresExactAuthorizedHttpRangeForEarlyPublication() {
+        val first = boxHeader(8, "moof") + boxHeader(24, "mdat") + ByteArray(16)
+        fun evidence(status: Int, headers: Map<String, List<String>>, length: Long = first.size.toLong(),
+                     finalUri: Uri = uri): Boolean? {
+            val bytes = first + boxHeader(8, "free")
+            val source = BytesSource(bytes, length, finalUri = finalUri, headers = headers)
+            val wrapped = object : DataSource by source, app.grandvisor.PlanRHttpStatus {
+                override fun getResponseHeaders() = source.responseHeaders
+                override fun planRResponseCode() = status
+            }
+            var result: Boolean? = null
+            try {
+                CmafHttpReader(DataSource.Factory { wrapped }).read(
+                    DataSpec.Builder().setUri(uri).setLength(length).build(), bytes.size,
+                    verifyEnd = true, validateContainerFraming = true,
+                    onFramedProtectedUnit = { result = it.exactBoundedRange })
+            } catch (_: PermanentCaptureException) {
+                // The mock can expose a tail beyond its declared range; the
+                // original EOF verification must still reject it.
+            }
+            return result
+        }
+        val matching = mapOf("Content-Range" to listOf("bytes 0-${first.size - 1}/${first.size + 8}"))
+        assertEquals(true, evidence(206, matching))
+        assertEquals(false, evidence(200, matching))
+        assertEquals(false, evidence(206, mapOf("Content-Range" to listOf("bytes 1-${first.size}/${first.size + 8}"))))
+        assertEquals(false, evidence(206, mapOf("Content-Range" to listOf("bytes 0-${first.size - 1}/${first.size - 1}"))))
+        assertEquals(false, evidence(206, matching + ("Content-Encoding" to listOf("gzip"))))
+        assertEquals(false, evidence(206, mapOf("Content-Range" to listOf("bytes 0-${first.size - 1}/${first.size + 8}", "bytes 0-${first.size - 1}/${first.size + 8}"))))
+        assertEquals(null, evidence(206, matching, finalUri = Uri.parse("https://f1.example/other.m4s")))
+        // One complete framed prefix cannot qualify if the indexed range also
+        // includes trailing bytes, even when the range headers match.
+        val all = first.size + 8L
+        assertEquals(false, evidence(206, mapOf("Content-Range" to listOf("bytes 0-${all - 1}/$all")), all))
+    }
+
     @Test fun redirectedProtectedResponseDoesNotOfferACandidate() {
         val first = boxHeader(8, "moof") + boxHeader(24, "mdat") + ByteArray(16)
         val redirected = Uri.parse("https://f1.example/other.m4s")

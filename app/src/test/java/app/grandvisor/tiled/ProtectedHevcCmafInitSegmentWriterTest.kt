@@ -11,6 +11,10 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -306,7 +310,10 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             var offered = 0
             val reader = CmafHttpReader(DataSource.Factory {
                 val origin = ByteArrayDataSource(fullBody)
-                object : DataSource by origin {
+                object : DataSource by origin, app.grandvisor.PlanRHttpStatus {
+                    override fun planRResponseCode() = 206
+                    override fun getResponseHeaders() =
+                        mapOf("Content-Range" to listOf("bytes 0-${next.lastIndex}/${fullBody.size}"))
                     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                         val count = origin.read(buffer, offset, if (originBytes == 0) minOf(next.size, length) else length)
                         if (count > 0) originBytes += count
@@ -316,8 +323,11 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                 }
             })
             try {
-                val response = reader.read(DataSpec(originUri), fullBody.size, verifyEnd = true,
-                    validateContainerFraming = true, onFramedProtectedUnit = { candidate ->
+                val key = ProtectedSuccessorPublicationGate.Key(endpoint, "fixture", 2, 40_000L, anchor)
+                val gate = ProtectedSuccessorPublicationGate(key)
+                val response = reader.read(DataSpec.Builder().setUri(originUri).setLength(next.size.toLong()).build(),
+                    fullBody.size, verifyEnd = true, validateContainerFraming = true, onFramedProtectedUnit = { candidate ->
+                        assertTrue(candidate.exactBoundedRange)
                         offered++
                         assertEquals(next.size, originBytes)
                         assertTrue(!originEnded)
@@ -337,7 +347,11 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                                 incumbent.open(DataSpec(Uri.parse("https://fixture.invalid/segment-1.m4s"))))
                             assertTrue(!endpoint.publishAtBoundary(suffix, pssh, boundary) { false })
                             assertThrows(java.io.IOException::class.java) { player.open(DataSpec(endpointUri)) }
-                            appended = endpoint.publishAtBoundary(suffix, pssh, boundary)
+                            appended = gate.attempt(key) {
+                                if (endpoint.publishAtBoundary(suffix, pssh, boundary))
+                                    ProtectedSuccessorPublicationGate.PublisherResult.PUBLISHED
+                                else ProtectedSuccessorPublicationGate.PublisherResult.NOT_PUBLISHED
+                            } == ProtectedSuccessorPublicationGate.Result.PUBLISHED
                             assertTrue(appended)
                             assertEquals(next.size.toLong(), player.open(DataSpec(endpointUri)))
                             assertArrayEquals(next, DataSourceUtil.readToEnd(player))
@@ -348,8 +362,10 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                     })
                 assertEquals(1, offered)
                 assertTrue(originEnded)
-                assertEquals(fullBody.size, originBytes)
-                assertArrayEquals(fullBody, response.bytes)
+                assertEquals(next.size, originBytes)
+                assertArrayEquals(next, response.bytes)
+                assertEquals(ProtectedSuccessorPublicationGate.Result.ALREADY_PUBLISHED,
+                    gate.attempt(key) { error("EOF must not append the successor again") })
             } finally {
                 incumbent.close()
                 player.close()
@@ -581,6 +597,99 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             return labels.map { ProtectedHevcLiveComposition.AlignedMedia(it,media.copyOf(),report) }
         }
         fun capture(bytes:ByteArray,seq:Long)=engine.recordAlignedMediaGroup(group,mediaGroup(bytes,seq))
+        val exactGroup = "early-indexed-rotation"
+        val indexedMedia = mediaGroup(init, 1).first().bytes
+        val indexedManifest = """
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT0.24S" minBufferTime="PT0.1S">
+              <Period start="PT0S"><AdaptationSet mimeType="video/mp4" codecs="hev1.1.6.L93.B0">
+                <Representation id="indexed" width="${s.displayWidth}" height="${s.displayHeight}" bandwidth="1000000">
+                  <SegmentList timescale="90000" duration="${samples.size * 3600}">
+                    <Initialization sourceURL="init.mp4"/>
+                    <SegmentURL media="indexed.m4s" mediaRange="0-${indexedMedia.lastIndex}"/>
+                  </SegmentList>
+                </Representation>
+              </AdaptationSet></Period>
+            </MPD>
+        """.trimIndent().toByteArray()
+        val releaseOriginEnd = java.util.concurrent.CountDownLatch(1)
+        val originAtEnd = java.util.concurrent.CountDownLatch(labels.size)
+        val indexedFactory = DataSource.Factory {
+            object : DataSource by ByteArrayDataSource(indexedManifest), app.grandvisor.PlanRHttpStatus {
+                private lateinit var active: ByteArrayDataSource
+                private var mediaResource = false
+                private var bytesRead = 0
+                override fun open(spec: DataSpec): Long {
+                    val bytes = when (spec.uri.lastPathSegment) {
+                        "programme.mpd", "driver.mpd" -> indexedManifest
+                        "init.mp4" -> init
+                        "indexed.m4s" -> indexedMedia
+                        else -> error("Unrecognized fixture origin request")
+                    }
+                    mediaResource = bytes === indexedMedia
+                    return ByteArrayDataSource(bytes).also { active = it }.open(spec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (mediaResource && bytesRead == indexedMedia.size) {
+                        originAtEnd.countDown()
+                        check(releaseOriginEnd.await(8, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    return active.read(buffer, offset, length).also { if (it > 0) bytesRead += it }
+                }
+                override fun getUri() = active.uri
+                override fun planRResponseCode() = if (mediaResource) 206 else 200
+                override fun getResponseHeaders() = if (mediaResource)
+                    mapOf("Content-Range" to listOf("bytes 0-${indexedMedia.lastIndex}/${indexedMedia.size}"))
+                else emptyMap()
+                override fun close() { if (::active.isInitialized) active.close() }
+            }
+        }
+        engine.selectFeeds(exactGroup, labels, fullPictures = true)
+        val indexedCapture = F1DashFeedCapture("test", "auth", "entitled", dataSourceFactory = indexedFactory)
+        try {
+            runBlocking {
+                val earlyResult = CompletableDeferred<F1DashFeedCapture.Snapshot>()
+                var earlyCallbacks = 0
+                val authoritative = async {
+                    indexedCapture.captureFiniteSuccessor(exactGroup,
+                        labels.map { F1DashFeedCapture.Feed(it, "https://example.test/$it.mpd") },
+                        0L, 0L) {
+                        earlyCallbacks++
+                        earlyResult.complete(it)
+                    }
+                }
+                try {
+                    val early = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        kotlinx.coroutines.selects.select<F1DashFeedCapture.Snapshot?> {
+                            earlyResult.onAwait { it }
+                            authoritative.onAwait { null }
+                        }
+                    }
+                    if (early == null) {
+                        val pendingEof = originAtEnd.count
+                        val beforeEof = engine.status(exactGroup)
+                        releaseOriginEnd.countDown()
+                        val result = withTimeout(4_000L) { authoritative.await() }
+                        error("Expected early output. EOF lanes remaining=$pendingEof, before EOF=$beforeEof, final=${result.detail ?: result.compositionStatus}")
+                    }
+                    assertEquals(2, early.capturedFeeds)
+                    assertTrue(!authoritative.isCompleted)
+                    val version = engine.latestOutputVersion(exactGroup)
+                    val firstOutput = requireNotNull(engine.outputWindow(exactGroup))
+                    try {
+                        assertEquals(1L, firstOutput.fragments.single().sequenceNumber)
+                        assertEquals(samples.size, firstOutput.fragments.single().sampleCount)
+                    } finally { firstOutput.zero() }
+                    releaseOriginEnd.countDown()
+                    val complete = withTimeout(4_000L) { authoritative.await() }
+                    assertEquals(complete.detail ?: complete.compositionStatus, 2, complete.capturedFeeds)
+                    assertEquals(version, engine.latestOutputVersion(exactGroup))
+                    assertEquals(1, earlyCallbacks)
+                } finally { releaseOriginEnd.countDown() }
+            }
+        } finally {
+            indexedCapture.reset()
+            engine.clearSelection(exactGroup, discardInitialization = true)
+        }
         val reservedGroup = "reserved-programme"
         engine.selectFeeds(reservedGroup, listOf(labels.first()), fullPictures = true, reserveProgrammeSlot = true)
         try {

@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -18869,12 +18870,17 @@ class AppState(
             val identities = tiles.map { it.id to it.feed }
             var published = false
             var committed = false
+            val publicationKey = app.grandvisor.tiled.ProtectedSuccessorPublicationGate.Key(
+                capture, group, sequence, cut.endUs, request)
+            val publicationGate = app.grandvisor.tiled.ProtectedSuccessorPublicationGate(publicationKey)
             val launched = playbackWork.launchCapture(scope, captureTicket, onCompletion = {
                 if (!committed && directorEdit?.draftRetired == false) {
                     directorEdit.draftRetired = true
                     directorDraft.forEach { it.feed.release() }
                 }
             }) {
+                var originJob: Job? = null
+                var retirementWatch: Job? = null
                 try {
                     fun validateCandidate() {
                         check(playbackWork.ownsCapture(captureTicket) && protectedRollingScene === incumbent &&
@@ -18899,8 +18905,20 @@ class AppState(
                             fullPictures = true, localNativeHeader = true, requireFreeSlot = true)
                         check(capture.seedIsolatedSuccessor(group, sequence, ManifestProtocol.DASH))
                     }
-                    val snapshot = request.readWhileCurrent {
-                        capture.captureDashSuccessor(group, feeds, cut.endUs / 1_000L, cut.endUs, null)
+                    val early = kotlinx.coroutines.CompletableDeferred<F1DashFeedCapture.Snapshot>()
+                    val authoritative = async {
+                        capture.captureDashSuccessor(group, feeds, cut.endUs / 1_000L, cut.endUs, null) {
+                            if (it.outputTiming?.startUs == cut.endUs && request.current()) early.complete(it)
+                        }
+                    }
+                    originJob = authoritative
+                    retirementWatch = launch {
+                        request.awaitRetirement()
+                        if (!published) authoritative.cancel(kotlinx.coroutines.CancellationException("Protected replay request retired"))
+                    }
+                    val snapshot = select<F1DashFeedCapture.Snapshot> {
+                        authoritative.onAwait { it }
+                        early.onAwait { it }
                     }
                     validateCandidate()
                     check(snapshot.failure == null && snapshot.capturedFeeds == feeds.size && !capture.clearOutput &&
@@ -18932,11 +18950,16 @@ class AppState(
                                 published = true
                                 if (playbackWork.ownsCapture(captureTicket))
                                     playbackWork.claimCameraHandoff(captureTicket)
-                            }, validate = ::validateCandidate))
+                            }, publication = publicationGate to publicationKey, validate = ::validateCandidate))
                         coroutineScope {
                             val reveal = kotlinx.coroutines.CompletableDeferred<Unit>()
                             val refill = launch {
-                                var nextStart = requireNotNull(snapshot.outputTiming).endUs
+                                val confirmed = authoritative.await()
+                                check(confirmed.failure == null && confirmed.capturedFeeds == feeds.size &&
+                                    confirmed.outputTiming == snapshot.outputTiming) {
+                                    "The authoritative protected DASH response did not confirm the published unit"
+                                }
+                                var nextStart = requireNotNull(confirmed.outputTiming).endUs
                                 while (playbackWork.ownsCapture(captureTicket) && protectedCompositionHost === host &&
                                     host.feed === oldVideo && audioPlayer?.playbackState != Player.STATE_ENDED) {
                                     val duration = audioPlayer?.duration ?: C.TIME_UNSET
@@ -19057,6 +19080,9 @@ class AppState(
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     android.util.Log.w("GrandVisorSingleDecoder", "RESERVED_REPLAY_CUT_FAILED type=${failure.javaClass.simpleName}")
                 } finally {
+                    retirementWatch?.cancel()
+                    originJob?.cancel()
+                    publicationGate.invalidate()
                     if (compositionHandoffOwner === capture) compositionHandoffOwner = null
                     if (playbackWork.ownsCapture(captureTicket)) archiveCompositionStarting = false
                 }

@@ -3646,6 +3646,8 @@ class FeedPlayer(
         target: app.grandvisor.scene.VideoScene,
         requestIsCurrent: () -> Boolean = { true },
         onPublished: () -> Unit = {},
+        publication: Pair<app.grandvisor.tiled.ProtectedSuccessorPublicationGate,
+            app.grandvisor.tiled.ProtectedSuccessorPublicationGate.Key>? = null,
         validate: () -> Unit,
     ): Boolean {
         val caller = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
@@ -3664,9 +3666,17 @@ class FeedPlayer(
             // while the resource store atomically exchanges its MPD.
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    published = source.publishAtBoundary(window, pssh, boundary) {
+                    fun publish(): Boolean = source.publishAtBoundary(window, pssh, boundary) {
                         caller?.isActive != false && requestIsCurrent() && protectedLiveDashSource === source &&
                             fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)
+                    }
+                    published = if (publication == null) publish() else {
+                        val (gate, key) = publication
+                        val result = gate.attempt(key) {
+                            if (publish()) app.grandvisor.tiled.ProtectedSuccessorPublicationGate.PublisherResult.PUBLISHED
+                            else app.grandvisor.tiled.ProtectedSuccessorPublicationGate.PublisherResult.NOT_PUBLISHED
+                        }
+                        result == app.grandvisor.tiled.ProtectedSuccessorPublicationGate.Result.PUBLISHED
                     }
                 }
                 // The resource store already owns the suffix. Register that

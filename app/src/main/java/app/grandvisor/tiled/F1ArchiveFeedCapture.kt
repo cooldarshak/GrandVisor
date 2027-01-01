@@ -116,10 +116,14 @@ internal class F1ArchiveFeedCapture(
 
     internal suspend fun captureDashSuccessor(group: String, feeds: List<F1DashFeedCapture.Feed>,
                                               positionMs: Long, exactStartUs: Long?,
-                                              clock: app.grandvisor.cast.CastLiveProgrammeClock?): F1DashFeedCapture.Snapshot {
+                                              clock: app.grandvisor.cast.CastLiveProgrammeClock?,
+                                              onExactEarlyOutput: ((F1DashFeedCapture.Snapshot) -> Unit)? = null): F1DashFeedCapture.Snapshot {
         check(isolatedGroup == group && !usingHls)
         beginRollingCapture(group)
-        val snapshot = if (clock == null) dash.captureFiniteSuccessor(group, feeds, positionMs, exactStartUs)
+        val snapshot = if (clock == null) dash.captureFiniteSuccessor(group, feeds, positionMs, exactStartUs,
+            onExactEarlyOutput?.let { callback ->
+                { partial -> dashOutputTiming(group, partial)?.let { callback(partial.copy(outputTiming = it)) } }
+            })
             else dash.capturePublishedSuccessor(group, feeds, clock.dashPosition(positionMs),
                 exactStartUs?.let(clock::dashSourceTimeUs), clock.dashPublicationOriginMs)
         val source = dashOutputTiming(group, snapshot) ?: return snapshot
