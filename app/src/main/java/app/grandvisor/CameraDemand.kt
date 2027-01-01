@@ -218,7 +218,7 @@ internal object CameraDemand {
         val cap = minOf(ceiling, 540)
         val higher = offers.filter { it.first > 0 && it.second > current && it.second <= cap }
             .map { it.second }.distinct().sortedDescending()
-        return higher.getOrNull(attempt) ?: higher.firstOrNull()
+        return higher.getOrNull(attempt)
     }
 
     // The capture acquires its handoff before opening the publication

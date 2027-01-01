@@ -118,6 +118,9 @@ class ReplayAdditionsTest {
         assertNull(CameraDemand.upgradeHeight(270,ladder.take(1),1080,9,0))
         assertNull(CameraDemand.upgradeHeight(360,ladder,360,9,0))
         assertNull(CameraDemand.upgradeHeight(270,ladder,1080,9,2))
+        assertEquals(540,CameraDemand.upgradeHeight(360,ladder,1080,9,0))
+        assertNull(CameraDemand.upgradeHeight(360,ladder,1080,9,1))
+        assertNull(CameraDemand.upgradeHeight(270,listOf(960 to 540, 960 to 540),1080,9,1))
     }
 
     @Test fun eightPicksExerciseEachPartOfTheIntervalTwice() {
