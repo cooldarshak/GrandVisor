@@ -2220,7 +2220,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         else null
         val rollback = captureContinuationRollback(request.id, current, resizeBaseline) ?: return false
         val incumbentSource = receiverProgrammeSource ?: return false
-        if (plan.programmeTimeUs != cut.programmeTimeUs) return false
+        // A matching timestamp alone does not bind the staged resources to
+        // this candidate manifest, programme track and exact clock origin.
+        if (!cache.matchesCut(plan, ready.manifest, originUs, cut, programme)) return false
         val bytes = cache.sealCut(plan) ?: return false
         val original = incumbentSource.itemClip(current.getMediaItemAt(0))
         val candidateSource = ReceiverProgrammeWindows.Source(ready.preflight.source, cut.newWindowStartUs, queued = true)

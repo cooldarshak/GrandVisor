@@ -3193,6 +3193,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (!usesLayoutCastReceiver && incumbentRelay != null)", load)
         self.assertIn("standardGoogleReplacementClock === proof && currentGoogleMediaMatches(client)", load)
         self.assertIn("client.requestStatus()", load)
+        self.assertIn("StandardGoogleReplacementClock(loadId, startPosition,", load)
+        self.assertIn("originalEntry=${replacementClock.originalEntry} evidence=RECEIVER_MEDIA_STATUS", status)
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        queue = receiver.split("private fun queueReplayCut(", 1)[1].split("private fun isProgrammeSelected(", 1)[0]
+        self.assertLess(queue.index("cache.matchesCut("), queue.index("cache.sealCut("))
+
         resources = contents("app/src/main/java/app/grandvisor/cast/CastResourceCoordinator.kt")
         self.assertIn("retiredNativePump != null || retiredBaked.isNotEmpty()", resources)
 

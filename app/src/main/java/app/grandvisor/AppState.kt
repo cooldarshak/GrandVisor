@@ -1951,7 +1951,11 @@ class AppState(
         }
         val pending = googlePendingControls.take(googleLoadId, true) ?: return false
         standardGoogleReplacementClock?.takeIf { it.loadId == googleLoadId }?.reset()
-        pending.seekMs?.let { client.seek(it) }
+        pending.seekMs?.let {
+            standardGoogleReplacementClock?.takeIf { proof -> proof.loadId == googleLoadId }
+                ?.rebase(it, android.os.SystemClock.elapsedRealtime())
+            client.seek(it)
+        }
         pending.playing?.let { if (it) client.play() else client.pause() }
         // Wait for the next matching status before accepting a pre-command clock.
         return true
@@ -2039,11 +2043,14 @@ class AppState(
             val replacementClock = standardGoogleReplacementClock?.takeIf { it.loadId == googleLoadId }
             if (!googleHasPlayed && replacementClock != null && !replacementClock.ready(
                     remote.mediaStatus?.streamPosition, remote.isPlaying, remote.isPaused,
-                    remote.isBuffering, expectPlaying = playing)) return
+                    remote.isBuffering, expectPlaying = playing, nowMs = android.os.SystemClock.elapsedRealtime())) return
             if (app.grandvisor.cast.CastRecoveryPolicy.canHandOffGoogle(matches,
                     remote.isPlaying || remote.isPaused, usesLayoutCastReceiver, castSceneConfirmed) &&
                 (googleTimingLoadId != googleLoadId || googleTimingAckId == googleLoadId) && !googleHasPlayed) {
                 googleHasPlayed = true
+                if (replacementClock != null && DiagnosticLogs.recording)
+                    android.util.Log.i("PitwallCast", "GOOGLE_ARCHIVE_CLOCK_CONFIRMED load=$googleLoadId " +
+                        "originalEntry=${replacementClock.originalEntry} evidence=RECEIVER_MEDIA_STATUS")
                 standardGoogleReplacementClock = null
                 googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
                 handOffCastPlayback(remote.approximateStreamPosition, remote.streamDuration)
@@ -5646,8 +5653,10 @@ class AppState(
         castSceneConfirmed = false
         googleLoading = true; googleHasPlayed = false
         val loadId = googleLoadId
+        val startPosition = validatedPositionMs ?: castFramePositionMs.coerceAtLeast(0L)
         standardGoogleReplacementClock = if (!usesLayoutCastReceiver && incumbentRelay != null)
-            app.grandvisor.cast.StandardGoogleReplacementClock(loadId) else null
+            app.grandvisor.cast.StandardGoogleReplacementClock(loadId, startPosition,
+                android.os.SystemClock.elapsedRealtime(), playbackSpeed.toDouble()) else null
         val initialRevision = initialMotionScene?.let { scene ->
             val revision = ++retainedLayoutSerial
             if (observeReceiverRevision(revision, scene.windows.size, scene, relay.session.sourceLabels,
@@ -5723,7 +5732,6 @@ class AppState(
             retireFailedCameraLoad()
             restoreIncumbentAfterFailedLoad()
         }
-        val startPosition = validatedPositionMs ?: castFramePositionMs.coerceAtLeast(0L)
         remoteCastClock.update(startPosition, playing, playbackSpeed, relay.session.durationUs / 1000)
         runCatching {
             client.load(media, presentationTransfer == null && playing, startPosition).setResultCallback { result ->

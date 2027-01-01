@@ -805,6 +805,10 @@ class ReceiverReplayWindowTest {
         ReceiverReplayStartup { 0L }.use { cache ->
             val timeline = requireNotNull(cache.prepareManifest(mpd, factory, 32_768) { true })
             val exact = requireNotNull(cache.planCut(timeline, originUs, cut, 0))
+            assertTrue(cache.matchesCut(exact, timeline, originUs, cut, 0))
+            assertFalse(cache.matchesCut(exact, timeline, originUs + 1L, cut, 0))
+            val wrongResource = exact.copy(resources = exact.resources.dropLast(1) + Uri.parse("https://example.test/other.m4s"))
+            assertFalse(cache.matchesCut(wrongResource, timeline, originUs, cut, 0))
             assertNull(cache.planCut(timeline, originUs, cut.copy(programmeTimeUs = cut.programmeTimeUs + 1L), 0))
             cache.prepareCut(exact, factory, 2 * 1024 * 1024, manifest = mpd)
             assertEquals(setOf("manifest.mpd", "init.mp4", "audio-init.mp4", "a1.m4s", "v1.m4s"), opened.toSet())

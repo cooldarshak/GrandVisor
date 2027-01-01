@@ -77,21 +77,41 @@ internal object CastRecoveryPolicy {
 
 /** The standard receiver provides a media clock without a rendered-frame ACK.
  * Retain the previous relay until matching status shows that clock advancing. */
-internal class StandardGoogleReplacementClock(val loadId: String) {
+internal class StandardGoogleReplacementClock(
+    val loadId: String, entryMs: Long, startedMs: Long, private val playbackRate: Double,
+) {
+    companion object { const val POSITION_TOLERANCE_MS = 2_000L }
+    private var targetMs = entryMs
+    private var targetStartedMs = startedMs
     private var lastPositionMs: Long? = null
+    var originalEntry = true
+        private set
 
+    init { require(entryMs >= 0L && startedMs >= 0L && playbackRate.isFinite() && playbackRate > 0.0) }
     fun reset() { lastPositionMs = null }
-
+    /** Explicit receiver seek changes the target; it is not proof of the initial entry. */
+    fun rebase(positionMs: Long, nowMs: Long) {
+        require(positionMs >= 0L && nowMs >= 0L)
+        targetMs = positionMs
+        targetStartedMs = nowMs
+        originalEntry = false
+        reset()
+    }
     fun ready(positionMs: Long?, playing: Boolean, paused: Boolean, buffering: Boolean,
-              expectPlaying: Boolean): Boolean {
-        if (positionMs == null || positionMs < 0L || buffering || !playing) {
-            reset()
-            return positionMs != null && positionMs >= 0L && !buffering && paused && !expectPlaying
-        }
-        if (!expectPlaying) {
+              expectPlaying: Boolean, nowMs: Long): Boolean {
+        val elapsed = (nowMs - targetStartedMs).coerceAtLeast(0L)
+        // Bound accepted samples by the actual dispatched entry and elapsed
+        // real time, with tolerance for receiver reporting and startup jitter.
+        val advance = if (expectPlaying) elapsed.toDouble() * playbackRate else 0.0
+        val upper = targetMs.toDouble() + advance + POSITION_TOLERANCE_MS
+        val lower = (targetMs - POSITION_TOLERANCE_MS).coerceAtLeast(0L)
+        if (positionMs == null || positionMs < lower || positionMs.toDouble() > upper || buffering ||
+            (!playing && !(paused && !expectPlaying))) {
             reset()
             return false
         }
+        if (paused && !expectPlaying) { reset(); return true }
+        if (!expectPlaying || !playing) { reset(); return false }
         val previous = lastPositionMs
         lastPositionMs = positionMs
         return previous != null && positionMs > previous

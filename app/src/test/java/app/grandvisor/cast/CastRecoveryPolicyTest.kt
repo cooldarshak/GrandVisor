@@ -3,21 +3,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastRecoveryPolicyTest {
-    @Test fun standardReplacementNeedsAReceiverClockAdvanceWhileTheProgrammeIsPlaying() {
-        val clock = StandardGoogleReplacementClock("candidate")
-        fun sample(position: Long?, moving: Boolean = true, paused: Boolean = false,
+    @Test fun standardReplacementChecksTheDispatchedEntryAndReceiverClock() {
+        val clock = StandardGoogleReplacementClock("candidate", 30_000L, 1_000L, 1.0)
+        fun sample(position: Long?, now: Long = 1_000L, moving: Boolean = true, paused: Boolean = false,
                    buffering: Boolean = false, expectPlaying: Boolean = true) =
-            clock.ready(position, moving, paused, buffering, expectPlaying)
+            clock.ready(position, moving, paused, buffering, expectPlaying, now)
         assertFalse(sample(null))
-        assertFalse(sample(1_000L))
-        assertFalse(sample(1_000L))
-        assertFalse(sample(1_100L, buffering = true))
-        assertFalse(sample(1_100L))
-        assertTrue(sample(1_200L))
-        clock.reset()
-        assertFalse(sample(2_000L))
-        assertFalse(sample(2_000L, moving = false, paused = true))
-        assertTrue(sample(2_000L, moving = false, paused = true, expectPlaying = false))
+        assertFalse(sample(0L))
+        assertFalse(sample(100_000L))
+        assertFalse(sample(30_000L))
+        assertFalse(sample(30_100L, now = 1_100L, buffering = true))
+        assertFalse(sample(30_100L, now = 1_100L))
+        assertTrue(sample(30_200L, now = 1_200L))
+        assertFalse(sample(29_900L, now = 1_300L))
+        assertTrue(sample(30_000L, now = 1_400L, moving = false, paused = true, expectPlaying = false))
+        assertFalse(sample(35_000L, now = 1_400L, moving = false, paused = true, expectPlaying = false))
+        clock.rebase(50_000L, 2_000L)
+        assertFalse(clock.originalEntry)
+        assertFalse(sample(30_500L, now = 2_100L))
+        assertFalse(sample(50_000L, now = 2_100L))
+        assertTrue(sample(50_100L, now = 2_200L))
     }
 
     @Test fun archiveDispatchRemainsWithinTheValidatedSuffix() {

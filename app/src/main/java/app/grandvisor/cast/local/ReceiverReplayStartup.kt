@@ -332,6 +332,11 @@ internal class ReceiverReplayStartup(
         return CutResources(cut.programmeTimeUs, resources.toList())
     }
 
+    /** Rebind a staged cut to the exact current manifest, clock origin and programme. */
+    fun matchesCut(plan: CutResources, manifest: DashManifest, originUs: Long,
+                   cut: ReceiverReplayWindow.AlignedCut, programme: Int): Boolean =
+        planCut(manifest, originUs, cut, programme) == plan
+
     suspend fun prepareCut(plan: CutResources, factory: DataSource.Factory, budget: Int, manifest: Uri? = null,
                            progressiveVideo: Boolean = false) {
         if (budget !in 1..MAX_MOTION_BYTES) return
