@@ -5057,6 +5057,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_cold_paired_rollback_reapplies_audio_only_after_restoring_the_exact_load(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        rollback = sender.split("private fun restoreRetainedLocalLoad(", 1)[1].split(
+            "private fun handOffCastPlayback(", 1)[0]
+        restored = rollback.index("castCoordinator.restoreLoad(load.nextId, load.previousId, load.previousClockEpoch)")
+        self.assertLess(restored, rollback.index("sendLocalCastVolume()"))
+        self.assertLess(restored, rollback.index("session.selectAudio(desiredAudio)"))
+        self.assertIn("it.feed.sourceStream.profileLabel in session.sourceLabels", rollback)
+        self.assertIn("NativeAudioControl.command(load.previousId, index)", rollback)
+        self.assertNotIn("prepareNativeComposedCast(", rollback)
+
     def test_a125_retained_rolling_timeout_does_not_pause_programme(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         route = sender.split("val startupReady = kotlinx.coroutines.CompletableDeferred<Unit>()", 1)[1].split(

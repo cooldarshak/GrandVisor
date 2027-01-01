@@ -3929,6 +3929,7 @@ class AppState(
         remoteCastClock.update(retainedPosition, false, playbackSpeed, durationMs)
         castSceneConfirmed = true
         castBusy = false
+        sendLocalCastVolume()
         castStatus = if (automatic || recovery) "Playing on $castDeviceName."
             else "The TV kept playing the previous layout. Change the selection or retry casting."
         if (!automatic && !recovery) message = castStatus
@@ -3938,6 +3939,14 @@ class AppState(
             is LocalCastMedia.Native -> {
                 val session = incumbent.session
                 val selected = tiles.filter { it.contentId == session.contentId && it.feed.sourceStream.profileLabel in session.sourceLabels }
+                val desiredAudio = selected.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel
+                if (desiredAudio != null && desiredAudio != session.audioLabel) {
+                    session.selectAudio(desiredAudio)?.let { index ->
+                        remoteCaptionTracks = emptyList()
+                        load.connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
+                            app.grandvisor.cast.local.NativeAudioControl.command(load.previousId, index))
+                    }
+                }
                 if (nativeCastPump?.isActive != true)
                     startNativeCastPump(session, selected, retainedPosition, restoring = true)
                 startNativeCastSceneUpdates(session)
