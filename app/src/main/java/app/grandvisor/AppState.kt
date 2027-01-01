@@ -15267,20 +15267,18 @@ class AppState(
             val installedPlayer = feed.playerOrNull
             val scene = currentInstalledSceneBinding()
             val capture = playbackWork.capture
-            if (app.grandvisor.tiled.ArchiveCameraChange.awaitInstalledPicture(
+            if (installedPlayer != null && PreparedTimelineAwaiter.awaitClock(installedPlayer, 15_000L, recheckMs = 16L,
                     current = {
                         current() && playbackWork.capture === capture &&
                             currentInstalledSceneBinding() === scene &&
                             (protectedRollingScenePlayer ?: singleDecoderScenePlayer) === feed &&
                             cameraPublication == null && compositionHandoffOwner == null &&
-                            compositionReleaseGateOwner == null && installedPlayer != null &&
-                            feed.playerOrNull === installedPlayer && installedPlayer.playerError == null
+                            compositionReleaseGateOwner == null && feed.playerOrNull === installedPlayer &&
+                            installedPlayer.playerError == null && observedActiveVideoDecoders <= 1
                     },
-                    firstFrame = { feed.hasRenderedFirstFrame },
-                    filling = { composedArchiveFillingBuffer },
-                    decoders = {
-                        val total = observedActiveVideoDecoders
-                        if (total == 1) feed.activeVideoDecoderCount else total
+                    ready = {
+                        !composedArchiveFillingBuffer && observedActiveVideoDecoders == 1 &&
+                            feed.activeVideoDecoderCount == 1 && feed.hasRenderedFirstFrame
                     },
                 )) return true
         }
@@ -17177,7 +17175,7 @@ class AppState(
                                             if(ready==true){
                                                 val resumedNs = System.nanoTime()
                                                 val player = host.feed.player
-                                                val confirmed = app.grandvisor.tiled.ArchiveCameraChange.awaitDecoderReceipt(
+                                                val confirmed = PreparedTimelineAwaiter.awaitClock(player, 500L, recheckMs = 16L,
                                                     current = {
                                                         validateSelection()
                                                         host.feed.archiveVideoGraph === previousVideoGraph &&
@@ -18103,6 +18101,7 @@ class AppState(
         val directorDraft = directorEdit?.draft.orEmpty()
         val selectedTiles = tiles.filter { it.contentId == contentId && it.id !in retiringIds } + directorDraft
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
+        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }
         if (directorEdit != null && (!directorEdit.admission.canStart() ||
                 selectionTransitions.currentEpoch() != directorEdit.epoch)) return
         if (pendingRemoval) {
@@ -18377,7 +18376,7 @@ class AppState(
             }
             if (directorEdit != null && !directorEdit.committed) {
                 if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
-                    localPublication?.request?.let { it.priority == 2 && !it.current() } == true)
+                    directorPreparation?.current() == false)
                     throw kotlinx.coroutines.CancellationException("Protected Director selection superseded")
                 directorEdit.admission.requireCurrent(armed = directorArmed)
             }
@@ -18671,7 +18670,11 @@ class AppState(
                             }
                             val captureStarted = android.os.SystemClock.elapsedRealtime()
                             val clockWasPlaying = captureClock.isPlaying
-                            val snapshot = captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)
+                            val snapshot = if (directorPreparation == null)
+                                captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)
+                            else directorPreparation.readWhileCurrent {
+                                captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)
+                            }
                             validateSelection()
                             // A resumed archive/remote seek can update Media3 directly.
                             // Never keep following the old HLS segment sequence for 30s.
@@ -19677,6 +19680,7 @@ class AppState(
         }
         val selectedTiles = labels.map { byLabel.getValue(it) }
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
+        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }
         val rollingTileBinding=try {
             InstalledClearTileBinding(labels,selectedTiles.map{it.id to it.feed.sourceStream.profileLabel})
         } catch(_:IllegalArgumentException) {
@@ -19779,7 +19783,7 @@ class AppState(
                 throw kotlinx.coroutines.CancellationException("Retained live programme superseded")
             if (directorEdit != null && !directorEdit.committed) {
                 if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
-                    localPublication?.request?.let { it.priority == 2 && !it.current() } == true ||
+                    directorPreparation?.current() == false ||
                     !ownsProtectedPlaybackOutput(directorEdit.output))
                     throw kotlinx.coroutines.CancellationException("Protected live Director selection superseded")
                 directorEdit.admission.requireCurrent(armed = liveInstallAttempted)
@@ -19952,9 +19956,14 @@ class AppState(
                 val alternate = cropProducer
                 val writerGroup = alternate?.group ?: group
                 val snapshot = try {
-                    if (alternate == null) capture.captureNext(group, feeds, published = probes,
-                        prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites)
-                    else {
+                    if (alternate == null) {
+                        if (directorPreparation != null && !composedPlaybackStarted && directorEdit?.committed == false)
+                            directorPreparation.readWhileCurrent {
+                                capture.captureNext(group, feeds, published = probes, prerequisiteLanes = localPrerequisites)
+                            }
+                        else capture.captureNext(group, feeds, published = probes,
+                            prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites)
+                    } else {
                         val nextUs = requireNotNull(publication.installedTiming).endUs
                         alternate.read(feeds, nextUs / 1000L, null, requireNotNull(cropClock), nextUs)
                     }

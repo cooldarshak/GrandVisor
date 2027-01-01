@@ -6,11 +6,49 @@ import app.grandvisor.CameraPlaybackOwner.GOOGLE_CAST
 import app.grandvisor.CameraPlaybackOwner.GRANDVISOR_CAST
 import app.grandvisor.CameraPlaybackOwner.OTHER
 import app.grandvisor.CameraPlaybackOwner.PROTECTED_ATLAS
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun supersedingAnAutomaticProtectedReadRetiresOnlyItsPendingCapture() = kotlinx.coroutines.runBlocking<Unit> {
+        val decision = CameraDecision { _, _ -> -1 }
+        fun begin(priority: Int) = decision.begin(77, 8, System.nanoTime(), priority, 2, PROTECTED_ATLAS)
+        assertTrue(begin(2))
+        val director = requireNotNull(decision.current(77, 8))
+        val opened = CompletableDeferred<Unit>()
+        val response = CountDownLatch(1)
+        var closed = false
+        val stale = async {
+            runCatching {
+                director.readWhileCurrent<Unit> {
+                    try {
+                        runInterruptible(Dispatchers.IO) {
+                            opened.complete(Unit)
+                            response.await()
+                        }
+                    } finally { closed = true }
+                }
+            }
+        }
+        withTimeout(2_000L) { opened.await() }
+        assertTrue(begin(3))
+        val manual = requireNotNull(decision.current(77, 8))
+        assertTrue(withTimeout(2_000L) { stale.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(closed)
+        assertTrue(manual.current())
+        assertEquals("prepared", manual.readWhileCurrent { "prepared" })
+        assertTrue(manual.current())
+        val refused = runCatching { director.readWhileCurrent { fail("Retired request opened a read") } }
+        assertTrue(refused.exceptionOrNull() is CancellationException)
+    }
+
     @Test fun replacingDirectorIntentWakesOnlyTheRetiredRequest() = kotlinx.coroutines.runBlocking {
         val decision = CameraDecision { _,_ -> -1 }
         fun begin(priority: Int) = decision.begin(77,8,System.nanoTime(),priority,2,GRANDVISOR_CAST)

@@ -27,10 +27,12 @@ internal object PreparedTimelineAwaiter {
         budgetMs: Long,
         recheckMs: Long? = null,
         wakeAtMs: Long? = null,
+        current: () -> Boolean = { true },
         ready: () -> Boolean,
     ): Boolean {
         require(recheckMs == null || recheckMs > 0)
         require(wakeAtMs == null || wakeAtMs >= 0)
+        if (!current()) return false
         if (ready()) return true
         if (budgetMs <= 0) return false
         val wake = EventChannel<Unit>(EventChannel.CONFLATED)
@@ -51,7 +53,7 @@ internal object PreparedTimelineAwaiter {
         player.addListener(listener)
         var positionMessage: PlayerMessage? = null
         return try {
-            if (wakeAtMs != null && player is ExoPlayer && !ready() &&
+            if (wakeAtMs != null && player is ExoPlayer && current() && !ready() &&
                 player.currentMediaItemIndex in 0 until player.currentTimeline.windowCount) {
                 // Media3 owns the advancing clock. Its message can wake a
                 // deferred handoff, but the caller still verifies position and
@@ -62,14 +64,16 @@ internal object PreparedTimelineAwaiter {
                     .send()
             }
             withTimeoutOrNull(budgetMs) {
-                while (!ready()) {
+                while (true) {
+                    if (!current()) return@withTimeoutOrNull false
+                    if (ready()) break
                     player.playerError?.let { throw IOException("Programme clock unavailable", it) }
                     // Buffer depth and detached owners can change without a Media3 event.
                     if (recheckMs == null) wake.receive()
                     else withTimeoutOrNull(recheckMs) { wake.receive() }
                 }
                 true
-            } ?: ready()
+            } ?: (current() && ready())
         } finally {
             positionMessage?.cancel()
             player.removeListener(listener)

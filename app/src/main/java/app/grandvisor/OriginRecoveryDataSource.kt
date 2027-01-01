@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import java.io.EOFException
@@ -27,6 +28,7 @@ internal object MediaOriginRecovery {
     internal val programmeReads = java.util.concurrent.atomic.AtomicInteger()
     internal val preparationReads = java.util.concurrent.atomic.AtomicInteger()
     private val programmeReleases = MutableStateFlow(0L)
+    internal val programmeReleaseEvents = programmeReleases.asStateFlow()
 
     // StateFlow replays the latest edge on subscription. Checking the live
     // count on every emission also covers a refill that beat the waiting

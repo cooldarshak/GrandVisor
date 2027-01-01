@@ -3,10 +3,12 @@ package app.grandvisor.tiled
 import java.io.IOException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Preparation never owns the running decoder. Each successive unclaimed
@@ -157,14 +159,6 @@ internal object ArchiveCameraChange {
             current() && handoff()?.let { it === owner } != false &&
                 release()?.let { it === owner } != false
         }, ready = { handoff() == null && release() == null }, timeoutMs = timeoutMs)
-
-    /** A rolling release can finish before its first visible frame.
-     * A paused player can still present a picture, so do not require isPlaying. */
-    suspend fun awaitInstalledPicture(current: () -> Boolean, firstFrame: () -> Boolean,
-                                      filling: () -> Boolean, decoders: () -> Int,
-                                      timeoutMs: Long = 15_000L): Boolean =
-        awaitDecoderReceipt(current = { current() && decoders() <= 1 },
-            ready = { !filling() && decoders() == 1 && firstFrame() }, timeoutMs = timeoutMs)
 
     // EGL and player callbacks use different queues. A submitted frame
     // cannot authorize publication until the current player has caught up.
@@ -816,7 +810,7 @@ internal object ArchiveCameraChange {
                     if (observed?.group != spec.group &&
                         (laterCutQueued(spec) || spec === local && spec.group < initialGroup && localStartQueued(spec)))
                         spec else observed
-                }, current, load)
+                }, current, load, wakeOnProgrammeRelease = startupMediaPreparation)
             }
             current()
             val remaining = next(minimum)
@@ -900,7 +894,19 @@ internal object ArchiveCameraChange {
 
     private suspend fun <T : Any> loadWhileAdmissible(spec: ArchiveVideoSplice.Spec<T>,
         next: suspend () -> ArchiveVideoSplice.Spec<T>?, current: () -> Unit,
-        load: suspend (ArchiveVideoSplice.Spec<T>) -> Boolean): Boolean? = coroutineScope {
+        load: suspend (ArchiveVideoSplice.Spec<T>) -> Boolean,
+        wakeOnProgrammeRelease: Boolean,
+    ): Boolean? = coroutineScope {
+        val wake = if (wakeOnProgrammeRelease) Channel<Unit>(Channel.CONFLATED) else null
+        val observer = wake?.let { signal ->
+            val releases = app.grandvisor.MediaOriginRecovery.programmeReleaseEvents
+            val initial = releases.value
+            launch {
+                releases.collect { release ->
+                    if (release != initial) signal.trySend(Unit)
+                }
+            }
+        }
         // Start separately even when preparation already runs on the I/O
         // dispatcher. The clock watcher must run while the producer reads.
         val work = async {
@@ -912,18 +918,29 @@ internal object ArchiveCameraChange {
                 throw failure
             }
         }
-        while (!work.isCompleted) {
-            val ready = withTimeoutOrNull(50L) { work.await() }
-            if (ready != null) return@coroutineScope ready
-            current()
-            if (next()?.group != spec.group) {
-                // Cancel the producer before admitting the next group. The
-                // same source must never have two competing candidate reads.
-                work.cancelAndJoin()
-                return@coroutineScope null
+        try {
+            while (!work.isCompleted) {
+                val ready = withTimeoutOrNull(50L) {
+                    if (wake == null) work.await()
+                    else select<Boolean?> {
+                        work.onAwait { it }
+                        wake.onReceive { null }
+                    }
+                }
+                if (ready != null) return@coroutineScope ready
+                current()
+                if (next()?.group != spec.group) {
+                    // Cancel the producer before admitting the next group. The
+                    // same source must never have two competing candidate reads.
+                    work.cancelAndJoin()
+                    return@coroutineScope null
+                }
             }
+            work.await()
+        } finally {
+            observer?.cancel()
+            wake?.close()
         }
-        work.await()
     }
 
     /** A global 1080p preference can exceed the HEVC picture envelope from

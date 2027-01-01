@@ -4,6 +4,12 @@ import app.grandvisor.tiled.ArchiveCameraChange
 import app.grandvisor.tiled.ArchiveStartupClock
 import app.grandvisor.tiled.ArchiveTimelineSearch
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 internal enum class CameraPlaybackOwner(val wire: Long, val remote: Boolean = false) {
     OTHER(0), CLEAR_ATLAS(1), PROTECTED_ATLAS(2), GRANDVISOR_CAST(3, true), GOOGLE_CAST(4, true);
@@ -192,6 +198,30 @@ internal class CameraDecision(
             }
             signal.await()
         }
+
+        /** Limit retirement cancellation to a private preflight read. The
+         * listener ends before the candidate can be installed. */
+        suspend fun <T> readWhileCurrent(read: suspend () -> T): T = coroutineScope {
+            fun retired() = CancellationException("Camera preparation request retired")
+            if (!current()) throw retired()
+            val pending = async(start = CoroutineStart.LAZY) {
+                if (!current()) throw retired()
+                read()
+            }
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                awaitRetirement()
+                // Retirement can resume this on the playback looper while
+                // the coordinator is still installing the next request.
+                yield()
+                pending.cancel(retired())
+            }
+            try {
+                pending.await().also { if (!current()) throw retired() }
+            } finally {
+                watcher.cancel()
+            }
+        }
+
         internal fun notifyRetired() {
             retiredSignal?.complete(Unit)
         }

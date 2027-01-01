@@ -2307,7 +2307,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ArchiveCameraChange.awaitPublication", transfer)
         self.assertIn("ArchiveCameraChange.awaitTransfer", transfer)
         self.assertIn("playbackWork.capture === owner", transfer)
-        self.assertIn("ArchiveCameraChange.awaitInstalledPicture",transfer)
+        self.assertIn("PreparedTimelineAwaiter.awaitClock(installedPlayer,",transfer)
+        self.assertIn("feed.activeVideoDecoderCount == 1 && feed.hasRenderedFirstFrame",transfer)
         self.assertIn("currentInstalledSceneBinding() === scene",transfer)
         self.assertIn("feed.playerOrNull === installedPlayer",transfer)
         self.assertIn("feed.hasRenderedFirstFrame",transfer)
@@ -4624,10 +4625,13 @@ class ProductionWiringTests(unittest.TestCase):
         for start, binding in (("startRollingArchiveSingleDecoderComposition", "selectedQualities"), ("startRealF1DashCapture", "liveQualities")):
             attempt = sender.split("private fun " + start + "(", 1)[1]
             capture = attempt.index("captureRollingCameraPublication(selectedTiles)")
-            ownership = attempt.index("localPublication?.request?.let { it.priority == 2 && !it.current() }")
+            self.assertIn("localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }", attempt)
+            ownership = attempt.index("directorPreparation?.current() == false")
+            preflight = attempt.index("directorPreparation.readWhileCurrent")
             publish = attempt.index("rollingTileBinding, " + binding + ", localPublication)")
             self.assertLess(capture, ownership)
-            self.assertLess(ownership, publish)
+            self.assertLess(ownership, preflight)
+            self.assertLess(preflight, publish)
 
     def test_local_protected_preflight_prioritizes_the_retained_programme_and_incoming_lanes(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

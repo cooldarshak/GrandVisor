@@ -45,6 +45,42 @@ class PreparedTimelineAwaiterTest {
         assertFalse(PreparedTimelineAwaiter.await(emptyList(), 50, { true }, "empty"))
     }
 
+    @Test fun aReadinessEventCannotAuthorizeAnObsoleteGraph() = runBlocking {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
+        try {
+            var same = true
+            var rendered = false
+            var filling = true
+            var decoders = 0
+            suspend fun ready(timeoutMs: Long = 5_000L) = PreparedTimelineAwaiter.awaitClock(player,
+                timeoutMs, recheckMs = 4_000L, current = { same && decoders <= 1 }) {
+                !filling && rendered && decoders == 1
+            }
+            assertFalse(ready(1L))
+            rendered = true
+            decoders = 1
+            assertFalse(ready(1L))
+            filling = false
+            rendered = false
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { ready() }
+            assertFalse(pending.isCompleted)
+            rendered = true
+            player.playWhenReady = true
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(withTimeout(1_500L) { pending.await() })
+            decoders = 2
+            assertFalse(ready())
+            decoders = 1
+            rendered = false
+            val stale = async(start = CoroutineStart.UNDISPATCHED) { ready() }
+            same = false
+            rendered = true
+            player.playWhenReady = false
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(withTimeout(1_500L) { stale.await() })
+        } finally { player.release() }
+    }
+
     @Test fun mediaPositionMessageWakesHandoffAndIsRetiredOnCancellation() = runBlocking {
         val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
         try {

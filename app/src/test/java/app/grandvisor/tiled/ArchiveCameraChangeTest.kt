@@ -716,33 +716,6 @@ class ArchiveCameraChangeTest {
         assertEquals(listOf(1,8),survivors((1..8).toList(),(2..7).toSet()))
     }
 
-    @Test fun nextEditWaitsForInstalledPictureEvenAfterGatesClear() = runBlocking<Unit> {
-        var same = true
-        var rendered = false
-        var filling = true
-        var decoders = 0
-        suspend fun ready(timeout: Long = 1000) = ArchiveCameraChange.awaitInstalledPicture(
-            { same }, { rendered }, { filling }, { decoders }, timeout)
-        assertFalse(ready(1L))
-        decoders = 1
-        rendered = true
-        assertFalse(ready(1L))
-        filling = false
-        rendered = false
-        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { ready() }
-        assertFalse(pending.isCompleted)
-        rendered = true
-        assertTrue(pending.await())
-        decoders = 2
-        assertFalse(ready())
-        decoders = 1
-        rendered = false
-        val stale = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { ready() }
-        same = false
-        rendered = true
-        assertFalse(stale.await())
-    }
-
     @Test fun rollingSwitchWaitsForBothGatesAndRejectsAnotherProducer() = runBlocking<Unit> {
         val owner = Any()
         var handoff: Any? = owner

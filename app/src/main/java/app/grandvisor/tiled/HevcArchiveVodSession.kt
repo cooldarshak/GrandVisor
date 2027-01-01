@@ -1795,9 +1795,9 @@ internal class HevcArchiveVodSession(
         var priorRead: kotlinx.coroutines.Job? = null
         var priorProgress: (() -> ArchiveFragmentFlights.Publisher?)? = null
         var deferredByProgramme = false
-        // Propagate a brief programme read deferral to the existing probe
-        // watcher. It already receives a fresh owner clock every 50 ms, and
-        // does not have to start a timer, block the normal probe or retry IO.
+        // The probe watcher checks on the last programme release and on its
+        // clock cadence. The earlier read must pass the same current clock,
+        // deadline and capacity checks on either wake.
         data class DeferredPrior(val group: Int, val expiresNs: Long, val opening: Boolean)
         val deferredPrior = java.util.concurrent.atomic.AtomicReference<DeferredPrior?>()
         fun launchPrior(group: Int, choice: Pair<Int, F1HlsFeedCapture.PickerMediaWindow>, reason: String) {

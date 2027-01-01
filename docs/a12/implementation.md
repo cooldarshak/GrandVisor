@@ -248,9 +248,13 @@ For a clear splice that masks outgoing cameras, the exact installed renderer sub
 
 Cold clear replay publishes the verified programme audio offer to its private archive session as soon as the offer is ready. Under the existing reader, memory and playback checks, the single eligible successor group can open while caption validation continues. The candidate still waits for the full primary track offers before handoff. This changes startup scheduling within A12 07c and 07i. It does not change the required evidence for cold camera adds or qualify an additional route.
 
+The adaptive clear camera probe can recheck the renderer window on the last confirmed programme transport release. That wakes the existing watcher. A deferred predecessor read still has to fit its original deadline, current queue and reserve. Completion, cancellation and the time-based clock recheck remain in the same producer scope. A local clear or rolling selection waiting for an installed frame now also listens to Media3 player events. It still checks the current player, composition, decoder count and filling state before continuing. The watchdog covers codec and buffer changes without player events. These are local A12 07i changes. They add no physical timing or receiver coverage.
+
 ### Local protected acquisition
 
 When a local protected edit retains the installed programme and video owner, preflight prioritizes the actual programme lane and up to two incoming lanes. The priority applies to the existing DASH and HLS prerequisite workers for replay, positioned live, and live-edge capture. It ends at installation. The existing authorization, alignment, memory and decoder checks still control publication. The host fixture holds the first wave of requests and requires the selected lanes to start even when the programme and both incoming cameras are in the middle of the layout. This verifies prerequisite order. Cold-add timing, physical continuity and the one-decoder result require device evidence.
+
+During local protected Director preflight, retirement of the original camera request cancels its private acquisition on replay, positioned live and the live edge. The listener stops when each read returns. The installed producer never depends on that listener. The existing ownership, admission, frame and publication checks still apply. This advances A12 07a for protected automatic selection. Protected entry planning still needs the shared A12 07e contract.
 
 ### Cast preparation and publication after #215
 
