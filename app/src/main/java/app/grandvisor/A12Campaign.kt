@@ -216,6 +216,18 @@ internal object A12Campaign {
     }
 }
 
+private val a12SourcePattern = Regex("[0-9a-f]{40}")
+
+internal fun JSONObject.a12SourceSha(): String? {
+    if (!has("sourceSha")) return "UNKNOWN"
+    return (opt("sourceSha") as? String)?.takeIf { it == "UNKNOWN" || it.matches(a12SourcePattern) }
+}
+
+internal fun JSONObject.sameA12Build(other: JSONObject): Boolean {
+    val source = a12SourceSha() ?: return false
+    return opt("build") == other.opt("build") && source == other.a12SourceSha()
+}
+
 /** App-private, atomic and bounded. Never silently evict an earlier failure. */
 internal class A12Journal(private val folder: File) {
     private val head = File(folder,"latest.json")
@@ -303,7 +315,7 @@ internal class A12Journal(private val folder: File) {
             if (file.length() !in 1..LIMIT) throw IOException("Invalid archived A12 checkpoint")
             val prior=JSONObject(file.readText())
             if (prior.optString("id")!=file.nameWithoutExtension) throw IOException("A12 campaign identity mismatch")
-            if (prior.optInt("build")!=run.optInt("build")) continue
+            if (!prior.sameA12Build(run)) continue
             yieldAll(parts(prior))
             yield(prior)
         }
@@ -322,7 +334,8 @@ internal class A12Journal(private val folder: File) {
             if (wanted.isNotEmpty() && digest(bytes)!=wanted) throw IOException("Damaged A12 part $part")
             val prior=JSONObject(bytes.toString(Charsets.UTF_8))
             if (prior.optString("id")!=id.toString() || prior.optInt("part")!=part ||
-                prior.optInt("build")!=run.optInt("build")) throw IOException("Wrong A12 part $part")
+                !prior.sameA12Build(run) || PART_OWNER_FIELDS.any { prior.opt(it) != run.opt(it) })
+                throw IOException("Wrong A12 part $part")
             yield(prior)
         }
     }
@@ -333,7 +346,10 @@ internal class A12Journal(private val folder: File) {
         val copy = File(folder,"$id.json")
         atomicWrite(copy,previous.toString().toByteArray())
     }
-    companion object { private const val LIMIT = 4L*1024*1024 }
+    companion object {
+        private const val LIMIT = 4L*1024*1024
+        private val PART_OWNER_FIELDS = listOf("surface", "route", "secure", "live", "remote", "ownerMode", "device", "session")
+    }
 }
 
 /** Require three distinct post-transition samples spanning at least two

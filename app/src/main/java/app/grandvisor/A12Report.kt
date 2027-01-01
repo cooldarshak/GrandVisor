@@ -531,7 +531,7 @@ internal object A12Report {
                 if (!coverage.include(checkpoint)) continue
                 val serial = java.util.UUID.fromString(checkpoint.getString("id")).toString()
                 val prefix = "runs/$serial-${checkpoint.optInt("part")}/"
-                val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build seed state restored frames single round candidate")
+                val manifest = checkpoint.select("id part series session surface route secure live remote owner ownerMode qualification device build sourceSha seed state restored frames single round candidate")
                     .put("schema",1).put("logScope","A12_STRUCTURED_ONLY")
                     .put("progressiveScope","MEDIA3_COMPLETE_FIRST_UNIT")
                     .put("progressiveClock","ELAPSED_REALTIME_MS")

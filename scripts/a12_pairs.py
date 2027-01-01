@@ -4,7 +4,7 @@ from math import comb
 from statistics import median
 import json
 
-DIMENSIONS = ("surface", "route", "secure", "live", "build", "mode", "device", "qualification",
+DIMENSIONS = ("surface", "route", "secure", "live", "build", "sourceSha", "mode", "receiverOwned", "device", "qualification",
               "experiment", "arm", "operation", "controller", "feedCount", "readiness", "history", "injected", "phaseCount")
 CONDITIONS = ("actualDriver", "positionMs", "requestedHeight", "actualHeight", "map", "tower",
               "thermal", "decoders", "process", "round")

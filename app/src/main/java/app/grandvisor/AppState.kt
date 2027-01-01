@@ -11813,7 +11813,9 @@ class AppState(
                 val prior=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { a12Journal.load() }
                 if (prior==null || prior.optString("surface")!=surface || prior.optString("route")!=output.route.name ||
                     prior.optBoolean("live")!=output.live || prior.optBoolean("secure")!=output.protected ||
+                    prior.opt("remote")!=output.remote ||
                     prior.optLong("content")!=content || prior.optString("ownerMode")!=owner || prior.optInt("build")!=build ||
+                    prior.a12SourceSha()!=BuildConfig.SOURCE_SHA ||
                     prior.optInt("main")!=(original.channelId ?: -1) ||
                     prior.optString("receiverKey")!=a12ReceiverKey(prior.getString("id"))) {
                     a12Status="Open the original programme and output, or start a new A12 run."
@@ -11830,7 +11832,8 @@ class AppState(
                     .put("surface",surface).put("route",output.route.name).put("secure",output.protected)
                     .put("remote",output.remote).put("live",output.live).put("ownerMode",owner)
                     .put("content",content).put("main",original.channelId ?: -1).put("owner",owner)
-                    .put("device",android.os.Build.MODEL).put("build",build).put("session",a12Session)
+                    .put("device",android.os.Build.MODEL).put("build",build).put("sourceSha",BuildConfig.SOURCE_SHA)
+                    .put("session",a12Session)
                     .put("qualification",qualification).put("frames",frames).put("attempts",org.json.JSONArray())
                     .put("plan",org.json.JSONArray(A12Campaign.plan(single,qualification,frames,seed,round,candidate.name).map { it.json() }))
             }

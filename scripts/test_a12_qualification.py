@@ -34,6 +34,43 @@ def attempt(duration, index=1, category="FRESH_NETWORK"):
 
 
 class Qualification(unittest.TestCase):
+    def test_physical_checkpoint_source_and_owner_scope_are_independent(self):
+        with TemporaryDirectory() as folder:
+            def checkpoint(name, source_sha, mode, restored, state="OBSERVED", **changes):
+                path = Path(folder) / name
+                run = dict(schema=1, id="run", session="session", surface="MOBILE", route="GRANDVISOR",
+                           build=215, device="device", sourceSha=source_sha, ownerMode=mode,
+                           remote=True, secure=False, live=False, part=0, restored=restored,
+                           logs=["events-0.jsonl"], attemptCount=1, truncated=False)
+                run.update(changes)
+                with ZipFile(path, "w") as z:
+                    z.writestr("manifest.json", json.dumps(run))
+                    z.writestr("events-0.jsonl", json.dumps(dict(attempt(200_000_000), run="run", state=state)))
+                    for filename in ("summary.txt", "matrix.json"):
+                        z.writestr(filename, "{}")
+                return path
+
+            a, b = "a" * 40, "b" * 40
+            first = checkpoint("a.zip", a, "RECEIVER", True)
+            second = checkpoint("b.zip", b, "RECEIVER", False, state="FAIL")
+            relay = checkpoint("relay.zip", a, "RELAY", False, remote=False)
+            bad_mode = checkpoint("mode.zip", a, "LOCAL", True)
+            bad_sha = checkpoint("sha.zip", "malformed", "RECEIVER", False)
+            result = summarize([first, second, relay, bad_mode, bad_sha])
+            self.assertEqual(0, result["duplicates"])
+            self.assertEqual(["mode.zip", "sha.zip"], result["incompleteOrInvalid"])
+            evidence = {(s["sourceSha"], s["mode"]): s for s in result["strata"]}
+            self.assertEqual({(a, "RECEIVER"), (b, "RECEIVER"), (a, "RELAY")}, set(evidence))
+            self.assertTrue(evidence[a, "RECEIVER"]["restorationVerified"])
+            self.assertFalse(evidence[b, "RECEIVER"]["restorationVerified"])
+            self.assertFalse(evidence[a, "RELAY"]["restorationVerified"])
+            self.assertFalse(evidence[a, "RELAY"]["receiverOwned"])
+            self.assertEqual(0, evidence[a, "RELAY"]["confirmed"])
+            matrices = {m["sourceSha"]: m["matrix"] for m in result["matricesByBuild"]}
+            self.assertEqual(144, len(matrices[a]))
+            self.assertEqual(0, sum(cell["status"] == "Fail" for cell in matrices[a]))
+            self.assertEqual(1, sum(cell["status"] == "Fail" for cell in matrices[b]))
+
     def test_partial_atlas_is_not_confirmed_but_still_misses_deadline(self):
         for count in (1, 3):
             row = attempt(850_000_000)
@@ -498,3 +535,13 @@ class PairedResourceTest(unittest.TestCase):
             a, = matched(arms)
             self.assertEqual("INCOMPLETE", a["status"])
             self.assertFalse(a["sessionMedians"])
+
+    def test_equal_build_numbers_cannot_match_arms_from_different_source_commits(self):
+        from a12_pairs import matched
+        arms = self.strata()
+        arms[0]["sourceSha"], arms[1]["sourceSha"] = "a" * 40, "b" * 40
+        result, = matched(arms)
+        self.assertEqual("b" * 40, result["sourceSha"])
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertEqual({"UNMATCHED_OR_AMBIGUOUS": 6}, result["blocked"])
+        self.assertFalse(result["sessionMedians"])

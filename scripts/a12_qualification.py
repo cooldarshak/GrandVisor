@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
@@ -405,8 +406,17 @@ def _scan(path):
                 raise ValueError("checkpoint prefix")
             required.add(prefix + "manifest.json")
             cell = tuple(run[k] for k in ("surface", "route", "secure", "live"))
-            remote = cell[1] in ("GOOGLE", "GRANDVISOR")
-            if (cell not in CELLS or not all(type(v) is bool for v in cell[2:]) or run["remote"] is not remote
+            cast = cell[1] in ("GOOGLE", "GRANDVISOR")
+            receiver_owned = run["remote"]
+            source_sha = run.get("sourceSha", "UNKNOWN")
+            mode = run.get("ownerMode")
+            if (cell not in CELLS or not all(type(v) is bool for v in cell[2:]) or type(receiver_owned) is not bool
+                    or (receiver_owned and (not cast or mode in ("LOCAL", "COMPOSED", "RELAY")))
+                    or (not receiver_owned and mode == "RECEIVER")
+                    or not isinstance(source_sha, str)
+                    or (source_sha != "UNKNOWN" and re.fullmatch("[0-9a-f]{40}", source_sha) is None)
+                    or (cast and mode == "LOCAL")
+                    or (not cast and mode in ("BAKED", "RECEIVER", "COMPOSED", "RELAY"))
                     or any(type(run[k]) is not bool for k in ("restored", "qualification", "truncated") if k in run)
                     or any(not ns(run[k]) for k in ("build", "frames") if k in run)
                     or any(not isinstance(run[k], str) for k in ("ownerMode", "device", "session") if k in run)):
@@ -420,7 +430,7 @@ def _scan(path):
                 for line in archive.read(prefix + name).splitlines():
                     row = decode(line)
                     if (row["run"] != run["id"] or row["experiment"] not in EXPERIMENTS
-                            or ("remote" in row and row["remote"] is not remote)
+                            or ("remote" in row and row["remote"] is not receiver_owned)
                             or any(type(row[k]) is not bool for k in ("initiated", "injected", "missed") if k in row)
                             or any(not ns(row[k]) for k in ("feedCount", "index", "ordinal", "intent") if k in row)
                             or ("session" in row and not isinstance(row["session"], str))):
@@ -537,6 +547,7 @@ def control_evidence(run):
 
 def summarize(paths):
     matrix = {cell + (exp,): "Open" for cell in CELLS for exp in EXPERIMENTS}
+    build_matrices = {}
     strata, attempts, checkpoints = defaultdict(list), defaultdict(list), defaultdict(dict)
     invalid, duplicate = set(), 0
     for path in paths:
@@ -546,13 +557,15 @@ def summarize(paths):
             prepared = []
             for run, rows in parts:
                 cell = tuple(run[k] for k in ("surface", "route", "secure", "live"))
-                scope = (cell, run.get("build"), run.get("device"), run.get("ownerMode"))
+                source_sha = run.get("sourceSha", "UNKNOWN")
+                scope = (cell, run.get("build"), source_sha, run.get("device"), run.get("ownerMode"), run["remote"])
                 owner = scope + (run.get("session"), run["id"])
                 part = run.get("part", 0)
                 entries = []
                 for row in rows:
                     key = cell + (row["experiment"],)
-                    entry = assess(row, run["remote"])
+                    # A relay's sender output is still not its receiving display.
+                    entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"))
                     session = row.get("session", run.get("session"))
                     if session and exceeds(row, "intent"):
                         identity = scope + (session, row["intent"])
@@ -564,7 +577,7 @@ def summarize(paths):
                         row.get("candidate", run.get("candidate")), injected) + tuple(
                         row.get(k) for k in ("arm", "operation", "controller", "feedCount")) + (
                         (row.get("report") or {}).get("a7", {}).get("category", "UNKNOWN"),
-                        entry["history"], run.get("frames", 0) if row["experiment"] == "E6" else 0)
+                        entry["history"], run["remote"], source_sha, run.get("frames", 0) if row["experiment"] == "E6" else 0)
                     entry.update(run=run["id"], session=session, _owner=owner)
                     hash((spec, identity, entry["state"]))
                     entries.append((identity, spec, entry, fingerprint((spec, row))))
@@ -572,6 +585,9 @@ def summarize(paths):
             if partial:
                 invalid.add(path.name)
             for owner, part, restored, signature, entries, snapshot, evidence in prepared:
+                build = owner[1:3]
+                if build not in build_matrices:
+                    build_matrices[build] = matrix.copy()
                 copies = checkpoints[owner].setdefault(part, [])
                 copies.append((signature, restored, partial, path.name, snapshot, evidence))
                 for identity, spec, entry, signature in entries:
@@ -598,10 +614,12 @@ def summarize(paths):
         duplicate += len(variants)-1
         spec, entry, _, _ = min(variants, key=lambda v: (not v[1]["failures"], v[2]))
         for key, other, _, _ in variants:
-            if other["failures"]:
-                matrix[key[:5]] = "Fail"
-            elif matrix[key[:5]] == "Open" and other["state"] == "RUNNING":
-                matrix[key[:5]] = "Running"
+            build = other["_owner"][1:3]
+            for grid in (matrix, build_matrices[build]):
+                if other["failures"]:
+                    grid[key[:5]] = "Fail"
+                elif grid[key[:5]] == "Open" and other["state"] == "RUNNING":
+                    grid[key[:5]] = "Running"
         if len({v[2] for v in variants}) > 1:
             for _, other, _, name in variants:
                 invalid.add(name)
@@ -630,7 +648,8 @@ def summarize(paths):
                 phases[r["actualPhase"]].append(r)
         results.append(dict(
             zip(("surface", "route", "secure", "live", "experiment", "build", "mode", "device", "qualification",
-                 "candidate", "injected", "arm", "operation", "controller", "feedCount", "readiness", "history", "phaseCount"), spec),
+                 "candidate", "injected", "arm", "operation", "controller", "feedCount", "readiness", "history",
+                 "receiverOwned", "sourceSha", "phaseCount"), spec),
             # Keep observed timing and failures diagnostic even for damaged
             # exports. Only intact measurements can contribute to qualification.
             intactDisplaySamples=sum(not r["gaps"] and not r["failures"] and r["restored"] and
@@ -667,10 +686,15 @@ def summarize(paths):
                 for key in LOSS_COUNTERS:
                     high[key] = max(high[key], counters[key])
     from a12_pairs import matched
+    def cells(grid):
+        return [dict(surface=s, route=r, secure=p, live=l, experiment=e, status=status)
+                for (s, r, p, l, e), status in sorted(grid.items())]
+
     return dict(controls=controls, processTraceLoss=dict(sorted(losses.items())),
                 pairedResources=matched(results), incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
-                matrix=[dict(surface=s, route=r, secure=p, live=l, experiment=e, status=status)
-                        for (s, r, p, l, e), status in sorted(matrix.items())])
+                matrix=cells(matrix), matricesByBuild=[
+                    dict(build=build, sourceSha=source, matrix=cells(build_matrices[build, source]))
+                    for build, source in sorted(build_matrices, key=canonical)])
 
 
 if __name__ == "__main__":

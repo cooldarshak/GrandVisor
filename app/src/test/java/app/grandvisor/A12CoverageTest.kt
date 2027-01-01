@@ -7,6 +7,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class A12CoverageTest {
+    @Test fun sameBuildNumberCannotPoolDifferentSourceCommits() {
+        val run = JSONObject().put("build",215).put("sourceSha","a".repeat(40))
+            .put("surface","MOBILE").put("route","PHONE").put("remote",false)
+            .put("id","original").put("attempts",JSONArray().put(attempt(1)))
+        val data = A12Coverage(run)
+        assertTrue(data.include(run))
+        val changed = JSONObject(run.toString()).put("id","changed").put("sourceSha","b".repeat(40))
+        assertTrue(!data.include(changed))
+        assertTrue(!data.include(JSONObject(changed.toString()).apply { remove("sourceSha") }))
+        assertEquals(1,data.detail().getJSONObject(0).getInt("initiated"))
+    }
+
+    @Test fun receiverAndRelaySameIntentHaveSeparateContinuityAndRestoration() {
+        fun checkpoint(mode: String, restored: Boolean, state: String) = JSONObject()
+            .put("build",215).put("sourceSha","a".repeat(40))
+            .put("surface","MOBILE").put("route","GRANDVISOR").put("remote",mode=="RECEIVER")
+            .put("device","device").put("session","session").put("id","campaign").put("part",0)
+            .put("ownerMode",mode).put("restored",restored)
+            .put("attempts",JSONArray().put(attempt(1).put("state",state)))
+        val receiver = checkpoint("RECEIVER",true,"OPEN")
+        val data = A12Coverage(receiver)
+        assertTrue(data.include(receiver))
+        assertTrue(data.include(checkpoint("RELAY",false,"FAIL")))
+        assertEquals(0,data.duplicateCallbacks)
+        val detail = data.detail()
+        assertEquals(2,detail.length())
+        assertTrue(!detail.getJSONObject(0).getBoolean("unrestored"))
+        assertEquals(0,detail.getJSONObject(0).getInt("failed"))
+        assertTrue(detail.getJSONObject(1).getBoolean("unrestored"))
+        assertEquals(1,detail.getJSONObject(1).getInt("failed"))
+        assertEquals(0,detail.getJSONObject(1).getInt("confirmed"))
+        assertEquals(0,detail.getJSONObject(1).getInt("programmeObserved"))
+        assertTrue(!detail.getJSONObject(1).getBoolean("receiverOwned"))
+        assertTrue(!data.include(JSONObject(receiver.toString()).put("remote",false)))
+        assertTrue(!data.include(JSONObject(receiver.toString()).put("ownerMode","LOCAL")))
+        assertTrue(!data.include(JSONObject(receiver.toString()).put("route","TV")))
+    }
+
+    @Test fun bakedSenderAndReceiverDoNotShareTheSameIntentOrRestoration() {
+        val sender = JSONObject().put("surface","TV").put("route","GOOGLE").put("ownerMode","BAKED")
+            .put("remote",false).put("id","run").put("session","session").put("restored",true)
+            .put("attempts",JSONArray().put(attempt(1)))
+        val receiver = JSONObject(sender.toString()).put("remote",true).put("restored",false)
+        val data = A12Coverage(sender)
+        assertTrue(data.include(sender))
+        assertTrue(data.include(receiver))
+        assertEquals(0,data.duplicateCallbacks)
+        val detail = data.detail()
+        assertEquals(2,detail.length())
+        assertTrue(!detail.getJSONObject(0).getBoolean("unrestored"))
+        assertTrue(detail.getJSONObject(1).getBoolean("unrestored"))
+    }
+
     private fun attempt(id:Int, submitted:Boolean = false): JSONObject {
         val feeds = JSONArray()
         for (source in listOf("main","onboard")) {

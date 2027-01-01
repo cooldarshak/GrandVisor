@@ -446,6 +446,29 @@ class A12ReportTest {
         } finally { folder.deleteRecursively() }
     }
 
+    @Test fun exportedManifestCarriesTheSourceCommitForTheMeasuredRoute() {
+        val id = java.util.UUID.randomUUID().toString()
+        val sha = "a".repeat(40)
+        val run = JSONObject().put("id",id).put("surface","TV").put("route","TV")
+            .put("live",false).put("secure",true).put("remote",false).put("ownerMode","LOCAL")
+            .put("build",215).put("sourceSha",sha).put("attempts",JSONArray())
+        val out = java.io.ByteArrayOutputStream()
+        A12Report.writeArchive(out,run,sequenceOf(run))
+        java.util.zip.ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+            var manifest: JSONObject? = null
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.name == "runs/$id-0/manifest.json") {
+                    manifest = JSONObject(zip.readBytes().decodeToString())
+                    break
+                }
+            }
+            assertEquals(sha, requireNotNull(manifest).getString("sourceSha"))
+            assertEquals("LOCAL", manifest.getString("ownerMode"))
+            assertTrue(manifest.getBoolean("secure"))
+        }
+    }
+
     @Test fun lookupFailureStillPublishesAndCleansTemporarySnapshot() {
         val folder=java.nio.file.Files.createTempDirectory("a12-dedup").toFile()
         try {

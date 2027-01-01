@@ -7,7 +7,7 @@ import org.json.JSONObject
  * by physical session token, never by round, checkpoint or number of exports. */
 internal class A12Coverage(private val current: JSONObject) {
     private data class Key(
-        val cell: String, val owner: String, val device: String, val candidate: String,
+        val cell: String, val owner: String, val receiverOwned: Boolean?, val device: String, val candidate: String,
         val qualification: Boolean, val experiment: String, val arm: String, val operation: String,
         val controller: String, val readiness: String, val signal: String, val origin: String, val feeds: Int, val phaseCount: Int
     )
@@ -66,12 +66,13 @@ internal class A12Coverage(private val current: JSONObject) {
         }
     }
     private val strata = linkedMapOf<Key, Counts>()
-    private data class RunKey(val cell:String, val device:String, val session:String, val id:String)
+    private data class Owner(val cell: String, val mode: String, val receiverOwned: Boolean?, val device: String)
+    private data class RunKey(val owner: Owner, val session: String, val id: String)
     private val runs = hashSetOf<Pair<RunKey,Int>>()
     private val latestPart = hashMapOf<RunKey,Int>()
     private enum class Receipt { OBSERVED, GAP, FAILED }
     private data class Seen(val counts: Counts, var receipt: Receipt, var broken: Boolean, val observed: Boolean)
-    private val intents = hashMapOf<Triple<Pair<String,String>,String,Long>,Seen>()
+    private val intents = hashMapOf<Triple<Owner,String,Long>,Seen>()
     private var firstFailure: String? = null
     private var worst: String? = null
     private var worstNs = -1L
@@ -84,11 +85,28 @@ internal class A12Coverage(private val current: JSONObject) {
         .joinToString(" ")
 
     fun include(run: JSONObject): Boolean {
-        if (current.opt("build") != run.opt("build")) return false
+        if (!current.sameA12Build(run)) return false
         val route = cell(run)
-        val local = !run.optBoolean("remote") && run.optString("route") in setOf("PHONE","TV")
+        val routeName = run.optString("route")
+        val surface = run.optString("surface")
+        val mode = run.optString("ownerMode")
+        val declaredRemote = run.opt("remote")
+        val local = routeName in setOf("PHONE","TV")
+        val cast = routeName in setOf("GRANDVISOR","GOOGLE")
+        // Historical checkpoints can omit fields. An explicit contradiction
+        // cannot assign an observation to any physical route cell.
+        if (routeName.isNotEmpty() && !local && !cast ||
+            surface.isNotEmpty() && surface !in setOf("MOBILE","TV") ||
+            routeName=="PHONE" && surface=="TV" || routeName=="TV" && surface=="MOBILE" ||
+            cast && mode=="LOCAL" || local && mode in setOf("BAKED","RECEIVER","COMPOSED","RELAY") ||
+            run.has("secure") && run.opt("secure") !is Boolean ||
+            run.has("live") && run.opt("live") !is Boolean ||
+            declaredRemote!=null && declaredRemote !is Boolean ||
+            declaredRemote==true && (local || mode in setOf("LOCAL","COMPOSED","RELAY")) ||
+            declaredRemote==false && mode=="RECEIVER") return false
         val runId = run.optString("id")
-        val owner = RunKey(route,run.optString("device"),run.optString("session"),runId)
+        val outputOwner = Owner(route,mode,declaredRemote as? Boolean,run.optString("device"))
+        val owner = RunKey(outputOwner,run.optString("session"),runId)
         val part = run.optInt("part")
         if (part < 0) return false
         val priorPart = latestPart[owner] ?: -1
@@ -102,7 +120,7 @@ internal class A12Coverage(private val current: JSONObject) {
             val op = row.optString("operation")
             val exp = row.optString("experiment")
             val readiness = row.optJSONObject("report")?.optJSONObject("a7")?.optString("category","UNKNOWN") ?: "UNKNOWN"
-            return Key(route,run.optString("ownerMode"),run.optString("device"),
+            return Key(route,mode,outputOwner.receiverOwned,outputOwner.device,
                 row.optString("candidate",run.optString("candidate")),run.optBoolean("qualification"),exp,
                 row.optString("arm"),op,row.optString("controller",if (op.startsWith("DIRECTOR")) "DIRECTOR" else "PICKER"),
                 readiness,when {
@@ -126,7 +144,7 @@ internal class A12Coverage(private val current: JSONObject) {
             val session = row.optString("session",run.optString("session"))
             val intent = row.optLong("intent",-1)
             val identity = if (row.optBoolean("initiated") && session.isNotBlank() && intent > 0)
-                Triple(route to owner.device,session,intent) else null
+                Triple(outputOwner,session,intent) else null
             val failed = A12Campaign.failure(row)
             val prior = identity?.let { intents[it] }
             // A repeated callback can carry a late audio or decoder failure.
@@ -220,7 +238,8 @@ internal class A12Coverage(private val current: JSONObject) {
                 sample.failures>0 || sample.gaps>0 || sample.running || sample.runIds.any { it in unrestored }
             }) JSONObject().put("status","INCOMPLETE")
             else v.resources.compare(baseline.resources)
-        JSONObject().put("resources",v.resources.report()).put("versusBaseline",comparison).put("cell",k.cell).put("ownerMode",k.owner).put("device",k.device)
+        JSONObject().put("resources",v.resources.report()).put("versusBaseline",comparison).put("cell",k.cell).put("ownerMode",k.owner)
+            .put("receiverOwned",k.receiverOwned).put("device",k.device)
             .put("candidate",k.candidate).put("qualification",k.qualification).put("experiment",k.experiment)
             .put("arm",k.arm).put("operation",k.operation).put("feedCount",k.feeds)
             .put("controller",k.controller).put("signal",k.signal).put("readiness",k.readiness).put("origin",k.origin)
@@ -236,11 +255,12 @@ internal class A12Coverage(private val current: JSONObject) {
     })
 
     fun progress(): String = buildString {
-        appendLine("Same build · ${runs.size} checkpoints · $duplicateCallbacks duplicate callbacks")
+        appendLine("Same build · source ${current.a12SourceSha()?.take(12) ?: "unverified"} · ${runs.size} checkpoints · $duplicateCallbacks duplicate callbacks")
         firstFailure?.let { appendLine("First recorded failure · $it") }
         worst?.let { appendLine("Worst observed · $it") }
         appendLine("Restoration unverified · ${unrestored.size} runs")
         val groups = strata.filterKeys { it.cell == cell(current) && it.owner == current.optString("ownerMode") &&
+            it.receiverOwned == (current.opt("remote") as? Boolean) &&
             (current.optString("candidate")=="BASELINE" || it.candidate == current.optString("candidate")) &&
             it.device == current.optString("device") &&
             it.qualification == current.optBoolean("qualification") }

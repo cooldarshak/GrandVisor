@@ -147,6 +147,26 @@ class A12CampaignTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun numberedPartMustMatchTheOriginalSourceAndRouteOwner() {
+        val dir = java.nio.file.Files.createTempDirectory("a12-owner-parts").toFile()
+        try {
+            val id = UUID.randomUUID().toString()
+            val head = JSONObject().put("id",id).put("part",1).put("build",215).put("sourceSha","a".repeat(40))
+                .put("surface","TV").put("route","TV").put("secure",true).put("live",false)
+                .put("remote",false).put("ownerMode","LOCAL").put("session","session")
+            val part = java.io.File(dir,"$id-0.json")
+            fun copy() = JSONObject(head.toString()).put("part",0)
+            val journal = A12Journal(dir)
+            part.writeText(copy().toString())
+            assertEquals(2,journal.history(head).count())
+            for (altered in listOf(copy().put("sourceSha","b".repeat(40)),copy().put("secure",false),
+                copy().put("session","other"))) {
+                part.writeText(altered.toString())
+                assertTrue(runCatching { journal.history(head).count() }.exceptionOrNull() is java.io.IOException)
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun matchedOrderAlternatesAndRemainingCasesAreExplicit() {
         val original=A12Campaign.plan("E4",true,96,2L,0)
         val next=A12Campaign.plan("E4",true,96,2L,1)
