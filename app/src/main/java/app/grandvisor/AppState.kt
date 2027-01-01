@@ -18747,21 +18747,37 @@ class AppState(
                         }
                         validateSelection()
                         val deadline = android.os.SystemClock.elapsedRealtime() + 30_000L
+                        suspend fun awaitLocalPreflightClock(clock: Player, deadline: Long): Long {
+                            val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                            // Media3 events wake this wait. Keep the watchdog for
+                            // silent owner changes and an advancing programme clock.
+                            if (!PreparedTimelineAwaiter.awaitClock(clock, remaining, recheckMs = 100L,
+                                    current = {
+                                        validateSelection()
+                                        preflightClock() === clock
+                                    },
+                                    ready = { clockPositionOrNull(clock) != null }))
+                                throw IOException("Seekable live programme clock unavailable or superseded")
+                            validateSelection()
+                            if (preflightClock() !== clock) throw IOException("Programme owner changed during rolling preflight")
+                            return clockPositionOrNull(clock)
+                                ?: throw IOException("Programme clock changed during rolling preflight")
+                        }
                         var prepared: ProtectedHevcLiveComposition.OutputWindow? = null
                         while (prepared == null) {
                             validateGrowingClock()
                             val captureClock = preflightClock()
-                            val captureClockMs = clockPositionOrNull(captureClock)
-                            if (captureClockMs == null) {
-                                if (android.os.SystemClock.elapsedRealtime() >= deadline)
-                                    throw IOException("Seekable live programme clock unavailable during preflight")
-                                PreparedTimelineAwaiter.awaitClock(preflightClock(),
-                                    minOf(100L, deadline-android.os.SystemClock.elapsedRealtime())) {
-                                    validateSelection()
-                                    clockPositionOrNull(preflightClock()) != null
-                                }
-                                continue
-                            }
+                            val captureClockMs = clockPositionOrNull(captureClock) ?:
+                                if (wirelessPreparation) {
+                                    if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                                        throw IOException("Seekable live programme clock unavailable during preflight")
+                                    PreparedTimelineAwaiter.awaitClock(captureClock,
+                                        minOf(100L, deadline-android.os.SystemClock.elapsedRealtime())) {
+                                        validateSelection()
+                                        clockPositionOrNull(preflightClock()) != null
+                                    }
+                                    continue
+                                } else awaitLocalPreflightClock(captureClock, deadline)
                             val captureStarted = android.os.SystemClock.elapsedRealtime()
                             val clockWasPlaying = captureClock.isPlaying
                             val snapshot = if (protectedEditRequest == null)
@@ -18775,6 +18791,8 @@ class AppState(
                             // Keep the verified result while a placeholder timeline clears.
                             // Only the same programme player may qualify that capture.
                             var observedClockMs = clockPositionOrNull(captureClock)
+                            if (observedClockMs == null && !wirelessPreparation)
+                                observedClockMs = awaitLocalPreflightClock(captureClock, deadline)
                             if (observedClockMs == null) {
                                 val remaining = deadline - android.os.SystemClock.elapsedRealtime()
                                 if (remaining <= 0 || !PreparedTimelineAwaiter.awaitClock(captureClock, remaining, recheckMs = 100L) {

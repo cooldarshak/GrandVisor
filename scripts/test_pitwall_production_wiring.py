@@ -2158,7 +2158,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("previousFiniteFeed?.archiveSceneSession === previousFiniteSession",rolling)
         self.assertIn("val captureClockMs = clockPositionOrNull(captureClock)",rolling)
         self.assertIn("var observedClockMs = clockPositionOrNull(captureClock)",rolling)
-        self.assertLess(rolling.index("if (captureClockMs == null)"), rolling.index("captureProgramme(captureClockMs,"))
+        self.assertLess(rolling.index("else awaitLocalPreflightClock(captureClock, deadline)"),
+                        rolling.index("captureProgramme(captureClockMs,"))
+        self.assertIn("observedClockMs = awaitLocalPreflightClock(captureClock, deadline)", rolling)
+        local_wait = rolling.split("suspend fun awaitLocalPreflightClock(", 1)[1].split("var prepared:", 1)[0]
+        self.assertIn("PreparedTimelineAwaiter.awaitClock(clock, remaining, recheckMs = 100L", local_wait)
+        self.assertIn("preflightClock() === clock", local_wait)
+        self.assertLess(local_wait.index("preflightClock() !== clock"), local_wait.index("return clockPositionOrNull(clock)"))
         self.assertLess(rolling.index("if (observedClockMs == null)"), rolling.index("ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs"))
         self.assertIn("PreparedTimelineAwaiter.awaitClock(captureClock, remaining, recheckMs = 100L)", rolling)
         self.assertIn("ArchiveBufferPolicy.rollingPreflightReady(snapshot.outputTiming, observedClockMs,", rolling)
