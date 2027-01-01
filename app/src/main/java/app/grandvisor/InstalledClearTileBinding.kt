@@ -9,16 +9,31 @@ internal data class InstalledClearTilePresentation(
 /** A validated atlas source is installed for a particular tile identity.
  * Requested camera changes cannot relabel a picture already submitted by
  * that atlas, even if the requested label also exists in a different tile. */
-internal class InstalledClearTileBinding(
+internal class InstalledClearTileBinding private constructor(
     sourceLabels: List<String>,
     installed: List<Pair<Int, String>>,
+    suppressedProgrammeOnly: Boolean,
 ) {
+    constructor(sourceLabels: List<String>, installed: List<Pair<Int, String>>) :
+        this(sourceLabels, installed, false)
+
+    companion object {
+        /** A suppressed camera remains physically encoded but has no visible tile.
+         * The caller must first confirm the programme-only frame on the target owner. */
+        fun suppressedReservedProgramme(sourceLabels: List<String>, programmeId: Int,
+                                        programmeLabel: String): InstalledClearTileBinding =
+            InstalledClearTileBinding(sourceLabels, listOf(programmeId to programmeLabel), true)
+    }
     private data class Source(val label: String, val index: Int)
     private val byTile: Map<Int, Source>
     init {
         require(sourceLabels.isNotEmpty() && sourceLabels.distinct().size == sourceLabels.size)
-        require(installed.size == sourceLabels.size && installed.map { it.first }.distinct().size == installed.size &&
-            installed.map { it.second }.toSet() == sourceLabels.toSet())
+        if (suppressedProgrammeOnly) {
+            require(sourceLabels.size == 2 && installed.size == 1 && installed.single().second == sourceLabels[0])
+        } else {
+            require(installed.size == sourceLabels.size && installed.map { it.first }.distinct().size == installed.size &&
+                installed.map { it.second }.toSet() == sourceLabels.toSet())
+        }
         val indices = sourceLabels.withIndex().associate { it.value to it.index }
         byTile = installed.associate { (id, label) -> id to Source(label, indices.getValue(label)) }
     }

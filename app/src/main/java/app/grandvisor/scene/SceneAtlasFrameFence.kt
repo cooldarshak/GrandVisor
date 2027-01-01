@@ -38,9 +38,11 @@ internal class SceneAtlasFrameFence {
     // A continuous verified timeline may have one crop boundary. The
     // player, representation and UI layout owner stay installed across it.
     private class TimedCrop(
-        val target: InstalledAtlasDescriptor, val scene: VideoScene, val firstUs: Long,
+        val target: InstalledAtlasDescriptor, var scene: VideoScene, val firstUs: Long,
         val fillsReservedSlot: Boolean,
     ) {
+        var suppressed = false
+        var suppressedSubmitted = false
         var cancellable = true
         var sampledLatch = 0L
     }
@@ -181,7 +183,43 @@ internal class SceneAtlasFrameFence {
     /** Adopt the exact submitted revision without detaching its codec surface. */
     @Synchronized fun promoteReservedCamera(target: InstalledAtlasDescriptor): Boolean {
         val crop = timedCrop ?: return false
-        if (!crop.fillsReservedSlot || crop.target !== target || submittedDescriptor() !== target) return false
+        if (!crop.fillsReservedSlot || crop.suppressed || crop.target !== target || submittedDescriptor() !== target) return false
+        installed = target
+        publishedScene = crop.scene
+        timedCrop = null
+        return true
+    }
+
+    /** Keep a published candidate's producer and decoder, but sample only
+     * the incumbent programme while the rejected camera is still encoded.
+     * This cannot undo a frame which already reached the display. */
+    fun suppressPublishedReservedCamera(target: InstalledAtlasDescriptor): Boolean {
+        val notify = synchronized(this) {
+            val crop = timedCrop ?: return false
+            val old = publishedScene ?: return false
+            if (!crop.fillsReservedSlot || crop.target !== target || installed?.owner !== target.owner ||
+                surface == null || !outputAcknowledged || old.windows.size != 1 ||
+                old.windows.single().source != 0) return false
+            if (crop.suppressed) return true
+            val replacement = crop.scene.copy(width = old.width, height = old.height, windows = old.windows)
+            try { replacement.quads() } catch (_: IllegalArgumentException) { return false }
+            if (sampleScene === crop.scene) sampleScene = replacement
+            crop.scene = replacement
+            crop.suppressed = true
+            crop.sampledLatch = 0L
+            eligibleLatch = 0L
+            wake
+        }
+        notify?.invoke()
+        return true
+    }
+
+    /** Keep the actual two-source ownership after a suppressed frame is drawn.
+     * Callers must adopt the same descriptor and keep its producer alive. */
+    @Synchronized fun promoteSuppressedReservedCamera(target: InstalledAtlasDescriptor): Boolean {
+        val crop = timedCrop ?: return false
+        if (!crop.fillsReservedSlot || !crop.suppressed || !crop.suppressedSubmitted ||
+            crop.target !== target || submittedDescriptor() !== target) return false
         installed = target
         publishedScene = crop.scene
         timedCrop = null
@@ -503,6 +541,10 @@ internal class SceneAtlasFrameFence {
                 if (accepted && candidateFrame)
                     staged?.let { if (it.submittedUs < 0L) it.submittedUs = eligiblePtsUs }
             }
+        }
+        timedCrop?.let { crop ->
+            if (crop.suppressed && eligiblePtsUs >= crop.firstUs && sampleScene === crop.scene)
+                crop.suppressedSubmitted = true
         }
         submitted = generation
         return true

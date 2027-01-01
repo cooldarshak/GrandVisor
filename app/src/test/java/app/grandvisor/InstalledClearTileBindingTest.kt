@@ -62,6 +62,26 @@ class InstalledClearTileBindingTest {
         }
     }
 
+    @Test fun suppressedReservedBindingExposesOnlyTheProgrammeIdentity() {
+        val binding = InstalledClearTileBinding.suppressedReservedProgramme(listOf("main", "driver"), 7, "main")
+        assertEquals(0, binding.source(7, "main"))
+        assertNull(binding.source(7, "driver"))
+        assertNull(binding.source(8, "driver"))
+        assertFalse(binding.matches(listOf(7 to "main", 8 to "driver")))
+        assertThrows(IllegalArgumentException::class.java) {
+            InstalledClearTileBinding(listOf("main", "driver"), listOf(7 to "main"))
+        }
+        for (bad in listOf(emptyList(), listOf("main"), listOf("main", "main"),
+            listOf("main", "driver", "other"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                InstalledClearTileBinding.suppressedReservedProgramme(bad, 7, "main")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            InstalledClearTileBinding.suppressedReservedProgramme(listOf("driver", "main"), 7, "main")
+        }
+    }
+
     @Test fun invalidCandidateMappingFailsBeforeTheIncumbentDecoderIsTouched() = runBlocking {
         var disposed = false
         val startup = ArchiveCompositionStartup()

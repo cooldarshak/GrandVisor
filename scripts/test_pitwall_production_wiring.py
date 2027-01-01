@@ -4784,7 +4784,7 @@ class ProductionWiringTests(unittest.TestCase):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         startup = sender.split("val reservedLiveStartup =", 1)[1].split("if (deferredCameras.isNotEmpty())", 1)[0]
         self.assertIn("startTvLiveCompositionIfEligible(contentId, reserveProgramme = true)", startup)
-        self.assertIn("if (!reserveInitialAtlas && !reservedLiveStartup) applyVideoBudget()", startup)
+        self.assertIn("if (!reserveInitialAtlas && !reservedLiveStartup && !reservedReplayStartup) applyVideoBudget()", startup)
         capture = sender.split("private fun startRealF1DashCapture(", 1)[1].split(
             "private fun showProtectedCompositionPresentation", 1)[0]
         reserve = capture.index("ProtectedHevcLiveComposition.seedIsolatedSuccessor")
@@ -4911,6 +4911,28 @@ class ProductionWiringTests(unittest.TestCase):
         capture = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
         self.assertIn("priority = mediaPriority.ifEmpty { urgentLanes }", capture)
         self.assertIn("prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority", capture)
+
+    def test_a12_protected_replay_qualification_owns_a_cancelled_candidate_through_refill(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        startup = sender.split("private suspend fun startup(row:JSONObject)", 1)[1].split("private suspend fun director(", 1)[0]
+        self.assertIn('row.optString("candidate") == CameraCoordinator.Candidate.ACQUISITION.name', startup)
+        self.assertIn("a12ReservedReplayContent = null", startup)
+        self.assertIn("val audioFeed = main.feed", startup)
+        self.assertIn("val videoFeed = benchmarkPlaybackOwner ?: audioFeed", startup)
+        self.assertIn("val reserveProtectedReplay = a12ReservedReplayContent == contentId", sender)
+        self.assertIn("protectedRollingScene === installed.first", sender)
+        self.assertIn('row.put("reservedReplayOwnerAtAdd", retainsStart)', sender)
+        replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
+            "private suspend fun acquireLocalCompositionWindow(", 1)[0]
+        cut = replay.split("if (firstReservedReplay) {", 1)[1].split("var directorArmed = false", 1)[0]
+        self.assertIn("capture.captureDashSuccessor(group, feeds, cut.endUs / 1_000L, cut.endUs, null)", cut)
+        self.assertIn("requestIsCurrent = request::current", cut)
+        self.assertLess(cut.index("fence.suppressPublishedReservedCamera(replacement)"),
+                        cut.index("promoteSuppressedReservedCamera(replacement)"))
+        self.assertLess(cut.index("reveal.complete(Unit)"),
+                        cut.index("promoteSuppressedReservedCamera(replacement)"))
+        self.assertIn("InstalledClearTileBinding.suppressedReservedProgramme", cut)
+        self.assertIn("request.retireUnstagedProtectedEdit()", cut)
 
     def test_first_reserved_protected_camera_uses_contiguous_cut_and_waits_for_draw(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

@@ -142,6 +142,45 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.attachedTo(surface, next))
     }
 
+    @Test fun suppressionKeepsThePublishedOwnerAndNeverCreditsTheRejectedCamera() {
+        for (alreadyDrawn in listOf(false, true)) {
+            val fence = SceneAtlasFrameFence()
+            val owner = Any()
+            val surface = Any()
+            val old = InstalledAtlasDescriptor(owner, listOf("main"), 1920,1080,1920,1088,
+                2,960,1088,960,1080,emptyList(),50.0,"same",encodedSlots = 2)
+            val target = InstalledAtlasDescriptor(owner, listOf("main", "driver"), 1920,1080,1920,1088,
+                2,960,1088,960,1080,emptyList(),50.0,"same",old.generation)
+            val main = VideoWindow(1,0,0f,0f,960f,540f,0f)
+            val camera = VideoWindow(2,1,480f,0f,480f,270f,1f)
+            val original = old.scene(960f,540f,listOf(main))
+            val cameraScene = target.scene(960f,540f,listOf(main,camera))
+            fence.install(old, original)
+            assertTrue(fence.attach(surface, old.generation))
+            assertTrue(fence.acknowledgeOutput(surface))
+            assertTrue(fence.stageAtPresentationTime(old,target,cameraScene,100L))
+            if (alreadyDrawn) {
+                fence.codecFrame("same",1920,1080,100L,8000L,7999L)
+                assertTrue(fence.allows(surface,old.generation,8000L,8100L))
+                assertEquals(cameraScene,fence.sceneForSample(original))
+                assertTrue(fence.recordSubmission(surface,old.generation,8100L))
+                assertSame(target,fence.submittedDescriptor())
+            }
+            assertTrue(fence.suppressPublishedReservedCamera(target))
+            assertFalse(fence.promoteReservedCamera(target))
+            assertFalse(fence.promoteSuppressedReservedCamera(target))
+            fence.codecFrame("same",1920,1080,101L,9000L,8999L)
+            assertTrue(fence.allows(surface,old.generation,9000L,9100L))
+            val suppressed = fence.sceneForSample(original)
+            assertEquals(listOf(main),suppressed.windows)
+            assertEquals(target.sourceRevision,suppressed.sourceRevision)
+            assertTrue(fence.recordSubmission(surface,old.generation,9100L))
+            assertTrue(fence.promoteSuppressedReservedCamera(target))
+            assertSame(target,fence.installedDescriptor())
+            assertTrue(fence.attachedTo(surface,target))
+        }
+    }
+
     @Test fun aSeekDuringUnpublishedPreparationDoesNotLeaveTheBoundaryArmed() = with(CropFixture()) {
         assertTrue(fence.stageAtPresentationTime(current, next, updated, 100L))
         fence.clearFrames()
