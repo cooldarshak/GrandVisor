@@ -687,6 +687,8 @@ internal object ProtectedHevcLiveComposition {
         fun prepare(item: AlignedMedia)
         /** Own the offered copy only on success. This never publishes output. */
         fun stageFirstUnit(item: AlignedMedia): Boolean
+        /** Reuse only after the authoritative read returns the identical body. */
+        fun matchFirstUnit(label: String, body: ByteArray, init: CmafBoxInspector.Report): CmafBoxInspector.Report?
         fun commit(media: List<AlignedMedia>)
         fun confirmColdInitializations(verified:List<CmafBoxInspector.Report>):Boolean=false
     }
@@ -1004,7 +1006,10 @@ internal object ProtectedHevcLiveComposition {
         private var coldCommitted=false
         private data class Candidate(val item: AlignedMedia, val window: PreparedWindow)
         private val prepared = linkedMapOf<String, Candidate>()
-        private val firstUnits = mutableMapOf<String, Candidate>()
+        private class FirstUnit(val candidate: Candidate) {
+            var matchedBody: ByteArray? = null
+        }
+        private val firstUnits = mutableMapOf<String, FirstUnit>()
         private val pendingFirstUnits = mutableSetOf<String>()
         private class PrefixState(val cursor:ProtectedHevcCmafSampleExtractor.PrefixExtraction,
                                   val builder:SampleWindowBuilder):AutoCloseable {
@@ -1220,7 +1225,7 @@ internal object ProtectedHevcLiveComposition {
                 pending = window
                 synchronized(this) {
                     if (!current() || !acceptsPrefixes || item.label in prepared) return false
-                    firstUnits[item.label] = Candidate(item, window)
+                    firstUnits[item.label] = FirstUnit(Candidate(item, window))
                     pending = null
                     true
                 }
@@ -1235,6 +1240,18 @@ internal object ProtectedHevcLiveComposition {
             }
         }
 
+        @Synchronized
+        override fun matchFirstUnit(label: String, body: ByteArray,
+                                    init: CmafBoxInspector.Report): CmafBoxInspector.Report? {
+            val staged = firstUnits[label] ?: return null
+            if (!current() || synchronized(ProtectedHevcLiveComposition) {
+                    session.feeds[label]?.initializationReport !== init
+                }) return null
+            if (!staged.candidate.item.bytes.contentEquals(body)) return null
+            staged.matchedBody = body
+            return staged.candidate.item.report
+        }
+
         override fun prepare(item: AlignedMedia) {
             // Full responses can arrive without a final prefix callback.
             // Mark completion before waiting on the composition monitor.
@@ -1244,8 +1261,9 @@ internal object ProtectedHevcLiveComposition {
             try {
                 val stagedWindow=synchronized(this) {
                     requireCaptureCurrent(::current)
-                    firstUnits.remove(item.label)?.let { first ->
-                        val exact = first.item.report == item.report && first.item.bytes.contentEquals(item.bytes)
+                    firstUnits.remove(item.label)?.let { staged ->
+                        val first = staged.candidate
+                        val exact = staged.matchedBody === item.bytes && first.item.report === item.report
                         first.item.bytes.fill(0)
                         if (exact) {
                             prefixes.remove(item.label)?.close()
@@ -1361,8 +1379,8 @@ internal object ProtectedHevcLiveComposition {
                     prepared.values.forEach { it.window.close() }
                     prepared.clear()
                     firstUnits.values.forEach {
-                        it.window.close()
-                        it.item.bytes.fill(0)
+                        it.candidate.window.close()
+                        it.candidate.item.bytes.fill(0)
                     }
                     firstUnits.clear()
                 }finally{

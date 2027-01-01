@@ -669,6 +669,11 @@ internal class F1DashFeedCapture(
                         }
                         if (early) {
                             firstUnitPreparation?.await()
+                            if (firstUnitPrepared[index]) {
+                                reports[index] = currentTransaction.get()?.matchFirstUnit(
+                                    feed.feed.label, requireNotNull(owned[index]), sourceInit.report)
+                                reusedEarlyInspection[index] = reports[index] != null
+                            }
                             inspected?.let { (bytes, initState, inspection) ->
                                 if (bytes === owned[index] && initState === sourceInit) {
                                     reports[index] = inspection.await()

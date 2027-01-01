@@ -2526,7 +2526,10 @@ class ProductionWiringTests(unittest.TestCase):
                 self.assertIn("onFramedProtectedUnit = offerFirstUnit", aligned)
                 self.assertLess(aligned.index("firstUnitPreparation?.await()"),
                                 aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
-                self.assertIn("first.item.report == item.report && first.item.bytes.contentEquals(item.bytes)", protected)
+                self.assertIn("staged.candidate.item.bytes.contentEquals(body)", protected)
+                self.assertIn("staged.matchedBody === item.bytes && first.item.report === item.report", protected)
+                self.assertLess(aligned.index("matchFirstUnit("),
+                                aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
 
                 self.assertLess(aligned.index("init?.await()"),
                                 aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
