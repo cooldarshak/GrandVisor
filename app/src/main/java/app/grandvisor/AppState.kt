@@ -18976,7 +18976,13 @@ class AppState(
                         snapshot.outputTiming?.startUs == cut.endUs) {
                         "Reserved replay successor does not start at the installed boundary"
                     }
+                    val timing = requireNotNull(snapshot.outputTiming)
                     val version = requireNotNull(capture.latestOutputVersion(group))
+                    val startMs = timing.startUs / 1_000L
+                    val endMs = timing.endUs / 1_000L
+                    // The coordinator binds request and output version. Media3's
+                    // resource store still verifies the exact microsecond cut.
+                    val rollingCut = requireNotNull(request.planRollingCut(version, startMs, startMs, endMs - startMs))
                     val output = requireNotNull(acquireLocalCompositionWindow(version) {
                         capture.outputWindow(group, shareNative = true)
                     })
@@ -18996,7 +19002,7 @@ class AppState(
                         pssh = capture.widevinePssh()
                         compositionHandoffOwner = capture
                         check(oldVideo.tryRollingCrop(output, pssh, false, incumbent.descriptor, replacement,
-                            submitted, target, requestIsCurrent = request::current, onPublished = {
+                            submitted, target, requestIsCurrent = { request.ownsRollingCut(rollingCut, version) }, onPublished = {
                                 transferred = true
                                 published = true
                                 if (playbackWork.ownsCapture(captureTicket))
@@ -19060,9 +19066,9 @@ class AppState(
                                 fence.submittedDescriptor() === replacement
                             } == true
                             check(ownsProgramme())
-                            if (drewCamera && request.current()) {
+                            if (drewCamera && request.ownsRollingCut(rollingCut, version)) {
                                 publishInstalledRollingScene(oldVideo, labels, layout, selectedTiles,
-                                    rollingTileBinding, selectedQualities, localPublication, version, submittedAtlas = replacement)
+                                    rollingTileBinding, selectedQualities, localPublication, version, rollingCut, submittedAtlas = replacement)
                                 directorDraft.forEach { tiles.add(it); raise(it) }
                                 directorEdit?.committed = true
                                 committed = true
@@ -19134,6 +19140,7 @@ class AppState(
                     retirementWatch?.cancel()
                     originJob?.cancel()
                     publicationGate.invalidate()
+                    if (!committed) request.retireUnstagedProtectedEdit()
                     if (compositionHandoffOwner === capture) compositionHandoffOwner = null
                     if (playbackWork.ownsCapture(captureTicket)) archiveCompositionStarting = false
                 }
@@ -19236,7 +19243,26 @@ class AppState(
             audioMaster.feed.activeVideoDecoderCount==1&&observedActiveVideoDecoders==1
         // Removing the video host can leave the existing programme playing
         // with no picture. Its clock remains usable during rolling discovery.
-        val programmeOwner = audioMaster.feed.playerOrNull
+        val programmeFeed = audioMaster.feed
+        val programmeOwner = programmeFeed.playerOrNull
+        val fallbackOwners = selectedTiles.associate { it.id to (it.feed to it.feed.playerOrNull) }
+        fun retainProgrammeAfterDeniedVideoFallback(playOtherSources: Boolean) {
+            if (playbackWork.capture !== capture) return
+            val preserveProgramme = PlanRNativeFallbackPolicy.preserveProgrammeState(
+                settings.decoderMode == DecoderMode.SINGLE && decoderMode == DecoderMode.SINGLE &&
+                    !directAvcRoute() && !castPlaybackHandedOff && !castingActive && !castBusy &&
+                    audioMaster in tiles && audioMaster.audible && ownsProtectedPlaybackOutput(handoffOutput),
+                programmeFeed, audioMaster.feed, programmeOwner, audioMaster.feed.playerOrNull)
+            selectedTiles.forEach { tile ->
+                val original = fallbackOwners.getValue(tile.id)
+                val player = tile.feed.playerOrNull
+                if (tile in tiles && original.first === tile.feed && original.second === player &&
+                    (!preserveProgramme || tile !== audioMaster)) player?.playWhenReady = playOtherSources
+            }
+            // The rejected video admission has no authority to change the
+            // surviving programme's play state or activate another video role.
+            if (!preserveProgramme) applyVideoBudget()
+        }
         val movingSource = reserveProgramme || !keepRenderedRollingFallback && settings.decoderMode == DecoderMode.SINGLE && protectedCompositionHost == null &&
             previousProgramme === audioMaster && PlanRNativeFallbackPolicy.movingProgramme(
                 localProgrammeMayAdvance(audioMaster), programmeOwner?.isPlaying == true,
@@ -19416,10 +19442,7 @@ class AppState(
             if (reservedVideo != null &&
                 (!reservedVideo.feed.terminalPlayerReleased || observedActiveVideoDecoders != 0)) return
             if(!resumeLocalSingleFallback(selectedTiles,audioMaster)){
-                selectedTiles.filter { it in tiles }.forEach {
-                    it.feed.playerOrNull?.playWhenReady = settings.decoderMode == DecoderMode.MULTIPLE && playing
-                }
-                applyVideoBudget()
+                retainProgrammeAfterDeniedVideoFallback(settings.decoderMode == DecoderMode.MULTIPLE && playing)
             }
             // Preparation never owns the visual preset. In particular a
             // failed media handoff must not undo a layout chosen meanwhile.
@@ -20400,8 +20423,7 @@ class AppState(
                     protectedRollingScene?.descriptor === previousRollingAtlas
                 if (!intactDraft) singleDecoderFailure = terminalReason
                 if(!intactDraft && !retainRollingFallback() && !resumeLocalSingleFallback(selectedTiles,audioMaster)){
-                    selectedTiles.forEach { it.feed.playerOrNull?.playWhenReady = false }
-                    applyVideoBudget()
+                    retainProgrammeAfterDeniedVideoFallback(playOtherSources = false)
                 }
                 playback = "FAILED"
                 diagnostics()
@@ -24915,7 +24937,9 @@ class AppState(
         val session = retainedCastUndo?.session
         val eligible = shots.filter { shot -> shot.view in settings.directorViews &&
             directorAttempts.none(shot::sameEvent) && (nativeDirectorScene?.view?.priority ?: 0) <= shot.priority }
+        val activeVisibleShot = visible?.shot?.takeIf { shown -> shots.any(shown::sameEvent) }
         val candidatesDrivers = eligible.flatMapTo(hashSetOf()) { it.drivers }
+        candidatesDrivers += activeVisibleShot?.drivers.orEmpty()
         val available = session?.let { nativeDirectorSources(it, candidatesDrivers) }.orEmpty()
         val visibleDrivers = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
         // A pit and an overtake may name the same driver. Keep installed
@@ -24925,7 +24949,7 @@ class AppState(
         val shown = visible?.sources.orEmpty().keys
         val room = minOf(directorVisibleRoom(), (minOf(localNativeAtlasLimit,feedSelectionLimit) - tiles.size).coerceAtLeast(0))
         val ordered = eligible.directorAdmissionOrder(visibleDrivers + shown)
-        val candidate = pairedDirectorCut(ordered, visibleDrivers, available, visible?.shot, shown, pitSources.keys, room)
+        val candidate = pairedDirectorCut(ordered, visibleDrivers, available, activeVisibleShot, shown, pitSources.keys, room)
         if (candidate == null) { directorPendingShot = null; return }
         val shot = candidate.shot
         directorPendingShot = shot

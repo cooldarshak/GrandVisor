@@ -10,6 +10,10 @@ internal object PlanRNativeFallbackPolicy {
                         sessionDecoders: Int): Boolean =
         eligible && advancing && programmeDecoders in 0..1 && sessionDecoders == programmeDecoders
 
+    fun preserveProgrammeState(eligible: Boolean, originalFeed: Any, selectedFeed: Any,
+                               originalPlayer: Any?, selectedPlayer: Any?): Boolean =
+        eligible && originalFeed === selectedFeed && originalPlayer != null && originalPlayer === selectedPlayer
+
     data class Candidate(val id:Int,val activeDecoders:Int,val audible:Boolean)
     fun choose(candidates:List<Candidate>,preferred:Int?):Int? {
         if(candidates.isEmpty()||candidates.any{it.activeDecoders<0}||

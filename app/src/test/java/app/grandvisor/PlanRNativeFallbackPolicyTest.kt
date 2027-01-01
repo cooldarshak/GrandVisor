@@ -14,6 +14,21 @@ class PlanRNativeFallbackPolicyTest {
             assertFalse(PlanRNativeFallbackPolicy.movingProgramme(true,true,owner,session))
     }
 
+    @Test fun refusedVideoFallbackLeavesOnlyTheExactProgrammePlayerUntouched() {
+        val feed = Any()
+        val player = Any()
+        for (playing in listOf(true, false)) {
+            var playWhenReady = playing
+            if (!PlanRNativeFallbackPolicy.preserveProgrammeState(true, feed, feed, player, player))
+                playWhenReady = false
+            assertEquals(playing, playWhenReady)
+        }
+        assertFalse(PlanRNativeFallbackPolicy.preserveProgrammeState(false, feed, feed, player, player))
+        assertFalse(PlanRNativeFallbackPolicy.preserveProgrammeState(true, feed, Any(), player, player))
+        assertFalse(PlanRNativeFallbackPolicy.preserveProgrammeState(true, feed, feed, player, Any()))
+        assertFalse(PlanRNativeFallbackPolicy.preserveProgrammeState(true, feed, feed, null, null))
+    }
+
     private fun c(id:Int,active:Int,audible:Boolean=false)=PlanRNativeFallbackPolicy.Candidate(id,active,audible)
     @Test fun activeOwnerWinsOverAudiblePreference(){
         assertEquals(2,PlanRNativeFallbackPolicy.choose(listOf(c(1,0,true),c(2,1)),1))

@@ -418,6 +418,21 @@ class DirectorCoverageTest {
             shot, setOf("16"), emptySet(), room = 2))
     }
 
+    @Test fun pairedConfirmationAddsFormerDefenderWithoutReplacingTheChaser() {
+        val chaser = DirectorShot(DirectorView.PREDICTOR, listOf("16"), 1_000L, opponent = "4")
+        val confirmation = DirectorShot(DirectorView.PREDICTOR, listOf("4"), 1_500L,
+            opponent = "16", confirmedUtc = 1_500L, contestUtc = chaser.utc)
+        fun cut(shot: DirectorShot, installed: Map<String, Int>, room: Int = 2, prior: DirectorShot? = chaser) =
+            pairedDirectorCut(listOf(shot), emptySet(), installed, prior, setOf("16"), emptySet(), room)
+        val installed = mapOf("16" to 1, "4" to 2)
+        assertEquals(installed, requireNotNull(cut(confirmation, installed)).ready)
+        assertEquals(listOf("16", "4"), requireNotNull(cut(confirmation, mapOf("16" to 1))).replacement)
+        assertNull(cut(confirmation, installed, room = 1))
+        assertEquals(mapOf("4" to 2), requireNotNull(cut(confirmation.copy(contestUtc = 1_200L), installed)).ready)
+        assertEquals(mapOf("4" to 2), requireNotNull(cut(confirmation.copy(opponent = "7"), installed)).ready)
+        assertEquals(mapOf("4" to 2), requireNotNull(cut(confirmation, installed, prior = null)).ready)
+    }
+
     @Test fun recoveryKeepsTheFirstPairWholeAndLeavesTheThirdColdLaneForTheNextCut() {
         val first = DirectorShot(DirectorView.OVERTAKES, listOf("23","16"), 1_000L)
         val second = DirectorShot(DirectorView.OVERTAKES, listOf("44","16"), 1_500L)

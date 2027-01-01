@@ -541,13 +541,22 @@ internal fun pairedDirectorCut(
         shown.drivers.any(visible::contains) && ordered.any(shown::sameEvent)
     }
     for (shot in ordered) {
-        // Alternating partial scenes would hide the camera that is waiting
-        // for its partner. Allow a higher-priority event to take over.
-        if (continuing != null && !continuing.sameEvent(shot) && shot.priority <= continuing.priority) continue
-        val drivers = shot.drivers.distinct().filterNot(manual::contains)
+        val original = visibleShot?.drivers?.singleOrNull()
+        val incoming = shot.drivers.singleOrNull()
+        val carryChaser = visibleShot != null && original != null && incoming != null && original != incoming &&
+            original in visible && visibleShot.view == DirectorView.PREDICTOR &&
+            shot.view == DirectorView.PREDICTOR && shot.confirmedUtc != null &&
+            visibleShot.contestUtc == shot.contestUtc && visibleShot.contestUtc == visibleShot.utc &&
+            shot.opponent == original && visibleShot.opponent == incoming
+        // Alternating partial scenes would hide the camera waiting for its
+        // partner. A confirmed follow-up may join its original chaser.
+        if (continuing != null && !continuing.sameEvent(shot) && !carryChaser &&
+            shot.priority <= continuing.priority) continue
+        val drivers = (if (carryChaser) listOf(requireNotNull(original)) + shot.drivers else shot.drivers)
+            .distinct().filterNot(manual::contains)
         val slots = room - pits.count { it !in drivers }
-        if (drivers.isEmpty() || slots <= 0) continue
-        val shown = if (visibleShot?.sameEvent(shot) == true) drivers.filter(visible::contains) else emptyList()
+        if (drivers.isEmpty() || slots <= 0 || carryChaser && drivers.size > slots) continue
+        val shown = if (carryChaser || visibleShot?.sameEvent(shot) == true) drivers.filter(visible::contains) else emptyList()
         val readyDrivers = drivers.filter(retained::containsKey)
         val selected = (shown + readyDrivers).distinct().take(slots)
         if (selected.all(retained::containsKey) && selected.any { it !in shown }) {

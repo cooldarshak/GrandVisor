@@ -5053,6 +5053,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_rolling_video_fallback_keeps_exact_local_programme_play_state(self):
+        source = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        rolling = source.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
+            "private suspend fun acquireLocalCompositionWindow(", 1)[0]
+        fallback = rolling.split("fun retainProgrammeAfterDeniedVideoFallback(", 1)[1].split("val movingSource", 1)[0]
+        for guard in ("!directAvcRoute()", "!castPlaybackHandedOff", "ownsProtectedPlaybackOutput(handoffOutput)",
+                      "programmeFeed, audioMaster.feed, programmeOwner, audioMaster.feed.playerOrNull",
+                      "original.first === tile.feed && original.second === player", "if (!preserveProgramme) applyVideoBudget()"):
+            self.assertIn(guard, fallback)
+        self.assertEqual(3, rolling.count("retainProgrammeAfterDeniedVideoFallback("))
+
     def test_a12_reserved_local_startup_recovery_preserves_programme_owner(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         live = sender.split("fun recoverLiveOwner()", 1)[1].split("val publication =", 1)[0]
@@ -5119,7 +5130,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("captureSuccessor(cut.endUs, allowEarly = true)", cut)
         self.assertIn("capture.captureReservedHlsReplaySuccessor", cut)
         self.assertIn("capture.captureDashSuccessor(group, feeds, startUs / 1_000L, startUs, null, onEarly)", cut)
-        self.assertIn("requestIsCurrent = request::current", cut)
+        self.assertLess(cut.index("request.planRollingCut(version"), cut.index("oldVideo.tryRollingCrop("))
+        self.assertIn("requestIsCurrent = { request.ownsRollingCut(rollingCut, version) }", cut)
+        self.assertIn("if (drewCamera && request.ownsRollingCut(rollingCut, version))", cut)
+        self.assertIn("localPublication, version, rollingCut, submittedAtlas = replacement", cut)
         self.assertLess(cut.index("fence.suppressPublishedReservedCamera(replacement)"),
                         cut.index("promoteSuppressedReservedCamera(replacement)"))
         self.assertLess(cut.index("reveal.complete(Unit)"),
