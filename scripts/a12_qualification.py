@@ -273,6 +273,34 @@ def progressive_delivery(row, report, same, remote, secure=False, live=False):
     return measured if measured == claim else "INVALID_PROGRESSIVE_EVIDENCE"
 
 
+def cold_lane_submitted(row, report, read_history, tap, end):
+    """Bind a fresh local indexed body to the accepted decoder submission."""
+    queue, at_intent = report.get("cameraQueue"), report.get("atIntent")
+    if not isinstance(queue, dict) or not isinstance(at_intent, dict):
+        return False
+    receipt = queue.get("submittedRead")
+    lane, group = at_intent.get("incomingLane"), queue.get("group")
+    milestones = [queue.get(key) for key in
+                  ("armedFromTapNs", "submittedFromTapNs", "verifiedFromTapNs", "publishedFromTapNs")]
+    if (not isinstance(receipt, dict) or not ns(lane) or not 0 < lane < 10 or not ns(group)
+            or not exact(receipt.get("intent"), row["intent"])
+            or not exact(receipt.get("group"), group) or not exact(receipt.get("lane"), lane)
+            or not all(ns(value) for value in milestones)
+            or milestones != sorted(milestones) or tap + milestones[-1] > end):
+        return False
+    request, size = receipt.get("requestId"), receipt.get("bytes")
+    if not ns(request) or request == 0 or not ns(size) or size == 0:
+        return False
+    matches = [read for read in read_history if isinstance(read, dict) and exact(read.get("requestId"), request)]
+    if len(matches) != 1:
+        return False
+    read = matches[0]
+    start, finish = read.get("beginNs"), read.get("endNs")
+    return (read.get("role") == "VIDEO" and read.get("completed") is True and "source" not in read
+            and exact(read.get("lane"), lane) and exact(read.get("group"), group) and exact(read.get("bytes"), size)
+            and ns(start) and ns(finish) and tap <= start <= finish <= tap + milestones[0])
+
+
 def assess(row, remote=False, *, secure=False, live=False):
     report = row.get("report") or {}
     a7 = report.get("a7") or {}
@@ -379,8 +407,11 @@ def assess(row, remote=False, *, secure=False, live=False):
         if (history != "COLD" or category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or not exact(prep, 0) or
                 a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):
             gaps.append("COLD_CONTAMINATION")
-        # Network history alone does not prove licensing or final lane adoption.
-        gaps.append("COLD_OWNER_CHAIN")
+        # The indexed receipt is emitted only by the authorized clear replay
+        # producer after the exact arm survives codec submission.
+        if (remote or secure or live or not proof or partial or history != "COLD" or
+                not cold_lane_submitted(row, report, reads, tap, end)):
+            gaps.append("COLD_OWNER_CHAIN")
     if row.get("operation") != "REMOVE" and row.get("arm") == "RESIDENT":
         gaps.append("RESIDENCY_AT_ADOPTION")
     if row.get("operation") != "REMOVE" and row.get("arm") == "METADATA":

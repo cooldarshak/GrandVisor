@@ -153,7 +153,8 @@ internal class SelectionPresentationTrace(
             .put("elapsedUs",(endNs-beginNs)/1000).put("budgetMs",budgetMs).put("outcome",outcome))
     }
     private var cameraQueue: JSONObject? = null
-    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?, resumedNs: Long = 0L) {
+    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?,
+                                        resumedNs: Long, networkRead: CameraDecision.NetworkRead?) {
         if (timing == null || timing.armed < startNs || cameraQueue != null) return
         cameraQueue = JSONObject().put("group",timing.group).put("submittedPtsUs",timing.ptsUs)
             .put("armedFromTapNs",timing.armed-startNs).put("claimFromTapNs",timing.claimed-startNs)
@@ -162,6 +163,10 @@ internal class SelectionPresentationTrace(
                 resumedNs - timing.swapNs else JSONObject.NULL)
             .put("verifiedFromTapNs", System.nanoTime() - startNs)
             .put("scope","MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY")
+            .put("submittedRead", networkRead?.takeIf { it.traceIntent == id && it.group == timing.group }?.let {
+                JSONObject().put("intent",it.traceIntent).put("group",it.group).put("lane",it.lane)
+                    .put("requestId",it.requestId).put("bytes",it.bytes)
+            })
     }
     @Synchronized fun publishedCameraQueue() {
         cameraQueue?.put("publishedFromTapNs", System.nanoTime() - startNs)

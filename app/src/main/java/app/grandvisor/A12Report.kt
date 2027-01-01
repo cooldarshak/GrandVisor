@@ -202,8 +202,10 @@ internal object A12Report {
             .put("submittedProgressiveReader",report.opt("submittedProgressiveReader") as? String)
             .put("submittedStage",report.optLong("submittedStageId",-1L) > 0L)
             .put("stagesCreatedProcessWide",trace?.optLong("stagesCreatedProcessWide",-1L))
-            .put("cameraQueue",report.optJSONObject("cameraQueue")?.select(
-                "group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs"))
+            .put("cameraQueue",report.optJSONObject("cameraQueue")?.let { queue ->
+                queue.select("group armedFromTapNs openedFromTapNs submittedFromTapNs verifiedFromTapNs publishedFromTapNs submittedPtsUs")
+                    .put("submittedRead",queue.optJSONObject("submittedRead")?.select("intent group lane requestId bytes"))
+            })
             .put("uiWindow",report.optJSONObject("uiWindow")?.select("frames overDeadline lostReports p50Ms p95Ms p99Ms stalls100Ms over500Ms worstNs layoutNs drawNs syncNs commandNs swapNs textureUpdates firstUpdateFromTraceNs maxUpdateGapNs windowCommitCallbackFromTraceNs physicalPresentation"))
             .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingLane incomingMask laneOrderMismatch incomingAlreadyInstalled pendingPreviouslySelected"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs choiceToApplyMs applyToTraceMs predecodeAtApply"))

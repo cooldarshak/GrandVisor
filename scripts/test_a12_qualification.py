@@ -153,6 +153,38 @@ class Qualification(unittest.TestCase):
         row.update(intent=42)
         self.assertNotIn("CONTINUITY", assess(row, remote=True)["failures"])
 
+    def test_cold_chain_requires_the_exact_submitted_network_read(self):
+        row = dict(attempt(320_000_000), arm="COLD")
+        report = row["report"]
+        tap = report["tapMonotonicNs"]
+        report["atIntent"] = dict(incomingCount=1, incomingLane=1, incomingMask=2)
+        report["a7"].update(coldCamera=True, bodyHistory="UNSEEN_IN_EPOCH", missingAtApply="MASTER")
+        report["reads"] = [
+            dict(role=role, group=4, lane=1, completed=True, bytes=12, requestId=i,
+                 beginNs=tap + 10, endNs=tap + 20)
+            for i, role in enumerate(("MASTER", "VIDEO_PLAYLIST", "INIT", "VIDEO"), 1)
+        ]
+        report["cameraQueue"] = dict(group=4, armedFromTapNs=30, submittedFromTapNs=50,
+            verifiedFromTapNs=55, publishedFromTapNs=60,
+            submittedRead=dict(intent=row["intent"], group=4, lane=1, requestId=4, bytes=12))
+        self.assertNotIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        for change in (dict(group=5), dict(lane=0), dict(requestId=3), dict(bytes=13), dict(intent=55)):
+            saved = report["cameraQueue"]["submittedRead"]
+            report["cameraQueue"]["submittedRead"] = dict(saved, **change)
+            self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+            report["cameraQueue"]["submittedRead"] = saved
+        for route in (dict(secure=True), dict(live=True), dict(remote=True)):
+            self.assertIn("COLD_OWNER_CHAIN", assess(row, **route)["gaps"])
+        video = report["reads"][-1]
+        report["reads"].append(dict(video))
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        report["reads"].pop()
+        video["endNs"] = tap + 31
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        video["endNs"] = tap + 20
+        report["cameraQueue"].pop("publishedFromTapNs")
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

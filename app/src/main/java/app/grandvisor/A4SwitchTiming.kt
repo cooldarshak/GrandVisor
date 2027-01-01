@@ -280,6 +280,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
             return app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput(ticket,size,timingOnly=true)
                 .also(::published)
         }
+        fun completedNetworkRequest(size: Int): Long? =
+            completedId.takeIf { it > 0 && size > 0 && size == completedBytes }
         private var completedBytes = 0
         fun published(early: app.grandvisor.tiled.FiniteArchiveMetadataReuse.EarlyInput) {
             if (completedId > 0) synchronized(earlyRequests) {

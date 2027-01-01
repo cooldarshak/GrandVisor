@@ -346,7 +346,8 @@ internal class CameraDecision(
     // Bind callbacks to the exact plan that opened their parent. A retry
     // can use the same group number, so the group alone is insufficient.
     inner class Transfer internal constructor(private val request:Request,val group:Int,private val version:Long,
-                                             private val armedUs:Long? = null) {
+                                             private val armedUs:Long? = null,
+                                             val networkRead: NetworkRead? = null) {
         internal fun issuedTo(owner:Request) = request === owner
         internal fun belongsTo(owner:Request) = issuedTo(owner) && request.current() &&
             state[6]==version && state[14]==group.toLong()
@@ -381,7 +382,8 @@ internal class CameraDecision(
     }
 
     data class Result(val acquisition:Long,val entryUs:Long,val flags:Long)
-    data class LaneReceipt(val cached:Boolean,val joined:Boolean,val bytes:Int)
+    data class NetworkRead(val traceIntent:Long,val group:Int,val lane:Int,val requestId:Long,val bytes:Int)
+    data class LaneReceipt(val cached:Boolean,val joined:Boolean,val bytes:Int,val networkRead:NetworkRead?=null)
     inner class Snapshot(private val request:Request, private val epoch:Long, private val authorised:Boolean,
                          private val decoders:Int, private val heat:Int, private val pressure:Boolean) {
         // A retry or earlier verified cut can select a different parent than
@@ -395,7 +397,16 @@ internal class CameraDecision(
                 cutUs<=ArchiveTimelineSearch.msToUs(clock.positionMs)) return@synchronized null
             if (original != null && (original.group != group || !original.issuedTo(request)))
                 return@synchronized null
-            fun bind() = Transfer(request,group,state[6],cutUs).also { armed = it }
+            fun bind(): Transfer {
+                val lane = request.requiredMask.takeIf { java.lang.Long.bitCount(it) == 1 }
+                    ?.let(java.lang.Long::numberOfTrailingZeros)
+                val receipt = lane?.let { lanes?.getOrNull(it) }
+                val read = receipt?.networkRead?.takeIf {
+                    !receipt.cached && !receipt.joined && it.group == group && it.lane == lane &&
+                        it.bytes == receipt.bytes
+                }
+                return Transfer(request,group,state[6],cutUs,read).also { armed = it }
+            }
             // Streamed prefixes have no indexed parent. Keep only their
             // original transfer. Never synthesize a lane from queue state.
             if (lanes==null) return@synchronized original?.takeIf {

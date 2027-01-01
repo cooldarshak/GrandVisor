@@ -4622,7 +4622,7 @@ internal class HevcArchiveVodSession(
                         if (gopIndex.size >= 12) gopIndex.remove(gopIndex.keys.first())
                         val identity = nativeFragment?.storageIdentity ?: requireNotNull(outputBytes)
                         gopIndex[number] = IndexedParent(java.lang.ref.WeakReference<Any>(identity),pieces,
-                            fetched.map { app.grandvisor.CameraDecision.LaneReceipt(it.cached,it.joined,it.bytes.size) },
+                            fetched.map { CameraDecision.LaneReceipt(it.cached,it.joined,it.bytes.size,it.networkRead) },
                             acquisition)
                     }
                     if (picker != null) cache.markPickerPublication(picker)
@@ -4741,7 +4741,8 @@ internal class HevcArchiveVodSession(
     private data class FetchedFeed(val bytes:ByteArray,val inspected:HevcClearCmafGridComposer.InspectedMedia,
                                    val inspectMs:Long,val prepared:HevcClearCmafGridComposer.PreparedFeed?=null,
                                    val pickerId:Long?=null,val pickerCacheEpoch:Long?=null,
-                                   val cached:Boolean,val joined:Boolean)
+                                   val cached:Boolean,val joined:Boolean,
+                                   val networkRead: CameraDecision.NetworkRead?)
     private fun fetch(number: Int, fetchStartedNs: Long, sourceOwner: Any,
                       prepareReference:Boolean=false,networkCapture:ProgressiveNetworkCapture?=null,
                       receipt:app.grandvisor.OptionalGroupReceipt?=null,reuseOnly:Boolean=false,
@@ -5221,8 +5222,15 @@ internal class HevcArchiveVodSession(
                     if (prefixSupply != null) prefixSupply.deliver(i,cacheHits[i],sharedReads[i],readBytes[i])
                     else acquisition?.received(i,cacheHits[i],sharedReads[i],readBytes[i])
                 }
+                val networkRead = if (response?.coalescedCopyBytes == 0L && !cacheHits[i] && !sharedReads[i]) {
+                    actionTrace?.id?.let { intent ->
+                        switchRead?.completedNetworkRequest(bytes.size)?.let { request ->
+                            CameraDecision.NetworkRead(intent, number, i, request, bytes.size)
+                        }
+                    }
+                } else null
                 return FetchedFeed(bytes,inspected,inspectMs,proof,pickerDelivery?.pickerId ?: hit?.pickerId,
-                    pickerDelivery?.epoch ?: hit?.cacheEpoch,cacheHits[i],sharedReads[i])
+                    pickerDelivery?.epoch ?: hit?.cacheEpoch,cacheHits[i],sharedReads[i],networkRead)
             } catch(error:Throwable) {
                 workerFailure=error
                 throw error

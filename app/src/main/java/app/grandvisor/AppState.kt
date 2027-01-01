@@ -17780,7 +17780,9 @@ class AppState(
                                                 actionTrace?.submittedProgressiveReader = boundary.progressiveEpoch?.let {
                                                     boundary.source.progressiveReaderForSubmission(boundary.group, it)
                                                 }
-                                                actionTrace?.recordCameraQueue(previousVideoGraph.localVideoSplice.timing(session), resumedNs)
+                                                actionTrace?.recordCameraQueue(
+                                                    previousVideoGraph.localVideoSplice.timing(session), resumedNs,
+                                                    armedTransfer?.networkRead?.takeIf { transferRecorded })
                                                 videoSpliceReady=true
                                                 return@release
                                             }
