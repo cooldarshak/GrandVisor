@@ -18565,7 +18565,14 @@ class AppState(
         var composedFirstFrameSeen = false
         var composedCodec: String? = null
 
-        fun incumbentUntouchedByEdit() = retainUntilInstall && !retainedInstallAttempted && stillOwnsRollingVideo()
+        var replaySourceRestored = false
+        fun ownsRestoredReplaySource() = replaySourceRestored && previousRollingAtlas != null &&
+            protectedCompositionHost === host && protectedRollingScene?.descriptor === previousRollingAtlas &&
+            protectedCompositionAudioMaster === audioMaster && audioMaster.feed.playerOrNull === programmeOwner &&
+            ownsProtectedPlaybackOutput(handoffOutput) &&
+            host.feed.ownsRollingAtlasSource(previousRollingAtlas.codecFormatId)
+        fun incumbentUntouchedByEdit() = retainUntilInstall && !retainedInstallAttempted &&
+            (stillOwnsRollingVideo() || ownsRestoredReplaySource())
 
         fun requireRetainedArchiveProgramme(clock: Player?) {
             if (!retainUntilInstall) return
@@ -19051,6 +19058,7 @@ class AppState(
                         if (movingProgramme == null && audioMaster.feed.playerOrNull?.playWhenReady == true)
                             activeTrace()?.rollingPause("INSTALL_HOLD")
                         selectedTiles.forEach {
+                            if (protectedEditRequest != null && (it === host || it === audioMaster)) return@forEach
                             if (it !== audioMaster || movingProgramme == null && !wirelessPreparation)
                                 it.feed.playerOrNull?.playWhenReady = false
                         }
@@ -19072,7 +19080,21 @@ class AppState(
                         validateSelection()
                         val planRInstalledAt=android.os.SystemClock.elapsedRealtime()
                         if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
-                        host.feed.installPreparedProtectedPlayback(requireNotNull(preparedProtected),
+                        val prepared = requireNotNull(preparedProtected)
+                        if (protectedEditRequest != null) {
+                            try {
+                                host.feed.installQualifiedRollingReplacement(prepared, preparedPosition, startPosition,
+                                    planPosition = { position, offset, duration ->
+                                        rollingCut = protectedEditRequest.planRollingCut(outputVersion, position, offset, duration)
+                                        rollingCut?.windowPositionMs
+                                    }, onQualified = { retainedInstallAttempted = true },
+                                    validatePrepared = ::validateReplayInstallCut)
+                            } catch (failure: Throwable) {
+                                replaySourceRestored = !retainedInstallAttempted &&
+                                    host.feed.ownsRollingAtlasSource(previousRollingAtlas?.codecFormatId)
+                                throw failure
+                            }
+                        } else host.feed.installPreparedProtectedPlayback(prepared,
                             startPositionMs=preparedPosition,playWhenReady=false,validatePrepared = {
                                 validateReplayInstallCut()
                                 retainedInstallAttempted = retainUntilInstall
@@ -19556,7 +19578,8 @@ class AppState(
                 retryableFailure = app.grandvisor.tiled.CaptureFailure.from(error).retryable
                 if (startup.sourceDecodersTouched&&!restored)restoreRollingAttempt(startup.hostReplaced)
                 decoderMode = settings.decoderMode
-                val intactDraft = (directorEdit?.committed == false || qualityRefresh) && protectedCompositionHost === host &&
+                val intactDraft = ownsRestoredReplaySource() ||
+                    (directorEdit?.committed == false || qualityRefresh) && protectedCompositionHost === host &&
                     protectedRollingScene?.descriptor === previousRollingAtlas
                 if (!intactDraft) singleDecoderFailure = terminalReason
                 if(!intactDraft && !retainRollingFallback() && !resumeLocalSingleFallback(selectedTiles,audioMaster)){

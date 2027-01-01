@@ -4586,11 +4586,16 @@ class ProductionWiringTests(unittest.TestCase):
     def test_rejected_live_install_keeps_rollback_authority(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
-        swap = player.split("internal suspend fun replaceRollingAtlas(",1)[1].split("internal suspend fun publishProtectedComposedOutput",1)[0]
-        self.assertLess(swap.index("onInstallStarting()"), swap.index("installPreparedProtectedPlayback("))
-        self.assertLess(swap.index("installPreparedProtectedPlayback("),swap.index("onInstalled()"))
+        live_swap = player.split("internal suspend fun replaceRollingAtlas(", 1)[1].split(
+            "internal suspend fun installQualifiedRollingReplacement(", 1
+        )[0]
+        self.assertLess(live_swap.index("onInstallStarting()"), live_swap.index("installQualifiedRollingReplacement("))
+        self.assertIn("onQualified = onInstalled", live_swap)
+        swap = player.split("internal suspend fun installQualifiedRollingReplacement(", 1)[1].split(
+            "internal suspend fun publishProtectedComposedOutput", 1
+        )[0]
         self.assertIn("retainPreviousSource = true", swap)
-        self.assertLess(swap.index("check(timelineQualified)"), swap.index("onInstalled()"))
+        self.assertLess(swap.index("check(timelineQualified)"), swap.index("onQualified()"))
         wait = swap.split("val timelineQualified", 1)[1]
         rollback = wait.split("} catch (failure: Throwable) {", 1)[1]
         self.assertLess(rollback.index("playerOrNull === owner && protectedLiveDashSource === installed"),
@@ -4612,7 +4617,7 @@ class ProductionWiringTests(unittest.TestCase):
         actual = wait.split("val actual = timeline.getWindow", 1)[1]
         self.assertLess(actual.index("planPosition(target, actual.positionInFirstPeriodMs, actual.durationMs)"),
                         actual.index("player.seekTo(exact)"))
-        self.assertLess(actual.index("player.seekTo(exact)"), actual.index("onInstalled()"))
+        self.assertLess(actual.index("player.seekTo(exact)"), actual.index("onQualified()"))
         self.assertNotIn("delay(20L)", wait)
         for callback in ("onTimelineChanged", "onPositionDiscontinuity", "onPlayerError"):
             self.assertIn("rollingTimelineRevision.value++", player.split("override fun " + callback + "(",1)[1].split("override fun ",1)[0])
@@ -4620,6 +4625,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(handoff.index("onInstalled = {"),handoff.index("claimCameraHandoff("))
         self.assertLess(handoff.index("claimCameraHandoff("),handoff.index("beginRollingRefreshRetirement("))
         self.assertIn("host.feed.canKeepRollingVideoRole(previousRollingAtlas, capture.clearOutput)",sender)
+
+    def test_retained_protected_replay_qualifies_timeline_before_retiring_incumbent(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        replay = sender.split("fun validateReplayInstallCut()", 1)[1].split(
+            "if (directorEdit != null) {", 1
+        )[0]
+        self.assertIn("protectedEditRequest != null && (it === host || it === audioMaster)", replay)
+        qualified = replay.index("installQualifiedRollingReplacement(")
+        self.assertLess(qualified, replay.index("protectedEditRequest.planRollingCut", qualified))
+        self.assertLess(replay.index("onQualified = { retainedInstallAttempted = true }", qualified),
+                        replay.index("playbackWork.beginRollingRefreshRetirement", qualified))
 
     def test_protected_live_director_keeps_staged_cameras_offscreen_until_install(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
