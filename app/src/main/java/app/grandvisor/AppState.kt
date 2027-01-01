@@ -6523,7 +6523,11 @@ class AppState(
                         validateCastSelection()
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val observedClock = pairedClockRevision.value
-                        if (!incumbentClockReady()) {
+                        // A live incumbent already supplies the source timeline. One
+                        // private candidate read can overlap the newer receiver clock proof.
+                        val mayPrepareBeforeClock = firstUpdate && incumbentClock != null &&
+                            !castRemoteBuffering && (cameraEdit != null || director != null)
+                        if (!incumbentClockReady() && !mayPrepareBeforeClock) {
                             kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
                                 pairedClockRevision.first { it != observedClock }
                             }
@@ -6542,7 +6546,7 @@ class AppState(
                             }
                             validateCastSelection()
                         }
-                        if (next.ready) {
+                        if (next.ready && incumbentClockReady()) {
                             if (!passive && continueProgramme && connection.canPrepareReplay && !receiverPreparationSent) {
                                 val preflight = nativeCastLoadBody(next, selected, requestedClock(), null,
                                     nextLoadId, continueProgramme, director, requireContinuation = true)
@@ -6559,7 +6563,7 @@ class AppState(
                             // Keep pacing a capture that has produced no usable
                             // media. Rebasing an existing window can wake on the
                             // receiver clock, including a sample already delivered.
-                            if (!next.ready) kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                            if (!next.ready && incumbentClockReady()) kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
                             else kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
                                 pairedClockRevision.first { it != observedClock }
                             }
