@@ -222,6 +222,7 @@ class AppState(
         val retirement = PlaybackWorkCoordinator.CameraRetirement()
         val qualityUpgrade = PlaybackWorkCoordinator.CameraRetirement()
         val upgradeAttempts = mutableMapOf<String, Int>()
+        val transientUpgradeRetries = mutableSetOf<String>()
         var upgradeInFlight: String? = null
         var nextUpgradeMs = 0L
         var retirementRetried = false
@@ -15415,6 +15416,7 @@ class AppState(
             if (existing != null) {
                 candidate.nextUpgradeMs = existing.nextUpgradeMs
                 candidate.upgradeAttempts.putAll(existing.upgradeAttempts.filterKeys { it in next })
+                candidate.transientUpgradeRetries.addAll(existing.transientUpgradeRetries.filter { it in next })
             }
             clearProjection = candidate
         }
@@ -16612,7 +16614,8 @@ class AppState(
             pickerArchive?.close()
             return
         }
-        val maintenance = retirement ?: clearProjection?.qualityUpgrade?.takeIf { upgradePreviews.isNotEmpty() }
+        val upgradeProjection = clearProjection?.takeIf { upgradePreviews.isNotEmpty() }
+        val maintenance = retirement ?: upgradeProjection?.qualityUpgrade
         if (maintenance != null) playbackWork.markCameraRetirement(captureTicket, maintenance)
         if (reserveAtStartup) reservedArchiveStartupOwner = capture
         compactTrialPreparationOwner = capture.takeIf { compactTrialBaseline != null }
@@ -18370,8 +18373,16 @@ class AppState(
                     }
                 }
                 if (upgradePreviews.isNotEmpty() && !transferred && !clearHandoff.requiresRecovery) {
+                    val label = upgradePreviews.keys.single()
+                    val retry = upgradeProjection != null && clearProjection === upgradeProjection &&
+                        upgradeProjection.upgradeInFlight == label && !startup.sourceDecodersTouched &&
+                        previousScene != null && host.feed.archiveSceneSession === previousScene &&
+                        CameraDemand.retryTransientUpgrade(upgradeProjection.upgradeAttempts,
+                            upgradeProjection.transientUpgradeRetries, label, error)
+                    if (retry) upgradeProjection?.nextUpgradeMs =
+                        android.os.SystemClock.elapsedRealtime() + RetainedArchiveProjection.UNDO_MS
                     if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                        "A7_UPGRADE result=RETAIN_PREVIEW reason=${error.javaClass.simpleName}")
+                        "A7_UPGRADE result=RETAIN_PREVIEW reason=${error.javaClass.simpleName} retry=$retry")
                     return@launchCapture
                 }
                 if (qualityChange && !transferred && !startup.sourceDecodersTouched && !clearHandoff.requiresRecovery &&

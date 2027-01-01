@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplayAdditionsTest {
+    @Test fun transientQualityFailureRefundsOnceAndPermanentFailureNeverRefunds() {
+        val attempts = mutableMapOf("camera" to 1, "other" to 1)
+        val retried = mutableSetOf<String>()
+        val timeout = java.net.SocketTimeoutException()
+        assertFalse(CameraDemand.retryTransientUpgrade(attempts, retried, "camera",
+            app.grandvisor.tiled.ArchiveVodMediaException("Invalid atlas", false, timeout)))
+        assertFalse(CameraDemand.retryTransientUpgrade(attempts, retried, "camera",
+            app.grandvisor.tiled.PermanentCaptureException("Incompatible source")))
+        assertTrue(CameraDemand.retryTransientUpgrade(attempts, retried, "camera", timeout))
+        assertNull(attempts["camera"])
+        assertEquals(1, attempts["other"])
+        attempts["camera"] = 1
+        assertFalse(CameraDemand.retryTransientUpgrade(attempts, retried, "camera", timeout))
+        assertEquals(1, attempts["camera"])
+    }
+
     @Test fun bakedRecoveryFindsMeasuredLowSourcesAndRespectsDirectorCaps() {
         val actual = mapOf("programme" to (640 to 360), "manual" to (480 to 270),
             "automatic" to (640 to 360), "director" to (480 to 270), "ready" to (960 to 540))

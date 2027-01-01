@@ -243,6 +243,19 @@ internal object CameraDemand {
         if (n <= 1) attempts.remove(label) else attempts[label] = n - 1
     }
 
+    fun retryTransientUpgrade(attempts: MutableMap<String, Int>, retried: MutableSet<String>,
+                              label: String, error: Exception): Boolean {
+        if ((attempts[label] ?: 0) <= 0 || label in retried) return false
+        val failure = app.grandvisor.tiled.CaptureFailure.from(error)
+        if (!failure.retryable ||
+            generateSequence(error as Throwable) { it.cause }.take(16).any {
+                it is app.grandvisor.tiled.ArchiveVodMediaException && !it.retryable
+            }) return false
+        retried.add(label)
+        refundUpgrade(attempts, label)
+        return true
+    }
+
     fun nextUpgrade(visible: Map<String,Int>, attempts: Map<String,Int>): String? =
         visible.keys.filter { (attempts[it] ?: 0) < 2 }.minByOrNull { attempts[it] ?: 0 }
 

@@ -5053,6 +5053,16 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_transient_upgrade_refund_requires_the_original_projection(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        route = state.split(
+            "if (upgradePreviews.isNotEmpty() && !transferred && !clearHandoff.requiresRecovery) {", 1
+        )[1].split("if (qualityChange", 1)[0]
+        for guard in ("clearProjection === upgradeProjection", "upgradeProjection.upgradeInFlight == label",
+                      "!startup.sourceDecodersTouched", "host.feed.archiveSceneSession === previousScene"):
+            self.assertLess(route.index(guard), route.index("CameraDemand.retryTransientUpgrade("))
+        self.assertIn("return@launchCapture", route)
+
     def test_a125_active_recovery_stages_identical_format_before_abandoning(self):
         source = contents("app/src/main/java/app/grandvisor/CatchUpCodecAdapter.kt")
         poll = source.split("private fun pollDuringReserve(", 1)[1].split(
