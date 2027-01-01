@@ -5030,6 +5030,13 @@ class AppState(
                     throw kotlinx.coroutines.CancellationException("Cast source owner changed")
                 if (castTiles.associate { it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight } != requestedHeights)
                     throw kotlinx.coroutines.CancellationException("Cast source quality changed during preparation")
+                if (!usingLocalReceiver && castPlaybackHandedOff && castRelay != null &&
+                    ownedGoogleRemoteClient() === originalGoogleReceiver &&
+                    needsGoogleArchiveVideoOnlyConsent(googleArchiveTimingDescriptor())) {
+                    castVideoOnlyOffer = true
+                    castPickerOpen = true
+                    throw IOException("The TV is still playing. Allow video-only Cast or change the timing overlays before retrying.")
+                }
                 castResources.ensureReplacementCapacity()
                 // Retain the incumbent until all prerequisites and authority
                 // checks have passed. The prepared relay still owns no output.
@@ -5369,6 +5376,12 @@ class AppState(
             } else failGoogleCastLoad("Google Cast rejected the live scene (${result.status.statusCode}).")
         } }.onFailure { failGoogleCastLoad("Google Cast live load failed: ${it.javaClass.simpleName}") }
     }
+    private fun googleArchiveTimingDescriptor() =
+        if (googleTimingCandidate()) googleTimingNegotiation.loadDescriptor(mapMode) else null
+
+    private fun needsGoogleArchiveVideoOnlyConsent(timingDescriptor: JSONObject?): Boolean =
+        timingDescriptor == null && (towerOpen || mapMode != MapMode.OFF) && !googleVideoOnlyConsent
+
     private fun loadGoogleCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay,
         layoutScene: VideoScene? = if (usesLayoutCastReceiver) castVideoScene(relay.session) else null,
@@ -5377,11 +5390,10 @@ class AppState(
         cameraEdit: CameraPublication? = null,
     ) {
         val client = googleCastRemoteClient ?: return
-        val timingDescriptor = if (googleTimingCandidate())
-            googleTimingNegotiation.loadDescriptor(mapMode) else null
+        val timingDescriptor = googleArchiveTimingDescriptor()
         // This typed relay owns the already validated clear archive session.
         // No protected, native Widevine or baked producer uses this descriptor.
-        if (timingDescriptor == null && (towerOpen || mapMode != MapMode.OFF) && !googleVideoOnlyConsent) {
+        if (needsGoogleArchiveVideoOnlyConsent(timingDescriptor)) {
             castVideoOnlyOffer = true
             failGoogleCastLoad("The TV has no compatible timing overlay receiver. Choose Pitwall Cast or explicitly allow video-only Cast.")
             castVideoOnlyOffer = true

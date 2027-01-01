@@ -3183,6 +3183,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("sampleCameraStart(model)", receiver)
         self.assertIn("frame.formatId != atlas.codecFormatId", receiver)
         self.assertIn("initialThermalStatus = if (!castPlaybackHandedOff && !qualityReplacement)", archive)
+        consent = archive.index("needsGoogleArchiveVideoOnlyConsent(googleArchiveTimingDescriptor())")
+        self.assertLess(consent, archive.index("castResources.retireArchive(relay)"))
+        self.assertLess(consent, archive.index("loadGoogleCastMedia(requireNotNull(relay)"))
 
     def test_cast_archive_load_waits_for_concurrent_validation_and_correlates_the_new_load(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
