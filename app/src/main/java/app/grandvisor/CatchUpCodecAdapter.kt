@@ -64,15 +64,24 @@ internal class CatchUpCodecAdapter(
         return index
     }
 
+    private fun stageRepeatedFormat(request: CatchUpRequest, next: MediaFormat): Boolean {
+        val old = rendererFormat ?: return false
+        if (ready.isEmpty() || stagedFormat != null ||
+            !repeatedClearFormat(old, next, adaptiveWidth, adaptiveHeight)) return false
+        stagedFormat = next
+        beforeFormat = ready.size
+        request.diagnostic("RESERVE_FORMAT_STAGED", "before=$beforeFormat")
+        return true
+    }
+
     // A codec-approved change of atlas dimensions can arrive with the private
     // IDR. Never skip its format event or let it precede an old picture. Only
     // accept the exact destination size in the configured adaptive envelope.
-    private fun stageFormat(run: Run): Boolean {
+    private fun stageFormat(run: Run, next: MediaFormat): Boolean {
         if (run.decided || run.pending.isNotEmpty() || stagedFormat != null ||
             adaptiveWidth <= 0 || adaptiveHeight <= 0 || window.request !== run.request ||
             window.offsetUs != run.shift || !window.advancing) return false
         val old = rendererFormat ?: return false
-        val next = delegate.getOutputFormat()
         val source = run.request.source
         val compatible = runCatching {
             fun clearRaw(f: MediaFormat) =
@@ -138,17 +147,8 @@ internal class CatchUpCodecAdapter(
                     if (index == MediaCodec.INFO_TRY_AGAIN_LATER) break
                     // One control boundary at most. Older pictures leave first,
                     // then the notification, then the newly sampled pictures.
-                    val old = rendererFormat
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && old != null &&
-                        ready.isNotEmpty() && stagedFormat == null) {
-                        val next = delegate.getOutputFormat()
-                        if (repeatedClearFormat(old, next, adaptiveWidth, adaptiveHeight)) {
-                            stagedFormat = next
-                            beforeFormat = ready.size
-                            request.diagnostic("RESERVE_FORMAT_STAGED", "before=$beforeFormat")
-                            continue
-                        }
-                    }
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED &&
+                        stageRepeatedFormat(request, delegate.getOutputFormat())) continue
                     barrier = index
                     request.diagnostic("RESERVE_CONTROL", "code=$index ready=${ready.size} staged=${stagedFormat!=null}")
                     break
@@ -274,9 +274,12 @@ internal class CatchUpCodecAdapter(
             val index = delegate.dequeueOutputBufferIndex(info)
             if (index < 0) {
                 if (index != MediaCodec.INFO_TRY_AGAIN_LATER) {
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && stageFormat(run)) {
-                        bursts.clear()
-                        return@repeat
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val next = delegate.getOutputFormat()
+                        if (stageRepeatedFormat(run.request, next) || stageFormat(run, next)) {
+                            bursts.clear()
+                            return@repeat
+                        }
                     }
                     abandonOverlap(run, "FORMAT")
                     barrier = index

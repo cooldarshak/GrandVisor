@@ -5053,6 +5053,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_active_recovery_stages_identical_format_before_abandoning(self):
+        source = contents("app/src/main/java/app/grandvisor/CatchUpCodecAdapter.kt")
+        poll = source.split("private fun pollDuringReserve(", 1)[1].split(
+            "override fun dequeueOutputBufferIndex(", 1)[0]
+        self.assertLess(poll.index("stageRepeatedFormat(run.request, next)"),
+                        poll.index('abandonOverlap(run, "FORMAT")'))
+        self.assertIn("stageFormat(run, next)", poll)
+        repeat = source.split("private fun stageRepeatedFormat(", 1)[1].split(
+            "private fun stageFormat(", 1)[0]
+        self.assertIn("!repeatedClearFormat(old, next, adaptiveWidth, adaptiveHeight)", repeat)
+        self.assertIn("beforeFormat = ready.size", repeat)
+
     def test_a125_exact_protected_hls_overlaps_only_the_bounded_camera_body(self):
         hls = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
         capture = hls.split("retainedReplay: FiniteProtectedReplay? = null", 1)[1].split("fun stitchingRoute(", 1)[0]
