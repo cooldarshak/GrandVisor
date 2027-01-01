@@ -5053,6 +5053,16 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_failed_manual_rolling_edit_keeps_untouched_programme(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        proof = state.split("fun incumbentUntouchedByEdit()", 1)[1].split("fun requireRetainedArchiveProgramme", 1)[0]
+        self.assertIn("retainUntilInstall && !retainedInstallAttempted", proof)
+        self.assertIn("stillOwnsRollingVideo()", proof)
+        failure = state.split("val untouchedIncumbent = incumbentUntouchedByEdit()", 1)[1].split(
+            'playback = "FAILED"', 1)[0]
+        self.assertIn("val intactDraft = untouchedIncumbent ||", failure)
+        self.assertIn("!intactDraft && !retainRollingFallback() && !resumeLocalSingleFallback", failure)
+
     def test_a125_transient_upgrade_refund_requires_the_original_projection(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
         route = state.split(

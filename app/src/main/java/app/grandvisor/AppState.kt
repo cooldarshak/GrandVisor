@@ -20446,7 +20446,8 @@ class AppState(
                 retryableFailure = app.grandvisor.tiled.CaptureFailure.from(error).retryable
                 if (startup.sourceDecodersTouched&&!restored)restoreRollingAttempt(startup.hostReplaced)
                 decoderMode = settings.decoderMode
-                val intactDraft = ownsRestoredReplaySource() ||
+                val untouchedIncumbent = incumbentUntouchedByEdit()
+                val intactDraft = untouchedIncumbent || ownsRestoredReplaySource() ||
                     (directorEdit?.committed == false || qualityRefresh) && protectedCompositionHost === host &&
                     protectedRollingScene?.descriptor === previousRollingAtlas
                 if (!intactDraft) singleDecoderFailure = terminalReason
