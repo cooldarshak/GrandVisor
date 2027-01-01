@@ -513,11 +513,13 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             capture(init,1)
             assertEquals(engine.status(group),1L,engine.latestOutputVersion(group))
             val before=requireNotNull(engine.outputWindow(group))
+            assertEquals(1L, before.publicationVersion)
             val next=init.copyOf().also { it[findType(it,"tenc")+12]=0x2a }
             install(labels.first(),next)
             assertThrows(Exception::class.java) { capture(next,2) }
             assertEquals(1L,engine.latestOutputVersion(group))
             val retained=requireNotNull(engine.outputWindow(group))
+            assertEquals(before.publicationVersion, retained.publicationVersion)
             assertArrayEquals(before.initializationSegment,retained.initializationSegment)
             assertArrayEquals(before.fragments.single().mediaFragment,retained.fragments.single().mediaFragment)
             retained.zero()
@@ -530,6 +532,7 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             capture(changed,3)
             assertEquals(3L,engine.latestOutputVersion(group))
             val latest=requireNotNull(engine.outputWindow(group))
+            assertEquals(3L, latest.publicationVersion)
             assertEquals(3L,latest.fragments.single().sequenceNumber)
             ProtectedHevcCmafInitSegmentWriter.requireProtectedSignallingPreserved(
                 changed,latest.initializationSegment,"rotated synthetic metadata")

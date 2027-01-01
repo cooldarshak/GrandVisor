@@ -2191,7 +2191,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("keepingVideoRole = stillOwnsRollingVideo()",release)
         self.assertIn("if (keepingVideoRole) selectedTiles.filter { it !== host } else releaseOwners",release)
         self.assertIn("selectionTransitions.authority().epoch == removalEpoch",rolling)
-        commit=rolling.split("replaceHost = { window ->",1)[1]
+        commit=rolling.split("replaceHost = { (window, scene) ->",1)[1]
         self.assertLess(commit.index("check(observedActiveVideoDecoders == 0)"),commit.index("tiles.removeAll(outgoing"))
         self.assertLess(commit.index("host.feed.installPreparedProtectedPlayback"),commit.index("tiles.removeAll(outgoing"))
         for identity in ("protectedCompositionHost?.feed?.playerOrNull === removalVideo",
@@ -2607,7 +2607,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(!inPlace && !host.feed.publishProtectedComposedOutput(outputWindow, pssh, installedRepresentationId))", state)
         self.assertLess(state.index("if(!inPlace && !host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))"),
                         state.index("rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)"))
-        installed = state.index("rollingPublication.published(it,lastSnapshot?.outputTiming)")
+        installed = state.index("rollingPublication.published(requireNotNull(window.publicationVersion), lastSnapshot?.outputTiming)")
         release = state.index("rollingPublication.coversProgramme(", installed)
         poll = state.index("captureProgramme(programmePosition)", installed)
         self.assertLess(installed, release)
@@ -4643,6 +4643,24 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("captureProgramme(programmePosition)", replay)
         self.assertIn("CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme)", live)
         self.assertIn("prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites", live)
+
+    def test_local_rolling_publication_uses_the_checked_window_and_one_prepared_source(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
+            "private suspend fun acquireLocalCompositionWindow(", 1)[0]
+        acquire = sender.split("private suspend fun acquireLocalCompositionWindow(", 1)[1].split(
+            "private fun startRealF1DashCapture(", 1)[0]
+        self.assertIn("if (window?.publicationVersion == version) acquired = window else window?.zero()", acquire)
+        self.assertIn("rollingPublication.published(requireNotNull(window.publicationVersion)", replay)
+        self.assertNotIn("ProtectedHevcComposedDashPackageBuilder.build(", replay)
+        self.assertEqual(1, replay.count("host.feed.prepareProtectedComposedPlayback("))
+        preflight = replay.split("releaseSources =", 1)[0]
+        self.assertEqual(1, preflight.count("ProtectedHevcSceneGeometry.fromWindow("))
+        self.assertIn("replaceHost = { (window, scene) ->", replay)
+        prepared = replay.split("beforeRelease={ (window) ->", 1)[1]
+        self.assertLess(prepared.index("prepareProtectedComposedPlayback("), prepared.index("preflightPassed = true"))
+        startup = contents("app/src/main/java/app/grandvisor/tiled/ArchiveCompositionStartup.kt")
+        self.assertLess(startup.index("beforeRelease(prepared)"), startup.index("releaseSources()"))
 
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"

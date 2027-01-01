@@ -256,6 +256,8 @@ When a local protected edit retains the installed programme and video owner, pre
 
 During local protected Director preflight, retirement of the original camera request cancels its private acquisition on replay, positioned live and the live edge. The listener stops when each read returns. The installed producer never depends on that listener. The existing ownership, admission, frame and publication checks still apply. This advances A12 07a for protected automatic selection. Protected entry planning still needs the shared A12 07e contract.
 
+Local rolling playback now acquires a detached window only when its captured publication version matches the version selected against the programme clock. This check also covers compatible quality continuations. Copies of the window carry that same version, and replay startup records the installed version directly from the prepared window. Replay validates scene geometry before source release and builds the actual Media3 DASH package once during preflight. The package builder still validates all CMAF and CBCS metadata before the source can be installed. This advances the protected publication part of A12 07e. Rust entry planning and physical timing are still open for this route.
+
 ### Cast preparation and publication after #215
 
 Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.

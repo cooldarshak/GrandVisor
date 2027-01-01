@@ -1309,10 +1309,22 @@ class F1HlsFeedCaptureTest {
         val capture = F1ArchiveFeedCapture("test", "auth", "entitled", network.factory)
         val first = capture.captureAtPosition("hls-next", feeds(2), 100)
         assertNull(first.detail, first.failure)
+        val earlier = requireNotNull(capture.outputWindow("hls-next", shareNative = true))
+        val firstVersion = earlier.publicationVersion
+        assertEquals(1L, firstVersion)
         val second = capture.captureAtPosition("hls-next", feeds(2), 1100)
         assertNull(second.detail, second.failure)
         assertEquals(2, second.capturedFeeds)
         val output = capture.outputWindow("hls-next")!!
+        assertEquals(2L, output.publicationVersion)
+        assertEquals(capture.latestOutputVersion("hls-next"), output.publicationVersion)
+        try {
+            val detached = earlier.detached()
+            try {
+                assertEquals(firstVersion, detached.publicationVersion)
+                assertEquals(listOf(1L), detached.fragments.map { it.sequenceNumber })
+            } finally { detached.zero() }
+        } finally { earlier.zero() }
         assertEquals(2, output.fragments.size)
         assertEquals(listOf(1L, 2L), output.fragments.map { it.sequenceNumber })
         val expectedSizes = fixtureSourceSizes(network, 2)

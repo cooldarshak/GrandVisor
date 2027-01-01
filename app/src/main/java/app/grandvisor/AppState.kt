@@ -783,7 +783,8 @@ class AppState(
                 val result = read()
                 if (result.failure != null || result.capturedFeeds != labels.size || draft.capture.clearOutput != cut.clear)
                     return@withTimeoutOrNull null
-                window = acquireLocalCompositionWindow { draft.capture.outputWindow(draft.group, shareNative = true) }
+                val version = draft.capture.latestOutputVersion(draft.group) ?: return@withTimeoutOrNull null
+                window = acquireLocalCompositionWindow(version) { draft.capture.outputWindow(draft.group, shareNative = true) }
                 result
             } ?: return false
             val output = window ?: return false
@@ -791,7 +792,7 @@ class AppState(
             if (timing.startUs != cut.nextStartUs || timing.endUs <= cut.nextStartUs || !current()) return false
             val after = output.fragments.firstOrNull()?.sourceSizes ?: return false
             if (!CameraReadPolicy.measuredUpgradesOnly(cut.sizes,after,cut.targets)) return false
-            val version = draft.capture.latestOutputVersion(draft.group) ?: return false
+            val version = requireNotNull(output.publicationVersion)
             val layout = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(output, labels.size, clearOutput = cut.clear)
             pssh = draft.capture.widevinePssh()
             if (!tryRollingCropChange(host, labels, layout, output, pssh, cut.clear) {
@@ -18596,6 +18597,10 @@ class AppState(
             message = singleDecoderFailure
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
         }) {
+            data class PreparedWindow(
+                val media: ProtectedHevcLiveComposition.OutputWindow,
+                val layout: app.grandvisor.tiled.ProtectedHevcSceneGeometry.Layout,
+            )
             try {
                 startup.start(
                     preflight = {
@@ -18707,8 +18712,11 @@ class AppState(
                             val durationUs = clockDuration(preflightClock()).takeIf { it > 0L }?.let { Math.multiplyExact(it, 1000L) }
                             if (ArchiveBufferPolicy.ready(snapshot.outputTiming, clockUs, durationUs,
                                     minimumLeadUs = measuredStartupLead.minimumUs(playbackSpeed))) {
-                                prepared = acquireLocalCompositionWindow {
-                                    capture.outputWindow(group, shareNative = true)
+                                val version = capture.latestOutputVersion(group)
+                                if (version != null) {
+                                    prepared = acquireLocalCompositionWindow(version) {
+                                        capture.outputWindow(group, shareNative = true)
+                                    }
                                 }
                             }
                             if (prepared == null) {
@@ -18718,61 +18726,36 @@ class AppState(
                                 if (snapshot.capturedFeeds == 0) kotlinx.coroutines.delay(250L)
                             }
                         }
-                        prepared.also { window ->
-                            try {
+                        val window = prepared
+                        try {
                             if (qualityRefresh && stillOwnsRollingVideo())
                                 declineUnchangedQuality(labels, selectedQualities, window)
                             if (wirelessProtection != null && wirelessProtection == capture.clearOutput)
                                 throw IOException("Wireless playback protection changed during preparation")
                             val licenses = selectedTiles.map { it.feed.sourceStream.licenseUrl }
                             if (!capture.clearOutput && !protectedFeedsShareLicense(licenses)) {
-                                window.zero()
                                 throw app.grandvisor.tiled.PermanentCaptureException("Protected feeds need the same authorised Widevine license endpoint.")
                             }
                             // Video tracks are disabled during preflight, so they may not yet
                             // have requested a license. The composed Media3 source below uses
                             // the host's existing F1 license callback and its preserved PSSH.
                             if (!capture.clearOutput) android.util.Log.i("GrandVisorSingleDecoder", "WIDEVINE_KEYS requestedBy=COMPOSED_PLAYER")
-                            if (selectedTiles.size > 6) {
-                                val expanded = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
+                            val layout = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
                                     window, labels.size, clearOutput = capture.clearOutput)
-                                val proposed = expanded.decoderRequirements(capture.clearOutput, host.feed.usesSoftwareDrm)
+                            }
+                            if (selectedTiles.size > 6) {
+                                val proposed = layout.decoderRequirements(capture.clearOutput, host.feed.usesSoftwareDrm)
                                 val codec = host.feed.requireExtendedProtectedAtlasSupport(proposed)
                                 expandedVerifiedGeometry = proposed
                                 android.util.Log.i("GrandVisorSingleDecoder",
                                     "EXTENDED_HEVC_CAPABILITY_GATE=PASS feeds=${labels.size} coded=" +
                                         "${proposed.width}x${proposed.height} fps=${proposed.frameRate} codec=$codec")
                             }
-                            val pssh = capture.widevinePssh()
-                            try {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    app.grandvisor.tiled.ProtectedHevcComposedDashPackageBuilder.build(
-                                        window, pssh, window.fragments.first().baseDecodeTimeTicks,
-                                        System.currentTimeMillis(), clearOutput = capture.clearOutput,
-                                        validationOnly = true,
-                                    ).let { packaged ->
-                                        try {
-                                            android.util.Log.i("GrandVisorSingleDecoder", "F1_COMPOSITION_PREFLIGHT $evidence " +
-                                                "protection=${capture.protection} picture=${packaged.width}x${packaged.height} " +
-                                                "fragments=${window.fragments.size} manifests=${lastSnapshot?.actualManifests?.values?.distinct()}")
-                                        } finally { packaged.zero() }
-                                    }
-                                }
-                                preflightPassed = true
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                // A seek, feed switch or session exit must interrupt
-                                // validation without misclassifying it as a media
-                                // failure or scheduling an automatic retry.
-                                window.zero()
-                                throw cancelled
-                            } catch (error: Exception) {
-                                window.zero()
-                                throw IOException("Composed source initialization failed: ${DiagnosticRedaction.redact(error.message.orEmpty()).take(180)}")
-                            } finally { pssh?.fill(0) }
-                            } catch (failure: Throwable) {
-                                window.zero()
-                                throw failure
-                            }
+                            PreparedWindow(window, layout)
+                        } catch (failure: Throwable) {
+                            window.zero()
+                            throw failure
                         }
                     },
                     releaseSources = {
@@ -18874,7 +18857,7 @@ class AppState(
                         } else if (releaseResults.any { !it } || remaining != 0)
                             throw IOException("Source video decoder release was not confirmed")
                     },
-                    replaceHost = { window ->
+                    replaceHost = { (window, scene) ->
                         validateSelection()
                         if (keepingVideoRole && !stillOwnsRollingVideo())
                             throw IOException("Retained rolling video owner changed before installation")
@@ -18964,9 +18947,7 @@ class AppState(
                             if (it !== audioMaster || movingProgramme == null && !wirelessPreparation)
                                 it.feed.playerOrNull?.playWhenReady = false
                         }
-                        val scene = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
-                            window, labels.size, clearOutput = capture.clearOutput)
-                        // The scene is validated here, but DO NOT publish it to
+                        // The scene was validated in preflight. Do not publish it to
                         // Compose until the decoder host and its playback surface
                         // have been registered below. Otherwise the old per-tile
                         // PlayerView can display the entire raw 1920x2176 atlas.
@@ -19046,7 +19027,7 @@ class AppState(
                         composedArchiveOriginMs = nextArchiveOrigin
                         composedLiveProgrammeClock = liveProgrammeClock
                         composedArchiveFillingBuffer = true
-                        capture.latestOutputVersion(group)?.let { rollingPublication.published(it,lastSnapshot?.outputTiming) }
+                        rollingPublication.published(requireNotNull(window.publicationVersion), lastSnapshot?.outputTiming)
                         planRHostInstalledAtMs=planRInstalledAt;planRHostGeneration++
                         archiveCompositionStarting = false
                         showProtectedCompositionPresentation(host, selectedTiles,
@@ -19080,23 +19061,38 @@ class AppState(
                                 "hostRegistered=true view=FULL_CANVAS windowMapping=SOURCE_RECTS")
                     },
                     restoreSources = ::restoreRollingAttempt,
-                    dispose = { window ->
+                    dispose = { preparedWindow ->
                         val playback = preparedProtected.also { preparedProtected = null }
-                        try { playback?.close() } finally { window.zero() }
+                        try { playback?.close() } finally { preparedWindow.media.zero() }
                     },
                     validatePrepared = ::validateSelection,
-                    beforeRelease={window->
+                    beforeRelease={ (window) ->
                         var detached:ProtectedHevcLiveComposition.OutputWindow?=null
                         val pssh=capture.widevinePssh()
                         try{
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){detached=window.detached()}
                             validateSelection()
                             val owned=requireNotNull(detached);detached=null
-                            preparedProtected=host.feed.prepareProtectedComposedPlayback(owned,pssh,capture.clearOutput)
+                            // The actual publisher validates every CMAF fragment
+                            // before attaching its decoder-free Media3 source.
+                            // Build that package once while the incumbent owns playback.
+                            preparedProtected = try {
+                                host.feed.prepareProtectedComposedPlayback(owned, pssh, capture.clearOutput)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                throw IOException("Composed source initialization failed: ${DiagnosticRedaction.redact(error.message.orEmpty()).take(180)}")
+                            }
                             if (directorEdit != null || qualityRefresh) requireNotNull(preparedProtected?.timeline) {
                                 "Protected Director needs a prepared replacement timeline"
                             }
                             validateSelection()
+                            preflightPassed = true
+                            val first = window.fragments.first()
+                            android.util.Log.i("GrandVisorSingleDecoder", "F1_COMPOSITION_PREFLIGHT $evidence " +
+                                "protection=${capture.protection} picture=${first.width}x${first.height} " +
+                                "fragments=${window.fragments.size} manifests=${lastSnapshot?.actualManifests?.values?.distinct()} " +
+                                "outputVersion=${window.publicationVersion} stage=MEDIA_SOURCE_READY")
                         }finally{detached?.zero();pssh?.fill(0)}
                     },
                 )
@@ -19358,7 +19354,7 @@ class AppState(
                     snapshot.failure?.takeUnless { it.retryable }?.let { throw IOException(it.reason) }
                     val outputVersion = writer.latestOutputVersion(writerGroup)
                     val updatedWindow = if (rollingPublication.shouldPublish(outputVersion))
-                        acquireLocalCompositionWindow {
+                        acquireLocalCompositionWindow(requireNotNull(outputVersion)) {
                             writer.outputWindow(writerGroup, shareNative = true)
                         } else null
                     updatedWindow?.let { updated ->
@@ -19643,12 +19639,14 @@ class AppState(
      * acquisition stage: direct DASH DataSource requests only, never an extra player or decoder.
      */
     private suspend fun acquireLocalCompositionWindow(
+        version: Long,
         read: () -> ProtectedHevcLiveComposition.OutputWindow?
     ): ProtectedHevcLiveComposition.OutputWindow? {
         var acquired: ProtectedHevcLiveComposition.OutputWindow? = null
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                acquired = read()
+                val window = read()
+                if (window?.publicationVersion == version) acquired = window else window?.zero()
             }
             return acquired
         } catch (failure: Throwable) {
@@ -19988,7 +19986,7 @@ class AppState(
                 val sourceOrigin = if (alternate == null) capture.publishedLiveSuccessorOriginMs
                     else cropClock?.dashPublicationOriginMs
                 val outputWindow = if (publication.shouldPublish(latestOutputVersion))
-                    acquireLocalCompositionWindow {
+                    acquireLocalCompositionWindow(requireNotNull(latestOutputVersion)) {
                         ProtectedHevcLiveComposition.outputWindow(writerGroup, shareNative = true)
                     } else null
                 if (outputWindow != null) {

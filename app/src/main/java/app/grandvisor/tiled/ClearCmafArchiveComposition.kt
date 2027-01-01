@@ -331,7 +331,8 @@ internal class ClearCmafArchiveComposition(
         val retained = ArrayList<ProtectedHevcLiveComposition.OutputFragment>(history.size)
         try {
             history.forEach { fragment -> retained += if (shareNative) fragment.detached() else fragment.legacyDetached() }
-            ProtectedHevcLiveComposition.OutputWindow(init, retained, geometry)
+            val version = retained.lastOrNull()?.let { fragment -> fragment.sequenceNumber - firstSequence + 1L }
+            ProtectedHevcLiveComposition.OutputWindow(init, retained, geometry, version)
         } catch (failure: Throwable) {
             init.fill(0); retained.forEach { fragment -> fragment.zero() }; throw failure
         }

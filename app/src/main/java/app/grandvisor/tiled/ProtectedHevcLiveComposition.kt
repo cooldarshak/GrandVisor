@@ -83,6 +83,7 @@ internal object ProtectedHevcLiveComposition {
         val initializationSegment: ByteArray,
         val fragments: List<OutputFragment>,
         val sourceGeometry: SourceGeometry? = null,
+        val publicationVersion: Long? = null,
     ) {
         /** Only the startup handoff needs a second owner: its startup
          * coordinator unconditionally clears the preflight-owned window. */
@@ -91,7 +92,7 @@ internal object ProtectedHevcLiveComposition {
             val retained = ArrayList<OutputFragment>(fragments.size)
             try {
                 fragments.forEach { retained += it.detached() }
-                return OutputWindow(initialization, retained, sourceGeometry)
+                return copy(initializationSegment = initialization, fragments = retained)
             } catch (failure: Throwable) {
                 initialization.fill(0)
                 retained.forEach(OutputFragment::zero)
@@ -1356,7 +1357,7 @@ internal object ProtectedHevcLiveComposition {
                 retained += if (shareNative) fragment.detached()
                     else fragment.legacyDetached()
             }
-            return OutputWindow(initialization, retained, session.sourceGeometry)
+            return OutputWindow(initialization, retained, session.sourceGeometry, session.composedFragments)
         } catch (failure: Throwable) {
             initialization.fill(0)
             retained.forEach(OutputFragment::zero)
