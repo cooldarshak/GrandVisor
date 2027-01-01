@@ -14,6 +14,16 @@ internal class CameraPublication(
             request.route in setOf(CameraPlaybackOwner.GRANDVISOR_CAST,CameraPlaybackOwner.GOOGLE_CAST)
     }?.sorted().orEmpty()
     private var directorMotion: org.json.JSONObject? = null
+    private var protectedRead: Pair<Long, app.grandvisor.tiled.F1DashFeedCapture.SourceRead>? = null
+
+    fun bindProtectedDashRead(version: Long, read: app.grandvisor.tiled.F1DashFeedCapture.SourceRead) {
+        if (read.beginNs >= request.signal && read.endNs >= read.beginNs) protectedRead = version to read
+    }
+
+    fun protectedDashRead(): org.json.JSONObject? = protectedRead?.let { (version, read) ->
+        org.json.JSONObject().put("outputVersion",version).put("lane",read.lane).put("requestId",read.requestId)
+            .put("bytes",read.bytes).put("beginNs",read.beginNs).put("endNs",read.endNs)
+    }
 
     fun takeNaturalDirectorMotion(): org.json.JSONObject? = directorMotion.also { directorMotion = null }
 

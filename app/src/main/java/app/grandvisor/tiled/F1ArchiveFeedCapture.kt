@@ -319,6 +319,9 @@ internal class F1ArchiveFeedCapture(
     fun stitchingRoute(group: String): String = if (usingHls) hls.stitchingRoute(group)
         else ProtectedHevcLiveComposition.stitchingRoute(group)
 
+    internal fun protectedDashSourceRead(group: String, version: Long, lane: Int): F1DashFeedCapture.SourceRead? =
+        if (usingHls) null else dash.sourceRead(group,version,lane)
+
     fun latestOutputVersion(group: String): Long? =
         if (usingHls) hls.latestOutputVersion(group)
         else ProtectedHevcLiveComposition.latestOutputVersion(group)

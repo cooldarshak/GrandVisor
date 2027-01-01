@@ -233,6 +233,24 @@ class Qualification(unittest.TestCase):
             report["protectedRolling"][field] = original
         self.assertEqual("UNVERIFIED", assess(row, secure=True, remote=True)["protectedRolling"]["status"])
 
+    def test_protected_source_receipt_only_describes_the_matching_output_version(self):
+        row = dict(attempt(320_000_000), arm="COLD")
+        tap = row["report"]["tapMonotonicNs"]
+        receipt = dict(intent=row["intent"], revision=9, epoch=2,
+            firstNs=tap+30, secondNs=tap+40, firstPtsUs=30, secondPtsUs=40, decoderCount=1,
+            audio="ADVANCING", scope="PROTECTED_ROLLING_SUBMISSION", outputVersion=7)
+        source = dict(outputVersion=7, lane=1, requestId=14, bytes=1024, beginNs=tap+1, endNs=tap+20)
+        receipt["sourceRead"] = source
+        row["report"]["protectedRolling"] = receipt
+        result = assess(row, secure=True)
+        self.assertEqual(source, result["protectedRolling"]["sourceRead"])
+        self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
+        for key, invalid in (("outputVersion", 6), ("beginNs", tap-1), ("endNs", tap+31), ("requestId", True)):
+            original = source[key]
+            source[key] = invalid
+            self.assertNotIn("sourceRead", assess(row, secure=True)["protectedRolling"])
+            source[key] = original
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

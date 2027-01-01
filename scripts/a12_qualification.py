@@ -289,7 +289,16 @@ def protected_rolling_submission(row, report, same, secure, remote):
             or not 0 < tap <= first < second or not pts < next_pts
             or audio not in ("ADVANCING", "UNVERIFIED", "OWNER_CHANGED", "NOT_PLAYING", "DISRUPTION", "NO_PROGRESS")):
         return {"status": "UNVERIFIED"}
-    return dict(status="OBSERVED_SUBMISSION", elapsedNs=second-tap, audio=audio)
+    result = dict(status="OBSERVED_SUBMISSION", elapsedNs=second-tap, audio=audio)
+    source = receipt.get("sourceRead")
+    if isinstance(source, dict) and exceeds(receipt, "outputVersion"):
+        lane, began, finished = (source.get(k) for k in ("lane", "beginNs", "endNs"))
+        if (exact(source.get("outputVersion"), receipt["outputVersion"]) and ns(lane) and 0 < lane < 10
+                and exceeds(source, "requestId") and exceeds(source, "bytes")
+                and ns(began) and ns(finished) and tap <= began <= finished <= first):
+            result["sourceRead"] = {key: source[key] for key in
+                                    ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs")}
+    return result
 
 
 def cold_lane_submitted(row, report, read_history, tap, end):

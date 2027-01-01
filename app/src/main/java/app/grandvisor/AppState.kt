@@ -381,7 +381,7 @@ class AppState(
                                     else -> ProgrammeSinkTrace.verdict(before.sink, after.sink)
                                 }
                                 selectionTrace?.recordProtectedRolling(request.id,revision,generation,
-                                    priorSwapNs,submitted.swapNs,pts,frame.ptsUs,audio)
+                                    priorSwapNs,submitted.swapNs,pts,frame.ptsUs,audio,binding.protectedDashRead())
                                 android.util.Log.i("PitwallPlayback", "A12_PROTECTED_CAMERA_CONTINUITY " +
                                     "intent=${request.id} revision=$revision video=ADVANCING decoderCount=1 " +
                                     "audio=$audio scope=MEDIA3_SINK_AND_EGL_SUBMISSION")
@@ -956,6 +956,7 @@ class AppState(
         outputVersion: Long? = null,
         rollingCut: CameraDecision.RollingCut? = null,
         submittedAtlas: app.grandvisor.scene.InstalledAtlasDescriptor? = null,
+        dashReceipt: ((Long, Int) -> F1DashFeedCapture.SourceRead?)? = null,
     ): app.grandvisor.scene.InstalledAtlasDescriptor {
         check(mapping.matches(selected.map{it.id to it.feed.sourceStream.profileLabel})) {
             "Rolling selection owner changed before publication"
@@ -981,7 +982,17 @@ class AppState(
                     !edit.matches(edit.request.content,hudClockEpoch,selected.map { it.channel },null)) return@takeIf false
                 if (rollingCut == null) edit.request.stageRevision(descriptor.sourceRevision, remote=false)
                 else outputVersion != null && edit.request.stageRollingRevision(descriptor.sourceRevision, rollingCut, outputVersion)
-            }?.also { expirePublication(it, localCameraReceiptTimeoutMs, descriptor.sourceRevision) }
+            }?.also { edit ->
+                val mask = edit.request.requiredMask
+                if (DiagnosticLogs.recording && outputVersion != null && dashReceipt != null &&
+                    java.lang.Long.bitCount(mask) == 1) {
+                    val lane = java.lang.Long.numberOfTrailingZeros(mask)
+                    dashReceipt(outputVersion,lane)?.let {
+                        edit.bindProtectedDashRead(outputVersion,it)
+                    }
+                }
+                expirePublication(edit, localCameraReceiptTimeoutMs, descriptor.sourceRevision)
+            }
         }
         selectionTransitions.publishInstalled(binding)
         return descriptor
@@ -19181,7 +19192,9 @@ class AppState(
                             check(ownsProgramme())
                             if (drewCamera && request.ownsRollingCut(rollingCut, version)) {
                                 publishInstalledRollingScene(oldVideo, labels, layout, selectedTiles,
-                                    rollingTileBinding, selectedQualities, localPublication, version, rollingCut, submittedAtlas = replacement)
+                                    rollingTileBinding, selectedQualities, localPublication, version, rollingCut,
+                                    submittedAtlas = replacement,
+                                    dashReceipt = { version, lane -> capture.protectedDashSourceRead(group,version,lane) })
                                 directorDraft.forEach { tiles.add(it); raise(it) }
                                 directorEdit?.committed = true
                                 committed = true
@@ -20115,7 +20128,8 @@ class AppState(
                         recordProtectedRenditions(labels, window)
                         if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                         val installed = publishInstalledRollingScene(host.feed, labels, scene, selectedTiles,
-                            rollingTileBinding, selectedQualities, localPublication, outputVersion, rollingCut)
+                            rollingTileBinding, selectedQualities, localPublication, outputVersion, rollingCut,
+                            dashReceipt = { version, lane -> capture.protectedDashSourceRead(group,version,lane) })
                         recordReplayBoundary(host.feed, installed.codecFormatId, lastSnapshot?.outputTiming,
                             lastSnapshot?.actualManifests?.values?.toSet()?.singleOrNull())
                         installedRepresentationId = installed.codecFormatId
@@ -21408,7 +21422,10 @@ class AppState(
                             if (suppressedLiveProgramme == null)
                                 installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
                                     rollingTileBinding, liveQualities, localPublication, outputVersion, rollingCut,
-                                    submittedAtlas = submittedAtlas).codecFormatId
+                                    submittedAtlas = submittedAtlas,
+                                    dashReceipt = { version, lane ->
+                                        if (alternate == null) capture.sourceRead(group,version,lane) else null
+                                    }).codecFormatId
                             composedPlaybackStarted = true
                             if (compositionHandoffOwner === capture) compositionHandoffOwner = null
                             prepareLivePrefixes.set(false)

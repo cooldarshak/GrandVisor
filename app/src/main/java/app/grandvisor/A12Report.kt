@@ -182,8 +182,10 @@ internal object A12Report {
         val same = id > 0 && report.optLong("intent",-1) == id && report.optLong("id",-1) == id &&
             timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
-            .put("protectedRolling",report.optJSONObject("protectedRolling")?.select(
-                "intent revision epoch firstNs secondNs firstPtsUs secondPtsUs decoderCount audio scope"))
+            .put("protectedRolling",report.optJSONObject("protectedRolling")?.let { rolling ->
+                rolling.select("intent revision epoch firstNs secondNs firstPtsUs secondPtsUs decoderCount audio scope outputVersion")
+                    .put("sourceRead",rolling.optJSONObject("sourceRead")?.select("outputVersion lane requestId bytes beginNs endNs"))
+            })
             .put("naturalSignal",report.optJSONObject("a6")?.optJSONObject("naturalSignal")
                 ?.select("intent detectedNs drivers"))
             .put("removal",report.optJSONObject("removal")?.let { receipt ->

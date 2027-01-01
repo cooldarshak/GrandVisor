@@ -56,6 +56,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                    /** A complete first moof/mdat was framed in a read which
                     * preceded more response bytes. No sample or decoder proof. */
                    internal val firstUnitBytesBeforeTail: Int? = null) {
+        internal var observedRequest: Long? = null
         internal fun closeCharge() { charge?.close() }
         internal fun transferCharge(owner: Any): Boolean {
             charge ?: return false
@@ -325,7 +326,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                     traceId, framing?.firstFramedMediaEnd?.takeIf {
                         firstUnitObservedAtBodyBytes?.let { observed -> observed < bytes.size } == true
                     })
-                    .also { returned = bytes }
+                    .also {
+                        if (validateContainerFraming && copied == 0L && exact)
+                            it.observedRequest = (source as? app.grandvisor.OriginRecoveryDataSource)?.observedMediaRequest()
+                        returned = bytes
+                    }
             }
             if (size > limit) throw PermanentCaptureException("CMAF response exceeds its capture limit")
             if(length!=C.LENGTH_UNSET.toLong()&&size>=0L&&size!=length)

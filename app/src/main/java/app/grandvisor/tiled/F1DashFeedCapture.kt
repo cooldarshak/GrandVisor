@@ -202,6 +202,14 @@ internal class F1DashFeedCapture(
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
     private val initializationByLabel = java.util.concurrent.ConcurrentHashMap<String, InitState>()
     @Volatile private var latestWidevinePssh: ByteArray? = null
+    internal data class SourceRead(val lane: Int, val requestId: Long, val bytes: Int,
+                                   val beginNs: Long, val endNs: Long)
+    private data class PublishedReads(val group: String, val version: Long, val reads: List<SourceRead>)
+    @Volatile private var publishedReads: PublishedReads? = null
+
+    internal fun sourceRead(group: String, version: Long, lane: Int): SourceRead? =
+        publishedReads?.takeIf { it.group == group && it.version == version }?.reads?.singleOrNull { it.lane == lane }
+
     private var lastCapturedSegmentStartUs: Long? = null
     internal var finiteReplaySuccessorReady = false
         private set
@@ -517,6 +525,8 @@ internal class F1DashFeedCapture(
         val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
         val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(feeds.size)
         val reusedSources = BooleanArray(feeds.size)
+        val sourceReads = if (app.grandvisor.DiagnosticLogs.recording) arrayOfNulls<SourceRead>(feeds.size) else null
+        val priorReadVersion = if (sourceReads != null) ProtectedHevcLiveComposition.latestOutputVersion(group) ?: 0L else 0L
         val sourceKeys = if (rollingSources != null && handoffNetwork.known) aligned.mapIndexed { i, selected ->
             val feed = feeds[i]
             val media = feed.index.getSegmentUrl(selected.number)
@@ -668,11 +678,15 @@ internal class F1DashFeedCapture(
                                     firstUnitPreparation = task
                                     task.start()
                                 }
+                            val beginNs = if (sourceReads != null) System.nanoTime() else 0L
                             val response = reader.read(request, MAX_MEDIA_FRAGMENT_BYTES, verifyEnd = true,
                                 cacheMetadata = key != null, validateContainerFraming = true,
                                 programmeSegmentGroup = archive, protectedPrefix = inspectBeforeEnd,
                                 onFramedProtectedUnit = offerFirstUnit)
                             owned[index] = response.bytes
+                            if (sourceReads != null) response.observedRequest?.let { requestId ->
+                                sourceReads[index] = SourceRead(index, requestId, response.bytes.size, beginNs, System.nanoTime())
+                            }
                             firstUnitBeforeTail[index] = response.firstUnitBytesBeforeTail != null
                             if (response.bytes.size < 8)
                                 throw PermanentCaptureException("${feed.feed.label}: media fragment is too small to contain a CMAF box")
@@ -758,6 +772,9 @@ internal class F1DashFeedCapture(
                     owner[kotlinx.coroutines.Job]?.isActive!=false
                 }
                 coroutineContext.ensureActive()
+                publishedReads = ProtectedHevcLiveComposition.latestOutputVersion(group)?.takeIf { it > priorReadVersion }?.let { version ->
+                    sourceReads?.let { reads -> PublishedReads(group, version, reads.filterNotNull()) }
+                }
                 rollingSources?.publishVerified(sourceKeys.mapIndexedNotNull { index, key ->
                     handoffBodies[index]?.let { key to it }
                 }, handoffNetwork)
@@ -815,6 +832,7 @@ internal class F1DashFeedCapture(
         actualProtocols.clear()
         advertised.clear()
         lastCapturedSegmentStartUs = null
+        publishedReads = null
         finiteReplaySuccessorReady = false
         publishedLiveSuccessorOriginMs = null
         liveEdgeSuccessorTiming = null

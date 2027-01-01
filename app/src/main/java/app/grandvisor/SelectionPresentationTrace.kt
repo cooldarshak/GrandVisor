@@ -157,13 +157,15 @@ internal class SelectionPresentationTrace(
 
     @Synchronized fun recordProtectedRolling(request: Long, revision: Long, epoch: Long,
                                              firstNs: Long, secondNs: Long, firstPtsUs: Long, secondPtsUs: Long,
-                                             audio: String) {
+                                             audio: String, sourceRead: JSONObject?) {
         if (coordinatorIntent != request || route != "SECURE" || firstNs < startNs ||
             secondNs <= firstNs || secondPtsUs <= firstPtsUs || protectedRollingSubmission != null) return
         protectedRollingSubmission = JSONObject().put("intent",id).put("revision",revision).put("epoch",epoch)
             .put("firstNs",firstNs).put("secondNs",secondNs).put("firstPtsUs",firstPtsUs)
             .put("secondPtsUs",secondPtsUs).put("decoderCount",1).put("audio",audio)
             .put("scope","PROTECTED_ROLLING_SUBMISSION")
+            .put("outputVersion",sourceRead?.optLong("outputVersion"))
+            .put("sourceRead",sourceRead?.takeIf { it.optLong("endNs",Long.MAX_VALUE) <= firstNs })
     }
 
     private var cameraQueue: JSONObject? = null
