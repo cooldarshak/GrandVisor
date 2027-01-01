@@ -152,6 +152,20 @@ internal class SelectionPresentationTrace(
             .put("unclaimedRearm",rearm).put("beginFromIntentUs",(beginNs-startNs)/1000)
             .put("elapsedUs",(endNs-beginNs)/1000).put("budgetMs",budgetMs).put("outcome",outcome))
     }
+    var coordinatorIntent: Long? = null
+    private var protectedRollingSubmission: JSONObject? = null
+
+    @Synchronized fun recordProtectedRolling(request: Long, revision: Long, epoch: Long,
+                                             firstNs: Long, secondNs: Long, firstPtsUs: Long, secondPtsUs: Long,
+                                             audio: String) {
+        if (coordinatorIntent != request || route != "SECURE" || firstNs < startNs ||
+            secondNs <= firstNs || secondPtsUs <= firstPtsUs || protectedRollingSubmission != null) return
+        protectedRollingSubmission = JSONObject().put("intent",id).put("revision",revision).put("epoch",epoch)
+            .put("firstNs",firstNs).put("secondNs",secondNs).put("firstPtsUs",firstPtsUs)
+            .put("secondPtsUs",secondPtsUs).put("decoderCount",1).put("audio",audio)
+            .put("scope","PROTECTED_ROLLING_SUBMISSION")
+    }
+
     private var cameraQueue: JSONObject? = null
     @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?,
                                         resumedNs: Long, networkRead: CameraDecision.NetworkRead?) {
@@ -555,6 +569,7 @@ internal class SelectionPresentationTrace(
             .put("switchTiming",switchTiming.snapshot())
             .put("uiWindow",windowTiming.snapshot())
             .put("cameraQueue",cameraQueue ?: JSONObject.NULL)
+            .put("protectedRolling",protectedRollingSubmission)
             .put("cameraPreparation",org.json.JSONArray((0 until cameraGroups.length()).map { cameraGroups.getJSONObject(it) }))
             .put("warmedMetadataConsumption",warmedMetadataConsumption?:JSONObject.NULL)
             .put("verifiedPickerOutput",pickerOutput?:JSONObject.NULL)

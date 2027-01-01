@@ -213,6 +213,26 @@ class Qualification(unittest.TestCase):
         report["reads"][-1]["bytes"] = 11
         self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
 
+    def test_protected_rolling_submission_never_becomes_physical_or_cold_evidence(self):
+        row = dict(attempt(320_000_000), arm="COLD")
+        report = row["report"]
+        tap = report["tapMonotonicNs"]
+        report["frameEvidenceScope"] = "UNVERIFIED"
+        report["protectedRolling"] = dict(intent=row["intent"], revision=9, epoch=2,
+            firstNs=tap+10, secondNs=tap+20, firstPtsUs=30, secondPtsUs=40, decoderCount=1,
+            audio="ADVANCING", scope="PROTECTED_ROLLING_SUBMISSION")
+        result = assess(row, secure=True, live=True)
+        self.assertEqual("OBSERVED_SUBMISSION", result["protectedRolling"]["status"])
+        self.assertEqual("ADVANCING", result["protectedRolling"]["audio"])
+        self.assertIsNone(result["elapsedNs"])
+        self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
+        for field, value in (("intent", 99), ("revision", 0), ("secondPtsUs", 29), ("decoderCount", True), ("firstNs", tap-1)):
+            original = report["protectedRolling"][field]
+            report["protectedRolling"][field] = value
+            self.assertEqual("UNVERIFIED", assess(row, secure=True)["protectedRolling"]["status"])
+            report["protectedRolling"][field] = original
+        self.assertEqual("UNVERIFIED", assess(row, secure=True, remote=True)["protectedRolling"]["status"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

@@ -273,6 +273,25 @@ def progressive_delivery(row, report, same, remote, secure=False, live=False):
     return measured if measured == claim else "INVALID_PROGRESSIVE_EVIDENCE"
 
 
+def protected_rolling_submission(row, report, same, secure, remote):
+    receipt = report.get("protectedRolling")
+    if receipt is None:
+        return None
+    if not same or not secure or remote or not isinstance(receipt, dict):
+        return {"status": "UNVERIFIED"}
+    tap = report.get("tapMonotonicNs")
+    first, second, pts, next_pts = (receipt.get(k) for k in ("firstNs", "secondNs", "firstPtsUs", "secondPtsUs"))
+    audio = receipt.get("audio")
+    if (receipt.get("scope") != "PROTECTED_ROLLING_SUBMISSION"
+            or not exact(receipt.get("intent"), row["intent"]) or not exact(receipt.get("decoderCount"), 1)
+            or not exceeds(receipt, "revision") or not ns(receipt.get("epoch"))
+            or not all(map(ns, (tap, first, second, pts, next_pts)))
+            or not 0 < tap <= first < second or not pts < next_pts
+            or audio not in ("ADVANCING", "UNVERIFIED", "OWNER_CHANGED", "NOT_PLAYING", "DISRUPTION", "NO_PROGRESS")):
+        return {"status": "UNVERIFIED"}
+    return dict(status="OBSERVED_SUBMISSION", elapsedNs=second-tap, audio=audio)
+
+
 def cold_lane_submitted(row, report, read_history, tap, end):
     """Bind a fresh local body or consumed prefix to the accepted decoder submission."""
     queue, at_intent = report.get("cameraQueue"), report.get("atIntent")
@@ -454,6 +473,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 traceLoss=dict(evicted=report.get("evicted") is True, dropped=report.get("dropped"),
                                readersTruncated=report.get("progressiveTruncated") is True),
                 progressiveDelivery=progressive_delivery(row, report, same, remote, secure, live),
+                protectedRolling=protected_rolling_submission(row, report, same, secure, remote),
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),

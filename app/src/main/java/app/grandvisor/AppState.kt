@@ -356,6 +356,7 @@ class AppState(
                 kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) {
                     var after = maxOf(request.signal,correlation.latestSubmittedFrame()?.latchNs ?: 0L)
                     var prior: Long? = null
+                    var priorSwapNs = 0L
                     while (owns()) {
                         val submitted = correlation.awaitTimedSubmissionAfter(after,generation) ?: break
                         val frame = submitted.identity
@@ -379,6 +380,8 @@ class AppState(
                                         before.audioTrackEvents != after.audioTrackEvents -> "DISRUPTION"
                                     else -> ProgrammeSinkTrace.verdict(before.sink, after.sink)
                                 }
+                                selectionTrace?.recordProtectedRolling(request.id,revision,generation,
+                                    priorSwapNs,submitted.swapNs,pts,frame.ptsUs,audio)
                                 android.util.Log.i("PitwallPlayback", "A12_PROTECTED_CAMERA_CONTINUITY " +
                                     "intent=${request.id} revision=$revision video=ADVANCING decoderCount=1 " +
                                     "audio=$audio scope=MEDIA3_SINK_AND_EGL_SUBMISSION")
@@ -386,6 +389,7 @@ class AppState(
                             break
                         }
                         prior = frame.ptsUs
+                        priorSwapNs = submitted.swapNs
                     }
                 }
             } finally {
@@ -14572,6 +14576,7 @@ class AppState(
         val remote = if (trace.route == "SENDER_ONLY" && (castingActive || castPlaybackHandedOff))
             receiverIdentity()?.let { ReceiverObservation(trace,it,channels.toList()) } else null
         receiverObservation = remote
+        trace.coordinatorIntent = cameraBinding?.request?.id
         trace.preparation = settings.cameraLevel.name
         trace.speedAtIntent = playbackSpeed
         CameraCoordinator.begin(trace,hudClockEpoch,labels.toList(),tiles.map { it.feed.sourceStream.profileLabel },
