@@ -3,6 +3,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastRecoveryPolicyTest {
+    @Test fun archiveDispatchRemainsWithinTheValidatedSuffix() {
+        assertEquals(1000L, CastRecoveryPolicy.validatedArchivePosition(1000L, 1000L, 3000L))
+        assertEquals(2999L, CastRecoveryPolicy.validatedArchivePosition(1000L, 2999L, 3000L))
+        assertNull(CastRecoveryPolicy.validatedArchivePosition(1000L, 999L, 3000L))
+        assertNull(CastRecoveryPolicy.validatedArchivePosition(1000L, 3000L, 3000L))
+        assertNull(CastRecoveryPolicy.validatedArchivePosition(-1L, 1000L, 3000L))
+    }
+
     @Test fun googleCastRejectsKnownUnsupportedSourcesBeforeReplacingTheDestination() {
         fun blocked(verifiedClear: Boolean = false, live: Boolean = false,
                     protected: Boolean = false, candidate: Boolean = false, presentation: Boolean = false) =

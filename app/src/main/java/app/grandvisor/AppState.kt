@@ -3739,10 +3739,9 @@ class AppState(
     private fun loadLocalCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay, scene: VideoScene, nextLoadId: String,
         previousLoadId: String?, content: Long, programme: Int?,
-        cameraEdit: CameraPublication?,
+        cameraEdit: CameraPublication?, time: Long,
     ) {
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
-        val time = castFramePositionMs.coerceAtLeast(0L)
         val holdAudio = !castPlaybackHandedOff
         val body = pairedArchiveLoadBody(relay, scene, time, nextLoadId, previousLoadId, content, programme)
         val publication = cameraEdit?.takeIf {
@@ -3750,6 +3749,8 @@ class AppState(
                 pendingReceiverCameraAddition(CameraPlaybackOwner.GRANDVISOR_CAST) === it &&
                 matchesPublishedLanes(scene, relay.session.sourceLabels)
         }
+        if (cameraEdit != null && publication == null)
+            throw IOException("The paired archive entry changed before the camera replacement")
         val revision = publication?.let { ++retainedLayoutSerial }
         if (revision != null) body.getJSONObject("metadata").getJSONObject("custom").put("pitwallCameraMotion", true)
         fun send() = link.sendPlaybackLoad(body, playing, preserveOnBackpressure = publication != null)
@@ -4988,9 +4989,11 @@ class AppState(
                         timelineReady.await()
                         if (originalConnection?.canPrepareReplay == true && previousPairedArchive != null &&
                             archiveProgramme != null && ownsPreparation() && ownsArchiveIncumbent()) {
-                            val body = pairedArchiveLoadBody(requireNotNull(relay), null, castFramePositionMs.coerceAtLeast(0L),
-                                pairedLoadId, previousPairedArchive, archiveContent, archiveProgramme)
-                            pairedPreparationSent = originalConnection.sendReplayPreparation(body)
+                            CastRecoveryPolicy.validatedArchivePosition(relayPosition, castFramePositionMs, session.durationUs / 1000L)?.let { position ->
+                                val body = pairedArchiveLoadBody(requireNotNull(relay), null, position,
+                                    pairedLoadId, previousPairedArchive, archiveContent, archiveProgramme)
+                                pairedPreparationSent = originalConnection.sendReplayPreparation(body)
+                            }
                         }
                         finishedNs
                     }
@@ -5038,6 +5041,9 @@ class AppState(
                     castPickerOpen = true
                     throw IOException("The TV is still playing. Allow video-only Cast or change the timing overlays before retrying.")
                 }
+                val entryPosition = CastRecoveryPolicy.validatedArchivePosition(
+                    relayPosition, castFramePositionMs, session.durationUs / 1000L
+                ) ?: throw IOException("The playback position left the validated archive window. Retry the camera change.")
                 castResources.ensureReplacementCapacity()
                 // Retain the incumbent until all prerequisites and authority
                 // checks have passed. The prepared relay still owns no output.
@@ -5051,7 +5057,7 @@ class AppState(
                 retirementWatch?.cancel()
                 if (localChosen) {
                     loadLocalCastMedia(requireNotNull(relay), requireNotNull(layout), pairedLoadId,
-                        previousPairedArchive, archiveContent, archiveProgramme, cameraEdit = cameraEdit)
+                        previousPairedArchive, archiveContent, archiveProgramme, cameraEdit = cameraEdit, time = entryPosition)
                     pairedLoadSent = true
                 }
                 val incumbentGoogleRelay = castRelay?.takeIf {
@@ -5070,7 +5076,8 @@ class AppState(
                     castStatus = "Waiting for the TV's first rendered frame…"; message = castStatus
                     startCastSceneUpdates(requireNotNull(relay))
                 } else loadGoogleCastMedia(requireNotNull(relay), layout, nextLoadId = pairedLoadId,
-                    replacingLoad = previousGoogleLoad, cameraEdit = cameraEdit, incumbentRelay = incumbentGoogleRelay)
+                    replacingLoad = previousGoogleLoad, cameraEdit = cameraEdit, incumbentRelay = incumbentGoogleRelay,
+                    validatedPositionMs = entryPosition)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 if (relay != null && castRelay === relay) releaseCastRelay()
                 castResources.closeArchiveSession(relay)
@@ -5394,6 +5401,7 @@ class AppState(
         replacingLoad: String? = null,
         cameraEdit: CameraPublication? = null,
         incumbentRelay: app.grandvisor.cast.SceneCastRelay? = null,
+        validatedPositionMs: Long? = null,
     ) {
         val client = googleCastRemoteClient ?: return
         val timingDescriptor = googleArchiveTimingDescriptor()
@@ -5532,7 +5540,7 @@ class AppState(
             retireFailedCameraLoad()
             restoreIncumbentAfterFailedLoad()
         }
-        val startPosition = castFramePositionMs.coerceAtLeast(0L)
+        val startPosition = validatedPositionMs ?: castFramePositionMs.coerceAtLeast(0L)
         remoteCastClock.update(startPosition, playing, playbackSpeed, relay.session.durationUs / 1000)
         runCatching {
             client.load(media, presentationTransfer == null && playing, startPosition).setResultCallback { result ->
@@ -6605,6 +6613,8 @@ class AppState(
         val measureCamera = cameraEdit != null && pendingReceiverCameraAddition(CameraPlaybackOwner.GRANDVISOR_CAST) === cameraEdit &&
             (custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation")) &&
             matchesPublishedLanes(layout, session.sourceLabels)
+        if (cameraEdit != null && !measureCamera)
+            throw IOException("The paired native entry changed before the camera replacement")
         if (measureCamera) custom.put("pitwallCameraMotion", true)
         session.bindInstalledSources(layout, selected.map { it.feed.sourceStream } + director?.cameras.orEmpty().map { it.offer })
         val retained = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))

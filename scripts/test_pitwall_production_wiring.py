@@ -3213,9 +3213,19 @@ class ProductionWiringTests(unittest.TestCase):
                         archive.index("loadLocalCastMedia(requireNotNull(relay)"))
         self.assertLess(archive.index("val validatedAudioNs = audioReady.await()"),
                         archive.index("loadGoogleCastMedia(requireNotNull(relay)"))
+        entry = archive.index("val entryPosition = CastRecoveryPolicy.validatedArchivePosition(")
+        self.assertLess(archive.index("session.checkRelayTimeline(relayPosition)"), entry)
+        self.assertLess(entry, archive.index("castResources.retireArchive(relay)"))
+        self.assertIn("time = entryPosition", archive[entry:])
+        self.assertIn("validatedPositionMs = entryPosition", archive[entry:])
+        google = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
+        self.assertIn("val startPosition = validatedPositionMs ?: castFramePositionMs.coerceAtLeast(0L)", google)
         load = sender.split("private fun loadLocalCastMedia(", 1)[1].split("private fun retainedLoad(", 1)[0]
         self.assertIn("matchesPublishedLanes(scene, relay.session.sourceLabels)", load)
         self.assertIn("preserveOnBackpressure = publication != null", load)
+        self.assertLess(load.index("if (cameraEdit != null && publication == null)"), load.index("link.sendPlaybackLoad("))
+        native = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
+        self.assertLess(native.index("if (cameraEdit != null && !measureCamera)"), native.index("link.sendPlaybackLoad("))
         self.assertLess(load.index("publication.dispatchTo"), load.index("beginLocalCastLoad"))
         self.assertLess(load.index("beginLocalCastLoad"), load.index("trackPairedCameraReplacement"))
 

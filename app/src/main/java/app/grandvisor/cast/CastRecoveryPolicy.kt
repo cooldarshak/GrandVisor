@@ -66,6 +66,10 @@ internal object CastRecoveryPolicy {
         expectedUrl != null && expectedId.isNotBlank() && contentId == expectedUrl &&
             (echoedId.isNullOrBlank() || echoedId == expectedId)
 
+    /** Relay validation covers the suffix beginning at the captured programme position. */
+    fun validatedArchivePosition(validatedFromMs: Long, currentMs: Long, durationMs: Long): Long? =
+        currentMs.takeIf { validatedFromMs >= 0L && it >= validatedFromMs && it < durationMs }
+
     fun localLoadTimedOut(expectedId: String, actualId: String, sameConnection: Boolean,
                           selected: Boolean, active: Boolean, confirmed: Boolean): Boolean =
         expectedId.isNotBlank() && expectedId == actualId && sameConnection && selected && active && !confirmed
