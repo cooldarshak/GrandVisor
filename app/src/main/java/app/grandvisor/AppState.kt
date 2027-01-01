@@ -1441,6 +1441,7 @@ class AppState(
     private var retainedLocalLoad by mutableStateOf<RetainedLocalLoad?>(null, androidx.compose.runtime.referentialEqualityPolicy())
     private val castReplacementPending get() = retainedLocalLoad != null || castResources.hasRetiredMedia
     private var rejectedLocalSelection: List<Triple<Int, String, Boolean>>? = null
+    private var rejectedGoogleSelection: Pair<Any, List<Triple<Int, String, Boolean>>>? = null
     private suspend fun castSenderAddress(peer: java.net.InetAddress?): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (peer !is java.net.Inet4Address || peer.isAnyLocalAddress || peer.isLoopbackAddress || peer.isMulticastAddress)
@@ -5053,6 +5054,10 @@ class AppState(
                         previousPairedArchive, archiveContent, archiveProgramme, cameraEdit = cameraEdit)
                     pairedLoadSent = true
                 }
+                val incumbentGoogleRelay = castRelay?.takeIf {
+                    !localChosen && castPlaybackHandedOff && castSceneConfirmed && googleHasPlayed &&
+                        googlePresentationTransfer == null && ownedGoogleRemoteClient() === originalGoogleReceiver
+                }
                 castResources.retireBaked()
                 castResources.retireArchive(relay)
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
@@ -5065,7 +5070,7 @@ class AppState(
                     castStatus = "Waiting for the TV's first rendered frame…"; message = castStatus
                     startCastSceneUpdates(requireNotNull(relay))
                 } else loadGoogleCastMedia(requireNotNull(relay), layout, nextLoadId = pairedLoadId,
-                    replacingLoad = previousGoogleLoad, cameraEdit = cameraEdit)
+                    replacingLoad = previousGoogleLoad, cameraEdit = cameraEdit, incumbentRelay = incumbentGoogleRelay)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 if (relay != null && castRelay === relay) releaseCastRelay()
                 castResources.closeArchiveSession(relay)
@@ -5388,6 +5393,7 @@ class AppState(
         nextLoadId: String = java.util.UUID.randomUUID().toString(),
         replacingLoad: String? = null,
         cameraEdit: CameraPublication? = null,
+        incumbentRelay: app.grandvisor.cast.SceneCastRelay? = null,
     ) {
         val client = googleCastRemoteClient ?: return
         val timingDescriptor = googleArchiveTimingDescriptor()
@@ -5444,6 +5450,14 @@ class AppState(
             presentationTransfer == null && usesLayoutCastReceiver && castSceneConfirmed && playing &&
             cameraEdit != null && pendingReceiverCameraAddition(CameraPlaybackOwner.GOOGLE_CAST) === cameraEdit &&
             matchesPublishedLanes(it, relay.session.sourceLabels) }
+        val incumbentId = googleLoadId
+        val incumbentSession = googleCastSession
+        val requestedSelection = localCastSelection()
+        val incumbentTimingId = googleTimingLoadId
+        val incumbentTimingAck = googleTimingAckId
+        val incumbentRenderingAck = googleRenderingAckId
+        val incumbentRenderingPosition = googleRenderingPositionMs
+        val incumbentSettings = googleSettingsAppliedId
         clearGoogleTimingLoad()
         googleLoadId = nextLoadId
         googleSceneAdoptedLoad = null
@@ -5467,6 +5481,37 @@ class AppState(
         }
         fun retireFailedCameraLoad() {
             if (initialRevision != null) cameraEdit?.expireDispatch(loadId, initialRevision)
+        }
+        fun restoreIncumbentAfterRejection(): Boolean {
+            val incumbent = incumbentRelay ?: return false
+            if (incumbentSession == null || localChosen || !castPlaybackHandedOff || castRelay !== relay || googleLoadId != loadId ||
+                googleCastSession !== incumbentSession || googleCastRemoteClient !== client ||
+                !(client.isPlaying || client.isPaused || client.isBuffering)) return false
+            val status = client.mediaInfo ?: return false
+            if (!CastRecoveryPolicy.matchesGoogleLoad(incumbent.googleCastMediaUrl, incumbentId,
+                    status.contentId, status.customData?.optString("playbackId"))) return false
+            if (!castResources.restoreLocalMedia(LocalCastMedia.Archive(incumbent), LocalCastMedia.Archive(relay))) return false
+
+            googleLoadWatchdog?.cancel()
+            googleLoadWatchdog = null
+            clearGoogleTimingLoad()
+            googleLoadId = incumbentId
+            googleCastLoadedUrl = incumbent.googleCastMediaUrl
+            googleTimingLoadId = incumbentTimingId
+            googleTimingAckId = incumbentTimingAck
+            googleRenderingAckId = incumbentRenderingAck
+            googleRenderingPositionMs = incumbentRenderingPosition
+            googleSettingsAppliedId = incumbentSettings
+            googlePendingControls.begin(incumbentId)
+            googleLoading = false
+            googleHasPlayed = true
+            castSceneConfirmed = true
+            rejectedGoogleSelection = incumbentSession to requestedSelection
+            startCastSceneUpdates(incumbent)
+            googleRemoteCallback.onStatusUpdated()
+            castStatus = "The TV kept playing the previous selection. Retry the camera change."
+            message = castStatus
+            return true
         }
         val media = com.google.android.gms.cast.MediaInfo.Builder(url)
             .setContentType("application/x-mpegURL")
@@ -5495,6 +5540,7 @@ class AppState(
                 }
                 googleLoading = false
                 if (result.status.isSuccess) {
+                    rejectedGoogleSelection = null
                     startCastSceneUpdates(relay, initialGoogleScene = initialMotionScene.takeIf { initialRevision != null })
                     if (presentationTransfer != null) startGooglePresentationTransfer(presentationTransfer, client, relay, loadId)
                     else googleRemoteCallback.onStatusUpdated()
@@ -5505,12 +5551,14 @@ class AppState(
                     message = castStatus
                 } else {
                     retireFailedCameraLoad()
-                    failGoogleCastLoad("Google Cast could not load the composed stream (status ${result.status.statusCode}).")
+                    if (!restoreIncumbentAfterRejection())
+                        failGoogleCastLoad("Google Cast could not load the composed stream (status ${result.status.statusCode}).")
                 }
             }
         }.onFailure { error ->
             retireFailedCameraLoad()
-            failGoogleCastLoad("Google Cast load failed: ${DiagnosticRedaction.redact(error.message ?: error.javaClass.simpleName).take(160)}")
+            if (!restoreIncumbentAfterRejection())
+                failGoogleCastLoad("Google Cast load failed: ${DiagnosticRedaction.redact(error.message ?: error.javaClass.simpleName).take(160)}")
         }
     }
 
@@ -5795,6 +5843,7 @@ class AppState(
         googleDirectorLayout = null
         retainedLocalLoad = null
         rejectedLocalSelection = null
+        rejectedGoogleSelection = null
         localLoadWatchdog?.cancel(); localLoadWatchdog = null
         googleOwnershipWatchdog?.cancel(); googleOwnershipWatchdog = null
         remoteCaptionTracks = emptyList()
@@ -7094,6 +7143,7 @@ class AppState(
         val content = tiles.firstOrNull()?.contentId ?: return false
         val selection = localCastSelection()
         if (localChosen && rejectedLocalSelection == selection) return false
+        if (!localChosen && rejectedGoogleSelection?.let { it.first === receiver && it.second == selection } == true) return false
         return castCoordinator.canPrepareSelection(receiver, content, selection.toSet(),
             android.os.SystemClock.elapsedRealtime())
     }

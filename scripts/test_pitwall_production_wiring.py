@@ -3186,6 +3186,14 @@ class ProductionWiringTests(unittest.TestCase):
         consent = archive.index("needsGoogleArchiveVideoOnlyConsent(googleArchiveTimingDescriptor())")
         self.assertLess(consent, archive.index("castResources.retireArchive(relay)"))
         self.assertLess(consent, archive.index("loadGoogleCastMedia(requireNotNull(relay)"))
+        self.assertLess(archive.index("val incumbentGoogleRelay"), archive.index("castResources.retireArchive(relay)"))
+        google = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
+        restore = google.split("fun restoreIncumbentAfterRejection()", 1)[1].split("val media = ", 1)[0]
+        self.assertIn("googleLoadId != loadId", restore)
+        self.assertIn("googleCastSession !== incumbentSession", restore)
+        self.assertLess(restore.index("CastRecoveryPolicy.matchesGoogleLoad"), restore.index("castResources.restoreLocalMedia"))
+        self.assertLess(restore.index("castResources.restoreLocalMedia"), restore.index("googleLoadId = incumbentId"))
+        self.assertEqual(google.count("if (!restoreIncumbentAfterRejection())"), 2)
 
     def test_cast_archive_load_waits_for_concurrent_validation_and_correlates_the_new_load(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
@@ -3409,9 +3417,10 @@ class ProductionWiringTests(unittest.TestCase):
                            ("loadGoogleCastMedia", "awaitAlignedGoogleArchive")):
             with self.subTest(load=start):
                 load = sender.split(f"fun {start}(", 1)[1].split(f"fun {end}(", 1)[0]
-                self.assertLess(load.index("googleLoadId != loadId"), load.index("stopAbandonedGoogleLoad("))
-                self.assertIn("if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)", load)
-                self.assertLess(load.index("return@setResultCallback"), load.index("googleLoading = false"))
+                callback = load.split(".setResultCallback { result ->", 1)[1]
+                self.assertLess(callback.index("googleLoadId != loadId"), callback.index("stopAbandonedGoogleLoad("))
+                self.assertIn("if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)", callback)
+                self.assertLess(callback.index("return@setResultCallback"), callback.index("googleLoading = false"))
 
     def test_paired_archive_keeps_incumbent_until_google_output_and_paired_mute(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
