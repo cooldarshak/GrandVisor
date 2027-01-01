@@ -3,6 +3,10 @@ package app.grandvisor.tiled
 import java.io.ByteArrayInputStream
 import java.io.File
 import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSourceUtil
+import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -214,21 +218,20 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         require(nal.size > 16)
         val sample = u32(nal.size) + nal
         val iv = ByteArray(16) { 0x19.toByte() }
-        val media = ProtectedHevcCmafFragmentWriter.write(
-            outputInitializationSegment = init,
-            request = ProtectedHevcCmafFragmentWriter.Request(
-                trackId = 7L, baseDecodeTimeTicks = 900_000L,
-                sequenceNumber = 1L, perSampleIvSize = 16,
-                samples = listOf(ProtectedHevcCmafFragmentWriter.Sample(
-                    sampleBytes = sample,
-                    subsampleRanges = listOf(CmafBoxInspector.SubsampleEncryptionRange(
-                        sample.size - 16, 16L)),
-                    perSampleIvBytes = iv,
-                    perSampleIvIdentity = ProtectedValueFingerprint.fromBytes("iv", iv),
-                    durationTicks = 3_600L, sampleFlags = 0x02000000L,
-                    compositionOffsetTicks = 0L
-                ))
+        val request = ProtectedHevcCmafFragmentWriter.Request(
+            trackId = 7L, baseDecodeTimeTicks = 900_000L,
+            sequenceNumber = 1L, perSampleIvSize = 16,
+            samples = listOf(ProtectedHevcCmafFragmentWriter.Sample(
+                sampleBytes = sample,
+                subsampleRanges = listOf(CmafBoxInspector.SubsampleEncryptionRange(
+                    sample.size - 16, 16L)),
+                perSampleIvBytes = iv,
+                perSampleIvIdentity = ProtectedValueFingerprint.fromBytes("iv", iv),
+                durationTicks = 3_600L, sampleFlags = 0x02000000L,
+                compositionOffsetTicks = 0L
             ))
+        )
+        val media = ProtectedHevcCmafFragmentWriter.write(init, request)
         val received = ByteArray(media.size)
         val report = CmafBoxInspector.inspect(media,CmafBoxInspector.inspect(init))
         val hevc = requireNotNull(CmafBoxInspector.inspect(init).tracks.single().hevcConfiguration)
@@ -286,6 +289,55 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             assertEquals(900_000L,anchor.presentationOffsetTicks)
             assertThrows(IllegalArgumentException::class.java){endpoint.publish(bad(90_000,900_001,3_600),pssh)}
             assertEquals(anchor,endpoint.clockAnchor())
+
+            // A fixture origin supplies one independently addressable unit
+            // and a later box. Keep that tail unread across publication.
+            val next = ProtectedHevcCmafFragmentWriter.write(init,
+                request.copy(baseDecodeTimeTicks = 903_600L, sequenceNumber = 2L))
+            val tail = box("free", byteArrayOf(7))
+            val originUri = Uri.parse("https://fixture.invalid/segment.m4s")
+            val origin = ByteArrayDataSource(next + tail)
+            val endpointUri = Uri.parse("https://fixture.invalid/segment-2.m4s")
+            val first = ByteArray(next.size)
+            val player = endpoint.dataSourceFactory().createDataSource()
+            val incumbent = endpoint.dataSourceFactory().createDataSource()
+            try {
+                assertEquals((next.size + tail.size).toLong(), origin.open(DataSpec(originUri)))
+                assertEquals(first.size, origin.read(first, 0, first.size))
+                val framing = CmafStreamingFraming(next.size + tail.size)
+                framing.accept(first, 0, first.size)
+                assertEquals(first.size, framing.firstFramedMediaEnd)
+                ProtectedHevcCmafSampleExtractor.extract(init, first, setOf(0)).use { verified ->
+                    assertEquals(903_600L, verified.baseDecodeTimeTicks)
+                    assertArrayEquals(sample, verified.samples.single().sampleBytes)
+                }
+                val suffix = ProtectedHevcLiveComposition.OutputWindow(
+                    init.copyOf(), listOf(window.fragments.single().copy(
+                        sequenceNumber = 2L, mediaFragment = first.copyOf(), baseDecodeTimeTicks = 903_600L)))
+                var appended = false
+                try {
+                    val boundary = requireNotNull(endpoint.nextUnservedBoundary(suffix, pssh, endpoint.codecFormatId, anchor))
+                    assertEquals(media.size.toLong(),
+                        incumbent.open(DataSpec(Uri.parse("https://fixture.invalid/segment-1.m4s"))))
+                    assertTrue(!endpoint.publishAtBoundary(suffix, pssh, boundary) { false })
+                    assertThrows(java.io.IOException::class.java) { player.open(DataSpec(endpointUri)) }
+                    appended = endpoint.publishAtBoundary(suffix, pssh, boundary)
+                    assertTrue(appended)
+                    assertEquals(next.size.toLong(), player.open(DataSpec(endpointUri)))
+                    assertArrayEquals(next, DataSourceUtil.readToEnd(player))
+                    assertArrayEquals(expectedMedia, DataSourceUtil.readToEnd(incumbent))
+                } finally {
+                    if (!appended) suffix.zero()
+                }
+                val remaining = ByteArray(tail.size)
+                assertEquals(tail.size, origin.read(remaining, 0, remaining.size))
+                assertArrayEquals(tail, remaining)
+                assertEquals(C.RESULT_END_OF_INPUT, origin.read(remaining, 0, 1))
+            } finally {
+                incumbent.close()
+                player.close()
+                origin.close()
+            }
         } finally { endpoint.release() }
         val pkg = ProtectedHevcComposedDashPackageBuilder.build(
             window, pssh, 900_000L, 1_795_233_600_000L
