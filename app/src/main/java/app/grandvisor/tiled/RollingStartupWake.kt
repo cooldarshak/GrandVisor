@@ -48,6 +48,13 @@ internal class RollingStartupWake(
 /** One local video correction per installation. Never seek the programme,
  * chase an unbuffered timestamp or extend the installed window's budget. */
 internal class RollingStartupAlignment {
+    companion object {
+        fun readyToCommit(ready: Boolean, videoDecoders: Int, positionMs: Long,
+                          programmeMs: Long, bufferedUntilMs: Long): Boolean =
+            ready && videoDecoders == 1 && positionMs >= 0 &&
+                programmeMs in positionMs until bufferedUntilMs && programmeMs - positionMs <= 300L
+    }
+
     private var corrected = false
     private var checkedRecovery = false
 

@@ -1941,6 +1941,7 @@ class FeedPlayer(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                rollingTimelineRevision.value++
                 if (playbackState != Player.STATE_READY) steadyFreeTrim.reset()
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (DiagnosticLogs.recording && archiveStartupAtMs != null && playbackState == Player.STATE_READY)
@@ -3805,6 +3806,7 @@ class FeedPlayer(
             // The live window can be clipped by Media3. Its actual timeline,
             // not the source manifest estimate, authorizes the final seek.
             val timelineQualified = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                var positioned = false
                 while (true) {
                     val revision = rollingTimelineRevision.value
                     validatePrepared()
@@ -3821,10 +3823,19 @@ class FeedPlayer(
                                 else app.grandvisor.tiled.RollingAtlasClock.windowPosition(
                                     qualifiedTarget, actual.positionInFirstPeriodMs, actual.durationMs)
                             ) { "Replacement atlas timeline lost the reserved playback position" }
-                            if (player.currentPosition != exact) player.seekTo(exact)
-                            player.playWhenReady = resumeAfterQualification &&
-                                prior.playWhenReady && !remotePlaybackSuspended
-                            break
+                            if (!positioned) {
+                                positioned = true
+                                if (player.currentPosition != exact) player.seekTo(exact)
+                            }
+                            val ready = programmePositionAtQualification == null ||
+                                app.grandvisor.tiled.RollingStartupAlignment.readyToCommit(
+                                    player.playbackState == Player.STATE_READY, activeVideoDecoderCount,
+                                    player.currentPosition, exact, player.bufferedPosition)
+                            if (ready) {
+                                player.playWhenReady = resumeAfterQualification &&
+                                    prior.playWhenReady && !remotePlaybackSuspended
+                                break
+                            }
                         }
                     }
                     // Qualify as soon as Media3 publishes the actual window.

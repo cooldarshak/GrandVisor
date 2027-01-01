@@ -6,6 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RollingStartupWakeTest {
+    @Test fun optionalReplacementMustBeReadyAndCoverTheMovingProgrammeBeforeCommit() {
+        fun eligible(ready: Boolean = true, decoders: Int = 1, programme: Long = 1_250L,
+                     buffered: Long = 1_500L) =
+            RollingStartupAlignment.readyToCommit(ready,decoders,1_000L,programme,buffered)
+        assertTrue(eligible())
+        assertFalse(eligible(ready = false))
+        assertFalse(eligible(decoders = 0))
+        assertFalse(eligible(decoders = 2))
+        assertFalse(eligible(programme = 999L))
+        assertFalse(eligible(programme = 1_301L))
+        assertFalse(eligible(buffered = 1_250L))
+    }
+
     @Test fun rollingRoleCannotCrossSourceProtectionOrRetirement() {
         for (clear in listOf(true,false)) {
             val source=ProtectedHevcLiveDashSource(clear)
