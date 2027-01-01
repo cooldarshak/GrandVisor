@@ -20913,6 +20913,7 @@ class AppState(
         if (audioTile != null && host.audible) setAudio(audioTile)
         var composedPlaybackStarted=false
         var liveReleaseStarted=false
+        var suppressedLiveProgramme: Tile? = null
         var installedRepresentationId: String? = null
         val oldTileIdentity = oldTiles.map { it.id to it.feed }.toSet()
         fun ownsRetainedLive()=retainLive&&!composedPlaybackStarted&&
@@ -20929,7 +20930,10 @@ class AppState(
             val refreshing = composedPlaybackStarted && playbackWork.refreshing(capture)
             val identities = tiles.filter { it.contentId == contentId }.map { it.id to it.feed }.toSet()
             val matches = if (composedPlaybackStarted && protectedCompositionHost === host &&
-                protectedRollingScene?.sourceLabels == labels) identities.containsAll(liveIdentity)
+                protectedRollingScene?.sourceLabels == labels) {
+                if (suppressedLiveProgramme != null) identities == oldTileIdentity
+                else identities.containsAll(liveIdentity)
+            }
             else if (directorEdit != null && !directorEdit.committed) identities == oldTileIdentity
             else identities == liveIdentity.toSet()
             if ((!refreshing && playbackWork.capture !== capture) ||
@@ -20942,7 +20946,7 @@ class AppState(
                 throw kotlinx.coroutines.CancellationException("Retained live programme superseded")
             if (!composedPlaybackStarted && !liveInstallAttempted && protectedEditRequest?.current() == false)
                 throw kotlinx.coroutines.CancellationException("Protected live request superseded")
-            if (directorEdit != null && !directorEdit.committed) {
+            if (directorEdit != null && !directorEdit.committed && suppressedLiveProgramme == null) {
                 if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
                     !ownsProtectedPlaybackOutput(directorEdit.output))
                     throw kotlinx.coroutines.CancellationException("Protected live Director selection superseded")
@@ -21262,6 +21266,8 @@ class AppState(
                                 val boundaryMs = timing.startUs / 1_000L
                                 rollingCut = requireNotNull(handoffRequest.planRollingCut(outputVersion,
                                     boundaryMs, boundaryMs, timing.endUs / 1_000L - boundaryMs))
+                                val permission = playOfferEpoch.ticket()
+                                val network = DefaultNetworkEpoch.snapshot()
                                 compositionHandoffOwner = capture
                                 check(host.feed.tryRollingCrop(
                                     outputWindow, pssh, false, incumbent.descriptor, replacement, submitted, nextScene,
@@ -21277,12 +21283,16 @@ class AppState(
                                     requireDirectorProgramme()
                                 }) { "The first camera missed the unserved protected boundary" }
                                 var latch = after
-                                while (correlation.atlasFence.submittedDescriptor() !== replacement) {
-                                    if (!playbackWork.ownsCapture(captureTicket) || protectedCompositionHost !== host)
+                                fun validateReservedOwner() {
+                                    if (!playbackWork.ownsCapture(captureTicket) || !ownsRetainedLive() ||
+                                        !ownsProtectedPlaybackOutput(editOutput) || !playOfferEpoch.owns(permission) ||
+                                        DefaultNetworkEpoch.snapshot() != network || auth != AuthState.SIGNED_IN ||
+                                        api !== principal || principal.ascendon != token || principal.entitlement != entitlement)
                                         throw kotlinx.coroutines.CancellationException("Protected camera presentation owner changed")
+                                }
+                                suspend fun awaitReservedFrame() {
+                                    validateReservedOwner()
                                     host.feed.problem?.let { throw IOException("Protected camera presentation failed: $it") }
-                                    // A pause or display stall must not bring down a valid programme.
-                                    // The watchdog only checks for an actual source failure or owner change.
                                     val generation = correlation.presentationGeneration
                                     val frame = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
                                         correlation.awaitTimedSubmissionAfter(latch, generation)
@@ -21291,8 +21301,38 @@ class AppState(
                                     else if (correlation.atlasFence.submittedDescriptor() !== replacement)
                                         kotlinx.coroutines.delay(40L)
                                 }
-                                validateLiveSelection()
-                                submittedAtlas = replacement
+                                val fence = correlation.atlasFence
+                                val revealBudget = host.feed.player.totalBufferedDuration.coerceIn(1_500L, 6_000L)
+                                val drewCamera = kotlinx.coroutines.withTimeoutOrNull(revealBudget) {
+                                    while (handoffRequest.ownsRollingCut(rollingCut, outputVersion) &&
+                                        fence.submittedDescriptor() !== replacement) awaitReservedFrame()
+                                    fence.submittedDescriptor() === replacement
+                                } == true
+                                validateReservedOwner()
+                                if (drewCamera && handoffRequest.ownsRollingCut(rollingCut, outputVersion)) {
+                                    validateLiveSelection()
+                                    submittedAtlas = replacement
+                                } else {
+                                    val retained = requireNotNull(audioTile)
+                                    val visible = InstalledClearTileBinding.suppressedReservedProgramme(
+                                        labels, retained.id, retained.feed.sourceStream.profileLabel)
+                                    check(fence.suppressPublishedReservedCamera(replacement))
+                                    kotlinx.coroutines.withTimeout(revealBudget) {
+                                        while (!fence.promoteSuppressedReservedCamera(replacement)) awaitReservedFrame()
+                                    }
+                                    validateReservedOwner()
+                                    val binding = InstalledSceneBinding(replacement, visible, installedTilePresentation(listOf(retained)))
+                                    protectedDirectorSubmission = null
+                                    protectedRollingScene = ProtectedRollingScene(replacement, layout, binding, liveQualities.toList())
+                                        .also { it.suppressedReservedCamera = true }
+                                    selectionTransitions.publishInstalled(binding)
+                                    installedRepresentationId = replacement.codecFormatId
+                                    suppressedLiveProgramme = retained
+                                    handoffRequest.retireUnstagedProtectedEdit()
+                                    retireLiveDirectorDraft()
+                                    if (directorEdit?.manualBatch == true)
+                                        message = "Camera addition did not finish. The programme is still playing."
+                                }
                                 priorRetirement = playbackWork.beginRollingRefreshRetirement(captureTicket)
                             } else {
                                 published = true
@@ -21325,7 +21365,7 @@ class AppState(
                             planRHostGeneration++
                             recordLivePublication(outputVersion, sourceTiming, sourceOrigin)
                             recordProtectedRenditions(labels, outputWindow)
-                            if (directorEdit != null) {
+                            if (directorEdit != null && suppressedLiveProgramme == null) {
                                 tiles.removeAll(retiring)
                                 releaseDirectorOwnership(retiring, directorEdit.dismissal)
                                 liveDraft.forEach { tile -> tiles.add(tile); raise(tile) }
@@ -21336,14 +21376,15 @@ class AppState(
                                 directorEdit.committed = true
                             }
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
-                            installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
-                                rollingTileBinding, liveQualities, localPublication, outputVersion, rollingCut,
-                                submittedAtlas = submittedAtlas).codecFormatId
+                            if (suppressedLiveProgramme == null)
+                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
+                                    rollingTileBinding, liveQualities, localPublication, outputVersion, rollingCut,
+                                    submittedAtlas = submittedAtlas).codecFormatId
                             composedPlaybackStarted = true
                             if (compositionHandoffOwner === capture) compositionHandoffOwner = null
                             prepareLivePrefixes.set(false)
                             archiveCompositionStarting = false
-                            if (directorEdit != null) {
+                            if (directorEdit != null && suppressedLiveProgramme == null) {
                                 liveDraft.forEach(directorEdit.onInstalled)
                                 retiring.forEach { it.layoutMotion?.cancel() }
                                 retirePlaybackOwners(retiring.map { it.feed }, { it.release() }) { error ->
@@ -21445,8 +21486,13 @@ class AppState(
                             if (playbackWork.capture === capture) recordQualityOffers(selectedTiles,
                                 alternate?.capture?.offeredSourceDimensions ?: capture.offeredSourceDimensions)
                             if (geometryChanged && !inPlace) {
-                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,
-                                    rollingTileBinding, liveQualities, localPublication).codecFormatId
+                                val suppressed = suppressedLiveProgramme
+                                val visible = if (suppressed == null) rollingTileBinding
+                                    else requireNotNull(protectedRollingScene).binding.tiles
+                                installedRepresentationId = publishInstalledRollingScene(host.feed, labels, layout,
+                                    if (suppressed == null) selectedTiles else listOf(suppressed), visible, liveQualities,
+                                    localPublication.takeIf { suppressed == null }).codecFormatId
+                                if (suppressed != null) protectedRollingScene?.suppressedReservedCamera = true
                                 firstFrameDeadline = android.os.SystemClock.elapsedRealtime() + 15_000L
                                 android.util.Log.i("GrandVisorSingleDecoder", "F1_LIVE_SCENE_GEOMETRY_CHANGED atlas=" +
                                     layout.atlasWidth + "x" + layout.atlasHeight + " replacement=VALIDATED_SOURCE")
