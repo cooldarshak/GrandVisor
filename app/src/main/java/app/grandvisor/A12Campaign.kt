@@ -27,6 +27,17 @@ internal object A12Campaign {
         else -> saved
     }
 
+    fun indexedOwnerGap(case: A12Case, route: CameraOutput.Route, receiverOwned: Boolean): String? {
+        if (case.experiment != "E6" && case.arm != "MATCHED") return null
+        return when (route) {
+            CameraOutput.Route.GRANDVISOR -> if (receiverOwned) "PAIRED_RECEIVER_PHASE_UNAVAILABLE"
+                else "RECEIVER_OWNERSHIP_UNVERIFIED"
+            CameraOutput.Route.GOOGLE -> if (receiverOwned) "GOOGLE_RECEIVER_PHASE_UNAVAILABLE"
+                else "RECEIVER_OWNERSHIP_UNVERIFIED"
+            else -> if (receiverOwned) "RECEIVER_OWNERSHIP_UNVERIFIED" else null
+        }
+    }
+
     fun phaseAt(positionUs:Long, entry:Triple<Long,Long,Int>?, frames:Int, settled:Boolean):Int? {
         if (!settled || entry==null || entry.third!=frames || frames !in 2..512) return null
         val (start,end)=entry

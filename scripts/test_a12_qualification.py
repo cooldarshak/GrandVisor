@@ -826,6 +826,15 @@ class CampaignCoverageTest(unittest.TestCase):
         self.assertIsNone(inspect_live_clock(local, live=True, remote=False))
         self.assertIsNotNone(inspect_live_clock(dict(local, positionMs=1000), live=True, remote=False))
 
+    def test_unavailable_receiver_phase_is_open_without_a_started_attempt(self):
+        row = dict(attempt(300_000_000), experiment="E6", state="OPEN", initiated=False,
+                   reason="PAIRED_RECEIVER_PHASE_UNAVAILABLE", report={})
+        result = assess(row, remote=True, live=True)
+        self.assertFalse(result["initiated"])
+        self.assertIn("PAIRED_RECEIVER_PHASE_UNAVAILABLE", result["gaps"])
+        self.assertFalse(result["failures"])
+        self.assertIsNone(result["elapsedNs"])
+
     def test_failures_and_unrestored_rows_stay_visible_by_build(self):
         from a12_qualification import campaign_coverage
         a, b = "a" * 40, "b" * 40

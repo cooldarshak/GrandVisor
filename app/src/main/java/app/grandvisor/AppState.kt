@@ -12410,7 +12410,7 @@ class AppState(
                     if (!observingCameraChanges) observeCameraChanges()
                     val started=System.nanoTime()
                     val cpuStart = android.os.Process.getElapsedCpuTime()
-                    val unsupported=when(path) {
+                    val unsupported=A12Campaign.indexedOwnerGap(trial, output.route, output.remote) ?: when(path) {
                         CameraCoordinator.Candidate.BASELINE -> null
                         CameraCoordinator.Candidate.ACQUISITION ->
                             if (owner=="LOCAL" || nativeComposedCast!=null || bakedCastSession!=null) null

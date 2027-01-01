@@ -7,6 +7,20 @@ import org.junit.Test
 import java.util.UUID
 
 class A12CampaignTest {
+    @Test fun indexedReceiverGapsAreExplicitBeforeAnyExperimentPreparation() {
+        val phase = A12Case("E6", "PHASE", "ADD", 2)
+        val comparison = A12Case("E4", "MATCHED", "ADD", 2)
+        assertNull(A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.PHONE, false))
+        assertNull(A12Campaign.indexedOwnerGap(comparison, CameraOutput.Route.TV, false))
+        assertEquals("PAIRED_RECEIVER_PHASE_UNAVAILABLE",
+            A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.GRANDVISOR, true))
+        assertEquals("GOOGLE_RECEIVER_PHASE_UNAVAILABLE",
+            A12Campaign.indexedOwnerGap(comparison, CameraOutput.Route.GOOGLE, true))
+        assertEquals("RECEIVER_OWNERSHIP_UNVERIFIED",
+            A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.GRANDVISOR, false))
+        assertNull(A12Campaign.indexedOwnerGap(A12Case("E5", "NETWORK", "ADD", 2), CameraOutput.Route.GRANDVISOR, true))
+    }
+
     @Test fun programmeClockPreservesTheObservedPositionAndRejectsStaleOrUnownedScopes() {
         val base = 1_745_000_000_000L
         val sample = requireNotNull(A12Campaign.liveClock("PAIRED_PROGRAMME_SAMPLE", base, 1000, 200))
