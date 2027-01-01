@@ -131,6 +131,26 @@ internal class CameraDecision(
             if (awaitingMotion()) invalidate()
         }
 
+        fun rollingReadMask(feedCount: Int, programme: Int): Long? = synchronized(this@CameraDecision) {
+            if (!current() || route != CameraPlaybackOwner.PROTECTED_ATLAS || layoutOnly ||
+                rollingCut != null || revisionPending || feedCount !in 2..8 || programme !in 0 until feedCount ||
+                requiredMask <= 0 || requiredMask ushr feedCount != 0L || requiredMask and (1L shl programme) != 0L)
+                return@synchronized null
+            if (nativeActive) {
+                if (transition(14L, id, epoch, body = longArrayOf(feedCount.toLong(), programme.toLong())) != 0)
+                    return@synchronized null
+                state[37]
+            } else {
+                if (state[35] != 0L && (state[35] != feedCount.toLong() || state[36] != programme.toLong()))
+                    return@synchronized null
+                val first = java.lang.Long.lowestOneBit(requiredMask)
+                val second = java.lang.Long.lowestOneBit(requiredMask xor first)
+                state[35] = feedCount.toLong()
+                state[36] = programme.toLong()
+                (1L shl programme) or first or second
+            }
+        }
+
         fun planRollingCut(version: Long, positionMs: Long, offsetMs: Long, durationMs: Long): RollingCut? =
             synchronized(this@CameraDecision) {
                 if (!current() || route != CameraPlaybackOwner.PROTECTED_ATLAS || layoutOnly || revisionPending ||

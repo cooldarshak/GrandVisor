@@ -2199,7 +2199,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                   growingReference: GrowingHlsClock.Reference? = null,
                                   allowGrowing: Boolean = false,
                                   published: List<RollingFeedPreparation> = emptyList(),
-                                  prerequisiteLanes: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+                                  prerequisiteLanes: Set<Int> = emptySet(),
+                                  mediaPriority: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
         var format: Format? = null
         var stage = "source-manifests"
         val startedMs = android.os.SystemClock.elapsedRealtime()
@@ -2360,7 +2361,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val aligned = ArchiveDashSegmentSelector.selectIndexed(windows, targetUs, previousStartUs, 250_000,
                 maximumLeadUs = maximumLeadUs)
                 ?: return@withContext if (adopted.any { it != null })
-                    captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing)
+                    captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing,
+                        prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority)
                 else {
                     revalidateMissingHeight(group, feeds, selected)
                     snapshot(group, format, null, 0,
@@ -2376,7 +2378,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val start = Math.addExact(playlist.startTimeUs, segment.relativeStartTimeUs)
                     start / 1000L < prepared.window.firstMs ||
                         Math.addExact(start, segment.durationUs) / 1000L > prepared.window.endMs
-                }) return@withContext captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing)
+                }) return@withContext captureAtPosition(group, feeds, positionMs, live, followLiveEdge, growingReference, allowGrowing,
+                    prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority)
             // EXT-X-DISCONTINUITY-SEQUENCE is local to each media rendition.
             // Comparing raw numbers across different feeds falsely rejected aligned
             // F1 HLS streams. Instead require a synchronized *change* of period
@@ -2489,7 +2492,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     }.also{earlyGroup=it}
                 }
                 stage = "cmaf-fragment-download"
-                mapArchiveFeedsBounded(selected.indices.toList(), concurrency = 4, priority=urgentLanes) { index ->
+                mapArchiveFeedsBounded(selected.indices.toList(), concurrency = 4,
+                    priority = mediaPriority.ifEmpty { urgentLanes }) { index ->
                     coroutineContext.ensureActive()
                     val segment = segments[index]
                     val discovery=if(early&&needsInband(index)&&prefixCandidate){

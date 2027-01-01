@@ -1342,6 +1342,38 @@ class F1HlsFeedCaptureTest {
         output.zero(); capture.reset()
     }
 
+    @Test fun rollingLocalMediaStartsTheProgrammeAndBothSelectedCamerasInTheFirstWave() = runBlocking<Unit> {
+        val selected = feeds(5)
+        val sources = selected.map { it.label }
+        val decision = app.grandvisor.CameraDecision { _, _ -> -1 }
+        assertTrue(decision.begin(77, 0, System.nanoTime(), 3, 18L, app.grandvisor.CameraPlaybackOwner.PROTECTED_ATLAS))
+        val request = requireNotNull(decision.current(77, 0))
+        val priority = app.grandvisor.CameraDemand.rollingEditPrerequisites(
+            listOf(sources[0], sources[2], sources[3]), sources, sources[2], request)
+        assertEquals(setOf(1, 2, 4), priority)
+
+        val net = network(5)
+        val ready = java.util.concurrent.CountDownLatch(priority.size)
+        val first = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        net.beforeOpen = { spec ->
+            if (spec.uri.lastPathSegment == "s0.m4s") {
+                val lane = spec.uri.pathSegments.first().removePrefix("f").toInt()
+                if (first.add(lane) && lane in priority) ready.countDown()
+                check(ready.await(4, java.util.concurrent.TimeUnit.SECONDS)) {
+                    "The selected media missed the first four rolling reads"
+                }
+            }
+        }
+        val capture = F1ArchiveFeedCapture("test", "auth", "entitled", net.factory)
+        try {
+            val snapshot = capture.captureAtPosition("local-media-order", selected, 100,
+                prerequisiteLanes = priority, mediaPriority = priority)
+            assertEquals(snapshot.detail, 0L, ready.count)
+            assertEquals(snapshot.detail, selected.size, snapshot.capturedFeeds)
+            assertEquals(5, net.requested.count { it.endsWith("/s0.m4s") })
+        } finally { capture.reset() }
+    }
+
     @Test fun pausedArchiveCanPrefetchBeforeTheNextSegmentBoundary() = runBlocking {
         val capture = F1ArchiveFeedCapture("test", "auth", "entitled", network(2).factory)
         val first = capture.captureAtPosition("hls-prefetch", feeds(2), 100)

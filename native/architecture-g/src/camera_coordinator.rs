@@ -42,6 +42,9 @@ const LANE: usize = 33; // ten masks of exact read origins for current group
 // hold the candidate version and reservation within the original request.
 const ROLLING_VERSION: usize = LANE;
 const ROLLING_RESERVATION: usize = LANE + 1;
+const ROLLING_FEEDS: usize = LANE + 2;
+const ROLLING_PROGRAMME: usize = LANE + 3;
+const ROLLING_READ_MASK: usize = LANE + 4;
 const PREVIOUS_BYTES: usize = 43;
 const SKIPPED: usize = 44;
 const LATEST: usize = 45;
@@ -490,6 +493,27 @@ pub fn apply(s: &mut Row, e: &Row) -> i32 {
             s[TARGET] = target_us;
             s[POSITION] = relative_us;
         }
+        14 if s[PHASE] == REQUESTED && s[ROUTE] == PROTECTED_ATLAS && s[GROUP] == -1
+            && s[ROLLING_VERSION] == 0 => {
+            let [feeds, programme] = <[i64; 2]>::try_from(&e[5..7]).unwrap();
+            let incoming = s[REQUIRED];
+            if !(2..=8).contains(&feeds) || !(0..feeds).contains(&programme) || incoming <= 0
+                || incoming >> feeds != 0 || incoming & (1 << programme) != 0
+            {
+                return 1;
+            }
+            if s[ROLLING_FEEDS] != 0 && (s[ROLLING_FEEDS] != feeds || s[ROLLING_PROGRAMME] != programme) {
+                return 2;
+            }
+            // Give the retained programme and up to two selected incoming
+            // cameras the first permits in the existing worker pool.
+            let first = incoming & -incoming;
+            let remainder = incoming ^ first;
+            let second = remainder & -remainder;
+            s[ROLLING_FEEDS] = feeds;
+            s[ROLLING_PROGRAMME] = programme;
+            s[ROLLING_READ_MASK] = (1 << programme) | first | second;
+        }
         _ => return 3,
     }
     0
@@ -657,6 +681,30 @@ mod tests {
             assert_eq!((state[PHASE], state[VERDICT], state[PUBLISHED]), (FINISHED, 0, -1));
             assert_ne!(apply(&mut state, &finish), 0);
         }
+    }
+
+    #[test]
+    fn protected_acquisition_uses_the_original_selected_lanes_before_entry() {
+        let mut state = [0; WORDS];
+        let route = PROTECTED_ATLAS;
+        let incoming = (1 << 2) | (1 << 6) | (1 << 7);
+        assert_eq!(apply(&mut state, &event(1, &[NS, NS, NS, 2, incoming, route, 40])), 0);
+        let initial = state;
+        for invalid in [[7, 5], [8, 2], [8, 8], [9, 0]] {
+            assert_eq!(apply(&mut state, &event(14, &invalid)), 1);
+            assert_eq!(state, initial);
+        }
+        assert_eq!(apply(&mut state, &event(14, &[8, 5])), 0);
+        assert_eq!(state[ROLLING_READ_MASK], (1 << 2) | (1 << 5) | (1 << 6));
+        let admitted = state;
+        assert_eq!(apply(&mut state, &event(14, &[8, 5])), 0);
+        assert_eq!(apply(&mut state, &event(14, &[8, 4])), 2);
+        assert_eq!(state, admitted);
+        assert_eq!(apply(&mut state, &event(13, &[8, 1100, 1000, 300])), 0);
+        assert_eq!(apply(&mut state, &event(14, &[8, 5])), 3);
+        assert_eq!(state[DEADLINE], NS + LIMIT);
+        assert_eq!(apply(&mut state, &event(7, &[])), 0);
+        assert_eq!(apply(&mut state, &event(14, &[8, 5])), 2);
     }
 
     #[test]

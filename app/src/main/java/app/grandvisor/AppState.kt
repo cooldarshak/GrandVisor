@@ -18105,7 +18105,7 @@ class AppState(
         val directorDraft = directorEdit?.draft.orEmpty()
         val selectedTiles = tiles.filter { it.contentId == contentId && it.id !in retiringIds } + directorDraft
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
-        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }
+        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null }
         if (directorEdit != null && (!directorEdit.admission.canStart() ||
                 selectionTransitions.currentEpoch() != directorEdit.epoch)) return
         if (pendingRemoval) {
@@ -18286,12 +18286,15 @@ class AppState(
                 else OriginRecoveryPriority.PROGRAMME)
         // A protected edit may replace a feed in the middle of the layout.
         // Rank the actual incoming sources and the retained programme before opening prerequisites.
-        val localPrerequisites = protectedRollingScene?.takeIf {
-            retainedRolling && !wirelessPreparation && !castingActive && !castPlaybackHandedOff &&
-                it.descriptor.owner === host.feed && protectedCompositionAudioMaster === audioMaster
-        }?.let { installed ->
-            CameraDemand.rollingEditPrerequisites(installed.sourceLabels, labels, audioMaster.feed.sourceStream.profileLabel)
-        }.orEmpty()
+        val localPrerequisites by lazy(LazyThreadSafetyMode.NONE) {
+            protectedRollingScene?.takeIf {
+                retainedRolling && !wirelessPreparation && !castingActive && !castPlaybackHandedOff &&
+                    it.descriptor.owner === host.feed && protectedCompositionAudioMaster === audioMaster
+            }?.let { installed ->
+                CameraDemand.rollingEditPrerequisites(installed.sourceLabels, labels,
+                    audioMaster.feed.sourceStream.profileLabel, localPublication?.request)
+            }.orEmpty()
+        }
         var claimedPublishedFeeds = false
         suspend fun captureProgramme(positionMs: Long, prerequisiteLanes: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot {
             val probes = if (claimedPublishedFeeds) emptyList()
@@ -18300,9 +18303,9 @@ class AppState(
             try {
                 return if (liveProgrammeClock == null) capture.captureAtPosition(group, feeds, positionMs,
                     growingReference = growingReference(), allowGrowing = true, published = probes,
-                    prerequisiteLanes = prerequisiteLanes)
+                    prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes)
                 else capture.captureLiveProgramme(group, feeds, liveProgrammeClock, positionMs, published = probes,
-                    prerequisiteLanes = prerequisiteLanes)
+                    prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes)
             } finally {
                 probes.forEach { it.close() }
             }
@@ -19687,7 +19690,7 @@ class AppState(
         }
         val selectedTiles = labels.map { byLabel.getValue(it) }
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
-        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }
+        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null }
         val rollingTileBinding=try {
             InstalledClearTileBinding(labels,selectedTiles.map{it.id to it.feed.sourceStream.profileLabel})
         } catch(_:IllegalArgumentException) {
@@ -19701,11 +19704,13 @@ class AppState(
         val retainedFeed=retainedHost?.feed
         val retainedAudioFeed=retainedAudio?.feed
         val overlap = retainLive && playbackWork.canRefreshInstalled() && hasProtectedCaptureSlot()
-        val localPrerequisites = if (overlap && previousScene != null && retainedAudio != null) {
-            labels.getOrNull(selectedTiles.indexOf(retainedAudio))?.let { programme ->
-                CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme)
-            }.orEmpty()
-        } else emptySet()
+        val localPrerequisites by lazy(LazyThreadSafetyMode.NONE) {
+            if (overlap && previousScene != null && retainedAudio != null) {
+                labels.getOrNull(selectedTiles.indexOf(retainedAudio))?.let { programme ->
+                    CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme, localPublication?.request)
+                }.orEmpty()
+            } else emptySet()
+        }
         if (qualityRefresh && (!overlap || retainedOutput==null || labels!=previousScene?.sourceLabels ||
                 !liveSelectionSharesOffer(contentId,selectedTiles.map { it.feed.sourceStream }))) return
         if (directorEdit != null && (!overlap || !directorEdit.admission.canStart() ||
@@ -19966,10 +19971,13 @@ class AppState(
                     if (alternate == null) {
                         if (directorPreparation != null && !composedPlaybackStarted && directorEdit?.committed == false)
                             directorPreparation.readWhileCurrent {
-                                capture.captureNext(group, feeds, published = probes, prerequisiteLanes = localPrerequisites)
+                                capture.captureNext(group, feeds, published = probes,
+                                    prerequisiteLanes = localPrerequisites)
                             }
-                        else capture.captureNext(group, feeds, published = probes,
-                            prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites)
+                        else {
+                            capture.captureNext(group, feeds, published = probes,
+                                prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites)
+                        }
                     } else {
                         val nextUs = requireNotNull(publication.installedTiming).endUs
                         alternate.read(feeds, nextUs / 1000L, null, requireNotNull(cropClock), nextUs)

@@ -4625,7 +4625,7 @@ class ProductionWiringTests(unittest.TestCase):
         for start, binding in (("startRollingArchiveSingleDecoderComposition", "selectedQualities"), ("startRealF1DashCapture", "liveQualities")):
             attempt = sender.split("private fun " + start + "(", 1)[1]
             capture = attempt.index("captureRollingCameraPublication(selectedTiles)")
-            self.assertIn("localPublication?.request?.takeIf { directorEdit != null && it.priority == 2 }", attempt)
+            self.assertIn("localPublication?.request?.takeIf { directorEdit != null }", attempt)
             ownership = attempt.index("directorPreparation?.current() == false")
             preflight = attempt.index("directorPreparation.readWhileCurrent")
             publish = attempt.index("rollingTileBinding, " + binding + ", localPublication, outputVersion, rollingCut)")
@@ -4638,11 +4638,16 @@ class ProductionWiringTests(unittest.TestCase):
         replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
             "private fun startRealF1DashCapture(", 1)[0]
         live = sender.split("private fun startRealF1DashCapture(", 1)[1]
-        self.assertIn("CameraDemand.rollingEditPrerequisites(installed.sourceLabels, labels, audioMaster.feed.sourceStream.profileLabel)", replay)
+        self.assertIn("CameraDemand.rollingEditPrerequisites(installed.sourceLabels, labels,", replay)
+        self.assertIn("audioMaster.feed.sourceStream.profileLabel, localPublication?.request)", replay)
         self.assertIn("captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)", replay)
         self.assertIn("captureProgramme(programmePosition)", replay)
-        self.assertIn("CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme)", live)
+        self.assertIn("CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme, localPublication?.request)", live)
         self.assertIn("prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites", live)
+        self.assertIn("prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes", replay)
+        capture = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
+        self.assertIn("priority = mediaPriority.ifEmpty { urgentLanes }", capture)
+        self.assertIn("prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority", capture)
 
     def test_local_rolling_publication_uses_the_checked_window_and_one_prepared_source(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

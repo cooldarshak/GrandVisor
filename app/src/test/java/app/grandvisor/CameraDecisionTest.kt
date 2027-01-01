@@ -17,6 +17,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun rollingAcquisitionRetainsTheActualProgrammeAndOriginalRequestedCameras() {
+        val selected = List(8) { "lane-$it" }
+        val installed = selected.filterIndexed { lane, _ -> lane !in setOf(2, 6, 7) }
+        val decision = CameraDecision { _, _ -> -1 }
+        assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 196L, PROTECTED_ATLAS))
+        val edit = requireNotNull(decision.current(77, 8))
+        assertEquals(setOf(2, 5, 6), CameraDemand.rollingEditPrerequisites(installed, selected, "lane-5", edit))
+        assertEquals(setOf(2, 5, 6), CameraDemand.rollingEditPrerequisites(installed, selected, "lane-5", edit))
+        assertTrue(CameraDemand.rollingEditPrerequisites(installed, selected, "lane-4", edit).isEmpty())
+        assertTrue(CameraDemand.rollingEditPrerequisites(installed, selected.reversed(), "lane-5", edit).isEmpty())
+        assertNotNull(edit.planRollingCut(10, 1_109, 1_000, 300))
+        assertNull(edit.rollingReadMask(8, 5))
+        decision.invalidate()
+        assertNull(edit.rollingReadMask(8, 5))
+    }
+
     @Test fun protectedCutRejectsStaleReservationsEvenWhenTheVersionRepeats() {
         for (native in listOf(false, true)) {
             val events = mutableListOf<List<Long>>()
