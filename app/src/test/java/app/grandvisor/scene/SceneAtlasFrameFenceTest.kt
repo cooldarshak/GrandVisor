@@ -94,6 +94,9 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.recordSubmission(surface, current.generation, 8100L))
         assertSame(next, fence.submittedDescriptor())
         assertTrue(fence.drewTimedCrop(old, updated))
+        val region = VideoScene.OutputBounds(20, 30, 940, 510)
+        assertEquals(updated, updated.translatedTo(region).onCanvas(old, region))
+        assertSame(updated, updated.onCanvas(old, null))
     }
 
     @Test fun aSeekDuringUnpublishedPreparationDoesNotLeaveTheBoundaryArmed() = with(CropFixture()) {

@@ -1984,7 +1984,9 @@ internal fun PlaybackVideoCanvas(
         // A pending resize uses the next scene's full-canvas coordinates on
         // the first new texture, before Compose can negotiate another region.
         val adaptiveOutput = host.archiveVideoGraph?.adaptiveVideoEligible == true
-        val canBound = !adaptiveOutput && host.archiveVideoGraph?.reservedAtlasSlots == null &&
+        val protectedReservedSlot = app.protectedRollingSceneActive &&
+            atlas?.let { it.encodedSlots > it.sourceLabels.size } == true
+        val canBound = !adaptiveOutput && !protectedReservedSlot && host.archiveVideoGraph?.reservedAtlasSlots == null &&
             (app.isTv || app.layoutMode == LayoutMode.TV) &&
             !windowCaptureRequired && !app.arranging && !app.inPip
         val bounds = remember(scene, canBound) { scene.boundedOutput(canBound) }
@@ -2036,7 +2038,7 @@ internal fun PlaybackVideoCanvas(
                 host.sceneCodecCorrelation.atlasFence.drewTimedCrop(outputScene, actual)) {
                 // Restore viewport coordinates while retaining the exact source
                 // rectangles and source revision that the renderer sampled.
-                val original = actual.copy(width = scene.width, height = scene.height, windows = scene.windows)
+                val original = actual.onCanvas(scene, bounds)
                 app.onRollingSceneSubmitted(host, original, viewerOutput)
                 viewerOutput?.publish(presentationOwner, original)
             } else if(actual==outputScene && app.installedAtlasFor(host)?.generation==scene.atlasGeneration &&

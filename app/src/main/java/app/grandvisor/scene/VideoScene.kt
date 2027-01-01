@@ -89,6 +89,14 @@ data class VideoScene(val width: Float, val height: Float, val atlasWidth: Int,
         copy(width = bounds.width.toFloat(), height = bounds.height.toFloat(),
             windows = windows.map { it.copy(x = it.x - bounds.left, y = it.y - bounds.top) })
 
+    /** Return a sampled output to canvas coordinates without replacing any
+     * windows the media boundary added or removed. */
+    internal fun onCanvas(canvas: VideoScene, bounds: OutputBounds?): VideoScene {
+        if (bounds == null) return this
+        return copy(width = canvas.width, height = canvas.height,
+            windows = windows.map { it.copy(x = it.x + bounds.left, y = it.y + bounds.top) })
+    }
+
     data class Quad(val id: Int, val positions: FloatArray, val texture: FloatArray)
 
     /** Same geometry is used by native GLES and the cast receiver. Overlap follows tile z order. */
