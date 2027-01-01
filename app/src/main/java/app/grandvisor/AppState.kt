@@ -6087,10 +6087,9 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginPreparation()
         castCoordinator.endLoad()
-        if (!preserveDirectHandoff) {
-            retireDepartingCameraOutput(remote = true)
-            if (cameraBinding?.request?.route?.remote == true) cameraBinding = null
-        }
+        // A direct reconnect retains the programme handoff, but replaces its receiver connection.
+        retireDepartingCameraOutput(remote = true)
+        if (cameraBinding?.request?.route?.remote == true) cameraBinding = null
         pairedCameraReplacement?.publication?.retire()
         pairedCameraReplacement = null
         resetPairedProgrammeEvidence()
