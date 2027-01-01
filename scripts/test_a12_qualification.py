@@ -351,6 +351,13 @@ class Qualification(unittest.TestCase):
         row["report"]["pairedReplacement"] = receipt
         result = assess(row, remote=True)
         self.assertEqual(read, result["pairedReplacement"]["videoRead"])
+        origin = dict(outputVersion=9, lane=1, requestId=31, bytes=1024,
+                      beginNs=tap+10, endNs=tap+55, protocol="DASH")
+        receipt["originRead"] = origin
+        self.assertEqual(origin, assess(row, remote=True)["pairedReplacement"]["originRead"])
+        origin["endNs"] = tap+101
+        self.assertNotIn("originRead", assess(row, remote=True)["pairedReplacement"])
+        origin["endNs"] = tap+55
         self.assertIsNone(result["elapsedNs"])
         self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
         for key, invalid in (("requestId", True), ("bytes", 0), ("completedMs", -1)):

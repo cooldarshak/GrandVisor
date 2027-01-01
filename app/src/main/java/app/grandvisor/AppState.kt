@@ -6974,7 +6974,13 @@ class AppState(
         retainedLocalLoad = retained
         beginLocalCastLoad(nextLoadId, holdAudio)
         if (measureCamera && cameraEdit != null && revision != null)
-            trackPairedCameraReplacement(cameraEdit, nextLoadId, revision, layout)
+            trackPairedCameraReplacement(cameraEdit, nextLoadId, revision, layout,
+                session.cameraOriginReads().filter { origin ->
+                    val mask = cameraEdit.request.requiredMask
+                    java.lang.Long.bitCount(mask) == 1 &&
+                        session.sourceLabels.getOrNull(origin.read.lane) ==
+                        selected.getOrNull(java.lang.Long.numberOfTrailingZeros(mask))?.feed?.sourceStream?.profileLabel
+                })
         if (director != null) {
             director.replacementLoadId = nextLoadId
             director.replacementRevision = revision
@@ -13745,8 +13751,9 @@ class AppState(
     }
 
     private fun trackPairedCameraReplacement(publication: CameraPublication, load: String, revision: Long,
-                                             scene: VideoScene) {
-        pairedCameraReplacement = PairedCameraReplacement(publication, load, revision, app.grandvisor.cast.motionLanes(scene))
+                                             scene: VideoScene, originReads: List<PairedCameraOrigin> = emptyList()) {
+        pairedCameraReplacement = PairedCameraReplacement(publication, load, revision,
+            app.grandvisor.cast.motionLanes(scene), originReads)
         expirePublication(publication, 15_001L, revision, remote = true)
     }
 

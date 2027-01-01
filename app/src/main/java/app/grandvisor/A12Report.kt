@@ -185,6 +185,8 @@ internal object A12Report {
             .put("pairedReplacement",report.optJSONObject("pairedReplacement")?.let { paired ->
                 paired.select("intent revision senderReceiptNs audioHealthy")
                     .put("videoRead",paired.optJSONObject("videoRead")?.select("requestId completedMs bytes"))
+                    .put("originRead",paired.optJSONObject("originRead")
+                        ?.select("outputVersion lane requestId bytes beginNs endNs protocol"))
             })
             .put("protectedRolling",report.optJSONObject("protectedRolling")?.let { rolling ->
                 rolling.select("intent revision epoch firstNs secondNs firstPtsUs secondPtsUs decoderCount audio scope outputVersion")

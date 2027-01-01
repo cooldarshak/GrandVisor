@@ -162,6 +162,8 @@ internal class RelayResourceStore(
         releaseStep("accounting") { recordMemory(rebuildSet = true) }
     }
 
+    @Synchronized fun diagnosticId(name: String): String? = current[name]?.diagnosticId
+
     sealed interface Acquisition {
         data object Missing : Acquisition
         data object Busy : Acquisition

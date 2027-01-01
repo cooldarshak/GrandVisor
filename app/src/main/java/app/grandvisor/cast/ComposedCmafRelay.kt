@@ -53,6 +53,7 @@ internal class ComposedCmafRelay(address: String, private val peer: InetAddress?
     internal fun expireDisk() { if (liveHls) resources.expireDisk() }
     private val relayId = java.util.UUID.randomUUID().toString()
     internal val diagnosticRelayId get() = relayId
+    internal fun videoResourceId(sequence: Long) = resources.diagnosticId("segment-$sequence.m4s")
     internal fun resourceSnapshot() = resources.snapshot()
     private val relayStartedNs = System.nanoTime()
     private val firstResponses = ConcurrentHashMap.newKeySet<String>()

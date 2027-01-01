@@ -1,5 +1,7 @@
 package app.grandvisor.cast
 
+import app.grandvisor.PairedCameraOrigin
+
 import app.grandvisor.ManifestProtocol
 import app.grandvisor.CameraLaneRebase
 import app.grandvisor.CameraReadPolicy
@@ -223,6 +225,9 @@ internal class NativeComposedCastSession(
     private var pto = 0L
     private val ast = System.currentTimeMillis() - 60_000L
     private var captured = false
+    @Volatile private var cameraOriginReads = emptyList<PairedCameraOrigin>()
+    internal fun cameraOriginReads() = cameraOriginReads
+
     private val videoPublication = app.grandvisor.tiled.RollingPublicationVersion()
     private val gate = Mutex()
     private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -458,7 +463,16 @@ internal class NativeComposedCastSession(
             textTracks.values.forEach { it.appendTo(publication) }
             check(!closed); coroutineContext.ensureActive()
             publication.publish(relay); packaged = null
-            videoPublication.published(requireNotNull(outputVersion))
+            val version = requireNotNull(outputVersion)
+            videoPublication.published(version)
+            if (app.grandvisor.DiagnosticLogs.recording && preparation && window.publicationVersion == version) {
+                val sequence = window.fragments.lastOrNull()?.sequenceNumber
+                val reads = prerequisiteLanes.mapNotNull { capture.protectedSourceRead(group, version, it) }
+                if (sequence != null && reads.isNotEmpty()) relay.videoResourceId(sequence)?.let { fragment ->
+                    cameraOriginReads = (cameraOriginReads + reads.map { PairedCameraOrigin(fragment, version, it) })
+                        .takeLast(32)
+                }
+            }
             if (!captured) audioInitializationIdentities = audioTracks.mapNotNull { (index, track) ->
                 track.initializationIdentity?.let { index to it }
             }.toMap()

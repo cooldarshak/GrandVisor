@@ -128,12 +128,21 @@ internal class CameraPublication(
     }
 }
 
+internal data class PairedCameraOrigin(val fragmentId: String, val version: Long,
+                                       val read: app.grandvisor.tiled.F1DashFeedCapture.SourceRead) {
+    fun json() = org.json.JSONObject().put("outputVersion", version).put("lane", read.lane)
+        .put("requestId", read.requestId).put("bytes", read.bytes).put("beginNs", read.beginNs)
+        .put("endNs", read.endNs).put("protocol", read.protocol.name)
+}
+
 /** A cold paired load must prove its own advancing scene. A renderer ACK
  * or two samples from the incumbent load cannot settle the selection. */
 internal class PairedCameraReplacement(val publication: CameraPublication, private val load: String,
-                                       private val revision: Long, private val lanes: String) {
+                                       private val revision: Long, private val lanes: String,
+                                       private val originReads: List<PairedCameraOrigin> = emptyList()) {
     data class Evidence(val elapsedNs: Long, val audioHealthy: Boolean?, val revision: Long = 0L,
-                        val videoRead: app.grandvisor.cast.local.ReceiverVideoRead? = null)
+                        val videoRead: app.grandvisor.cast.local.ReceiverVideoRead? = null,
+                        val originRead: PairedCameraOrigin? = null)
 
     fun receive(receiver: Any, epoch: Long, selected: List<Channel>,
                 window: app.grandvisor.cast.local.ReceiverProgrammeWindow,
@@ -142,7 +151,13 @@ internal class PairedCameraReplacement(val publication: CameraPublication, priva
         if (!publication.matches(request.content, epoch, selected, receiver) ||
             window.sceneStart(receiver, load, receiverEpoch, atMs, lanes) == null) return null
         val elapsed = publication.receive(load, revision, atNs) ?: return null
-        return Evidence(elapsed, window.sceneAudioHealthy(receiver, load, receiverEpoch, atMs, lanes),revision,
-            window.sceneVideoRead(receiver,load,receiverEpoch,atMs,lanes))
+        val video = window.sceneVideoRead(receiver, load, receiverEpoch, atMs, lanes)
+        val fragment = video?.relayResourceId
+        val origin = originReads.singleOrNull {
+            fragment != null && it.fragmentId == fragment && it.read.beginNs >= request.signal &&
+                it.read.endNs in it.read.beginNs..atNs
+        }
+        return Evidence(elapsed, window.sceneAudioHealthy(receiver, load, receiverEpoch, atMs, lanes),
+            revision, video, origin)
     }
 }

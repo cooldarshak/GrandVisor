@@ -286,6 +286,15 @@ def paired_replacement(row, report, same, remote):
     read = receipt.get("videoRead")
     if isinstance(read, dict) and exceeds(read, "requestId") and exceeds(read, "bytes") and ns(read.get("completedMs")):
         result["videoRead"] = {key: read[key] for key in ("requestId", "bytes", "completedMs")}
+        origin = receipt.get("originRead")
+        if isinstance(origin, dict):
+            lane, begin, end = (origin.get(key) for key in ("lane", "beginNs", "endNs"))
+            if (exceeds(origin, "outputVersion") and exceeds(origin, "requestId") and exceeds(origin, "bytes")
+                    and ns(lane) and lane < 10 and ns(begin) and ns(end)
+                    and start <= begin <= end <= receipt["senderReceiptNs"]
+                    and origin.get("protocol") in ("DASH", "HLS")):
+                result["originRead"] = {key: origin[key] for key in
+                                        ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs", "protocol")}
     return result
 
 

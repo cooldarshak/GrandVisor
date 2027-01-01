@@ -117,13 +117,19 @@ class CameraPublicationTest {
         val request = requireNotNull(decisions.current(11,7))
         val publication = CameraPublication(request,channels,receiver)
         assertTrue(publication.dispatch("candidate",3,signal+30))
-        val replacement = PairedCameraReplacement(publication,"candidate",3,"4:0,7:1")
+        val video = app.grandvisor.cast.local.ReceiverVideoRead(19, 99, 500,
+            "ee05f417-5076-43d7-a50f-4ecfc61ddf0e")
+        val origin = PairedCameraOrigin(requireNotNull(video.relayResourceId), 2,
+            app.grandvisor.tiled.F1DashFeedCapture.SourceRead(1, 9, 400, signal+5, signal+25))
+        val replacement = PairedCameraReplacement(publication,"candidate",3,"4:0,7:1",
+            listOf(origin.copy(fragmentId = "another"), origin,
+                origin.copy(read = origin.read.copy(beginNs = signal-1))))
         val window = ReceiverProgrammeWindow()
         fun sample(load: String, n: Int, lanes: String) = window.observe(receiver,
             ReceiverDecoderReceipt(load,9,1,100L+n,1,n,0),100L+n,
             JSONObject().put("ptsUs",n*40_000L).put("decoderSerial",1).put("breaks",0)
                 .put("audible", true).put("dropsAudio", 0).put("sinkErrors", 0).put("trackEvents", 1)
-                .put("sourceRevision",1).put("frameGeneration",1).put("lanes",lanes))
+                .put("sourceRevision",1).put("frameGeneration",1).put("lanes",lanes).put("videoRead",video.json()))
 
         sample("incumbent",1,"4:0,7:1")
         sample("incumbent",2,"4:0,7:1")
@@ -138,7 +144,7 @@ class CameraPublicationTest {
         assertNull(replacement.receive(receiver,8,channels,window,106,signal+400,9))
         assertEquals(signal+700_000_000L,request.deadline)
         assertNull(replacement.receive(receiver,7,channels,window,106,signal+400,0))
-        assertEquals(PairedCameraReplacement.Evidence(400L, true, 3L),
+        assertEquals(PairedCameraReplacement.Evidence(400L, true, 3L, video, origin),
             replacement.receive(receiver,7,channels,window,106,signal+400,9))
         assertFalse(request.current())
     }

@@ -161,7 +161,7 @@ internal class SelectionPresentationTrace(
             receipt.revision <= 0L || pairedReplacement != null) return
         pairedReplacement = JSONObject().put("intent",id).put("revision",receipt.revision)
             .put("senderReceiptNs",receivedNs).put("audioHealthy",receipt.audioHealthy)
-            .put("videoRead",receipt.videoRead?.json())
+            .put("videoRead",receipt.videoRead?.json()).put("originRead",receipt.originRead?.json())
     }
 
     @Synchronized fun recordProtectedRolling(request: Long, revision: Long, epoch: Long,
