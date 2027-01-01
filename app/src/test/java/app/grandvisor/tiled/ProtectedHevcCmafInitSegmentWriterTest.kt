@@ -518,6 +518,14 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             try {
                 val layout = ProtectedHevcSceneGeometry.fromWindow(window, feeds = 1)
                 assertEquals(2, layout.geometry.atlasColumns * layout.geometry.atlasRows)
+                val sceneOwner = Any()
+                val descriptor = ProtectedHevcSceneGeometry.descriptor(layout, sceneOwner, labels.take(1), null)
+                val scene = descriptor.scene(640f, 360f,
+                    listOf(app.grandvisor.scene.VideoWindow(1, 0, 0f, 0f, 640f, 360f, 0f)))
+                assertEquals(labels.take(1), descriptor.sourceLabels)
+                assertEquals(2, scene.sources)
+                assertEquals(1, scene.quads().size)
+                assertTrue(descriptor.ownsReplay(sceneOwner, labels.take(1)))
                 assertEquals(1L, window.publicationVersion)
                 assertEquals(setOf(labels.first()), window.fragments.single().sourceSizes.keys)
                 ProtectedHevcCmafInitSegmentWriter.requireProtectedSignallingPreserved(

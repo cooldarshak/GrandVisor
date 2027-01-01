@@ -1,5 +1,8 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.scene.InstalledAtlasDescriptor
+import app.grandvisor.scene.VideoSourceRect
+
 /**
  * A compositor view interprets a decoded HEVC tile atlas as independently
  * positioned original camera feeds, not as one giant tall camera.
@@ -19,6 +22,31 @@ internal object ProtectedHevcSceneGeometry {
         // Conformance cropping changes the displayed atlas, but the decoder still processes the full SPS picture.
         fun decoderRequirements(clearOutput: Boolean, softwareDrm: Boolean) =
             DecoderRequirements(codedWidth, codedHeight, frameRate, !clearOutput && !softwareDrm)
+    }
+
+    fun descriptor(
+        layout: Layout, owner: Any, labels: List<String>, formatId: String?, generation: Long? = null,
+    ): InstalledAtlasDescriptor {
+        val source = layout.geometry
+        val reserved = labels.size == 1 && source.atlasColumns * source.atlasRows == 2
+        val rects = source.mixedSourceRects.map { VideoSourceRect(it.x, it.y, it.width, it.height) }
+        val encodedRects = if (reserved && rects.isNotEmpty()) {
+            val programme = rects.single()
+            val spare = if (source.atlasColumns == 2) {
+                programme.copy(x = Math.addExact(programme.x, source.codedWidth))
+            } else {
+                programme.copy(y = Math.addExact(programme.y, source.codedHeight))
+            }
+            require(spare.x.toLong() + spare.width <= layout.atlasWidth &&
+                spare.y.toLong() + spare.height <= layout.atlasHeight) {
+                "Reserved programme crop exceeds the visible atlas"
+            }
+            rects + spare
+        } else rects
+        return InstalledAtlasDescriptor(owner, labels, layout.atlasWidth, layout.atlasHeight,
+            layout.codedWidth, layout.codedHeight, source.atlasColumns, source.codedWidth,
+            source.codedHeight, source.displayWidth, source.displayHeight, encodedRects,
+            layout.frameRate, formatId, generation, encodedSlots = if (reserved) 2 else labels.size)
     }
 
     /** One local producer owns this proof. New init bytes, mapping or cadence

@@ -738,13 +738,8 @@ class AppState(
             val (nw,nh) = sizes[label] ?: return false
             if (w <= 0 || h <= 0 || nw < w || nh < h) return false
         }
-        val geometry = layout.geometry
-        val next = app.grandvisor.scene.InstalledAtlasDescriptor(
-            player, labels, layout.atlasWidth, layout.atlasHeight, layout.codedWidth, layout.codedHeight,
-            geometry.atlasColumns, geometry.codedWidth, geometry.codedHeight,
-            geometry.displayWidth, geometry.displayHeight,
-            geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) },
-            layout.frameRate, current.codecFormatId, current.generation)
+        val next = app.grandvisor.tiled.ProtectedHevcSceneGeometry.descriptor(
+            layout, player, labels, current.codecFormatId, current.generation)
         val committed = player.tryRollingCrop(window, pssh, clear, current, next, submitted) {
             validate()
             if (protectedRollingScene !== owner || owner.crop != null || owner.submitted !== submitted)
@@ -897,17 +892,12 @@ class AppState(
         outputVersion: Long? = null,
         rollingCut: CameraDecision.RollingCut? = null,
     ): app.grandvisor.scene.InstalledAtlasDescriptor {
-        val geometry = layout.geometry
         check(mapping.matches(selected.map{it.id to it.feed.sourceStream.profileLabel})) {
             "Rolling selection owner changed before publication"
         }
         val presentation=installedTilePresentation(selected)
-        val descriptor=app.grandvisor.scene.InstalledAtlasDescriptor(
-            host, labels, layout.atlasWidth, layout.atlasHeight, layout.codedWidth, layout.codedHeight,
-            geometry.atlasColumns, geometry.codedWidth, geometry.codedHeight,
-            geometry.displayWidth, geometry.displayHeight,
-            geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) },
-            layout.frameRate, host.rollingAtlasRepresentationId(),
+        val descriptor = app.grandvisor.tiled.ProtectedHevcSceneGeometry.descriptor(
+            layout, host, labels, host.rollingAtlasRepresentationId()
         ).also(host::commitRollingAtlas)
         val binding=InstalledSceneBinding(descriptor,mapping,presentation)
         protectedDirectorSubmission = null
