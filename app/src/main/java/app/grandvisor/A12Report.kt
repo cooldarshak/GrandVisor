@@ -350,7 +350,8 @@ internal object A12Report {
     }
 
     private fun summary(run: JSONObject, coverage: A12Coverage): String = buildString {
-        val all = run.rows("attempts")
+        val recorded = run.rows("attempts")
+        val all = coverage.checkpointReceipts(run,recorded)
         val rows = all.filter { it.optBoolean("initiated") }
         val times = rows.mapNotNull { (it.opt("elapsedNs") as? Number)?.toLong() }
         appendLine("A12 ${run.optString("id")} · ${run.cell()}")
@@ -479,7 +480,7 @@ internal object A12Report {
             .filter { it in plan.indices }.toSet()
         appendLine("Observed cases ${observed.size}/${plan.size} · remaining ${plan.size-observed.size}")
         appendLine("Restored ${run.optBoolean("restored")} · coverage open · independent sessions and owner proof required")
-        appendLine("Structured A12 logs only · dropped events ${all.sumOf { it.optJSONObject("report")?.optInt("dropped") ?: 0 }}")
+        appendLine("Structured A12 logs only · dropped events ${recorded.sumOf { it.optJSONObject("report")?.optInt("dropped") ?: 0 }}")
         appendLine("Route · E1 / E2 / E3 / E4 / E5 / E6")
         append(coverage.progress())
         val grid = coverage.matrix()

@@ -13,7 +13,7 @@ internal class A12Resources {
     private var incomplete = 0
     private var overflow = false
 
-    fun add(row:JSONObject, confirmed:Boolean) {
+    fun add(row:JSONObject, confirmed:Boolean): (() -> Unit)? {
         val ui = row.optJSONObject("report")?.optJSONObject("uiWindow")
         val cpu = row.optLong("attemptCpuMs",-1)
         val wall = row.optLong("attemptWallNs",-1)
@@ -27,13 +27,17 @@ internal class A12Resources {
             cpu < 0 || wall <= 0 || pss <= 0 || tail !in 0..500 || motion <= 0 ||
             ui?.optInt("lostReports",-1) != 0 || frames <= 0 || missed !in 0L..frames || stalls !in 0L..frames) {
             incomplete++
-            return
+            return null
         }
         if (samples.size >= 512) {
             overflow = true
-            return
+            return null
         }
-        samples.add(Sample(cpu,wall,pss,tail,stalls,frames,missed,motion))
+        val sample = Sample(cpu,wall,pss,tail,stalls,frames,missed,motion)
+        samples.add(sample)
+        return {
+            if (samples.remove(sample)) incomplete++
+        }
     }
 
     fun report():JSONObject {

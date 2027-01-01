@@ -11,6 +11,42 @@ internal class A12Coverage(private val current: JSONObject) {
         val qualification: Boolean, val experiment: String, val arm: String, val operation: String,
         val controller: String, val readiness: String, val signal: String, val origin: String, val feeds: Int, val phaseCount: Int
     )
+    private data class Observation(
+        val elapsedNs: Long? = null, val submission: Boolean = false, val receiverBound: Boolean = false,
+        val incompleteFeeds: Boolean = false, val programme: Boolean = false,
+    )
+
+    // Programme sink and decoder observations survive a TextureView swap.
+    // Display and receiver timing require their own matching receipts.
+    private fun capture(row: JSONObject, local: Boolean): Observation {
+        val report = row.optJSONObject("report") ?: return Observation()
+        val id = row.optLong("intent",-1)
+        if (id <= 0 || report.optLong("intent",-1) != id || row.optString("evidence")=="INTENT_MISMATCH")
+            return Observation()
+        val start = row.optLong("intentNs",-1)
+        val a7 = report.optJSONObject("a7") ?: return Observation()
+        if (a7.optLong("intent",-1) != id) return Observation()
+        if (!local || report.has("receiver")) {
+            val bound = A12Report.receiverBound(report.optJSONObject("receiver"),id,start)
+            return Observation(receiverBound = !local && bound != null && row.optLong("upperBoundNs",-1) == bound)
+        }
+        if (a7.opt("senderOnly") != false) return Observation()
+        val programme = row.optString("continuity") != "Fail" && a7.opt("continuityObserved") == true
+        val end = report.optLong("confirmedMovingNs",-1)
+        if (start <= 0 || end <= start) return Observation(programme = programme)
+        val display = report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP" &&
+            (row.optLong("elapsedNs",-1)==end-start || row.optString("evidence")=="INCOMPLETE_FEEDS")
+        val submission = report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION" &&
+            row.optLong("submissionNs",-1)==end-start
+        if (!display && !submission) return Observation(programme = programme)
+        val complete = completeA12Feeds(report,row.optInt("feedCount"),start)
+        return Observation(
+            elapsedNs = (end-start).takeIf { display && complete && row.optLong("elapsedNs",-1)==it &&
+                row.optString("evidence")!="INCOMPLETE_FEEDS" },
+            submission = submission, incompleteFeeds = !complete, programme = programme,
+        )
+    }
+
     private class Counts {
         val resources = A12Resources()
         var initiated = 0
@@ -26,56 +62,73 @@ internal class A12Coverage(private val current: JSONObject) {
         var running = false
         val runIds = hashSetOf<RunKey>()
         val sessions = hashSetOf<String>()
-        val phases = hashSetOf<Int>()
-        var worstNs = 0L
+        val phases = sortedMapOf<Int,Int>()
+        private val timings = java.util.TreeMap<Long,Int>()
+        val worstNs: Long get() = timings.lastEntry()?.key ?: 0
 
-        // Programme sink and decoder observations survive a TextureView swap.
-        // They say nothing about when those pixels reached the display. A Cast
-        // sender's own decoder and sink cannot stand in for the receiving owner.
-        fun capture(row: JSONObject, local: Boolean): Boolean {
-            val broken = row.optString("continuity") == "Fail"
-            if (broken) continuityFailures++
-            val report = row.optJSONObject("report") ?: return false
-            val id = row.optLong("intent",-1)
-            if (id <= 0 || report.optLong("intent",-1) != id || row.optString("evidence")=="INTENT_MISMATCH")
-                return false
-            val start = row.optLong("intentNs",-1)
-            val a7 = report.optJSONObject("a7") ?: return false
-            if (a7.optLong("intent",-1) != id) return false
-            if (!local || report.has("receiver")) {
-                val bound = A12Report.receiverBound(report.optJSONObject("receiver"),id,start)
-                if (!local && bound != null && row.optLong("upperBoundNs",-1) == bound)
-                    receiverBounds++
-                return false
+        fun update(observation: Observation, phase: Int?, delta: Int) {
+            observation.elapsedNs?.let {
+                confirmed += delta
+                adjust(timings,it,delta)
             }
-            if (a7.opt("senderOnly") != false) return false
-            if (!broken && a7.opt("continuityObserved") == true) programmeObserved++
-            val end = report.optLong("confirmedMovingNs",-1)
-            if (start <= 0 || end <= start) return false
-            val display = report.optString("frameEvidenceScope")=="EGL_COMPOSITOR_TIMESTAMP" &&
-                (row.optLong("elapsedNs",-1)==end-start || row.optString("evidence")=="INCOMPLETE_FEEDS")
-            val submission = report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION" &&
-                row.optLong("submissionNs",-1)==end-start
-            if (!display && !submission) return false
-            if (submission) submissions++
-            if (!completeA12Feeds(report,row.optInt("feedCount"),row.optLong("intentNs",-1))) {
-                incompleteFeeds++
-                return false
-            }
-            return display && row.optLong("elapsedNs",-1)==end-start && row.optString("evidence")!="INCOMPLETE_FEEDS"
+            if (observation.submission) submissions += delta
+            if (observation.receiverBound) receiverBounds += delta
+            if (observation.incompleteFeeds) incompleteFeeds += delta
+            if (observation.programme) programmeObserved += delta
+            phase?.let { adjust(phases,it,delta) }
+        }
+
+        private fun <K> adjust(counts: MutableMap<K,Int>, key: K, delta: Int) {
+            val next = (counts[key] ?: 0)+delta
+            if (next == 0) counts.remove(key) else counts[key] = next
         }
     }
+
     private val strata = linkedMapOf<Key, Counts>()
     private data class Owner(val cell: String, val mode: String, val receiverOwned: Boolean?, val device: String)
     private data class RunKey(val owner: Owner, val session: String, val id: String)
     private val runs = hashSetOf<Pair<RunKey,Int>>()
     private val latestPart = hashMapOf<RunKey,Int>()
-    private enum class Receipt { OBSERVED, GAP, FAILED }
-    private data class Seen(val counts: Counts, var receipt: Receipt, var broken: Boolean, val observed: Boolean)
+    private data class Seen(
+        val counts: Counts, val key: Key, val fingerprint: String, val observation: Observation, val phase: Int?,
+        val revokeResources: (() -> Unit)?, var failed: Boolean, var gap: Boolean, var broken: Boolean,
+        var deadlineMissed: Boolean,
+        var conflicted: Boolean = false,
+    )
     private val intents = hashMapOf<Triple<Owner,String,Long>,Seen>()
     private var firstFailure: String? = null
-    private var worst: String? = null
-    private var worstNs = -1L
+    private var conflictingCallbacks = 0
+    private val digest = java.security.MessageDigest.getInstance("SHA-256")
+
+    // JSONObject insertion order can differ after export and reload. Store a
+    // compact identity for the complete receipt, independent of object order.
+    private fun receiptFingerprint(row: JSONObject): String {
+        fun StringBuilder.appendValue(value: Any?) {
+            when (value) {
+                is JSONObject -> {
+                    append('{')
+                    for (key in value.keys().asSequence().sorted()) {
+                        append(JSONObject.quote(key)).append(':')
+                        appendValue(value.opt(key))
+                        append(',')
+                    }
+                    append('}')
+                }
+                is JSONArray -> {
+                    append('[')
+                    for (i in 0 until value.length()) {
+                        appendValue(value.opt(i))
+                        append(',')
+                    }
+                    append(']')
+                }
+                is String -> append(JSONObject.quote(value))
+                else -> append(value)
+            }
+        }
+        return digest.digest(buildString { appendValue(row) }.toByteArray())
+            .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
+    }
     private val unrestored = hashSetOf<RunKey>()
     var duplicateCallbacks = 0
         private set
@@ -83,6 +136,36 @@ internal class A12Coverage(private val current: JSONObject) {
     private fun cell(run: JSONObject) = listOf(run.optString("surface"),run.optString("route"),
         if (run.optBoolean("secure")) "protected" else "clear", if (run.optBoolean("live")) "live" else "replay")
         .joinToString(" ")
+
+    private fun ownerOf(run: JSONObject) = Owner(cell(run),run.optString("ownerMode"),
+        run.opt("remote") as? Boolean,run.optString("device"))
+
+    private fun intentOf(run: JSONObject, owner: Owner, row: JSONObject): Triple<Owner,String,Long>? {
+        val session = row.optString("session",run.optString("session"))
+        val intent = row.optLong("intent",-1)
+        return if (row.optBoolean("initiated") && session.isNotBlank() && intent > 0) Triple(owner,session,intent)
+            else null
+    }
+
+    // Preserve the initiated denominator but never show invalidated timing as
+    // current-checkpoint evidence. The export still includes the original rows.
+    fun checkpointReceipts(run: JSONObject, rows: List<JSONObject>): List<JSONObject> {
+        val owner = ownerOf(run)
+        val added = hashSetOf<Triple<Owner,String,Long>>()
+        return rows.mapNotNull { row ->
+            val identity = intentOf(run,owner,row) ?: return@mapNotNull row
+            if (!added.add(identity)) return@mapNotNull null
+            val seen = intents[identity]?.takeIf { it.conflicted } ?: return@mapNotNull row
+            JSONObject(row.toString()).apply {
+                for (key in listOf("elapsedNs","submissionNs","upperBoundNs","progressiveDelivery","report")) remove(key)
+                put("timing",if (seen.deadlineMissed) "Fail" else "Open")
+                put("missed",seen.deadlineMissed)
+                put("state",if (seen.failed) "FAIL" else "OPEN")
+                put("continuity",if (seen.broken) "Fail" else "Open")
+                put("reason","CONFLICTING_ATTEMPT")
+            }
+        }
+    }
 
     fun include(run: JSONObject): Boolean {
         if (!current.sameA12Build(run)) return false
@@ -105,7 +188,7 @@ internal class A12Coverage(private val current: JSONObject) {
             declaredRemote==true && (local || mode in setOf("LOCAL","COMPOSED","RELAY")) ||
             declaredRemote==false && mode=="RECEIVER") return false
         val runId = run.optString("id")
-        val outputOwner = Owner(route,mode,declaredRemote as? Boolean,run.optString("device"))
+        val outputOwner = ownerOf(run)
         val owner = RunKey(outputOwner,run.optString("session"),runId)
         val part = run.optInt("part")
         if (part < 0) return false
@@ -138,69 +221,73 @@ internal class A12Coverage(private val current: JSONObject) {
             val row = rows.getJSONObject(i)
             attempted.add(row.optInt("index",-1))
             val k = key(row)
-            val count = strata.getOrPut(k) { Counts() }
             val state = row.optString("state")
             val label = "${k.cell} · ${k.experiment} ${k.operation} · ${k.candidate} · ${runId.take(8)} #${row.optInt("ordinal",i)}"
             val session = row.optString("session",run.optString("session"))
-            val intent = row.optLong("intent",-1)
-            val identity = if (row.optBoolean("initiated") && session.isNotBlank() && intent > 0)
-                Triple(outputOwner,session,intent) else null
+            val initiated = row.optBoolean("initiated")
+            val identity = intentOf(run,outputOwner,row)
             val failed = A12Campaign.failure(row)
             val prior = identity?.let { intents[it] }
-            // A repeated callback can carry a late audio or decoder failure.
-            // Revoke the original programme credit exactly once, even if the
-            // callback changed its readiness classification or arrived after a miss.
-            val original = prior?.counts ?: count
-            if (failed!=null && prior?.receipt!=Receipt.FAILED) {
-                original.failures++
-                if (firstFailure == null) firstFailure = "$label · $failed"
-                if (prior?.receipt==Receipt.OBSERVED) original.gaps++
-                prior?.receipt = Receipt.FAILED
-            }
+            val fingerprint = if (identity!=null && prior?.conflicted!=true) receiptFingerprint(row) else ""
+            val broken = row.optString("continuity")=="Fail"
+            val deadlineMissed = row.optBoolean("missed") || row.optString("timing")=="Fail"
             if (prior!=null) {
-                if (!prior.broken && row.optString("continuity")=="Fail") {
+                val original = prior.counts
+                original.runIds.add(owner)
+                if (!prior.conflicted && (prior.key!=k || prior.fingerprint!=fingerprint)) {
+                    prior.conflicted = true
+                    conflictingCallbacks++
+                    original.update(prior.observation,prior.phase,-1)
+                    prior.revokeResources?.invoke()
+                    if (!prior.gap) {
+                        prior.gap = true
+                        original.gaps++
+                    }
+                }
+                if (failed!=null && !prior.failed) {
+                    prior.failed = true
+                    original.failures++
+                    if (firstFailure == null) firstFailure = "$label · $failed"
+                }
+                if (broken && !prior.broken) {
                     prior.broken = true
-                    if (prior.observed) original.programmeObserved--
                     original.continuityFailures++
                 }
+                prior.deadlineMissed = prior.deadlineMissed || deadlineMissed
                 duplicateCallbacks++
                 continue
             }
+            val count = strata.getOrPut(k) { Counts() }
+            if (failed!=null) {
+                count.failures++
+                if (firstFailure == null) firstFailure = "$label · $failed"
+            }
             if (state=="RUNNING") count.running = true
             count.runIds.add(owner)
-            if (!row.optBoolean("initiated")) {
+            if (!initiated) {
                 count.gaps++
-                if (row.optString("continuity")=="Fail") count.setupContinuityFailures++
+                if (broken) count.setupContinuityFailures++
                 continue
             }
             count.initiated++
             if (session.isNotBlank()) count.sessions.add(session)
-            val before = count.programmeObserved
-            val confirmed = count.capture(row,local)
-            count.resources.add(row,confirmed)
-            if (confirmed) {
-                count.confirmed++
-                count.worstNs = maxOf(count.worstNs,row.optLong("elapsedNs"))
-                if (count.worstNs > worstNs) {
-                    worstNs = count.worstNs
-                    worst = "$label · $worstNs ns"
-                }
-            }
+            if (broken) count.continuityFailures++
+            val observation = capture(row,local)
+            val confirmed = observation.elapsedNs!=null
+            val revokeResources = count.resources.add(row,confirmed)
             val phase = row.optInt("actualPhase",-1)
             val indexed = k.experiment=="E6" && k.phaseCount in 2..512 && phase in 0 until k.phaseCount &&
                 row.optBoolean("phaseIndexed") && row.optBoolean("phaseReady") &&
                 row.optLong("entryUs",-1) >= 0 && row.optLong("offsetUs",-1) >= 0
-            if (indexed) count.phases.add(phase)
-            // A stored OBSERVED label alone cannot prove a complete display,
-            // a matched control, natural detection or a realised phase.
+            val realisedPhase = phase.takeIf { indexed }
+            count.update(observation,realisedPhase,1)
             val gap = failed!=null || state!="OBSERVED" || !confirmed || k.arm=="MATCHED" ||
                 k.signal=="INJECTED" || k.signal=="UNVERIFIED" || k.experiment=="E6" && !indexed ||
                 row.optJSONObject("report")?.optJSONObject("a7")?.opt("continuityObserved")!=true ||
                 row.optJSONObject("report")?.optInt("dropped")!=0
             if (gap) count.gaps++
-            if (identity!=null) intents[identity]=Seen(count,
-                when { failed!=null -> Receipt.FAILED; gap -> Receipt.GAP; else -> Receipt.OBSERVED },
-                row.optString("continuity")=="Fail",count.programmeObserved>before)
+            if (identity!=null) intents[identity]=Seen(count,k,fingerprint,observation,realisedPhase,
+                revokeResources,failed!=null,gap,broken,deadlineMissed)
         }
         if (run.optString("state")=="RUNNING") return true
         val plan = run.optJSONArray("plan") ?: JSONArray()
@@ -251,13 +338,16 @@ internal class A12Coverage(private val current: JSONObject) {
             .put("gaps",v.gaps).put("sessions",v.sessions.size).put("unrestored",v.runIds.any { it in unrestored })
             .put("remainingAttempts",(100-v.initiated).coerceAtLeast(0))
             .put("remainingSessions",(3-v.sessions.size).coerceAtLeast(0)).put("phaseCount",k.phaseCount)
-            .put("realisedPhases",JSONArray(v.phases.sorted())).put("worstNs",v.worstNs.takeIf { it>0 })
+            .put("realisedPhases",JSONArray(v.phases.keys.toList())).put("worstNs",v.worstNs.takeIf { it>0 })
     })
 
     fun progress(): String = buildString {
         appendLine("Same build · source ${current.a12SourceSha()?.take(12) ?: "unverified"} · ${runs.size} checkpoints · $duplicateCallbacks duplicate callbacks")
         firstFailure?.let { appendLine("First recorded failure · $it") }
-        worst?.let { appendLine("Worst observed · $it") }
+        appendLine("Conflicting attempts · $conflictingCallbacks")
+        strata.entries.maxByOrNull { it.value.worstNs }?.takeIf { it.value.worstNs > 0 }?.let { (key, counts) ->
+            appendLine("Worst observed · ${key.cell} · ${key.experiment} ${key.operation} · ${key.candidate} · ${counts.worstNs} ns")
+        }
         appendLine("Restoration unverified · ${unrestored.size} runs")
         val groups = strata.filterKeys { it.cell == cell(current) && it.owner == current.optString("ownerMode") &&
             it.receiverOwned == (current.opt("remote") as? Boolean) &&

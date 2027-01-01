@@ -156,6 +156,58 @@ class A12CoverageTest {
         assertEquals("Fail",data.matrix().getJSONObject("TV TV protected live").getString("E4"))
     }
 
+    @Test fun conflictingReceiptRevokesTimingProgrammeResourcesAndPhaseOnlyOnce() {
+        fun row(id: Int, moving: Long, phase: Int) = attempt(id).apply {
+            put("experiment","E6").put("actualPhase",phase).put("phaseIndexed",true).put("phaseReady",true)
+                .put("entryUs",400L).put("offsetUs",20L).put("elapsedNs",moving-100L)
+                .put("continuity","Observed").put("attemptCpuMs",2L).put("attemptWallNs",100L).put("pssKb",30L)
+            val report = getJSONObject("report").put("confirmedMovingNs",moving)
+                .put("uiWindow",JSONObject().put("p95Ms",10).put("frames",12)
+                    .put("overDeadline",0).put("stalls100Ms",0).put("lostReports",0))
+            val feeds = report.getJSONArray("feeds")
+            for (i in 0 until feeds.length()) feeds.getJSONObject(i).put("secondNs",moving)
+        }
+        val fast = row(2,150L,4)
+        val slower = row(1,170L,2)
+        val conflict = row(1,190L,3).put("continuity","Fail")
+        for (attempts in listOf(listOf(slower,fast,conflict,conflict),listOf(conflict,fast,slower,slower))) {
+            val run = JSONObject().put("surface","TV").put("route","TV").put("session","s").put("frames",24)
+                .put("attempts",JSONArray(attempts))
+            val data = A12Coverage(run).apply { include(run) }
+            val counts = data.detail().getJSONObject(0)
+            assertEquals(2,counts.getInt("initiated"))
+            assertEquals(1,counts.getInt("failed"))
+            assertEquals(1,counts.getInt("gaps"))
+            assertEquals(1,counts.getInt("confirmed"))
+            assertEquals(1,counts.getInt("programmeObserved"))
+            assertEquals(1,counts.getInt("continuityFailed"))
+            assertEquals(50L,counts.getLong("worstNs"))
+            assertEquals("[4]",counts.getJSONArray("realisedPhases").toString())
+            assertEquals(1,counts.getJSONObject("resources").getInt("samples"))
+            assertEquals(1,counts.getJSONObject("resources").getInt("unmeasured"))
+            assertTrue(data.progress().contains("Conflicting attempts · 1"))
+            val summary = A12Report.summary(run)
+            assertTrue(summary.contains("Initiated 2 · confirmed 1 · missing 1"))
+            assertTrue(summary.contains("Timing · Pass 0 · Fail 0 · Open 2"))
+            assertTrue(slower.has("elapsedNs"))
+        }
+    }
+
+    @Test fun objectFieldOrderCannotInvalidateTheSameReceipt() {
+        val original = attempt(1)
+        fun reorder(value: Any): Any = when (value) {
+            is JSONObject -> JSONObject().apply {
+                value.keys().asSequence().sortedDescending().forEach { put(it,reorder(value.get(it))) }
+            }
+            is JSONArray -> JSONArray((0 until value.length()).map { reorder(value.get(it)) })
+            else -> value
+        }
+        val data = coverage("PHONE",original,reorder(original) as JSONObject)
+        assertEquals(1,data.duplicateCallbacks)
+        assertEquals(1,data.detail().getJSONObject(0).getInt("confirmed"))
+        assertTrue(data.progress().contains("Conflicting attempts · 0"))
+    }
+
     @Test fun missingOrInconsistentReceiptsCannotCountAsObserved() {
         val wrongDuration = attempt(1).put("elapsedNs",49L)
         val wrongSource = attempt(2).apply {
