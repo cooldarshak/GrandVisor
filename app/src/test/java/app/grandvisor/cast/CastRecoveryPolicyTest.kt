@@ -155,6 +155,23 @@ class CastRecoveryPolicyTest {
         assertFalse(CastRecoveryPolicy.matchesRenderingAck("", ""))
         assertFalse(CastRecoveryPolicy.matchesRenderingAck(" ", " "))
     }
+    @Test fun confirmedRollbackTransfersPauseOnlyFromTheRejectedLoad() {
+        val controls = GooglePendingLoadControls()
+        controls.begin("candidate")
+        controls.play("candidate", false)
+        controls.seek("candidate", 800)
+        controls.restorePrevious("candidate", "previous")
+        assertNull(controls.take("candidate", true))
+        assertNull(controls.take("previous", false))
+        assertEquals(GooglePendingLoadControls.Commands(false, null), controls.take("previous", true))
+        assertNull(controls.take("previous", true))
+
+        controls.begin("other")
+        controls.play("other", true)
+        controls.restorePrevious("candidate", "previous")
+        assertNull(controls.take("previous", true))
+    }
+
     @Test fun pendingUserControlsAreLatestOnlyAndOwnedByTheAdoptedLoad() {
         val controls = GooglePendingLoadControls()
         controls.begin("first")

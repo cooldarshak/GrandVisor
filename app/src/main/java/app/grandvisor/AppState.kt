@@ -5663,7 +5663,6 @@ class AppState(
         val incumbentTimingAck = googleTimingAckId
         val incumbentRenderingAck = googleRenderingAckId
         val incumbentRenderingPosition = googleRenderingPositionMs
-        val incumbentSettings = googleSettingsAppliedId
         clearGoogleTimingLoad()
         googleLoadId = nextLoadId
         googleSceneAdoptedLoad = null
@@ -5712,8 +5711,10 @@ class AppState(
             googleTimingAckId = incumbentTimingAck
             googleRenderingAckId = incumbentRenderingAck
             googleRenderingPositionMs = incumbentRenderingPosition
-            googleSettingsAppliedId = incumbentSettings
-            googlePendingControls.begin(incumbentId)
+            // The old receiver may still have settings from before the
+            // failed load, including an older mute preference.
+            googleSettingsAppliedId = null
+            googlePendingControls.restorePrevious(loadId, incumbentId)
             googleLoading = false
             googleHasPlayed = true
             castSceneConfirmed = true

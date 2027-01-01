@@ -132,6 +132,16 @@ internal class GooglePendingLoadControls {
         seekMs = null
     }
 
+    /** Caller must already have confirmed the previous media is still
+     * installed. Pause is a viewer preference. A seek names the failed
+     * media window and is intentionally discarded. */
+    fun restorePrevious(rejectedLoad: String, previousLoad: String) {
+        val requestedPlaying = playing.takeIf { owner == rejectedLoad && rejectedLoad.isNotBlank() &&
+            previousLoad != rejectedLoad }
+        begin(previousLoad)
+        playing = requestedPlaying
+    }
+
     fun play(loadId: String, value: Boolean) {
         if (owner.isNotEmpty() && owner == loadId) playing = value
     }

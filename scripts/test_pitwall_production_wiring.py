@@ -5057,6 +5057,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_google_rollback_reapplies_mute_and_pause_only_to_confirmed_incumbent(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        restore = sender.split("fun restoreIncumbentAfterFailedLoad(): Boolean", 1)[1].split("val media = ", 1)[0]
+        self.assertLess(restore.index("CastRecoveryPolicy.matchesGoogleLoad"),
+                        restore.index("googlePendingControls.restorePrevious(loadId, incumbentId)"))
+        self.assertLess(restore.index("googleLoadId = incumbentId"), restore.index("googleSettingsAppliedId = null"))
+        self.assertLess(restore.index("googleSettingsAppliedId = null"), restore.index("googleRemoteCallback.onStatusUpdated()"))
+
     def test_a125_cold_paired_rollback_reapplies_audio_only_after_restoring_the_exact_load(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         rollback = sender.split("private fun restoreRetainedLocalLoad(", 1)[1].split(
