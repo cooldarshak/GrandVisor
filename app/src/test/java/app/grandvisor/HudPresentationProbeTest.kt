@@ -110,7 +110,9 @@ class HudPresentationProbeTest {
         var next=0L
         val probe=HudPresentationProbe(1,{next++},{-2},{now},{})
         repeat(12){probe.afterSwap(probe.beforeSwap(),null)}
-        assertEquals(4L,probe.take().presentExpired)
+        assertEquals(0L,probe.take().presentExpired)
+        assertTrue(probe.counters().contains("backlogSkipped=4"))
+        assertEquals(8L,next)
         now+=500_000_000
         probe.poll()
         assertEquals(8L,probe.take().presentExpired)

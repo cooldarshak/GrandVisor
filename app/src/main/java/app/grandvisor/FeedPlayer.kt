@@ -1568,8 +1568,7 @@ class FeedPlayer(
         description
     }.getOrDefault("hardware UNVERIFIED")
     private var speed = 1f
-    private var lastDropped = 0
-    private var dropsPerSecond = 0
+    private val videoDropRate = VideoDropRate()
     @Volatile private var error: String? = null
     /** Why this feed isn't playing, in plain words, for the tile to show. Null while it's fine. */
     var problem by mutableStateOf<String?>(null)
@@ -4150,17 +4149,18 @@ class FeedPlayer(
         if (offlineHudProof || memoryOwnerRetired) return
         val player = playerOrNull ?: return
         checkDirectPresentation()
-        val dropped = player.videoDecoderCounters?.droppedBufferCount ?: 0
-        if (dropped >= lastDropped) dropsPerSecond = dropped - lastDropped
-        lastDropped = dropped
+        val playing = state == "Playing"
+        val counters = if (playing) player.videoDecoderCounters else null
+        val dropsPerSecond = videoDropRate.sample(counters, counters?.droppedBufferCount ?: 0,
+            android.os.SystemClock.elapsedRealtime())
 
         status = error ?: listOfNotNull(
             state,
             size.ifEmpty { null },
             when {
-                state != "Playing" -> null
-                dropsPerSecond == 0 -> "smooth"
-                else -> "$dropsPerSecond drops/s"
+                dropsPerSecond == null -> null
+                dropsPerSecond == 0.0 -> "smooth"
+                else -> "%.1f drops/s".format(dropsPerSecond)
             },
             decoder.ifEmpty { null }?.let { "codec $it" },
             drmLevel.ifEmpty { null }?.let { "DRM $it" },
