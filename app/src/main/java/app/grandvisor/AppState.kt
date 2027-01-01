@@ -4870,6 +4870,7 @@ class AppState(
             var ownedSession: app.grandvisor.tiled.HevcArchiveVodSession? = null
             var pairedPreparationSent = false
             var pairedLoadSent = false
+            var forwardedCameraEdit = false
             val retirementWatch = watchCameraPreparation(cameraEdit?.request)
             try {
                 coroutineContext.ensureActive()
@@ -5071,7 +5072,11 @@ class AppState(
                 if (error is app.grandvisor.tiled.ProtectedArchiveBackendRequired && priorQualityRelay == null &&
                     ownsPreparation() && localChosen && localWidevineSupported) {
                     castResources.closeArchiveSession(relay); castBusy = false
-                    if (castTiles.size == 1) prepareDirectCast(castTiles.single()) else prepareNativeComposedCast(castTiles)
+                    if (castTiles.size == 1) prepareDirectCast(castTiles.single())
+                    else {
+                        prepareNativeComposedCast(castTiles)
+                        forwardedCameraEdit = castPreparationJob?.let { it !== coroutineContext[Job] } == true
+                    }
                     return@launch
                 }
                 if (relay != null && castRelay === relay) releaseCastRelay()
@@ -5083,6 +5088,7 @@ class AppState(
                 }
             } finally {
                 retirementWatch?.cancel()
+                if (!forwardedCameraEdit) cameraEdit?.retireUnsent()
                 if (pairedPreparationSent && !pairedLoadSent && previousPairedArchive != null)
                     originalConnection?.cancelReplayPreparation(previousPairedArchive, pairedLoadId)
                 ownedSession?.close()
@@ -5447,6 +5453,9 @@ class AppState(
                 revision
             } else null
         }
+        fun retireFailedCameraLoad() {
+            if (initialRevision != null) cameraEdit?.expireDispatch(loadId, initialRevision)
+        }
         val media = com.google.android.gms.cast.MediaInfo.Builder(url)
             .setContentType("application/x-mpegURL")
             .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_BUFFERED)
@@ -5468,6 +5477,7 @@ class AppState(
         runCatching {
             client.load(media, presentationTransfer == null && playing, startPosition).setResultCallback { result ->
                 if (castRelay !== relay || googleCastRemoteClient !== client || googleLoadId != loadId) {
+                    retireFailedCameraLoad()
                     if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)
                     return@setResultCallback
                 }
@@ -5482,10 +5492,12 @@ class AppState(
                     } else "Google Cast accepted ${relay.session.sourceLabels.size} feeds. The standard receiver shows the encoded grid."
                     message = castStatus
                 } else {
+                    retireFailedCameraLoad()
                     failGoogleCastLoad("Google Cast could not load the composed stream (status ${result.status.statusCode}).")
                 }
             }
         }.onFailure { error ->
+            retireFailedCameraLoad()
             failGoogleCastLoad("Google Cast load failed: ${DiagnosticRedaction.redact(error.message ?: error.javaClass.simpleName).take(160)}")
         }
     }
@@ -6314,6 +6326,8 @@ class AppState(
                 }
             } finally {
                 retirementWatch?.cancel()
+                cameraEdit?.retireUnsent()
+                director?.publication?.retireUnsent()
                 if (passiveNativeQualityJob === coroutineContext[Job]) passiveNativeQualityJob = null
                 if (receiverPreparationSent && !receiverLoadSent)
                     connection.cancelReplayPreparation(incumbentLoad, nextLoadId)

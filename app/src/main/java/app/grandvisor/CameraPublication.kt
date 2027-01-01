@@ -45,6 +45,11 @@ internal class CameraPublication(
         retire()
     }
 
+    /** Preparation owns the request until a load has been accepted for dispatch. */
+    fun retireUnsent() {
+        if (!pending) retire()
+    }
+
     fun retire() {
         if (complete) return
         complete = if (revision > 0L) request.retireRevision(revision, remote = true)

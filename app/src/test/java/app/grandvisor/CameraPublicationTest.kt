@@ -31,6 +31,34 @@ class CameraPublicationTest {
         assertNull(publication.receive("candidate",2,System.nanoTime()))
     }
 
+    @Test fun preparationAndLoadFailureRetireOnlyTheirExactReceiverRequest() {
+        for (route in listOf(CameraPlaybackOwner.GRANDVISOR_CAST, CameraPlaybackOwner.GOOGLE_CAST)) {
+            val decision = CameraDecision { _, _ -> -1 }
+            fun publication(): CameraPublication {
+                assertTrue(decision.begin(11, 7, System.nanoTime(), 3, 2, route))
+                return CameraPublication(requireNotNull(decision.current(11, 7)), emptyList(), Any())
+            }
+            val failedPreparation = publication()
+            failedPreparation.retireUnsent()
+            assertFalse(failedPreparation.request.current())
+
+            val staged = publication()
+            assertTrue(staged.dispatch("replacement", 2, System.nanoTime()))
+            failedPreparation.retireUnsent()
+            staged.retireUnsent()
+            staged.expireDispatch("incumbent", 2)
+            staged.expireDispatch("replacement", 1)
+            assertTrue(staged.request.current())
+            staged.expireDispatch("replacement", 2)
+            assertFalse(staged.request.current())
+            assertNull(staged.receive("replacement", 2, System.nanoTime()))
+
+            val newer = publication()
+            staged.expireDispatch("replacement", 2)
+            assertTrue(newer.request.current())
+        }
+    }
+
     @Test fun pairedReplacementFinishesOnlyFromMovingLanesOnItsOwnLoad() {
         val decisions = CameraDecision { _, _ -> -1 }
         val signal = System.nanoTime() - 1_000_000L
