@@ -30444,11 +30444,10 @@ class AppState(
                     }
                     supported(C.TRACK_TYPE_AUDIO) && (!captionsRequired || supported(C.TRACK_TYPE_TEXT))
                 }
-                val supported = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                    while (current() && candidate.player.playerError == null && !hasRequestedTracks())
-                        kotlinx.coroutines.delay(40)
-                    current() && candidate.player.playerError == null && hasRequestedTracks()
-                } == true
+                val supported = PreparedTimelineAwaiter.awaitClock(
+                    candidate.player, PickerWarmSelectionPolicy.PICKER_BUDGET_MS, recheckMs = 100L,
+                    current = { current() && candidate.player.playerError == null },
+                ) { hasRequestedTracks() }
                 if (!current()) return@launch
                 if (!supported || candidate.player.isCurrentMediaItemLive ||
                     candidate.windowStartMs() != origin || candidate.player.duration != duration) {
@@ -31004,25 +31003,23 @@ class AppState(
                 prepared.setAudible(false)
                 prepared.setBaseSpeed(playbackSpeed)
                 prepared.stopProtectedComposedPlayback(position, playWhenReady = false, enableVideo = false)
-                ready = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                    while (current() && prepared.player.playerError == null && player.isPlaying) {
-                        val tracks = prepared.player.currentTracks.groups
-                        val video = tracks.any { group ->
-                            group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { i ->
-                                group.isTrackSupported(i) && group.getTrackFormat(i).sampleMimeType == "video/avc" &&
-                                    group.getTrackFormat(i).drmInitData == null
-                            }
+                ready = PreparedTimelineAwaiter.awaitClock(
+                    prepared.player, PickerWarmSelectionPolicy.PICKER_BUDGET_MS, recheckMs = 100L,
+                    current = { current() && prepared.player.playerError == null && player.isPlaying },
+                ) {
+                    val tracks = prepared.player.currentTracks.groups
+                    val video = tracks.any { group ->
+                        group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { i ->
+                            group.isTrackSupported(i) && group.getTrackFormat(i).sampleMimeType == "video/avc" &&
+                                group.getTrackFormat(i).drmInitData == null
                         }
-                        val audio = tracks.any { group ->
-                            group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any(group::isTrackSupported)
-                        }
-                        if (video && audio && !prepared.player.isCurrentMediaItemLive &&
-                            prepared.windowStartMs() == origin && prepared.player.duration == duration)
-                            return@withTimeoutOrNull true
-                        kotlinx.coroutines.delay(40)
                     }
-                    false
-                } == true
+                    val audio = tracks.any { group ->
+                        group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any(group::isTrackSupported)
+                    }
+                    video && audio && !prepared.player.isCurrentMediaItemLive &&
+                        prepared.windowStartMs() == origin && prepared.player.duration == duration
+                }
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (error: Exception) {

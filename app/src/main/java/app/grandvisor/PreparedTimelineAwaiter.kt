@@ -41,6 +41,7 @@ internal object PreparedTimelineAwaiter {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                    events.contains(Player.EVENT_TRACKS_CHANGED) ||
                     events.contains(Player.EVENT_PLAYER_ERROR) ||
                     events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
                     events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) ||
