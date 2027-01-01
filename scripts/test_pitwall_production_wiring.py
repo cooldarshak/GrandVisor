@@ -4641,7 +4641,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(wait.index("val revision = rollingTimelineRevision.value"), wait.index("val timeline = player.currentTimeline"))
         self.assertIn("rollingTimelineRevision.first { it != revision }", wait)
         actual = wait.split("val actual = timeline.getWindow", 1)[1]
-        self.assertLess(actual.index("planPosition(target, actual.positionInFirstPeriodMs, actual.durationMs)"),
+        self.assertLess(actual.index("programmePositionAtQualification?.invoke()"), actual.index("planPosition(qualifiedTarget"))
+        self.assertLess(actual.index("planPosition(qualifiedTarget, actual.positionInFirstPeriodMs, actual.durationMs)"),
                         actual.index("player.seekTo(exact)"))
         self.assertLess(actual.index("player.seekTo(exact)"), actual.index("onQualified()"))
         self.assertNotIn("delay(20L)", wait)
@@ -4660,6 +4661,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("protectedEditRequest != null && (it === host || it === audioMaster)", replay)
         qualified = replay.index("installQualifiedRollingReplacement(")
         self.assertLess(qualified, replay.index("protectedEditRequest.planRollingCut", qualified))
+        clock = replay.split("programmePositionAtQualification = {", 1)[1].split("onQualified =", 1)[0]
+        self.assertIn("movingProgramme?.isPlaying == true", clock)
+        self.assertIn("clockPosition(audioMaster.feed.player) - nextArchiveOrigin", clock)
         self.assertLess(replay.index("onQualified = { retainedInstallAttempted = true }", qualified),
                         replay.index("playbackWork.beginRollingRefreshRetirement", qualified))
 

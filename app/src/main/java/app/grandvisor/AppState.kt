@@ -19192,6 +19192,12 @@ class AppState(
                                     planPosition = { position, offset, duration ->
                                         rollingCut = protectedEditRequest.planRollingCut(outputVersion, position, offset, duration)
                                         rollingCut?.windowPositionMs
+                                    }, programmePositionAtQualification = {
+                                        check(audioMaster.feed.playerOrNull === movingProgramme &&
+                                            movingProgramme?.isPlaying == true) {
+                                            "Retained programme stopped during Media3 qualification"
+                                        }
+                                        clockPosition(audioMaster.feed.player) - nextArchiveOrigin
                                     }, onQualified = { retainedInstallAttempted = true },
                                     validatePrepared = ::validateReplayInstallCut)
                             } catch (failure: Throwable) {
