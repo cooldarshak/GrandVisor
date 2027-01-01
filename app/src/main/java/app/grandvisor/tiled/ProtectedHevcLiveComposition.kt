@@ -1025,7 +1025,7 @@ internal object ProtectedHevcLiveComposition {
             NativeProtectedPlan.EarlySlices(geometry.sourceSets,geometry.outputSets) else null
         private val earlyPictures=ProtectedProgressivePictureCache<BufferedPicture,ProtectedHevcPictureComposer.PlannedPicture>()
         private var pictureAttempts=0
-        private var publishedPictures=0
+        private var assembledPictures=0
         // Constructed while the session owns its initialization. A prefix can
         // outlive retirement of that session, so never pass its mutable bytes
         // to a worker. Only copy init data for lanes that actually send prefixes.
@@ -1183,6 +1183,9 @@ internal object ProtectedHevcLiveComposition {
         }
 
         override fun prepare(item: AlignedMedia) {
+            // Full responses can arrive without a final prefix callback.
+            // Mark completion before waiting on the composition monitor.
+            arrivedByLabel[item.label]=item.bytes.size to item.bytes.size
             var snapshot:FeedState?=null
             var pending:PreparedWindow?=null
             try {
@@ -1266,7 +1269,7 @@ internal object ProtectedHevcLiveComposition {
                     }
                 }
                 coldCommitted=session.composedFragments!=version
-                if(coldCommitted) publishedPictures=earlyPictures.matched
+                if(coldCommitted) assembledPictures=earlyPictures.matched
                 Unit
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -1285,7 +1288,7 @@ internal object ProtectedHevcLiveComposition {
                     if(pictureAttempts>0 && app.grandvisor.DiagnosticLogs.recording) {
                         android.util.Log.i("GrandVisorSingleDecoder",
                             "PROTECTED_STAGED_PICTURES attempted=$pictureAttempts matched=${earlyPictures.matched} " +
-                                "consumed=$publishedPictures rejected=${pictureAttempts-publishedPictures}")
+                                "assembledAfterFullValidation=$assembledPictures discarded=${pictureAttempts-assembledPictures}")
                     }
                     prefixes.values.forEach { it.close() }
                     prefixes.clear()

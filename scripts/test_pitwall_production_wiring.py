@@ -2414,6 +2414,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("box.endExclusive != data.size",extractor)
         protected=contents(prefix+"ProtectedHevcLiveComposition.kt")
         self.assertIn("it.cursor.matchesComplete(item.bytes,item.report)",protected)
+        prepare = protected.split("override fun prepare(item: AlignedMedia)", 1)[1].split(
+            "override fun confirmColdInitializations", 1)[0]
+        self.assertLess(prepare.index("arrivedByLabel[item.label]=item.bytes.size to item.bytes.size"),
+                        prepare.index("synchronized(this)"))
+        self.assertIn("assembledAfterFullValidation=$assembledPictures", protected)
         self.assertIn("tryCompose(session, earlyNative=earlyNative.takeIf",protected)
         self.assertIn("session.nativeVerifiedEpoch==it.epoch",protected)
         self.assertIn("coldProgressiveGeometry(session)",protected)
