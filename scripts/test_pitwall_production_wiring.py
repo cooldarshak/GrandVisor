@@ -3220,6 +3220,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("validatedPositionMs = entryPosition", archive[entry:])
         google = sender.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
         self.assertIn("val startPosition = validatedPositionMs ?: castFramePositionMs.coerceAtLeast(0L)", google)
+        self.assertIn('put("pitwallArchiveEntry", JSONObject().put("previousId", replacingLoad)', google)
+        self.assertIn('.put("positionMs", validatedPositionMs)', google)
         load = sender.split("private fun loadLocalCastMedia(", 1)[1].split("private fun retainedLoad(", 1)[0]
         self.assertIn("matchesPublishedLanes(scene, relay.session.sourceLabels)", load)
         self.assertIn("preserveOnBackpressure = publication != null", load)

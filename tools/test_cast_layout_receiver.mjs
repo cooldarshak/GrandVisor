@@ -448,6 +448,25 @@ const geometryChanged={...clearReplacement,media:{...clearReplacement.media,cust
 assert.equal(load(geometryChanged),geometryChanged);
 assert.equal(accepted,scene);
 assert.equal(preparedCount(),beforePrepare+1);
+// An entry-bearing LOAD must still belong to the adopted programme and
+// carry the exact requested start. A stale candidate leaves the canvas alone.
+assert.equal(load(clearIncumbent),clearIncumbent);
+mediaInfo=clearIncumbent.media;
+const archiveEntry={...clearReplacement,currentTime:7.125,media:{...clearReplacement.media,customData:{
+  ...clearReplacement.media.customData,pitwallArchiveEntry:{previousId:'incumbent-clear',positionMs:7125}}}};
+assert.equal(load({...archiveEntry,senderId:'other-controller'}),null);
+assert.equal(load({...archiveEntry,currentTime:7.124}),null);
+video.seeking=true;
+assert.equal(load(archiveEntry),null);
+video.seeking=false;
+assert.equal(accepted,scene);
+assert.equal(load(archiveEntry),archiveEntry);
+mediaInfo=archiveEntry.media;
+assert.equal(load(archiveEntry),archiveEntry);
+assert.equal(load({...archiveEntry,currentTime:7.126}),null);
+assert.equal(load(clearReplacement),null);
+assert.equal(load(clearIncumbent),clearIncumbent);
+mediaInfo=clearIncumbent.media;
 // A prepared change in encoded dimensions can keep the last atlas visible.
 // Neither stale CAF ownership nor a callback for the previous picture can
 // release it. The receiver makes no playback calls to acquire the new frame.

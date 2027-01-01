@@ -5527,6 +5527,9 @@ class AppState(
             .setMetadata(metadata)
             .setCustomData(JSONObject().apply {
                 if (encodedLayout != null) put("pitwallScene", encodedLayout)
+                if (usesLayoutCastReceiver && replacingLoad != null && validatedPositionMs != null)
+                    put("pitwallArchiveEntry", JSONObject().put("previousId", replacingLoad)
+                        .put("positionMs", validatedPositionMs))
                 if (initialRevision != null) put("pitwallMotionRevision", initialRevision)
                 if (timingDescriptor != null) put("pitwallTiming", timingDescriptor)
                 archiveQuality?.let { put("pitwallArchiveOnboards",it) }

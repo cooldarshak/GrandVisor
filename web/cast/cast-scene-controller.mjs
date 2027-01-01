@@ -40,7 +40,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   let sceneSender, sourceByWindow=new Map(), bakedClockId='';
   let archiveOnboards=new Set();
   let retainedRequired=null;
-  let preparedLayout=null;
+  let preparedLayout=null, archiveEntry=null;
   let renderedLoadId=null, replacementReceivedAt=null, previousPicture=null;
   let revision=0, pendingMotion=null, loadMotion=null;
   // The receiver budget starts at message ingress. Sender intent time
@@ -142,6 +142,19 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       const isBaked=data?.pitwallBaked===true;
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
+      const retry=!!id&&id===playbackId&&(request.senderId||null)===sceneSender&&
+        (request.media?.contentId??'')===contentId;
+      const entry=data?.pitwallArchiveEntry;
+      if(entry!==undefined||retry&&archiveEntry!==null){
+        const position=request.currentTime;
+        if(isBaked||!id||typeof entry?.previousId!=='string'||!entry.previousId||entry.previousId===id||
+          !Number.isSafeInteger(entry.positionMs)||entry.positionMs<0||!Number.isFinite(position)||
+          Math.round(position*1000)!==entry.positionMs||
+          (retry?archiveEntry?.previousId!==entry.previousId||archiveEntry?.positionMs!==entry.positionMs:
+            entry.previousId!==playbackId||!sceneSender||request.senderId!==sceneSender||!adopted()||
+            video.seeking||video.ended||baked))
+          throw Error('The archive entry no longer matches the current programme.');
+      }
       const onboards=onboardOrder(data?.pitwallArchiveOnboards,request.senderId,id,isBaked);
       const candidate=preparedLayout;
       if(candidate?.id===id||candidate?.deadline<=performance.now())preparedLayout=null;
@@ -169,8 +182,6 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       // No owner mutation until timing negotiation and mesh preparation pass.
       // A transport retry of this load may reset the element, but cannot
       // reopen an old edit, answer the same probe or roll back stats IDs.
-      const retry=!!id&&id===playbackId&&(request.senderId||null)===sceneSender&&
-        (request.media?.contentId??'')===contentId;
       const firstRevision=data?.pitwallMotionRevision;
       const nextMotion=!retry&&!isBaked&&!handoff&&id&&id!==playbackId&&request.media?.contentId&&
         sceneSender&&request.senderId===sceneSender&&adopted()&&
@@ -194,6 +205,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       retainedRequired=required;
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
       preparedLayout=null;
+      archiveEntry=entry?{previousId:entry.previousId,positionMs:entry.positionMs}:null;
       bakedClockId=clockId??'';
       if(!retry)revision=0;
       pendingMotion=null;
