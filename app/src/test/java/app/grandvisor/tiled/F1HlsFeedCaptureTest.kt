@@ -1810,6 +1810,50 @@ seg.m4s
     @Test fun ordinaryBodyResumesOnProgrammeReleaseWithOtherMetadataStillBlocked() =
         verifySelectedBodyOverlapsInit(refill = true, ordinary = true)
 
+    @Test fun optionalEarlierHandoffKeepsThePreparedStreamingSuccessor() = runBlocking<Unit> {
+        val net = Network(archiveSwitchInputs(groupCount = 4))
+        val capture = F1HlsFeedCapture(net.factory)
+        try {
+            capture.prepareVod(feeds(1), 2_000L, "channel-0", preferredHeight = 128).use { session ->
+                assertNull(session.cachedProbeSegment(0))
+                val snapshot = session.cachedProbeSegment(1)
+                assertNotNull(snapshot)
+                snapshot?.close()
+                val type = HevcArchiveVodSession::class.java
+                type.getDeclaredField("preparedMovingCameraGroup").apply { isAccessible = true }.set(session, 2)
+                @Suppress("UNCHECKED_CAST")
+                val prepared = type.getDeclaredField("coldPrepared").apply { isAccessible = true }
+                    .get(session) as java.util.concurrent.atomic.AtomicReference<ProgressiveCmafLocalRead?>
+                var interrupted = false
+                ProgressiveCmafLocalRead(2, 0, 0, -1, { true }, { interrupted = true }).use { reader ->
+                    val body = ByteArray(119) { it.toByte() }
+                    assertTrue(reader.offer(0, HeapFragmentLease.take(body.copyOf())))
+                    assertTrue(prepared.compareAndSet(null, reader))
+                    val clock = ArchiveStartupClock(100L, 1f, true, upcomingCameraChange = true)
+                    val before = net.requested.toList()
+                    assertThrows(java.io.IOException::class.java) {
+                        session.prepareHandoffAt(0, retainForDecoder = true, cameraClock = clock)
+                    }
+                    assertSame(reader, prepared.get())
+                    assertTrue(session.hasRetainedHandoffAt(4_000))
+                    session.prepareHandoffAt(2_000, retainForDecoder = true, cameraClock = clock)
+                    assertTrue(session.hasRetainedHandoffAt(2_000))
+                    assertSame(reader, prepared.get())
+                    assertEquals(before, net.requested.toList())
+                    val delivered = ByteArray(body.size)
+                    assertEquals(body.size, reader.read(delivered, 0, delivered.size))
+                    assertArrayEquals(body, delivered)
+                    assertFalse(interrupted)
+
+                    session.prepareHandoffAt(6_000, retainForDecoder = true, cameraClock = clock)
+                    assertNull(prepared.get())
+                    assertTrue(interrupted)
+                    assertTrue(session.hasRetainedHandoffAt(6_000))
+                }
+            }
+        } finally { capture.reset() }
+    }
+
     private fun verifySelectedBodyOverlapsInit(refill: Boolean, ordinary: Boolean = false) = runBlocking<Unit> {
         val directory = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
         assumeTrue(directory != null)

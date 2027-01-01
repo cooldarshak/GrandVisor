@@ -2422,21 +2422,22 @@ internal class HevcArchiveVodSession(
             if(retainForDecoder)startupStage("FINAL_NATIVE_PREFIX_READY")
             return
         }
+        val cacheOnly = cameraClock != null && (beforeSuccessor != null || target < (preparedMovingCameraGroup ?: 0))
+        fun hasProgressiveOwner() =
+            coldPrepared.get() != null || localProgressive.get() != null || progressiveResource.get() != null
         if (beforeSuccessor != null) {
             // This optional proof cannot close a reader, consume a new
             // transfer, or displace a previously prepared successor.
             if (cameraClock == null || retainForDecoder || beforeSuccessor != target + 1 ||
                 beforeSuccessor !in groups.indices || !samePeriodAsPrevious(beforeSuccessor) ||
-                preparedMovingCameraGroup != null || coldPrepared.get() != null ||
-                localProgressive.get() != null || progressiveResource.get() != null ||
+                preparedMovingCameraGroup != null || hasProgressiveOwner() ||
                 !localCameraInputs(target)) throw IOException("Prior camera index unavailable")
-        } else {
+        } else if (!cacheOnly) {
             // A different frozen group needs its ordinary exact proof.
             coldPrepared.getAndSet(null)?.let(::closeLocalProgressive)
         }
         // Actual frozen demand wins over startup speculation. A matching
         // producer is promoted and joined rather than downloaded twice.
-        val cacheOnly = cameraClock != null && (beforeSuccessor != null || target < (preparedMovingCameraGroup ?: 0))
         if (!cacheOnly) preemptUnrelatedWarmup(target)
         val epoch = synchronized(cacheLock) { checkOpen(); productionEpoch }
         val started = System.nanoTime()
@@ -2444,6 +2445,10 @@ internal class HevcArchiveVodSession(
         // this exact segment and seek epoch, even on a cache hit.
         val cached = synchronized(cacheLock) { checkOpen(); cache.readLease(target) }
         val lease = cached ?: run {
+            // The streaming successor owns a reader and its production work.
+            // An optional earlier cut can use an existing lease, but must
+            // leave that fallback intact when it needs fresh composition.
+            if (cacheOnly && hasProgressiveOwner()) throw IOException("Keeping prepared streaming camera fallback")
             val isCamera = cameraChange || cameraClock != null
             if (isCamera) {
                 awaitRetiringCameraReaders()
