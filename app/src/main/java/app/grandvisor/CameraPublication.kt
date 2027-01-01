@@ -6,6 +6,7 @@ internal class CameraPublication(
     val request: CameraDecision.Request,
     channels: List<Channel>,
     receiver: Any?,
+    val programmeBefore: PlanA31PlaybackEndpoint? = null,
 ) {
     private val ordered = channels.toList()
     private val owner = receiver?.let { java.lang.ref.WeakReference(it) }

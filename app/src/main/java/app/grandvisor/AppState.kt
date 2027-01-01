@@ -344,7 +344,25 @@ class AppState(
                         after = frame.latchNs
                         val pts = prior
                         if (pts != null && frame.ptsUs > pts) {
-                            request.finishRevision(revision,remote=false,observedNs=submitted.swapNs)
+                            if (request.finishRevision(revision, remote = false, observedNs = submitted.swapNs) &&
+                                DiagnosticLogs.recording && request.route == CameraPlaybackOwner.PROTECTED_ATLAS &&
+                                request.requiredMask != 0L) {
+                                val before = binding.programmeBefore
+                                val after = protectedCompositionAudioMaster?.feed?.planA31Endpoint()
+                                val audio = when {
+                                    before == null || after == null -> "UNVERIFIED"
+                                    before.id != after.id -> "OWNER_CHANGED"
+                                    !before.playing || !after.playing -> "NOT_PLAYING"
+                                    before.audioUnderruns != after.audioUnderruns ||
+                                        before.audioSinkErrors != after.audioSinkErrors ||
+                                        before.audioEvents != after.audioEvents ||
+                                        before.audioTrackEvents != after.audioTrackEvents -> "DISRUPTION"
+                                    else -> ProgrammeSinkTrace.verdict(before.sink, after.sink)
+                                }
+                                android.util.Log.i("PitwallPlayback", "A12_PROTECTED_CAMERA_CONTINUITY " +
+                                    "intent=${request.id} revision=$revision video=ADVANCING decoderCount=1 " +
+                                    "audio=$audio scope=MEDIA3_SINK_AND_EGL_SUBMISSION")
+                            }
                             break
                         }
                         prior = frame.ptsUs
@@ -14121,7 +14139,13 @@ class AppState(
         if (!cameraDecisions.begin(contentId,hudClockEpoch,start,if (automatic) 2 else 3,required,route))
             return null
         cameraBinding = cameraDecisions.current(contentId,hudClockEpoch)?.let {
-            CameraPublication(it, channels, receiver)
+            val programmeBefore = if (DiagnosticLogs.recording && route == CameraPlaybackOwner.PROTECTED_ATLAS &&
+                required != 0L) {
+                (protectedCompositionAudioMaster ?: tiles.singleOrNull { tile ->
+                    tile.audible && tile.contentId == contentId
+                })?.feed?.planA31Endpoint()
+            } else null
+            CameraPublication(it, channels, receiver, programmeBefore)
         }
         if (castPlaybackHandedOff) advanceCastLayout()
         singleDecoderScenePlayer?.archiveSceneSession?.observeMainOnlyCommit(-1L,false)
