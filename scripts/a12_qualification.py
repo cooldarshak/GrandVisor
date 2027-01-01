@@ -298,6 +298,9 @@ def protected_rolling_submission(row, report, same, secure, remote):
                 and ns(began) and ns(finished) and tap <= began <= finished <= first):
             evidence = {key: source[key] for key in ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs")}
             result["sourceRead"] = evidence
+            history = source.get("bodyHistory")
+            result["bodyHistory"] = history if history in (
+                "FIRST_OBSERVED_REQUEST", "PRIOR_OBSERVED_REQUEST") else "UNVERIFIED"
             result["acquisition"] = "PREREQUISITES_UNVERIFIED"
             reads = (source.get("manifest"), source.get("initialization"))
             if all(isinstance(read, dict) and exceeds(read, "requestId") and exceeds(read, "bytes")

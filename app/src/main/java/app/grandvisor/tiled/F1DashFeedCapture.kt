@@ -207,7 +207,8 @@ internal class F1DashFeedCapture(
     internal data class PrerequisiteRead(val requestId: Long, val bytes: Int, val beginNs: Long, val endNs: Long)
     internal data class SourceRead(val lane: Int, val requestId: Long, val bytes: Int,
                                    val beginNs: Long, val endNs: Long,
-                                   val manifest: PrerequisiteRead? = null, val initialization: PrerequisiteRead? = null)
+                                   val manifest: PrerequisiteRead? = null, val initialization: PrerequisiteRead? = null,
+                                   val bodyHistory: ObservedMediaBodyHistory.Result? = null)
 
     private fun CmafHttpReader.Response.prerequisiteRead(beginNs: Long): PrerequisiteRead? =
         observedRequest?.takeIf { beginNs > 0L }?.let { PrerequisiteRead(it,bytes.size,beginNs,System.nanoTime()) }
@@ -692,7 +693,8 @@ internal class F1DashFeedCapture(
                                 onFramedProtectedUnit = offerFirstUnit)
                             owned[index] = response.bytes
                             if (sourceReads != null) response.observedRequest?.let { requestId ->
-                                sourceReads[index] = SourceRead(index, requestId, response.bytes.size, beginNs, System.nanoTime())
+                                sourceReads[index] = SourceRead(index, requestId, response.bytes.size, beginNs,
+                                    System.nanoTime(), bodyHistory = response.observedBodyHistory)
                             }
                             firstUnitBeforeTail[index] = response.firstUnitBytesBeforeTail != null
                             if (response.bytes.size < 8)

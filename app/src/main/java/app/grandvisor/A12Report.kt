@@ -185,7 +185,7 @@ internal object A12Report {
             .put("protectedRolling",report.optJSONObject("protectedRolling")?.let { rolling ->
                 rolling.select("intent revision epoch firstNs secondNs firstPtsUs secondPtsUs decoderCount audio scope outputVersion")
                     .put("sourceRead",rolling.optJSONObject("sourceRead")?.let { source ->
-                        val safe = source.select("outputVersion lane requestId bytes beginNs endNs")
+                        val safe = source.select("outputVersion lane requestId bytes beginNs endNs bodyHistory")
                         for (key in listOf("manifest","initialization"))
                             safe.put(key,source.optJSONObject(key)?.select("requestId bytes beginNs endNs"))
                         safe

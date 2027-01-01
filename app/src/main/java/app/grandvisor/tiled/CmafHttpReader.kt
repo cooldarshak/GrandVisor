@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSpec
 internal class CmafHttpReader(private val factory: DataSource.Factory, private val traceArchive: Boolean) {
     internal companion object {
         private const val MAX_EARLY_PROTECTED_UNIT_BYTES = 2 * 1024 * 1024
+        private val observedBodies = ObservedMediaBodyHistory()
         internal fun exactProtectedRange(position: Long, length: Long, openedSize: Long,
                                          status: Int?, headers: Map<String, List<String>>): Boolean {
             if (position < 0 || length <= 0 || position > Long.MAX_VALUE - length ||
@@ -57,6 +58,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                     * preceded more response bytes. No sample or decoder proof. */
                    internal val firstUnitBytesBeforeTail: Int? = null) {
         internal var observedRequest: Long? = null
+        internal var observedBodyHistory: ObservedMediaBodyHistory.Result? = null
         internal fun closeCharge() { charge?.close() }
         internal fun transferCharge(owner: Any): Boolean {
             charge ?: return false
@@ -268,6 +270,12 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                 catch(error:IllegalArgumentException){throw PermanentCaptureException("Truncated clear CMAF framing")}
             }
             val requestStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
+            val historyNetwork = if (validateContainerFraming && traceEpoch != null)
+                app.grandvisor.DefaultNetworkEpoch.snapshot().takeIf { it.known } else null
+            val bodyHistory = if (historyNetwork != null && traceEpoch != null &&
+                source is app.grandvisor.OriginRecoveryDataSource)
+                observedBodies.opened(traceEpoch, historyNetwork.generation, uri.hashCode(), spec.position, length)
+            else null
             val size = source.open(spec)
             if (asyncPrefix != null && switchRead != null && source is app.grandvisor.OriginRecoveryDataSource)
                 source.noteSelectionReadOpened(switchRead)
@@ -327,8 +335,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         firstUnitObservedAtBodyBytes?.let { observed -> observed < bytes.size } == true
                     })
                     .also {
-                        if (verifyEnd && copied == 0L && exact)
+                        if (verifyEnd && copied == 0L && exact) {
                             it.observedRequest = (source as? app.grandvisor.OriginRecoveryDataSource)?.observedMediaRequest()
+                            if (it.observedRequest != null && historyNetwork == app.grandvisor.DefaultNetworkEpoch.snapshot() &&
+                                traceEpoch == HevcArchiveTrace.captureEpoch()) it.observedBodyHistory = bodyHistory
+                        }
                         returned = bytes
                     }
             }

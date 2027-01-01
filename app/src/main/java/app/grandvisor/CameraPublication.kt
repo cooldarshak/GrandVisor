@@ -29,6 +29,7 @@ internal class CameraPublication(
         org.json.JSONObject().put("outputVersion",version).put("lane",read.lane).put("requestId",read.requestId)
             .put("bytes",read.bytes).put("beginNs",read.beginNs).put("endNs",read.endNs)
             .put("manifest",prerequisite(read.manifest)).put("initialization",prerequisite(read.initialization))
+            .put("bodyHistory",read.bodyHistory?.name)
     }
 
     fun takeNaturalDirectorMotion(): org.json.JSONObject? = directorMotion.also { directorMotion = null }

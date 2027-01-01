@@ -270,6 +270,22 @@ class Qualification(unittest.TestCase):
             self.assertEqual("PREREQUISITES_UNVERIFIED", assess(row, secure=True)["protectedRolling"]["acquisition"])
             source["initialization"] = original
 
+    def test_protected_body_history_is_descriptive_and_rejects_unknown_labels(self):
+        row = dict(attempt(320_000_000), arm="COLD")
+        report = row["report"]
+        tap = report["tapMonotonicNs"]
+        source = dict(outputVersion=7, lane=1, requestId=14, bytes=1024, beginNs=tap+1, endNs=tap+20)
+        report["protectedRolling"] = dict(intent=row["intent"], revision=9, epoch=2,
+            firstNs=tap+30, secondNs=tap+40, firstPtsUs=30, secondPtsUs=40, decoderCount=1,
+            audio="ADVANCING", scope="PROTECTED_ROLLING_SUBMISSION", outputVersion=7, sourceRead=source)
+        for label, expected in (("FIRST_OBSERVED_REQUEST", "FIRST_OBSERVED_REQUEST"),
+                                ("PRIOR_OBSERVED_REQUEST", "PRIOR_OBSERVED_REQUEST"),
+                                ("UNSEEN_IN_EPOCH", "UNVERIFIED")):
+            source["bodyHistory"] = label
+            result = assess(row, secure=True)
+            self.assertEqual(expected, result["protectedRolling"]["bodyHistory"])
+            self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])
