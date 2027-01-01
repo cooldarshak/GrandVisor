@@ -306,16 +306,21 @@ def protected_rolling_submission(row, report, same, secure, remote):
             result["bodyHistory"] = history if history in (
                 "FIRST_OBSERVED_REQUEST", "PRIOR_OBSERVED_REQUEST") else "UNVERIFIED"
             result["acquisition"] = "PREREQUISITES_UNVERIFIED"
-            reads = (source.get("manifest"), source.get("initialization"))
+            keys = ("manifest", "initialization")
+            if protocol == "HLS" and source.get("directMedia") is not True:
+                keys = ("manifest", "playlist", "initialization")
+            reads = [source.get(key) for key in keys]
             if all(isinstance(read, dict) and exceeds(read, "requestId") and exceeds(read, "bytes")
                    and ns(read.get("beginNs")) and ns(read.get("endNs"))
                    and tap <= read["beginNs"] <= read["endNs"] <= first for read in reads):
-                manifest, initialization = reads
-                if (manifest["endNs"] <= min(began, initialization["beginNs"])
-                        and len({source["requestId"], manifest["requestId"], initialization["requestId"]}) == 3):
+                ordered = all(a["endNs"] <= b["beginNs"] for a, b in zip(reads, reads[1:]))
+                distinct = len({source["requestId"], *(read["requestId"] for read in reads)}) == len(reads) + 1
+                if ordered and distinct and reads[-2]["endNs"] <= began:
                     result["acquisition"] = "NETWORK_PREREQUISITES_OBSERVED"
-                    for key, read in zip(("manifest", "initialization"), reads):
+                    for key, read in zip(keys, reads):
                         evidence[key] = {field: read[field] for field in ("requestId", "bytes", "beginNs", "endNs")}
+                    if protocol == "HLS":
+                        evidence["directMedia"] = source.get("directMedia") is True
     return result
 
 

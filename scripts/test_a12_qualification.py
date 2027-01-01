@@ -301,6 +301,28 @@ class Qualification(unittest.TestCase):
         source["protocol"] = "UNKNOWN"
         self.assertNotIn("sourceRead", assess(row, secure=True)["protectedRolling"])
 
+    def test_hls_prerequisites_require_the_selected_variant_or_explicit_direct_media(self):
+        row = dict(attempt(320_000_000), arm="COLD")
+        report = row["report"]
+        tap = report["tapMonotonicNs"]
+        def read(request, start, stop):
+            return dict(requestId=request, bytes=100, beginNs=tap+start, endNs=tap+stop)
+        source = dict(read(14, 15, 20), outputVersion=7, lane=1, protocol="HLS", directMedia=False,
+            manifest=read(11, 1, 5), playlist=read(12, 6, 10), initialization=read(13, 11, 24))
+        report["protectedRolling"] = dict(intent=row["intent"], revision=9, epoch=2,
+            firstNs=tap+30, secondNs=tap+40, firstPtsUs=30, secondPtsUs=40, decoderCount=1,
+            audio="ADVANCING", scope="PROTECTED_ROLLING_SUBMISSION", outputVersion=7, sourceRead=source)
+        def acquisition():
+            return assess(row, secure=True)["protectedRolling"]["acquisition"]
+        self.assertEqual("NETWORK_PREREQUISITES_OBSERVED", acquisition())
+        source["playlist"]["requestId"] = 11
+        self.assertEqual("PREREQUISITES_UNVERIFIED", acquisition())
+        source.pop("playlist")
+        self.assertEqual("PREREQUISITES_UNVERIFIED", acquisition())
+        source["directMedia"] = True
+        self.assertEqual("NETWORK_PREREQUISITES_OBSERVED", acquisition())
+        self.assertIn("COLD_OWNER_CHAIN", assess(row, secure=True)["gaps"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

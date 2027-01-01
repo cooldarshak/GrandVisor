@@ -194,6 +194,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         var verifiedInband:CmafBoxInspector.Report?=null
         var publishedForEdit = false
         var cacheHit = false
+        var observedRead: F1DashFeedCapture.PrerequisiteRead? = null
     }
     private fun exactRecoveredConfiguration(a:CmafBoxInspector.Report,b:CmafBoxInspector.Report):Boolean{
         val left=a.tracks.singleOrNull{it.handler=="vide"}?:return false
@@ -2868,7 +2869,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     coroutineContext.ensureActive()
                     protectedReads = if (!clear && observedReads != null)
                         ProtectedHevcLiveComposition.latestOutputVersion(group)?.takeIf { it > previousVersion }
-                            ?.let { PublishedReads(group,it,observedReads.filterNotNull()) }
+                            ?.let { version ->
+                                PublishedReads(group,version,observedReads.filterNotNull().map { read ->
+                                    val master = selected[read.lane].master
+                                    val playlist = playlists[read.lane]
+                                    synchronized(playlistReadReceipts) {
+                                        read.copy(manifest = playlistReadReceipts[master ?: playlist],
+                                            playlist = if (master == null) null else playlistReadReceipts[playlist],
+                                            initialization = inits[read.lane].observedRead,directMedia = master == null)
+                                    }
+                                })
+                            }
                     else null
                     rollingSources?.publishVerified(sourceKeys.mapIndexedNotNull { index, key ->
                         if (key == null) null else handoffBodies[index]?.let { key to it }
@@ -2963,6 +2974,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     fun reset() {
         protectedReads = null
+        synchronized(playlistReadReceipts) { playlistReadReceipts.clear() }
         synchronized(qualityLock) {
             qualityClosed = true
             qualityOwner = null
@@ -3083,6 +3095,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         return flights.readWithin(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,false,pickerStart,::open)
     }
 
+    // Media3 playlist objects use identity equality. Weak keys keep the
+    // diagnostic receipts from retaining expired playlists.
+    private val playlistReadReceipts = java.util.WeakHashMap<HlsPlaylist, F1DashFeedCapture.PrerequisiteRead>()
+
+    private fun CmafHttpReader.Response.hlsPrerequisite(beginNs: Long) = observedRequest
+        ?.takeIf { beginNs > 0L }?.let { F1DashFeedCapture.PrerequisiteRead(it,bytes.size,beginNs,System.nanoTime()) }
+
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,
                       role: A4SwitchTiming.Role = A4SwitchTiming.Role.PROGRAMME,
                       lane: Int? = null, preparedResponse: ((HlsPlaylist, Long) -> Unit)? = null): HlsPlaylist {
@@ -3121,6 +3140,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 return parent.value
             }
         }
+        var directResponse: CmafHttpReader.Response? = null
+        var directReceipt: F1DashFeedCapture.PrerequisiteRead? = null
         val response = observeMetadataRead(1,key,acquisitionScope,MAX_MANIFEST_BYTES) {
             fun manifest(receipt:FiniteArchiveMetadataReuse.WarmReceipt?) = when {
                 master == null -> receipt?.masterRead
@@ -3147,10 +3168,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 var result: CmafHttpReader.Response? = null
                 try {
                     readPrerequisite(uri, acquisitionScope, role, pickerStart=joinStart.takeIf { selected!=null }) {
+                        val beginNs = if (cameraPlaylist && app.grandvisor.DiagnosticLogs.recording) System.nanoTime() else 0L
                         reader.read(uri, MAX_MANIFEST_BYTES,
                             speculative = speculativeMetadata,
                             cacheMetadata = finiteReuse!=null || acquisitionScope!=null || preparedResponse!=null,
-                            switchRead = actionTrace?.switchTiming?.Read(role, lane=lane))
+                            switchRead = actionTrace?.switchTiming?.Read(role, lane=lane)).also {
+                            directResponse = it
+                            directReceipt = it.hlsPrerequisite(beginNs)
+                        }
                     }.also { result = it }
                 } finally {
                     picker?.finish(result,metadataScope())
@@ -3178,6 +3203,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             val parsed=(if (master == null) HlsPlaylistParser() else HlsPlaylistParser(master, null))
                 .parse(response.uri, ByteArrayInputStream(response.bytes))
+            if (response === directResponse) directReceipt?.let { receipt ->
+                synchronized(playlistReadReceipts) {
+                    if (playlistReadReceipts.size < 64) playlistReadReceipts[parsed] = receipt
+                }
+            }
             preparedResponse?.invoke(parsed, response.metadataExpiresAtMs)
             if (store != null) {
                 val exact = response.uri == uri && response.metadataFreshness != ArchiveResponseFreshness.Outcome.URI_MISMATCH
@@ -3564,6 +3594,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             else null
         val reused=hit?.bytes
         val initCap=if(speculativeMetadata)64*1024 else MAX_INIT_BYTES
+        var directResponse: CmafHttpReader.Response? = null
+        var directReceipt: F1DashFeedCapture.PrerequisiteRead? = null
         val response=if(reused==null)observeMetadataRead(2,key,acquisitionScope,initCap) {
             val range = map.byteRangeOffset to map.byteRangeLength
             val producer = if (speculativeMetadata && acquisitionScope != null)
@@ -3586,9 +3618,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 try {
                     readPrerequisite(uri, acquisitionScope.takeIf { playlist.hasEndTag },
                         A4SwitchTiming.Role.INIT, range, joinStart.takeIf { selected!=null }) {
+                        val beginNs = if (app.grandvisor.DiagnosticLogs.recording) System.nanoTime() else 0L
                         reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
                             speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
-                            switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT, lane=traceLanes[offer.feed.label]))
+                            switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT, lane=traceLanes[offer.feed.label])).also {
+                            directResponse = it
+                            directReceipt = it.hlsPrerequisite(beginNs)
+                        }
                     }.also { result=it }
                 } finally { producer?.finish(result,metadataScope()) }
             }
@@ -3617,7 +3653,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
             val init = Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
                 expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()},hit != null || response?.uri == uri)
-                .also { it.cacheHit = hit != null }
+                .also {
+                    it.cacheHit = hit != null
+                    if (response != null && response === directResponse) it.observedRead = directReceipt
+                }
             if (!stageOnly) synchronized(initializations) {
                 initializations.put(offer.feed.label,init)
             }?.bytes?.fill(0)

@@ -29,6 +29,7 @@ internal class CameraPublication(
         org.json.JSONObject().put("outputVersion",version).put("lane",read.lane).put("requestId",read.requestId)
             .put("bytes",read.bytes).put("beginNs",read.beginNs).put("endNs",read.endNs)
             .put("manifest",prerequisite(read.manifest)).put("initialization",prerequisite(read.initialization))
+            .put("playlist",prerequisite(read.playlist)).put("directMedia",read.directMedia)
             .put("bodyHistory",read.bodyHistory?.name).put("protocol",read.protocol.name)
     }
 
