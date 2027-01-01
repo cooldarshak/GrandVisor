@@ -336,6 +336,82 @@ class ReceiverReplayWindowTest {
         }
     }
 
+    @Test fun pairedArchiveAdoptsItsExactFramedUnitBeforeRelayTail() = runBlocking {
+        fun box(type: String, body: ByteArray = byteArrayOf()) =
+            java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size)
+                .put(type.toByteArray(Charsets.US_ASCII)).put(body).array()
+        val unit = box("moof") + box("mdat", byteArrayOf(7))
+        val payload = unit + box("free", byteArrayOf(3, 4))
+        val video = Uri.parse("https://example.test/relay/s-1.m4s")
+        val waitingForTail = CompletableDeferred<Unit>()
+        val releaseTail = java.util.concurrent.CountDownLatch(1)
+        val producerOpens = java.util.concurrent.atomic.AtomicInteger()
+        val fallbackOpens = java.util.concurrent.atomic.AtomicInteger()
+        val recording = app.grandvisor.DiagnosticLogs::class.java.getDeclaredField("recording").apply { isAccessible = true }
+        val previousRecording = recording.getBoolean(app.grandvisor.DiagnosticLogs)
+        fun receipts() = org.robolectric.shadows.ShadowLog.getLogsForTag("PitwallReceiver")
+            .map { it.msg }.filter { it.startsWith("CAST_REPLAY_PROGRESSIVE_UNIT ") && it.endsWith("load=paired-load-17") }
+        val relay = DataSource.Factory {
+            val source = ByteArrayDataSource(payload)
+            object : DataSource by source {
+                override fun open(spec: DataSpec): Long {
+                    producerOpens.incrementAndGet()
+                    return source.open(spec)
+                }
+                override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                    if (offset == unit.size) {
+                        waitingForTail.complete(Unit)
+                        check(releaseTail.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    return source.read(target, offset, if (offset == 0) unit.size else length)
+                }
+            }
+        }
+        val fallback = DataSource.Factory {
+            fallbackOpens.incrementAndGet()
+            ByteArrayDataSource(payload)
+        }
+        ReceiverReplayStartup(progressiveScope = this, loadId = "paired-load-17") { 0L }.use { cache ->
+            val warming = async {
+                cache.prepareArchiveResources(ReceiverReplayStartup.ArchiveStartup(emptySet(), video), relay, relay) {
+                    2 * 1024 * 1024
+                }
+            }
+            val player = cache.factory(fallback).createDataSource()
+            try {
+                recording.setBoolean(app.grandvisor.DiagnosticLogs, true)
+                withTimeout(5_000L) { waitingForTail.await() }
+                assertEquals(unit.size, cache.seal())
+                warming.cancelAndJoin()
+                assertEquals(payload.size.toLong(), player.open(DataSpec.Builder().setUri(video).build()))
+                val actual = ByteArray(payload.size)
+                assertEquals(unit.size - 1, player.read(actual, 0, unit.size - 1))
+                assertTrue(receipts().isEmpty())
+                assertEquals(1, player.read(actual, unit.size - 1, 1))
+                assertEquals(listOf("CAST_REPLAY_PROGRESSIVE_UNIT bytes=${unit.size} beforeRelayEof=true scope=FRAMING load=paired-load-17"), receipts())
+                assertEquals(1L, releaseTail.count)
+                assertEquals(1, producerOpens.get())
+                assertEquals(0, fallbackOpens.get())
+                releaseTail.countDown()
+                withTimeout(2_000L) {
+                    runInterruptible(Dispatchers.IO) {
+                        assertEquals(payload.size - unit.size, player.read(actual, unit.size, payload.size - unit.size))
+                        assertEquals(C.RESULT_END_OF_INPUT, player.read(ByteArray(1), 0, 1))
+                    }
+                }
+                assertArrayEquals(payload, actual)
+                assertEquals(1, producerOpens.get())
+                assertEquals(0, fallbackOpens.get())
+                assertEquals(1, receipts().size)
+            } finally {
+                recording.setBoolean(app.grandvisor.DiagnosticLogs, previousRecording)
+                releaseTail.countDown()
+                player.close()
+                warming.cancelAndJoin()
+            }
+        }
+    }
+
     @Test fun relayReceiptRequiresTheWholeFramedUnitBeforeTheTail() = runBlocking {
         fun box(type: String, body: ByteArray = byteArrayOf()) =
             java.nio.ByteBuffer.allocate(8 + body.size).putInt(8 + body.size)
