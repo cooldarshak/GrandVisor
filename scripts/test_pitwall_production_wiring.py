@@ -3256,6 +3256,8 @@ class ProductionWiringTests(unittest.TestCase):
         transfer = contents(base + "ReceiverProgressiveRead.kt")
         self.assertIn("source.uri != uri || length !in 1L..byteLimit.toLong()", transfer)
         self.assertIn("available < bytes.size && !reportedEarly", transfer)
+        self.assertIn("firstFramedMediaEnd?.takeIf { position >= it }", transfer)
+        self.assertIn("CAST_REPLAY_PROGRESSIVE_UNIT bytes=$it beforeRelayEof=true scope=FRAMING", transfer)
 
     def test_paired_native_preflight_reuses_only_the_exact_authorized_joint_cut(self):
         base = "app/src/main/java/app/grandvisor/cast/local/"

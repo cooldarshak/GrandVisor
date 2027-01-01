@@ -17,6 +17,9 @@ internal class CmafStreamingFraming(private val limit:Int){
      * A trailing box or size-to-EOF header invalidates the candidate. */
     var declaredTerminalMdatExtent:Int?=null
         private set
+    /** First complete moof/mdat extent. Framing alone does not prove valid samples. */
+    var firstFramedMediaEnd:Int?=null
+        private set
     private fun u32(at:Int):Long{
         var value=0L
         for(i in at until at+4)value=(value shl 8) or (header[i].toInt() and 255).toLong()
@@ -32,6 +35,8 @@ internal class CmafStreamingFraming(private val limit:Int){
             if(remaining>0){
                 val count=minOf(remaining,(end-at).toLong()).toInt()
                 remaining-=count;consumed+=count;at+=count
+                if (firstFramedMediaEnd == null && declaredTerminalMdatExtent?.toLong() == consumed)
+                    firstFramedMediaEnd = declaredTerminalMdatExtent
                 continue
             }
             if(declaredTerminalMdatExtent!=null){

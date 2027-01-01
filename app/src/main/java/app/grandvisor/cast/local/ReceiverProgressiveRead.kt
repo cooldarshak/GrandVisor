@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import app.grandvisor.DiagnosticLogs
 import app.grandvisor.MediaMemoryAccounting
+import app.grandvisor.tiled.CmafStreamingFraming
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -38,6 +39,8 @@ internal class ReceiverProgressiveRead(
     private var closed = false
     private var failure: IOException? = null
     private var reportedEarly = false
+    private var firstFramedMediaEnd: Int? = null
+    private var reportedFramedRead = false
     private val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
         var endError: IOException? = null
         var verifiedEnd = false
@@ -83,14 +86,22 @@ internal class ReceiverProgressiveRead(
                 }
             }
             var written = 0
+            // Evidence only. Media3 remains the sample and protection validator.
+            var framing: CmafStreamingFraming? = CmafStreamingFraming(bytes.size)
             while (written < bytes.size) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Relay video read interrupted")
                 val received = source.read(bytes, written, bytes.size - written)
                 if (received <= 0) throw EOFException("Incomplete relay video response")
+                val framedEnd = framing?.let { parser ->
+                    try { parser.accept(bytes, written, received); parser.firstFramedMediaEnd }
+                    catch (_: IllegalArgumentException) { framing = null; null }
+                }
+                if (framedEnd != null) framing = null
                 written += received
                 lock.withLock {
                     if (closed) throw InterruptedIOException("Relay video read retired")
                     available = written
+                    if (framedEnd != null) firstFramedMediaEnd = framedEnd
                     changed.signalAll()
                 }
             }
@@ -121,6 +132,7 @@ internal class ReceiverProgressiveRead(
         override fun read(target: ByteArray, offset: Int, length: Int): Int {
             if (length == 0) return 0
             var early = false
+            var framedBytes: Int? = null
             val count = lock.withLock {
                 try {
                     while (!closed && !finished && position == available) changed.await()
@@ -137,10 +149,17 @@ internal class ReceiverProgressiveRead(
                 position += copied
                 early = available < bytes.size && !reportedEarly
                 if (early) reportedEarly = true
+                if (available < bytes.size && !reportedFramedRead) {
+                    framedBytes = firstFramedMediaEnd?.takeIf { position >= it }
+                    if (framedBytes != null) reportedFramedRead = true
+                }
                 copied
             }
             if (early && DiagnosticLogs.recording)
-                android.util.Log.i("PitwallReceiver", "CAST_REPLAY_PROGRESSIVE_READ bytes=$count beforeEof=true")
+                android.util.Log.i("PitwallReceiver", "CAST_REPLAY_PROGRESSIVE_BYTES bytes=$count beforeRelayEof=true")
+            if (DiagnosticLogs.recording) framedBytes?.let {
+                android.util.Log.i("PitwallReceiver", "CAST_REPLAY_PROGRESSIVE_UNIT bytes=$it beforeRelayEof=true scope=FRAMING")
+            }
             bytesTransferred(count)
             return count
         }
