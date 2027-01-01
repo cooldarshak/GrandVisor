@@ -104,9 +104,10 @@ internal object ProtectedHevcPictureComposer {
         fullPictureColumns: Int? = null,
         /** Mixed full-frame layout verified against the same source-cell model as clear VOD. */
         mixedCells: List<HevcTizenGridComposer.CellSelection>? = null,
+        reserveProgrammeSlot: Boolean = false,
     ): Result {
         return plan(feeds, outputSps, outputPps, outputNalLengthSize, context,
-            alignmentProof, fullPictureColumns, mixedCells).use { it.materialize() }
+            alignmentProof, fullPictureColumns, mixedCells, reserveProgrammeSlot = reserveProgrammeSlot).use { it.materialize() }
     }
 
     fun plan(
@@ -121,8 +122,17 @@ internal object ProtectedHevcPictureComposer {
         /** Mixed full-frame layout verified against the same source-cell model as clear VOD. */
         mixedCells: List<HevcTizenGridComposer.CellSelection>? = null,
         nativePlan: NativeProtectedPlan? = null,
+        // A programme-only representation can code one hidden spare slot
+        // without creating another logical feed or another sample owner.
+        reserveProgrammeSlot: Boolean = false,
     ): PlannedPicture {
-        require(feeds.size in MIN_FEEDS..MAX_FEEDS) {
+        if (reserveProgrammeSlot) {
+            require(feeds.size == 1 && fullPictureColumns != null && mixedCells == null) {
+                "$context: a reserved programme slot requires one complete source picture"
+            }
+        }
+        val fullPictureSlots = if (reserveProgrammeSlot) 2 else feeds.size
+        require(reserveProgrammeSlot || feeds.size in MIN_FEEDS..MAX_FEEDS) {
             "$context: between $MIN_FEEDS and $MAX_FEEDS protected feeds are supported"
         }
         require(outputNalLengthSize in 1..4) {
@@ -152,7 +162,7 @@ internal object ProtectedHevcPictureComposer {
                 feeds.map { it.destinationAddress }.toSet() == expectedTileStarts) {
                 "$context: each output tile must receive exactly one selected feed"
             }
-        } else if (fullPictureColumns != null) require(fullPictureColumns in 1..feeds.size) {
+        } else if (fullPictureColumns != null) require(fullPictureColumns in 1..fullPictureSlots) {
             "$context: invalid full-picture column count"
         } else requireNotNull(mixedCells).let { cells ->
             require(cells.isNotEmpty() && cells.size == expectedTileStarts.size &&
@@ -234,7 +244,7 @@ internal object ProtectedHevcPictureComposer {
         } else if (fullPictureColumns == null) prepared.map { Placement(it, it.selectedSlice, it.input.destinationAddress) }
         else {
             val columns = fullPictureColumns
-            val rows = (feeds.size + columns - 1) / columns
+            val rows = (fullPictureSlots + columns - 1) / columns
             val sourceColumns = requireNotNull(first.pps.tileColumnWidthsInCtbs)
             val sourceRows = requireNotNull(first.pps.tileRowHeightsInCtbs)
             require(outputSps.picWidthInCtbs == columns * first.sps.picWidthInCtbs &&

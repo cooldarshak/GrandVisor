@@ -179,12 +179,16 @@ class ProtectedHevcPictureComposerTest {
                 sps, pps, fullPictureColumns = 2,
             )
 
-        // Both logical slots use the same input byte array until an onboard
-        // is available. The synthetic opaque marker distinguishes the fixture.
-        val initial = compose(source)
+        val initial = ProtectedHevcPictureComposer.compose(
+            listOf(feed(source, "programme", 1L, 0, 0, 0, iv, 0L)),
+            sps, pps, fullPictureColumns = 2, reserveProgrammeSlot = true,
+        )
+        // The synthetic opaque marker distinguishes the onboard fixture.
         val onboard = source.copy(sample = source.sample.copyOf().apply { this[lastIndex] = 0x5A })
         val switched = compose(onboard)
-        assertEquals(initial.contributions, switched.contributions)
+        assertEquals(setOf("programme"), initial.contributions.map { it.feedId }.toSet())
+        assertEquals(setOf("programme", "onboard-slot"), switched.contributions.map { it.feedId }.toSet())
+        assertEquals(initial.contributions.map { it.destinationAddress }, switched.contributions.map { it.destinationAddress })
         assertEquals(initial.subsampleRanges, switched.subsampleRanges)
         assertEquals(initial.decodeTimeTicks, switched.decodeTimeTicks)
         assertEquals(8, switched.contributions.size)
