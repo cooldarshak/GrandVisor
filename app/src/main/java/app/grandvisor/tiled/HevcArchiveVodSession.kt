@@ -3080,7 +3080,10 @@ internal class HevcArchiveVodSession(
     // or network authority are held after the original fetch.
     private class IndexedParent(val first:java.lang.ref.WeakReference<Any>,val second:List<ArchiveGop>,
                                 val receipts:List<app.grandvisor.CameraDecision.LaneReceipt>,
-                                override val transfer: app.grandvisor.CameraDecision.Transfer?) : CameraParent
+                                override val transfer: app.grandvisor.CameraDecision.Transfer?,
+                                val originReads: List<F1DashFeedCapture.SourceRead>) : CameraParent {
+        val resourceId: String by lazy { java.util.UUID.randomUUID().toString() }
+    }
     private val gopIndex = linkedMapOf<Int, IndexedParent>()
     internal fun hasIndexedGops() = synchronized(cacheLock) { gopIndex.values.any { it.second.isNotEmpty() } }
     internal fun pieces(number: Int, lease: ArchiveFragmentLease? = null) = synchronized(cacheLock) {
@@ -3102,6 +3105,14 @@ internal class HevcArchiveVodSession(
             (entry.second.first().startUs != group.startUs || entry.second.last().endUs != end)) return@synchronized null
         end
     }
+
+    internal fun relayOriginReads(number: Int, lease: ArchiveFragmentLease): List<app.grandvisor.PairedCameraOrigin> =
+        synchronized(cacheLock) {
+            val entry = gopIndex[number] ?: return@synchronized emptyList()
+            if (entry.originReads.isEmpty() || verifiedParentEndUs(number, lease) == null)
+                return@synchronized emptyList()
+            entry.originReads.map { app.grandvisor.PairedCameraOrigin(entry.resourceId, number.toLong()+1L, it) }
+        }
 
     internal fun holdsIndexedCut(number:Int, cutUs:Long, endUs:Long):Boolean = synchronized(cacheLock) {
         val start = groups.getOrNull(number)?.startUs ?: return@synchronized false
@@ -4636,7 +4647,7 @@ internal class HevcArchiveVodSession(
                         val identity = nativeFragment?.storageIdentity ?: requireNotNull(outputBytes)
                         gopIndex[number] = IndexedParent(java.lang.ref.WeakReference<Any>(identity),pieces,
                             fetched.map { CameraDecision.LaneReceipt(it.cached,it.joined,it.bytes.size,it.networkRead) },
-                            acquisition)
+                            acquisition, fetched.mapNotNull { it.originRead })
                     }
                     if (picker != null) cache.markPickerPublication(picker)
                     cache.size to cache.bytesRetained
@@ -4755,7 +4766,8 @@ internal class HevcArchiveVodSession(
                                    val inspectMs:Long,val prepared:HevcClearCmafGridComposer.PreparedFeed?=null,
                                    val pickerId:Long?=null,val pickerCacheEpoch:Long?=null,
                                    val cached:Boolean,val joined:Boolean,
-                                   val networkRead: CameraDecision.NetworkRead?)
+                                   val networkRead: CameraDecision.NetworkRead?,
+                                   val originRead: F1DashFeedCapture.SourceRead?)
     private fun fetch(number: Int, fetchStartedNs: Long, sourceOwner: Any,
                       prepareReference:Boolean=false,networkCapture:ProgressiveNetworkCapture?=null,
                       receipt:app.grandvisor.OptionalGroupReceipt?=null,reuseOnly:Boolean=false,
@@ -5046,6 +5058,7 @@ internal class HevcArchiveVodSession(
                 actionTrace?.id?.let { prefixSupply?.bindNetworkRead(i, it, number, switchRead) }
             }
             var delegatedRead = false
+            var originRead: F1DashFeedCapture.SourceRead? = null
             val response = try {
                 if (cachedSource == null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,
                     number, fetchEpoch, i) {
@@ -5104,6 +5117,10 @@ internal class HevcArchiveVodSession(
                                 })
                         } else readBody { aborted.get() || closed }
                         received = body.bytes.size
+                        if (body.coalescedCopyBytes == 0L && body.uri == uri) body.observedRequest?.let {
+                            originRead = F1DashFeedCapture.SourceRead(i, it, received, startNs, System.nanoTime(),
+                                protocol = app.grandvisor.ManifestProtocol.HLS)
+                        }
                         if (body.coalescedCopyBytes==0L)
                             transportMs[i]=(System.nanoTime()-startNs)/1_000_000L
                         outcome = "COMPLETE"
@@ -5246,7 +5263,7 @@ internal class HevcArchiveVodSession(
                     }
                 } else null
                 return FetchedFeed(bytes,inspected,inspectMs,proof,pickerDelivery?.pickerId ?: hit?.pickerId,
-                    pickerDelivery?.epoch ?: hit?.cacheEpoch,cacheHits[i],sharedReads[i],networkRead)
+                    pickerDelivery?.epoch ?: hit?.cacheEpoch,cacheHits[i],sharedReads[i],networkRead,originRead)
             } catch(error:Throwable) {
                 workerFailure=error
                 throw error

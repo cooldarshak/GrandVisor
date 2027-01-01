@@ -35,6 +35,10 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              val programmeLabel: String = session.clockLabel,
                              private val installedQuality: app.grandvisor.CastQualitySnapshot? = null,
                              private val metadataScope: () -> Any? = PlanRMediaTransport::metadataCacheScope) : AutoCloseable {
+    private val videoOrigins = linkedMapOf<String, List<app.grandvisor.PairedCameraOrigin>>()
+    internal fun videoOriginReads(resource: String): List<app.grandvisor.PairedCameraOrigin> =
+        synchronized(videoOrigins) { videoOrigins[resource].orEmpty() }
+
     /** Sender main thread. Tied to the media load that installs these IDs. */
     internal var googleProjection: GoogleArchiveProjection? = null
     internal fun keepsQuality(candidate: app.grandvisor.CastQualitySnapshot,
@@ -303,9 +307,17 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                     else "Content-Range: bytes ${selected.start}-${selected.end}/${lease.size}\r\n"
                 val complete = group >= 0 && request[0] == "GET" && selected.length == lease.size
                 val verified = if (complete) owner.verifiedParentEndUs(group, lease) else null
-                val output = replyHeaders(if (range == null) 200 else 206, "video/mp4", selected.length, extra)
+                val origins = if (verified != null && range == null && scheme == "https" && owner === session &&
+                    app.grandvisor.DiagnosticLogs.recording) owner.relayOriginReads(group, lease) else emptyList()
+                val resource = origins.firstOrNull()?.fragmentId
+                val receipt = resource?.let { "$RELAY_VIDEO_RECEIPT_HEADER: $it\r\n" }.orEmpty()
+                val output = replyHeaders(if (range == null) 200 else 206, "video/mp4", selected.length, extra + receipt)
                 if (request[0] == "GET") lease.writeTo(output, selected.start, selected.length)
                 output.flush()
+                if (resource != null) synchronized(videoOrigins) {
+                    if (resource !in videoOrigins && videoOrigins.size >= 24) videoOrigins.remove(videoOrigins.keys.first())
+                    videoOrigins[resource] = origins
+                }
                 if (complete) videoFence.served(group, endUs, verified)
                 if (request[0] == "GET") recordFirst(if (request[1].substringBefore('?').endsWith("init.mp4")) "INIT" else "VIDEO", selected.length, requestStartedNs)
             }

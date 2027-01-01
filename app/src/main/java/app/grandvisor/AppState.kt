@@ -3913,8 +3913,15 @@ class AppState(
         if (!sent) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))
         beginLocalCastLoad(nextLoadId, holdAudio)
-        if (publication != null && revision != null)
-            trackPairedCameraReplacement(publication, nextLoadId, revision, scene)
+        if (publication != null && revision != null) {
+            val mask = publication.request.requiredMask
+            val label = tiles.getOrNull(java.lang.Long.numberOfTrailingZeros(mask))?.feed?.sourceStream?.profileLabel
+            val lane = relay.session.sourceLabels.indexOf(label)
+            trackPairedCameraReplacement(publication, nextLoadId, revision, scene,
+                relayOrigins = if (java.lang.Long.bitCount(mask) == 1 && lane >= 0) { resource ->
+                    relay.videoOriginReads(resource).filter { it.read.lane == lane }
+                } else null)
+        }
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${relay.diagnosticRelayId} route=PITWALL_ARCHIVE")
         castSceneConfirmed = false
         remoteCastClock.update(time, playing, playbackSpeed, relay.session.durationUs / 1000)
@@ -13756,9 +13763,10 @@ class AppState(
     }
 
     private fun trackPairedCameraReplacement(publication: CameraPublication, load: String, revision: Long,
-                                             scene: VideoScene, originReads: List<PairedCameraOrigin> = emptyList()) {
+                                             scene: VideoScene, originReads: List<PairedCameraOrigin> = emptyList(),
+                                             relayOrigins: ((String) -> List<PairedCameraOrigin>)? = null) {
         pairedCameraReplacement = PairedCameraReplacement(publication, load, revision,
-            app.grandvisor.cast.motionLanes(scene), originReads)
+            app.grandvisor.cast.motionLanes(scene), originReads, relayOrigins)
         expirePublication(publication, 15_001L, revision, remote = true)
     }
 

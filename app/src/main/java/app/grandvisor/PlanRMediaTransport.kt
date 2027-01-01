@@ -451,8 +451,8 @@ internal object PlanRMediaTransport {
         // Used only by the framed CMAF reader after a complete verified body.
         // A transport request, cached response or 304 alone cannot attest it.
         internal fun completedDirectMediaRead(): Boolean =
-            marker.provider == "OKHTTP" && marker.directNetworkBody && !failed && eof &&
-                bytes > 0L && (expected < 0L || bytes == expected)
+            marker.provider == "OKHTTP" && marker.directNetworkBody && !failed && bytes > 0L &&
+                (if (expected < 0L) eof else bytes == expected)
 
         private var started=0L
         private var first=-1L

@@ -134,9 +134,9 @@ class CameraPublicationTest {
             "ee05f417-5076-43d7-a50f-4ecfc61ddf0e")
         val origin = PairedCameraOrigin(requireNotNull(video.relayResourceId), 2,
             app.grandvisor.tiled.F1DashFeedCapture.SourceRead(1, 9, 400, signal+5, signal+25))
+        var served = emptyList<PairedCameraOrigin>()
         val replacement = PairedCameraReplacement(publication,"candidate",3,"4:0,7:1",
-            listOf(origin.copy(fragmentId = "another"), origin,
-                origin.copy(read = origin.read.copy(beginNs = signal-1))))
+            relayOrigins = { resource -> served.filter { it.fragmentId == resource } })
         val window = ReceiverProgrammeWindow()
         fun sample(load: String, n: Int, lanes: String) = window.observe(receiver,
             ReceiverDecoderReceipt(load,9,1,100L+n,1,n,0),100L+n,
@@ -152,6 +152,8 @@ class CameraPublicationTest {
         assertNull(replacement.receive(receiver,7,channels,window,104,signal+200,9))
         sample("candidate",5,"4:0,7:1")
         assertNull(replacement.receive(receiver,7,channels,window,105,signal+300,9))
+        served = listOf(origin.copy(fragmentId = "another"), origin,
+            origin.copy(read = origin.read.copy(beginNs = signal-1)))
         sample("candidate",6,"4:0,7:1")
         assertNull(replacement.receive(Any(),7,channels,window,106,signal+400,9))
         assertNull(replacement.receive(receiver,8,channels,window,106,signal+400,9))

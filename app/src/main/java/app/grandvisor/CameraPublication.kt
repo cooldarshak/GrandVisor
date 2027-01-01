@@ -170,7 +170,8 @@ internal data class PairedDirectorAcquisition(
  * or two samples from the incumbent load cannot settle the selection. */
 internal class PairedCameraReplacement(val publication: CameraPublication, private val load: String,
                                        private val revision: Long, private val lanes: String,
-                                       private val originReads: List<PairedCameraOrigin> = emptyList()) {
+                                       private val originReads: List<PairedCameraOrigin> = emptyList(),
+                                       private val relayOrigins: ((String) -> List<PairedCameraOrigin>)? = null) {
     data class Evidence(val elapsedNs: Long, val audioHealthy: Boolean?, val revision: Long = 0L,
                         val videoRead: app.grandvisor.cast.local.ReceiverVideoRead? = null,
                         val originRead: PairedCameraOrigin? = null)
@@ -184,7 +185,7 @@ internal class PairedCameraReplacement(val publication: CameraPublication, priva
         val elapsed = publication.receive(load, revision, atNs) ?: return null
         val video = window.sceneVideoRead(receiver, load, receiverEpoch, atMs, lanes)
         val fragment = video?.relayResourceId
-        val origin = originReads.singleOrNull {
+        val origin = (fragment?.let { relayOrigins?.invoke(it) } ?: originReads).singleOrNull {
             fragment != null && it.fragmentId == fragment && it.read.beginNs >= request.signal &&
                 it.read.endNs in it.read.beginNs..atNs
         }

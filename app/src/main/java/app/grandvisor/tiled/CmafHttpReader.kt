@@ -338,7 +338,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         if (traceArchive && copied == 0L && exact) {
                             it.observedRequest = when (source) {
                                 is app.grandvisor.OriginRecoveryDataSource -> source.observedMediaRequest()
-                                is app.grandvisor.PlanRMediaTransport.Source -> if (verifyEnd && traceEpoch != null &&
+                                is app.grandvisor.PlanRMediaTransport.Source -> if ((verifyEnd || validateClearFraming) && traceEpoch != null &&
                                     traceEpoch == HevcArchiveTrace.captureEpoch() && source.completedDirectMediaRead())
                                     app.grandvisor.OriginRecoveryDataSource.nextObservedRequestId() else null
                                 else -> null
