@@ -1298,10 +1298,21 @@ class AppState(
     private var qualityRestartPending by mutableStateOf(false)
     // Only the short decoder handoff needs immediate supersession. Network
     // preflight can coalesce repeated choices without opening multiple probes.
+    private val compositionTransferRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private var compositionHandoffOwner: Any? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            compositionTransferRevision.value++
+        }
     // Exact decoder-release epoch: layout, thermal and caption refreshes must
     // not re-enable the old decoder while release acknowledgement is pending.
     private var compositionReleaseGateOwner: Any? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            compositionTransferRevision.value++
+        }
     // Only a compatible in-place splice can resume its incumbent while
     // publication is pending. Never resume an owner being detached.
     private class ArmedPlayback(val ticket: Any, val feed: FeedPlayer)
@@ -15370,7 +15381,8 @@ class AppState(
         } else {
             app.grandvisor.tiled.ArchiveCameraChange.awaitTransfer(checkNotNull(owner),
                 current = { current() && playbackWork.capture === owner },
-                handoff = { compositionHandoffOwner }, release = { compositionReleaseGateOwner })
+                handoff = { compositionHandoffOwner }, release = { compositionReleaseGateOwner },
+                revision = compositionTransferRevision)
         }
         if (ready && cameraPublication == null && compositionHandoffOwner == null &&
             compositionReleaseGateOwner == null) {

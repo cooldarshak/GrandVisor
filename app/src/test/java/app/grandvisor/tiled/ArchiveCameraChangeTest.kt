@@ -729,17 +729,21 @@ class ArchiveCameraChangeTest {
         var handoff: Any? = owner
         var release: Any? = owner
         var current = true
+        val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
         suspend fun waitForOwner(ms: Long = 1000) = ArchiveCameraChange.awaitTransfer(
-            owner, { current }, { handoff }, { release }, ms)
+            owner, { current }, { handoff }, { release }, revision, ms)
         val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { waitForOwner() }
         handoff = null
-        kotlinx.coroutines.delay(32L)
+        revision.value++
+        kotlinx.coroutines.yield()
         assertFalse(waiting.isCompleted)
         release = null
+        revision.value++
         assertTrue(waiting.await())
         release = owner
         val stale = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { waitForOwner() }
         handoff = Any()
+        revision.value++
         assertFalse(stale.await())
         handoff = owner
         assertFalse(waitForOwner(1L))

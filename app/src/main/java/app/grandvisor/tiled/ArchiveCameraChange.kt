@@ -7,9 +7,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 /** Preparation never owns the running decoder. Each successive unclaimed
  * boundary gets an independent, bounded chance to obtain an exact lease. */
@@ -154,11 +157,23 @@ internal object ArchiveCameraChange {
      * only for the captured owner to retire both gates. A later producer
      * cannot inherit the old selection or its release permission. */
     suspend fun awaitTransfer(owner: Any, current: () -> Boolean, handoff: () -> Any?,
-                              release: () -> Any?, timeoutMs: Long = 19_000L): Boolean =
-        awaitDecoderReceipt(current = {
-            current() && handoff()?.let { it === owner } != false &&
-                release()?.let { it === owner } != false
-        }, ready = { handoff() == null && release() == null }, timeoutMs = timeoutMs)
+                              release: () -> Any?, revision: StateFlow<Long>, timeoutMs: Long = 19_000L): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            while (true) {
+                val observed = revision.value
+                val handoffOwner = handoff()
+                val releaseOwner = release()
+                if (!current() || handoffOwner != null && handoffOwner !== owner ||
+                    releaseOwner != null && releaseOwner !== owner) return@withTimeoutOrNull false
+                if (handoffOwner == null && releaseOwner == null) return@withTimeoutOrNull true
+                revision.first { it != observed }
+                // Allow the owner to finish clearing adjacent gates before
+                // an immediate-dispatch waiter rechecks publication state.
+                yield()
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        } == true
 
     // EGL and player callbacks use different queues. A submitted frame
     // cannot authorize publication until the current player has caught up.
