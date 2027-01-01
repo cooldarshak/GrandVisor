@@ -165,7 +165,7 @@ internal class SelectionPresentationTrace(
             .put("scope","MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY")
             .put("submittedRead", networkRead?.takeIf { it.traceIntent == id && it.group == timing.group }?.let {
                 JSONObject().put("intent",it.traceIntent).put("group",it.group).put("lane",it.lane)
-                    .put("requestId",it.requestId).put("bytes",it.bytes)
+                    .put("requestId",it.requestId).put("bytes",it.bytes).put("prefix",it.prefix)
             })
     }
     @Synchronized fun publishedCameraQueue() {

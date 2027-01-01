@@ -185,6 +185,34 @@ class Qualification(unittest.TestCase):
         report["cameraQueue"].pop("publishedFromTapNs")
         self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
 
+    def test_cold_prefix_requires_matching_consumed_reader_and_network_request(self):
+        row = dict(attempt(320_000_000), arm="COLD", progressiveDelivery="CONSUMED_BEFORE_EOF")
+        report = row["report"]
+        tap = report["tapMonotonicNs"]
+        report["atIntent"] = dict(incomingCount=1, incomingLane=1, incomingMask=2)
+        report["a7"].update(coldCamera=True, bodyHistory="UNSEEN_IN_EPOCH", missingAtApply="MASTER")
+        report["reads"] = [
+            dict(role=role, group=4, lane=1, completed=True, bytes=48, requestId=i,
+                 beginNs=tap+10, firstBodyDeliveredNs=tap+20, endNs=tap+100)
+            for i, role in enumerate(("MASTER", "VIDEO_PLAYLIST", "INIT", "VIDEO"), 1)
+        ]
+        report["cameraQueue"] = dict(group=4, armedFromTapNs=30, submittedFromTapNs=50,
+            verifiedFromTapNs=55, publishedFromTapNs=60,
+            submittedRead=dict(intent=row["intent"], group=4, lane=1, requestId=4, bytes=12, prefix=True))
+        report.update(submittedProgressiveReader="reader", submittedProgressiveEpoch=7,
+            progressiveReaders=[dict(reader="reader", intent=row["intent"], group=4, epoch=7,
+                parentVerified=True, status="CONSUMED_BEFORE_EOF", firstUnitReadyMs=10,
+                firstUnitConsumedMs=11, lastSourceByteMs=20)])
+        self.assertNotIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        report["submittedProgressiveEpoch"] = 8
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        report["submittedProgressiveEpoch"] = 7
+        report["reads"][-1]["firstBodyDeliveredNs"] = tap+31
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+        report["reads"][-1]["firstBodyDeliveredNs"] = tap+20
+        report["reads"][-1]["bytes"] = 11
+        self.assertIn("COLD_OWNER_CHAIN", assess(row)["gaps"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

@@ -133,6 +133,10 @@ internal class OriginRecoveryDataSource(
     private fun elapsed(at:Long)=if(at<0L)-1L else (at-requestedAt).coerceAtLeast(0L)
     // Keep the final attempt's request ID so the opaque A2 provider events
     // and the selection can be matched without storing an endpoint or token.
+    internal fun noteSelectionReadOpened(read: A4SwitchTiming.Read) {
+        if (trace && bodyOrigin != null && upstreamInvocationNs > 0L) read.networkOpened(requestId)
+    }
+
     internal fun finishSelectionRead(read: A4SwitchTiming.Read, bytes: Int?) {
         read.finish(bytes, requestId, elapsed(admittedAt), elapsed(upstreamAt),
             elapsed(headersAt), elapsed(firstBodyAt), elapsed(closeStartedAt),

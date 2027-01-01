@@ -272,6 +272,9 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
         private val begin = (beginNs - startNs).coerceAtLeast(0L) / 1e6
         private var received = 0L
         var history: String? = null
+        @Volatile private var openedRequest = 0L
+        fun networkOpened(id: Long) { if (id > 0L && openedRequest == 0L) openedRequest = id }
+        fun openedNetworkRequest(): Long? = openedRequest.takeIf { it > 0L }
         private var completedId = 0L
         // A foreground read can become an exact cached input when the
         // original boundary moves. Keep identity within the same trace.

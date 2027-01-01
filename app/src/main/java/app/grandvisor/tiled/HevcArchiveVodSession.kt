@@ -169,7 +169,13 @@ internal class HevcArchiveVodSession(
     // workers reach EOF. Neither path credits a lane twice.
     private class PrefixSupply(val ticket: CameraDecision.Transfer, val reader: Any, size: Int) {
         private val origins = arrayOfNulls<CameraDecision.LaneReceipt>(size)
+        private data class PendingRead(val intent: Long, val group: Int, val read: app.grandvisor.A4SwitchTiming.Read)
+        private val networkReads = arrayOfNulls<PendingRead>(size)
         private val delivered = BooleanArray(size)
+
+        @Synchronized fun bindNetworkRead(lane: Int, intent: Long, group: Int, read: app.grandvisor.A4SwitchTiming.Read) {
+            if (receipts == null) networkReads[lane] = PendingRead(intent, group, read)
+        }
         @Volatile var receipts: List<CameraDecision.LaneReceipt>? = null
             private set
 
@@ -180,7 +186,14 @@ internal class HevcArchiveVodSession(
         // The capture monitor is held by the sink. Only copy evidence here.
         @Synchronized fun snapshot(counts: IntArray?): Boolean {
             if (counts == null || counts.size != origins.size || origins.any { it == null }) return false
-            receipts = origins.mapIndexed { lane, origin -> requireNotNull(origin).copy(bytes = counts[lane]) }
+            receipts = origins.mapIndexed { lane, origin ->
+                val source = requireNotNull(origin)
+                val open = networkReads[lane]?.takeUnless { source.cached || source.joined }
+                val request = open?.read?.openedNetworkRequest()
+                source.copy(bytes = counts[lane], networkRead = if (open != null && request != null)
+                    CameraDecision.NetworkRead(open.intent, open.group, lane, request, counts[lane], prefix = true)
+                else null)
+            }
             return true
         }
 
@@ -5028,7 +5041,10 @@ internal class HevcArchiveVodSession(
             val timing = if (candidate) actionTrace?.switchTiming else null
             val switchRead = if (cachedSource == null)
                 timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i]) else null
-            if (switchRead != null && reuseKey != null) switchRead.history = finiteReuse?.bodyHistory(reuseKey.body())
+            if (switchRead != null) {
+                if (reuseKey != null) switchRead.history = finiteReuse?.bodyHistory(reuseKey.body())
+                actionTrace?.id?.let { prefixSupply?.bindNetworkRead(i, it, number, switchRead) }
+            }
             var delegatedRead = false
             val response = try {
                 if (cachedSource == null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,

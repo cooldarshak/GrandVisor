@@ -268,6 +268,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             }
             val requestStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
             val size = source.open(spec)
+            if (asyncPrefix != null && switchRead != null && source is app.grandvisor.OriginRecoveryDataSource)
+                source.noteSelectionReadOpened(switchRead)
             val responseHeaders = if (traceId != null || cacheMetadata || onFramedProtectedUnit != null)
                 source.responseHeaders else emptyMap()
             if (onFramedProtectedUnit != null) {

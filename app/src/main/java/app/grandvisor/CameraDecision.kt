@@ -382,7 +382,8 @@ internal class CameraDecision(
     }
 
     data class Result(val acquisition:Long,val entryUs:Long,val flags:Long)
-    data class NetworkRead(val traceIntent:Long,val group:Int,val lane:Int,val requestId:Long,val bytes:Int)
+    data class NetworkRead(val traceIntent:Long,val group:Int,val lane:Int,val requestId:Long,val bytes:Int,
+                           val prefix:Boolean = false)
     data class LaneReceipt(val cached:Boolean,val joined:Boolean,val bytes:Int,val networkRead:NetworkRead?=null)
     inner class Snapshot(private val request:Request, private val epoch:Long, private val authorised:Boolean,
                          private val decoders:Int, private val heat:Int, private val pressure:Boolean) {

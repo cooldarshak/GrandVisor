@@ -274,7 +274,7 @@ def progressive_delivery(row, report, same, remote, secure=False, live=False):
 
 
 def cold_lane_submitted(row, report, read_history, tap, end):
-    """Bind a fresh local indexed body to the accepted decoder submission."""
+    """Bind a fresh local body or consumed prefix to the accepted decoder submission."""
     queue, at_intent = report.get("cameraQueue"), report.get("atIntent")
     if not isinstance(queue, dict) or not isinstance(at_intent, dict):
         return False
@@ -296,9 +296,17 @@ def cold_lane_submitted(row, report, read_history, tap, end):
         return False
     read = matches[0]
     start, finish = read.get("beginNs"), read.get("endNs")
-    return (read.get("role") == "VIDEO" and read.get("completed") is True and "source" not in read
-            and exact(read.get("lane"), lane) and exact(read.get("group"), group) and exact(read.get("bytes"), size)
-            and ns(start) and ns(finish) and tap <= start <= finish <= tap + milestones[0])
+    if (read.get("role") != "VIDEO" or read.get("completed") is not True or "source" in read
+            or not exact(read.get("lane"), lane) or not exact(read.get("group"), group)
+            or not ns(start) or not ns(finish) or not tap <= start <= finish):
+        return False
+    if receipt.get("prefix") is True:
+        first_body = read.get("firstBodyDeliveredNs")
+        return (ns(read.get("bytes")) and read["bytes"] > size and ns(first_body)
+                and start <= first_body <= min(finish, tap + milestones[0])
+                and progressive_delivery(row, report, True, False) == "CONSUMED_BEFORE_EOF")
+    return (receipt.get("prefix", False) is False and exact(read.get("bytes"), size)
+            and finish <= tap + milestones[0])
 
 
 def assess(row, remote=False, *, secure=False, live=False):
@@ -407,8 +415,8 @@ def assess(row, remote=False, *, secure=False, live=False):
         if (history != "COLD" or category != "FRESH_NETWORK" or a7.get("coldCamera") is not True or not exact(prep, 0) or
                 a7.get("bodyHistory") != "UNSEEN_IN_EPOCH"):
             gaps.append("COLD_CONTAMINATION")
-        # The indexed receipt is emitted only by the authorized clear replay
-        # producer after the exact arm survives codec submission.
+        # The receipt is emitted only after the authorized clear replay
+        # producer's exact arm survives codec submission.
         if (remote or secure or live or not proof or partial or history != "COLD" or
                 not cold_lane_submitted(row, report, reads, tap, end)):
             gaps.append("COLD_OWNER_CHAIN")
