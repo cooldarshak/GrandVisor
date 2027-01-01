@@ -868,10 +868,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Only the unchanged common selection may consume that work.
             val overlapped = java.util.concurrent.ConcurrentHashMap<String,LoadedVod>()
             // A committed single camera owns the first prerequisite slot even
-            // when programme pressure has shrunk this batch to one worker.
-            // Reordering the batch leaves the programme's own read budget intact.
+            // when early video is disabled or this batch has only one worker.
+            // Metadata dispatch does not need a publishable video window.
             val cached = feeds.indices.filterTo(mutableSetOf()) { feeds[it].manifestUrl in resident }
-            val selectedFirst = editingReplay && !speculativeMetadata && incoming.size == 1 && earlyWindow != null
+            val selectedFirst = editingReplay && !speculativeMetadata && incoming.size == 1 &&
+                relayProbePosition == null
             val priority = if (relayIncoming.isNotEmpty()) relayIncoming
             else if (selectedFirst || incoming.isNotEmpty() && earlyWindow != null &&
                 programmeReserveMs >= 6_000L &&
@@ -940,7 +941,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             class PendingPrior(val phase: java.util.concurrent.atomic.AtomicInteger, val schedule: () -> Unit)
             val retryPrior = java.util.concurrent.atomic.AtomicReference<PendingPrior?>()
             val waiting = LinkedHashMap<Int, Pair<LoadedVod, ArchiveCameraInit<CameraMap>>>()
-            var selectedRefillWait: kotlinx.coroutines.Job? = null // waiting
+            var cameraRefillWait: kotlinx.coroutines.Job? = null // guarded by waiting
             val editNetwork = if (editingReplay && earlyWindow != null) metadataScope() else null
             // #196: a two-feed edit reused the incoming body, then waited
             // another full transfer for its missing clock parent. The two
@@ -1074,13 +1075,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     // time from the superseded startup measurement.
                     fun remaining() = overlapUntil.get() - android.os.SystemClock.elapsedRealtime() +
                         ArchiveCameraChange.METADATA_OVERLAP_MS
-                    fun spare() = ArchiveCameraInit.spareRead(workerLimit, minOf(active.get(), workers),
-                        app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                    fun spare(programmeReads: Int = app.grandvisor.MediaOriginRecovery.programmeReads.get()) =
+                        ArchiveCameraInit.spareRead(workerLimit, minOf(active.get(), workers), programmeReads,
                         app.grandvisor.MediaOriginRecovery.preparationReads.get(), ownedReads.get(),
                         remaining(), initialThermalStatus)
                     val programmeAtAdmission = app.grandvisor.MediaOriginRecovery.programmeReads.get()
-                    val idle = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
-                        remaining(), programmeAtAdmission, initialThermalStatus)
+                    fun ordinarySlots(programmeReads: Int): Int {
+                        val idle = ArchiveCameraChange.overlapSlots(workers, active.get(), incoming.size,
+                            remaining(), programmeReads, initialThermalStatus)
+                        return if (idle == 0 && spare(programmeReads)) 1 else idle
+                    }
                     // Queued prerequisites cannot consume more than the
                     // active worker limit. Keep a lane for programme refill.
                     fun selected(lane: LoadedVod, programmeReads: Int = app.grandvisor.MediaOriginRecovery.programmeReads.get()) =
@@ -1094,23 +1098,25 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             programmeReads,
                             app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get(),
                             remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height))
-                    val ordinarySlots = if (idle == 0 && spare()) 1 else idle
-                    val selectedOnly = ordinarySlots==0 && selected(waiting.values.first().first, programmeAtAdmission)
-                    val slots = if (selectedOnly) 1 else ordinarySlots
-                    // The selected map may remain blocked after a programme
-                    // refill releases its socket. Re-enter normal admission
-                    // once on that edge, even if no metadata worker finishes.
-                    if (slots == 0 && incoming.size == 1 && selectedRefillWait == null &&
-                        programmeAtAdmission > 0 &&
-                        selected(waiting.values.first().first, programmeReads = 0)) {
+                    val ordinary = ordinarySlots(programmeAtAdmission)
+                    val selectedOnly = ordinary==0 && selected(waiting.values.first().first, programmeAtAdmission)
+                    val slots = if (selectedOnly) 1 else ordinary
+                    // A programme refill can be the only blocker for either
+                    // admission path. Wait on that release while init proceeds.
+                    // Recheck live reserve, workers and owner when it arrives.
+                    if (slots == 0 && cameraRefillWait == null && programmeAtAdmission > 0 &&
+                        (ordinarySlots(0) > 0 || selected(waiting.values.first().first, programmeReads = 0))) {
                         val (index, pending) = waiting.entries.first()
-                        selectedRefillWait = overlapOwner.launch {
+                        val task = overlapOwner.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                             app.grandvisor.MediaOriginRecovery.awaitProgrammeIdle()
                             synchronized(waiting) {
                                 coroutineContext.ensureActive()
+                                cameraRefillWait = null
                                 if (waiting[index] === pending) overlapIncoming(null, active, workers)
                             }
                         }
+                        cameraRefillWait = task
+                        task.start()
                     }
                     // Completed reads retain their cancellation handles but no
                     // longer consume a lane in a multi-camera edit.
@@ -1500,7 +1506,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         }
                     } else runInterruptible(Dispatchers.IO) { preparedSession.prepare(probePosition,observedClock) }
                     synchronized(waiting) {
-                        selectedRefillWait?.cancel()
+                        cameraRefillWait?.cancel()
                         earlyReads.forEach { it.cancel() }
                         waiting.clear()
                     }

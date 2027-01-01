@@ -1748,7 +1748,7 @@ seg.m4s
             capture.prepareVod(all,0,incumbent.first().label,preferredHeight = 128,
                 preferredHeights = mapOf(incumbent.first().label to 128,all.last().label to 540),
                 incumbentLabels = incumbent.mapTo(mutableSetOf()) { it.label },
-                programmeReserveMs = 900L,currentReserve = { 900L },earlyWindow = { null }).use { session ->
+                programmeReserveMs = 900L,currentReserve = { 900L }).use { session ->
                 assertEquals(all.map { it.label },session.sourceLabels)
                 assertEquals(all.last().manifestUrl,net.requested.first())
                 assertEquals(1,net.requested.count { it == all.last().manifestUrl })
@@ -1807,7 +1807,10 @@ seg.m4s
     @Test fun selectedBodyResumesOnProgrammeReleaseWhileInitIsStillBlocked() =
         verifySelectedBodyOverlapsInit(refill = true)
 
-    private fun verifySelectedBodyOverlapsInit(refill: Boolean) = runBlocking<Unit> {
+    @Test fun ordinaryBodyResumesOnProgrammeReleaseWithOtherMetadataStillBlocked() =
+        verifySelectedBodyOverlapsInit(refill = true, ordinary = true)
+
+    private fun verifySelectedBodyOverlapsInit(refill: Boolean, ordinary: Boolean = false) = runBlocking<Unit> {
         val directory = System.getenv("GRANDVISOR_HEVC_FIXTURE_DIR")?.let(::File)
         assumeTrue(directory != null)
         val context = org.robolectric.RuntimeEnvironment.getApplication()
@@ -1817,19 +1820,30 @@ seg.m4s
             availMem = 4L * 1024 * 1024 * 1024
             threshold = 256L * 1024 * 1024
         })
-        assumeTrue("A five-connection foreground budget is required",ArchiveNetworkParallelism.measured(context,5) == 5)
+        val capacity = if (ordinary) 6 else 5
+        assumeTrue("A $capacity-connection foreground budget is required",
+            ArchiveNetworkParallelism.measured(context,capacity) == capacity)
+        val all = feeds(if (ordinary) 6 else 2)
         val high = File(directory!!,"feed_aligned_programme.hevc")
         val low = File(directory,"feed_aligned_onboard.hevc")
         val firstUtcUs = java.time.Instant.parse("2026-01-01T00:00:00Z").epochSecond * 1_000_000L
         val target = F1HlsFeedCapture.PickerMediaWindow(0L,firstUtcUs,2_000_000L)
-        val files = network(2,samplesPerFragment = 50,annexBFile = high,alternateAnnexBFile = low,
+        val files = network(all.size,samplesPerFragment = 50,annexBFile = high,alternateAnnexBFile = low,
             repeatIndependentGroups = 2).files.mapValues { (name, data) ->
             if (!name.endsWith("/video.m3u8")) data else data.decodeToString().replace("#EXT-X-MAP:",
                 "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
         }
-        val net = Network(files)
+        // Warm the fragment budget without warming any of the ordinary
+        // edit's metadata lanes that the fixture will deliberately block.
+        val budgetFeed = if (!ordinary) all.first() else
+            F1DashFeedCapture.Feed("budget-programme","https://media.test/f6/master.m3u8")
+        val budgetFiles = if (!ordinary) emptyMap() else
+            files.filterKeys { "/f0/" in it }.mapKeys { it.key.replace("/f0/", "/f6/") }
+        val net = Network(files + budgetFiles)
         val initOpened = java.util.concurrent.CountDownLatch(1)
         val bodyOpened = java.util.concurrent.CountDownLatch(1)
+        val otherMetadataAllowed = java.util.concurrent.CountDownLatch(1)
+        val editing = java.util.concurrent.atomic.AtomicBoolean(false)
         val refillArmed = java.util.concurrent.atomic.AtomicBoolean(false)
         val refillReleased = java.util.concurrent.atomic.AtomicBoolean(false)
         val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads
@@ -1848,7 +1862,11 @@ seg.m4s
                     assertTrue(initOpened.await(5,java.util.concurrent.TimeUnit.SECONDS))
                     if (refill) assertTrue("The programme still owned its transport slot", refillReleased.get())
                     bodyOpened.countDown()
+                    otherMetadataAllowed.countDown()
                 }
+                else -> if (ordinary && editing.get() && !spec.uri.path.orEmpty().startsWith("/f1/"))
+                    assertTrue("A sibling metadata worker finished before the selected body opened",
+                        otherMetadataAllowed.await(5,java.util.concurrent.TimeUnit.SECONDS))
             }
         }
         val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
@@ -1857,21 +1875,25 @@ seg.m4s
         val incumbent = F1HlsFeedCapture(net.factory,finiteReuse = scope,metadataScope = { "wifi" })
         installFixtureHevcDecoder()
         try {
-            incumbent.prepareVod(feeds(1),0,"channel-0",preferredHeight = 540).use { session ->
+            incumbent.prepareVod(listOf(budgetFeed),0,budgetFeed.label,preferredHeight = 540).use { session ->
                 session.configureNativeBudget(context)
                 session.prepareHandoffAt(2_000L)
                 assertTrue(scope.pickerBudget() >= app.grandvisor.PickerWarmSelectionPolicy.videoLimit(270) * 2L)
             }
-            val heights = mapOf("channel-0" to 540,"channel-1" to 270)
+            val heights = all.mapIndexed { index, feed -> feed.label to if (index % 2 == 0) 540 else 270 }.toMap()
+            val retained = all.mapTo(mutableSetOf()) { it.label } - "channel-1"
+            val reserve = if (ordinary) 14_000L else 10_000L
+            val currentReserve: (suspend () -> Long)? = if (ordinary) null else ({ reserve })
             // Stop at the clock handoff so this JVM fixture checks acquisition
             // without requiring Android's native decoder.
             val stopAtHandoff = java.io.IOException("Fixture reached clock handoff")
             val result = kotlinx.coroutines.coroutineScope {
                 val attempt = async {
                     runCatching {
-                        capture.prepareVod(feeds(2),0,"channel-0",preferredHeight = 540,preferredHeights = heights,
-                            exactHeights = heights,incumbentLabels = setOf("channel-0"),initialThermalStatus = 0,
-                            programmeReserveMs = 10_000L,currentReserve = { 10_000L },earlyWindow = { target },
+                        editing.set(true)
+                        capture.prepareVod(all,0,"channel-0",preferredHeight = 540,preferredHeights = heights,
+                            exactHeights = heights,incumbentLabels = retained,initialThermalStatus = 0,
+                            programmeReserveMs = reserve,currentReserve = currentReserve,earlyWindow = { target },
                             startupClock = { throw stopAtHandoff },startupContext = context).close()
                     }
                 }
@@ -1888,6 +1910,7 @@ seg.m4s
             assertSame(stopAtHandoff,result.exceptionOrNull())
             assertEquals(0L,bodyOpened.count)
         } finally {
+            otherMetadataAllowed.countDown()
             releaseRefill()
             incumbent.reset()
             capture.reset()
