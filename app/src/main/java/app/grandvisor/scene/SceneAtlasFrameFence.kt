@@ -37,7 +37,10 @@ internal class SceneAtlasFrameFence {
     private var staged: Change? = null
     // A continuous verified timeline may have one crop boundary. The
     // player, representation and UI layout owner stay installed across it.
-    private class TimedCrop(val target: InstalledAtlasDescriptor, val scene: VideoScene, val firstUs: Long) {
+    private class TimedCrop(
+        val target: InstalledAtlasDescriptor, val scene: VideoScene, val firstUs: Long,
+        val fillsReservedSlot: Boolean,
+    ) {
         var cancellable = true
         var sampledLatch = 0L
     }
@@ -119,26 +122,36 @@ internal class SceneAtlasFrameFence {
         val old = publishedScene ?: currentScene ?: return false
         val incumbent = current.scene(old.width, old.height, old.windows.toList())
         val verified = next.scene(scene.width, scene.height, scene.windows.toList())
+        val oldWindows = incumbent.windows.associate { it.id to it.source }
+        val newWindows = verified.windows.associate { it.id to it.source }
+        val fillsReservedSlot = current.encodedSlots == 2 && current.sourceLabels.size == 1 &&
+            next.sourceLabels.size == 2 && next.sourceLabels.distinct().size == 2 &&
+            current.sourceLabels.first() == next.sourceLabels.first() &&
+            incumbent.windows.singleOrNull()?.source == 0 &&
+            newWindows.filterValues { it == 0 } == oldWindows &&
+            old.sameEncodedAtlasAs(verified)
+        val sameMapping = current.sourceLabels == next.sourceLabels &&
+            current.sourceLabels.size == current.encodedSlots && oldWindows == newWindows &&
+            !old.sameEncodedAtlasAs(scene)
         if (!canReinstallInput(current) || waitingForTimeline || compatibleSubmission != null ||
             compatibleFloorPtsNs != 0L || firstUs !in 1..Long.MAX_VALUE / 1000L || firstUs <= highestCallbackUs ||
             current.owner !== next.owner || current.generation != next.generation ||
-            current.codecFormatId != next.codecFormatId || current.sourceLabels != next.sourceLabels ||
-            current.sourceLabels.size != current.encodedSlots || current.encodedSlots != next.encodedSlots ||
+            current.codecFormatId != next.codecFormatId || (!sameMapping && !fillsReservedSlot) ||
+            current.encodedSlots != next.encodedSlots ||
             current.displayWidth != next.displayWidth || current.displayHeight != next.displayHeight ||
             current.codedWidth != next.codedWidth || current.codedHeight != next.codedHeight ||
             current.frameRate != next.frameRate || current.sourceRevision == next.sourceRevision ||
             old.sourceRevision != current.sourceRevision || old.sources != current.encodedSlots ||
-            !old.sameEncodedAtlasAs(incumbent) || old.sameEncodedAtlasAs(scene) ||
+            !old.sameEncodedAtlasAs(incumbent) ||
             scene.sourceRevision != next.sourceRevision || scene.sources != next.encodedSlots ||
             !scene.sameEncodedAtlasAs(verified) ||
-            verified.windows.map { it.source }.sorted() != next.sourceLabels.indices.toList() ||
-            incumbent.windows.associate { it.id to it.source } != verified.windows.associate { it.id to it.source }) return false
+            verified.windows.map { it.source }.sorted() != next.sourceLabels.indices.toList()) return false
         try {
             incumbent.quads()
             verified.quads()
         } catch (_: IllegalArgumentException) { return false }
         publishedScene = incumbent
-        timedCrop = TimedCrop(next, verified, firstUs)
+        timedCrop = TimedCrop(next, verified, firstUs, fillsReservedSlot)
         return true
     }
 
@@ -270,6 +283,11 @@ internal class SceneAtlasFrameFence {
         timedCrop?.let { crop ->
             if (model.atlasGeneration != next.atlasGeneration || model.codecFormatId != next.codecFormatId) return model
             crop.sampledLatch = eligibleLatch
+            if (crop.fillsReservedSlot) {
+                // The UI may describe either revision while this picture is
+                // latching. Slot visibility comes from the sampled revision.
+                return next.copy(submissionRevision = model.submissionRevision)
+            }
             if (model.sourceRevision == next.sourceRevision && model.sameEncodedAtlasAs(next)) return model
             if (model.width == next.width && model.height == next.height && model.windows == next.windows &&
                 model.submissionRevision == next.submissionRevision) return next
@@ -485,10 +503,11 @@ internal class SceneAtlasFrameFence {
      * Ordinary staged layouts must still wait for their exact UI model. */
     @Synchronized fun drewTimedCrop(model: VideoScene, drawn: VideoScene): Boolean {
         val crop = timedCrop ?: return false
+        val displayed = if (crop.fillsReservedSlot) crop.scene else model
         return ownsScene(model) && submittedDescriptor() === crop.target &&
             drawn.sourceRevision == crop.target.sourceRevision &&
             drawn.atlasGeneration == model.atlasGeneration && drawn.codecFormatId == model.codecFormatId &&
-            drawn.width == model.width && drawn.height == model.height && drawn.windows == model.windows &&
+            drawn.width == displayed.width && drawn.height == displayed.height && drawn.windows == displayed.windows &&
             drawn.submissionRevision == model.submissionRevision && drawn.sameEncodedAtlasAs(crop.scene)
     }
 

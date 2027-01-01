@@ -57,6 +57,41 @@ class SceneAtlasFrameFenceTest {
         assertNull(fence.installedSubmissionUs(next))
     }
 
+    @Test fun reservedProgrammeRevealsCameraOnlyAtThePublishedPicture() {
+        val fence = SceneAtlasFrameFence()
+        val owner = Any()
+        val surface = Any()
+        val current = InstalledAtlasDescriptor(owner, listOf("main"), 1920, 1080, 1920, 1088,
+            2, 960, 1088, 960, 1080, emptyList(), 50.0, "same", encodedSlots = 2)
+        fun target(labels: List<String>) = InstalledAtlasDescriptor(owner, labels, 1920, 1080, 1920, 1088,
+            2, 960, 1088, 960, 1080, emptyList(), 50.0, "same", current.generation)
+        val next = target(listOf("main", "driver"))
+        val programme = VideoWindow(1, 0, 0f, 0f, 960f, 540f, 1f)
+        val onboard = VideoWindow(2, 1, 480f, 0f, 480f, 270f, 2f)
+        val old = current.scene(960f, 540f, listOf(programme))
+        val updated = next.scene(960f, 540f, listOf(programme, onboard))
+        fence.install(current, old)
+        assertTrue(fence.attach(surface, current.generation))
+        assertTrue(fence.acknowledgeOutput(surface))
+        val wrongAnchor = target(listOf("other", "driver"))
+        assertFalse(fence.stageAtPresentationTime(current, wrongAnchor,
+            wrongAnchor.scene(960f, 540f, updated.windows), 100L))
+        assertTrue(fence.stageAtPresentationTime(current, next, updated, 100L))
+
+        fence.codecFrame("same", 1920, 1080, 99L, 6000L, 5999L)
+        assertTrue(fence.allows(surface, current.generation, 6000L, 6100L))
+        assertEquals(old, fence.sceneForSample(updated))
+        assertTrue(fence.recordSubmission(surface, current.generation, 6100L))
+        assertSame(current, fence.submittedDescriptor())
+
+        fence.codecFrame("same", 1920, 1080, 100L, 8000L, 7999L)
+        assertTrue(fence.allows(surface, current.generation, 8000L, 8100L))
+        assertEquals(updated, fence.sceneForSample(old))
+        assertTrue(fence.recordSubmission(surface, current.generation, 8100L))
+        assertSame(next, fence.submittedDescriptor())
+        assertTrue(fence.drewTimedCrop(old, updated))
+    }
+
     @Test fun boundCropRequiresAuthorizedRevisionAndUniqueOnTimeMetadata() {
         for (local in listOf(true,false)) with(CropFixture(local)) {
             if (local) assertFalse(fence.stageAtPresentationTime(current,next,updated,100L))
