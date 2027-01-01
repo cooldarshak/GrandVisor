@@ -553,7 +553,36 @@ class ProtectedHevcCmafInitSegmentWriterTest {
                         val boundary = requireNotNull(sourcePlayer.nextUnservedBoundary(
                             successor, pssh, sourcePlayer.codecFormatId, programmeClock))
                         assertEquals(240_000L, boundary.presentationTimeUs)
-                        assertTrue(sourcePlayer.publishAtBoundary(successor, pssh, boundary))
+                        val format = sourcePlayer.codecFormatId
+                        val current = ProtectedHevcSceneGeometry.descriptor(layout, sceneOwner, labels.take(1), format)
+                        val next = ProtectedHevcSceneGeometry.descriptor(
+                            nextLayout, sceneOwner, labels, format, current.generation)
+                        val incumbent = current.scene(scene.width, scene.height, scene.windows)
+                        val target = next.scene(scene.width, scene.height, scene.windows +
+                            app.grandvisor.scene.VideoWindow(2, 1, 320f, 0f, 320f, 180f, 1f))
+                        val fence = app.grandvisor.scene.SceneAtlasFrameFence()
+                        val surface = Any()
+                        fence.install(current, incumbent)
+                        assertTrue(fence.attach(surface, current.generation))
+                        assertTrue(fence.acknowledgeOutput(surface))
+                        assertTrue(fence.stageAtPresentationTime(current, next, target,
+                            boundary.presentationTimeUs, incumbent))
+                        assertTrue(sourcePlayer.publishAtBoundary(successor, pssh, boundary) {
+                            fence.ownsUnservedBoundary(next, boundary.presentationTimeUs)
+                        })
+                        fun sample(ptsUs: Long, releaseNs: Long): app.grandvisor.scene.VideoScene {
+                            fence.codecFrame(format, layout.atlasWidth, layout.atlasHeight,
+                                ptsUs, releaseNs, releaseNs - 1L)
+                            val latch = releaseNs + 100L
+                            val drawn = requireNotNull(fence.boundSceneForSample(
+                                surface, incumbent, releaseNs, latch, true))
+                            assertTrue(fence.recordSubmission(surface, current.generation, latch, current.sourceRevision))
+                            return drawn
+                        }
+                        assertEquals(incumbent, sample(boundary.presentationTimeUs - 40_000L, 6_000L))
+                        assertSame(current, fence.submittedDescriptor())
+                        assertEquals(target, sample(boundary.presentationTimeUs, 8_000L))
+                        assertSame(next, fence.submittedDescriptor())
                         assertEquals(programmeClock, sourcePlayer.clockAnchor())
                         val reader = sourcePlayer.dataSourceFactory().createDataSource()
                         val read = ByteArray(programmeBytes.size)
