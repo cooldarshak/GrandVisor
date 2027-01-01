@@ -3780,8 +3780,13 @@ class AppState(
                                     nativeDirectorSceneCurrent(directed,at)) {
                                     val firstDraw = pairedNativeDraws.sceneStart(nativeDrawPeer,localLoadId,
                                         castTimingEpoch,at,directed.motionLanes)
-                                    if (firstDraw != null && directed.exposure.motion(at,null,firstDraw,receivedNs=receivedNs))
-                                        recordPairedDirectorMotion(directed,null,at)
+                                    if (firstDraw != null && directed.exposure.motion(at,null,firstDraw,receivedNs=receivedNs)) {
+                                        val acquisition = if (DiagnosticLogs.recording) pairedNativeDraws.sceneVideoRead(
+                                            nativeDrawPeer, directed.loadId, castTimingEpoch, at, directed.motionLanes)?.let {
+                                            PairedDirectorAcquisition(it, directed.sources, directed.session.cameraOriginReads())
+                                        } else null
+                                        recordPairedDirectorMotion(directed, null, at, acquisition)
+                                    }
                                 }
                             }
                             localReceiverDecoderReceipt = receipt to at
@@ -24937,7 +24942,8 @@ class AppState(
             publication.dispatchTo(receipt.playbackId,receipt.revision,System.nanoTime(),send)
     }
 
-    private fun recordPairedDirectorMotion(directed: NativeDirectorScene, revision: Long?, now: Long) {
+    private fun recordPairedDirectorMotion(directed: NativeDirectorScene, revision: Long?, now: Long,
+                                           acquisition: PairedDirectorAcquisition? = null) {
         directed.presented = true
         directed.startViewingInterval(now)
         val publicationRevision = if (directed.retained) revision else if (revision == null) directed.replacementRevision else null
@@ -24945,7 +24951,7 @@ class AppState(
         val receivedNs = directed.exposure.motionReceiptNs(revision) ?: return
         val publication = directed.publication ?: return
         if (!publication.matches(directed.session.contentId,directed.epoch,tiles.map { it.channel },localConnection)) return
-        val elapsed = publication.receive(directed.loadId,publicationRevision,receivedNs) ?: return
+        val elapsed = publication.receive(directed.loadId, publicationRevision, receivedNs, acquisition) ?: return
         publication.takeNaturalDirectorMotion()?.let { logCameraSpan("A12_NATURAL_RECEIVER $it") }
         if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
             "DIRECTOR_PAIRED_COORDINATED kind=${if (directed.retained) "RETAINED" else "REPLACEMENT"} " +

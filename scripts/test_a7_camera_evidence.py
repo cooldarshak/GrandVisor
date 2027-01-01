@@ -27,6 +27,26 @@ class CameraEvidenceTest(unittest.TestCase):
         self.assertEqual(1, result["otherRecords"]["conflictingNaturalReceiverReceipts"])
         self.assertEqual({}, result["groups"])
 
+    def test_natural_cast_origin_needs_every_lane_and_precedes_dispatch(self):
+        core = dict(request=3, epoch=1, revision=4, route="GRANDVISOR_CAST", drivers="4,44",
+                    detectedNs=100, senderDispatchNs=200, senderReceiptNs=500,
+                    evidence="RECEIVER_MOTION_UPPER_BOUND")
+        video = dict(requestId=2, completedMs=77, bytes=1024, relayResourceId="private")
+        origin = dict(outputVersion=5, lane=1, requestId=9, bytes=200,
+                      beginNs=105, endNs=180, protocol="DASH")
+        matching = [origin, dict(origin, lane=2, requestId=10)]
+        def parse(reads, **changes):
+            row = dict(core, videoRead=video, originReads=reads)
+            row.update(changes)
+            result = report(["A12_NATURAL_RECEIVER " + json.dumps(row)])
+            return result["naturalDirectorReceiver"][0]
+        self.assertEqual(matching, parse(matching)["originReads"])
+        self.assertNotIn("private", str(parse(matching)))
+        for invalid in ([origin], [origin, origin], [origin, dict(matching[1], outputVersion=6)],
+                        [origin, dict(matching[1], endNs=201)]):
+            self.assertNotIn("originReads", parse(invalid))
+        self.assertNotIn("originReads", parse(matching, route="GOOGLE_CAST"))
+
     def test_correlated_read_failures_and_receiver_evidence_are_distinct(self):
         data = report(["A11_READ_FAILURE source=DISPATCH failureId=2",
                        "A7_OVERLAP lane=2 failureId=2", "A7_OVERLAP lane=2 failureId=3",

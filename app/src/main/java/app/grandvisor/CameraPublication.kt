@@ -114,7 +114,8 @@ internal class CameraPublication(
     /** Only call after the receiver gate verified the load, source rectangles
      * and both advancing media timestamps. Elapsed time includes retries and
      * return transport. Never treat it as a local presentation clock. */
-    fun receive(load: String, version: Long, nowNs: Long): Long? {
+    fun receive(load: String, version: Long, nowNs: Long,
+                directorAcquisition: PairedDirectorAcquisition? = null): Long? {
         if (complete || !pending || !request.current() || load != loadId ||
             version != revision || nowNs <= sentNs) return null
         if (!request.finishRevision(version, remote=true, observedNs=nowNs)) return null
@@ -124,6 +125,14 @@ internal class CameraPublication(
             .put("revision",revision).put("drivers",directorDrivers.joinToString(","))
             .put("detectedNs",request.signal).put("senderDispatchNs",sentNs).put("senderReceiptNs",nowNs)
             .put("evidence","RECEIVER_MOTION_UPPER_BOUND")
+            .apply {
+                if (request.route == CameraPlaybackOwner.GRANDVISOR_CAST) {
+                    directorAcquisition?.matchedOrigins(directorDrivers, request.signal, sentNs)?.let { origins ->
+                        put("videoRead", directorAcquisition.video.json().apply { remove("relayResourceId") })
+                        put("originReads", org.json.JSONArray(origins.map { it.json() }))
+                    }
+                }
+            }
         return nowNs - request.signal
     }
 }
@@ -133,6 +142,28 @@ internal data class PairedCameraOrigin(val fragmentId: String, val version: Long
     fun json() = org.json.JSONObject().put("outputVersion", version).put("lane", read.lane)
         .put("requestId", read.requestId).put("bytes", read.bytes).put("beginNs", read.beginNs)
         .put("endNs", read.endNs).put("protocol", read.protocol.name)
+}
+
+internal data class PairedDirectorAcquisition(
+    val video: app.grandvisor.cast.local.ReceiverVideoRead,
+    val sourceByDriver: Map<String, Int>,
+    val origins: List<PairedCameraOrigin>,
+) {
+    fun matchedOrigins(drivers: List<String>, signalNs: Long, dispatchNs: Long): List<PairedCameraOrigin>? {
+        val fragment = video.relayResourceId ?: return null
+        val lanes = drivers.map { sourceByDriver[it] ?: return null }
+        if (lanes.isEmpty() || lanes.distinct().size != lanes.size) return null
+        val matched = lanes.map { lane ->
+            origins.singleOrNull {
+                it.fragmentId == fragment && it.read.lane == lane &&
+                    it.read.beginNs >= signalNs && it.read.endNs in it.read.beginNs..dispatchNs
+            } ?: return null
+        }
+        return matched.takeIf {
+            it.map { entry -> entry.version }.distinct().size == 1 &&
+                it.map { entry -> entry.read.requestId }.distinct().size == lanes.size
+        }
+    }
 }
 
 /** A cold paired load must prove its own advancing scene. A renderer ACK

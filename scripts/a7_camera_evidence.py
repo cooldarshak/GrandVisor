@@ -290,9 +290,30 @@ def natural_receiver_receipt(payload):
     driver_list = drivers.split(",")
     if len(set(driver_list)) != len(driver_list):
         raise ValueError("duplicate receiver driver")
-    return {**{key: row[key] for key in keys}, "route": row["route"], "drivers": sorted(driver_list),
-            "upperBoundNs": row["senderReceiptNs"] - row["detectedNs"],
-            "evidence": "RECEIVER_MOTION_UPPER_BOUND"}
+    result = {**{key: row[key] for key in keys}, "route": row["route"], "drivers": sorted(driver_list),
+              "upperBoundNs": row["senderReceiptNs"] - row["detectedNs"],
+              "evidence": "RECEIVER_MOTION_UPPER_BOUND"}
+    reads, video = row.get("originReads"), row.get("videoRead")
+    if row["route"] != "GRANDVISOR_CAST" or not isinstance(reads, list) or len(reads) != len(driver_list):
+        return result
+    video_fields = ("requestId", "bytes", "completedMs")
+    if not isinstance(video, dict) or any(type(video.get(key)) is not int or not
+            (0 if key == "completedMs" else 1) <= video[key] <= 2**63 - 1 for key in video_fields):
+        return result
+    fields = ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs")
+    for read in reads:
+        if (not isinstance(read, dict) or any(type(read.get(key)) is not int or not
+                (0 if key == "lane" else 1) <= read[key] <= 2**63 - 1 for key in fields)
+                or read["lane"] >= 10 or read.get("protocol") not in ("DASH", "HLS")
+                or not row["detectedNs"] <= read["beginNs"] <= read["endNs"] <= row["senderDispatchNs"]):
+            return result
+    if (len({read["lane"] for read in reads}) != len(reads)
+            or len({read["requestId"] for read in reads}) != len(reads)
+            or len({read["outputVersion"] for read in reads}) != 1):
+        return result
+    result["videoRead"] = {key: video[key] for key in video_fields}
+    result["originReads"] = [{key: read[key] for key in (*fields, "protocol")} for read in reads]
+    return result
 
 
 def report(source):

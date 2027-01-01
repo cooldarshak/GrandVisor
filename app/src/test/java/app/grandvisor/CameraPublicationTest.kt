@@ -24,7 +24,16 @@ class CameraPublicationTest {
             assertNull(publication.receive("old",2,signal+30))
             assertNull(publication.receive("load",1,signal+30))
             assertNull(publication.takeNaturalDirectorMotion())
-            assertEquals(40L,publication.receive("load",2,signal+40))
+            val resource = "ee05f417-5076-43d7-a50f-4ecfc61ddf0e"
+            val video = app.grandvisor.cast.local.ReceiverVideoRead(7, 100, 400, resource)
+            val origins = (1..2).map { lane -> PairedCameraOrigin(resource, 3,
+                app.grandvisor.tiled.F1DashFeedCapture.SourceRead(lane, 10L+lane, 300, signal+2, signal+18)) }
+            val acquisition = PairedDirectorAcquisition(video, mapOf("4" to 1, "44" to 2), origins)
+            assertNull(acquisition.copy(origins = origins.take(1)).matchedOrigins(listOf("4","44"), signal, signal+20))
+            assertNull(acquisition.copy(video = video.copy(relayResourceId = null))
+                .matchedOrigins(listOf("4","44"), signal, signal+20))
+            assertNull(acquisition.matchedOrigins(listOf("4","44"), signal, signal+17))
+            assertEquals(40L,publication.receive("load",2,signal+40,acquisition))
             assertTrue(publication.ownsReceiver(receiver))
             assertFalse(publication.ownsReceiver(Any()))
             val evidence = requireNotNull(publication.takeNaturalDirectorMotion())
@@ -33,6 +42,10 @@ class CameraPublicationTest {
             assertEquals(signal+20,evidence.getLong("senderDispatchNs"))
             assertEquals("4,44",evidence.getString("drivers"))
             assertEquals("RECEIVER_MOTION_UPPER_BOUND",evidence.getString("evidence"))
+            if (route == CameraPlaybackOwner.GRANDVISOR_CAST) {
+                assertEquals(2,evidence.getJSONArray("originReads").length())
+                assertFalse(evidence.getJSONObject("videoRead").has("relayResourceId"))
+            } else assertFalse(evidence.has("originReads"))
             assertNull(publication.takeNaturalDirectorMotion())
             assertNull(publication.receive("load",2,signal+50))
         }
