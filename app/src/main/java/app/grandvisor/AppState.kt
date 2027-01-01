@@ -21257,11 +21257,15 @@ class AppState(
                                 val nextScene = replacement.scene(submitted.width, submitted.height, projection.windows)
                                 val correlation = host.feed.sceneCodecCorrelation
                                 val after = correlation.latestSubmittedFrame()?.latchNs ?: 0L
-                                compositionHandoffOwner = capture
                                 val handoffRequest = requireNotNull(request)
-                                check(handoffRequest.current() && host.feed.tryRollingCrop(
+                                val timing = requireNotNull(CmafWindowTiming.from(outputWindow.fragments))
+                                val boundaryMs = timing.startUs / 1_000L
+                                rollingCut = requireNotNull(handoffRequest.planRollingCut(outputVersion,
+                                    boundaryMs, boundaryMs, timing.endUs / 1_000L - boundaryMs))
+                                compositionHandoffOwner = capture
+                                check(host.feed.tryRollingCrop(
                                     outputWindow, pssh, false, incumbent.descriptor, replacement, submitted, nextScene,
-                                    requestIsCurrent = handoffRequest::current,
+                                    requestIsCurrent = { handoffRequest.ownsRollingCut(rollingCut, outputVersion) },
                                     onPublished = {
                                         published = true
                                         liveInstallAttempted = true
@@ -21300,6 +21304,8 @@ class AppState(
                                     }, onInstalled = {
                                         // The installed window has qualified on Media3.
                                         // Only now may the previous producer be retired.
+                                        if (request?.ownsRollingCut(rollingCut, outputVersion) == false)
+                                            throw kotlinx.coroutines.CancellationException("Qualified live cut superseded")
                                         playbackWork.claimCameraHandoff(captureTicket)
                                         priorRetirement = playbackWork.beginRollingRefreshRetirement(captureTicket)
                                         liveInstallAttempted = true
