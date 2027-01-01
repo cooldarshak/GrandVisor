@@ -13434,7 +13434,7 @@ class AppState(
                         savePendingObservation()
                         directorEventCoverage.cutoff { r ->
                             logCameraSpan("A11_CUTOFF view=${r.key.view} eventUtc=${r.key.utc} " +
-                                "drivers=${r.key.drivers.joinToString(",")} togetherMs=${r.togetherMs} reason=${r.reason}")
+                                "drivers=${r.key.drivers.joinToString(",")} togetherMs=${r.togetherMs} reason=${r.reason} injected=${r.injected}")
                         }
                         if (settings.cameraTestMode == DirectorMode.AUTO) mode(DirectorMode.OFF)
                     }
@@ -25764,11 +25764,11 @@ class AppState(
                 "togetherMs=${r.togetherMs} observedSpanMs=${r.ended-r.detected} unsampledMs=${r.unobservedMs} " +
                 "observed=${r.observedDrivers.joinToString(",")} missed=${(r.key.drivers-r.observedDrivers).joinToString(",")} " +
                 "reason=${r.reason} epoch=${r.epoch} route=${r.owner.route} protected=${r.owner.protected} live=${r.owner.live} " +
-                "evidence=${r.evidence}")
+                "evidence=${r.evidence} injected=${r.injected}")
             for (driver in r.key.drivers) {
                 android.util.Log.i("GrandVisorDirector", "A11_DIRECTOR_LANE view=${r.key.view} driver=$driver " +
                     "eventUtc=${r.key.utc} epoch=${r.epoch} route=${r.owner.route} protected=${r.owner.protected} " +
-                    "live=${r.owner.live} evidence=${r.evidence} firstProgrammeMs=${r.firstByDriver[driver]?.minus(r.detected)}")
+                    "live=${r.owner.live} evidence=${r.evidence} injected=${r.injected} firstProgrammeMs=${r.firstByDriver[driver]?.minus(r.detected)}")
             }
         }
     }

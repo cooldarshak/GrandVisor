@@ -14,13 +14,13 @@ internal class DirectorEventCoverage {
     data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
                       val togetherMs: Long, val unobservedMs: Long, val reason: String,
                       val owner: CameraOutput, val epoch: Long, val observedDrivers: Set<String>,
-                      val evidence: Evidence, val firstByDriver: Map<String,Long>)
+                      val evidence: Evidence, val firstByDriver: Map<String,Long>, val injected: Boolean)
     private class Visit(val detected: Long, val receiptNs: Long, val owner: CameraOutput, val epoch: Long,
-                        val evidence: Evidence) {
+                        val evidence: Evidence, val injected: Boolean) {
         val observed = linkedMapOf<String,Long>()
         fun result(key: Key, end: Long, reason: String) =
             Result(key, detected, end, first, together, missing, reason, owner, epoch, observed.keys.toSet(),
-                evidence, observed.toMap())
+                evidence, observed.toMap(), injected)
         var first: Long? = null
         var last = detected
         var complete = false
@@ -84,7 +84,7 @@ internal class DirectorEventCoverage {
         }
         for (key in keys) {
             if (key.drivers.isEmpty()) continue
-            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime(),route,clock,evidence) }
+            val visit = active.getOrPut(key) { Visit(utc,System.nanoTime(),route,clock,evidence,injected) }
             val qualified = evidence != Evidence.OBSERVE_ONLY &&
                 (evidence == Evidence.LOCAL_SUBMISSION || receiver != null)
             if (qualified) for (driver in key.drivers) if (driver in submitted) visit.observed.putIfAbsent(driver,utc)

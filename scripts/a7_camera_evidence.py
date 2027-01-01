@@ -324,6 +324,7 @@ def report(source):
     context = False
     ended = defaultdict(list)
     interrupted = Counter()
+    director_origins = defaultdict(lambda: defaultdict(Counter))
     for line in source:
         # Rotated files can repeat the previous file's observations.
         if line.startswith("=== PITWALL_CAPTURE "):
@@ -524,12 +525,17 @@ def report(source):
             route = "/".join(fields.get(k, "UNKNOWN") for k in ("route", "protected", "live"))
             view = fields.get("view")
             initial = fields.get("firstTogetherMs", "")
+            origin = {"true": "INJECTED", "false": "NATURAL"}.get(fields.get("injected"), "UNKNOWN")
             if not view or not (initial.isdigit() or initial == "null"):
                 counts["malformedDirectorWindows"] += 1
             elif fields.get("reason") != "ENDED":
                 interrupted[route] += 1
+                director_origins[route][origin]["interrupted"] += 1
             else:
                 ended[route, view].append(int(initial) if initial.isdigit() else None)
+                director_origins[route][origin]["ended"] += 1
+                if initial.isdigit():
+                    director_origins[route][origin]["shownTogether"] += 1
         if "A7_PRIOR group=" in line:
             stage = re.search(r"\bstage=([A-Z_]+)", line)
             prior[stage[1] if stage and stage[1] in {
@@ -679,6 +685,7 @@ def report(source):
             "automaticSuites": list(suites.values()) or None,
             "directorEndedEvents": dict(together) or None,
             "directorInterruptedEvents": dict(interrupted) or None,
+            "directorEventsByOrigin": director_origins or None,
             "previousKeyframe": dict(catch_up) or None,
             "deliveryLogCounts": dict(stages) or None,
             "prebuiltCuts": dict(counts=dict(prebuild),recent=list(prebuild_samples)) if prebuild else None,

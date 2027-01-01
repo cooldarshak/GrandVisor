@@ -213,6 +213,14 @@ class CameraEvidenceTest(unittest.TestCase):
                          dict(ended=3,shownTogether=2,firstTogetherMedianMs=405))
         self.assertEqual(result["directorInterruptedEvents"], {"PHONE/false/false":1})
 
+    def test_director_coverage_preserves_injected_natural_and_legacy_origin(self):
+        base = ("DIRECTOR_EVENT_COVERAGE view=PIT_STOPS firstTogetherMs=120 reason=ENDED "
+                "route=GRANDVISOR protected=false live=false")
+        result = report([base, base + " injected=true", base + " injected=false"])
+        self.assertEqual(result["directorEventsByOrigin"]["GRANDVISOR/false/false"], {
+            origin: {"ended": 1, "shownTogether": 1} for origin in ("UNKNOWN", "INJECTED", "NATURAL")
+        })
+
     def test_automatic_camera_delay_separates_closes_reveals_and_batches_across_rotation(self):
         def edit(n, installed, ms):
             return "SELECTION_RESULT " + json.dumps({

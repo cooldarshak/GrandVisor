@@ -37,7 +37,11 @@ class DirectorCoverageTest {
         val ends = mutableListOf<DirectorEventCoverage.Result>()
         coverage.sampleOwned(2,route,1_100L,setOf(key),emptySet(),evidence,null,report = ends::add)
         assertEquals("DISCONTINUITY", ends.single().reason)
+        assertTrue(ends.single().injected)
         assertNotNull(coverage.signalNs(2,route,key.view.name,setOf("4"),naturalOnly = true))
+        val cutoff = mutableListOf<DirectorEventCoverage.Result>()
+        coverage.cutoff(cutoff::add)
+        assertFalse(cutoff.single().injected)
     }
 
     @Test fun overlappingReceiverEventsKeepDistinctOriginalSignalBindings() {
