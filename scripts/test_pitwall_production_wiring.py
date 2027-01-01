@@ -3431,6 +3431,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("requiresFrameReceipt = usesLayoutCastReceiver", transfer)
         self.assertIn("client.requestStatus().setResultCallback", alignment)
         self.assertIn("reported > positionBeforePlay", alignment)
+        initial = alignment.split("val initialStatus =", 1)[1].split("var target =", 1)[0]
+        self.assertLess(initial.index("client.registerCallback(initialStatus)"), initial.index("while (current())"))
+        self.assertIn("googleHandoffRevision.first { it != observed }", initial)
+        self.assertIn("withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS)", initial)
+        self.assertIn("finally {\n            client.unregisterCallback(initialStatus)", initial)
+        self.assertNotIn("delay(", initial)
         self.assertIn("if (!ready || !current() || !currentGoogleMediaMatches(client)", transfer)
         self.assertIn("else \"STANDARD_MEDIA_STATUS\"", transfer)
 

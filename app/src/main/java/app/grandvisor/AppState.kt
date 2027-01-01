@@ -1662,6 +1662,7 @@ class AppState(
         var localMuteOwner: FeedPlayer? = null
     }
     private var googlePresentationTransfer: GooglePresentationTransfer? = null
+    private val googleHandoffRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private class GoogleHandoffTiming(val mapMode: MapMode, val tower: Boolean) {
         val negotiation = app.grandvisor.cast.GoogleTimingNegotiation()
         val drawGate = app.grandvisor.cast.GoogleTimingDrawGate()
@@ -4483,12 +4484,16 @@ class AppState(
                     return@setMessageReceivedCallbacks
                 val event = runCatching { JSONObject(text) }.getOrNull() ?: return@setMessageReceivedCallbacks
                 if (bakedTarget != null) {
+                    val previous = bakedTarget.frame
                     bakedTarget.accept(event)
+                    if (bakedTarget.frame != previous) googleHandoffRevision.value++
                     return@setMessageReceivedCallbacks
                 }
                 if (transfer != null) {
-                    if (event.optString("type") == "rendering" && event.optString("playbackId") == transfer.googleLoadId)
+                    if (event.optString("type") == "rendering" && event.optString("playbackId") == transfer.googleLoadId) {
                         transfer.framePositionMs = event.optLong("positionMs", -1L).takeIf { it in 0L..604_800_000L }
+                        if (transfer.framePositionMs != null) googleHandoffRevision.value++
+                    }
                     transfer.timing?.accept(transfer.googleLoadId, event)
                     return@setMessageReceivedCallbacks
                 }
@@ -4550,6 +4555,7 @@ class AppState(
                             return@setMessageReceivedCallbacks
                         googleRenderingAckId = acknowledgedId
                         googleRenderingPositionMs = event.optLong("positionMs", -1L).takeIf { it in 0L..604_800_000L }
+                        if (googleRenderingPositionMs != null) googleHandoffRevision.value++
                         googleRemoteCallback.onStatusUpdated()
                         android.util.Log.i("PitwallCast", "SCENE_RENDERING_ACK sources=${event.optInt("sources")}")
                     }
@@ -5623,12 +5629,27 @@ class AppState(
             if (now < nextStatusProbeAtMs) return
             nextStatusProbeAtMs = now + CAST_EXTERNAL_STATUS_POLL_MS
             statusProbeInFlight = true
-            client.requestStatus().setResultCallback { statusProbeInFlight = false }
+            client.requestStatus().setResultCallback {
+                statusProbeInFlight = false
+                googleHandoffRevision.value++
+            }
         }
-        while (current() && (!client.isPaused || !receiverReady() ||
-                hasFrameProtocol && framePosition?.invoke() == null)) {
-            requestFreshStandardStatus()
-            kotlinx.coroutines.delay(40L)
+        val initialStatus = object : com.google.android.gms.cast.framework.media.RemoteMediaClient.Callback() {
+            override fun onStatusUpdated() { googleHandoffRevision.value++ }
+        }
+        client.registerCallback(initialStatus)
+        try {
+            while (current()) {
+                val observed = googleHandoffRevision.value
+                if (client.isPaused && receiverReady() && (!hasFrameProtocol || framePosition?.invoke() != null)) break
+                requestFreshStandardStatus()
+                val updated = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
+                    googleHandoffRevision.first { it != observed }
+                }
+                if (updated != null) kotlinx.coroutines.yield()
+            }
+        } finally {
+            client.unregisterCallback(initialStatus)
         }
         if (!current()) return@withTimeoutOrNull false
         if (!setGoogleHandoffMute(client, true) || !current() || !matches()) return@withTimeoutOrNull false
