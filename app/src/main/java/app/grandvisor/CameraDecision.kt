@@ -247,13 +247,6 @@ internal class CameraDecision(
             invalidate()
             true
         }
-        /** Receiver teardown ends its request even when a send was withdrawn. */
-        fun retireReceiverOwner(): Boolean = synchronized(this@CameraDecision) {
-            if (!current() || !route.remote) return@synchronized false
-            invalidate()
-            true
-        }
-
         // Layout observers can finish after an unrelated camera edit has begun.
         // A zero lane mask alone is insufficient: removals can also have one.
         fun retireLayout() = synchronized(this@CameraDecision) {
@@ -332,6 +325,14 @@ internal class CameraDecision(
     private fun clearActive(request: Request) {
         active = null
         request.notifyRetired()
+    }
+
+    /** A handoff can complete without a seek or an epoch change. Keep
+     * a request already created on the destination, if one exists. */
+    @Synchronized fun retireDepartingOutput(remote: Boolean): Request? {
+        val previous = active?.takeIf { it.route.remote == remote } ?: return null
+        invalidate()
+        return previous
     }
 
     @Synchronized fun invalidate() {

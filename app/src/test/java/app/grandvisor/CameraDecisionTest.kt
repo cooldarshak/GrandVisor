@@ -17,6 +17,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraDecisionTest {
+    @Test fun ownershipHandoffRetiresOnlyRequestsOnTheDepartingOutput() {
+        for (local in listOf(CameraPlaybackOwner.CLEAR_ATLAS, CameraPlaybackOwner.PROTECTED_ATLAS)) {
+            val decisions = CameraDecision { _, _ -> -1 }
+            val now = System.nanoTime() - 1_000_000L
+            assertTrue(decisions.begin(11,7,now,3,2,local))
+            val request = requireNotNull(decisions.current(11,7))
+            assertNull(decisions.retireDepartingOutput(remote = true))
+            assertTrue(request.current())
+            assertSame(request,decisions.retireDepartingOutput(remote = false))
+            assertFalse(request.current())
+        }
+        for (route in listOf(CameraPlaybackOwner.GRANDVISOR_CAST, CameraPlaybackOwner.GOOGLE_CAST)) {
+            val decisions = CameraDecision { _, _ -> -1 }
+            val now = System.nanoTime() - 1_000_000L
+            assertTrue(decisions.begin(11,7,now,3,2,route))
+            val request = requireNotNull(decisions.current(11,7))
+            assertNull(decisions.retireDepartingOutput(remote = false))
+            assertTrue(request.current())
+            assertSame(request,decisions.retireDepartingOutput(remote = true))
+            assertFalse(request.current())
+        }
+    }
+
     @Test fun rollingAcquisitionRetainsTheActualProgrammeAndOriginalRequestedCameras() {
         val selected = List(8) { "lane-$it" }
         val installed = selected.filterIndexed { lane, _ -> lane !in setOf(2, 6, 7) }

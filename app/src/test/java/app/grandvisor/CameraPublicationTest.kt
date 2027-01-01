@@ -92,15 +92,14 @@ class CameraPublicationTest {
             assertTrue(publication.dispatch("load", 1, signal + 1))
             assertTrue(publication.cancelDispatch("load", 1))
 
-            assertTrue(request.retireReceiverOwner())
+            assertSame(request, decision.retireDepartingOutput(remote = true))
             assertFalse(publication.needsDispatch())
             assertNull(publication.receive("load", 1, signal + 2))
 
             for (local in listOf(CameraPlaybackOwner.CLEAR_ATLAS, CameraPlaybackOwner.PROTECTED_ATLAS)) {
                 assertTrue(decision.begin(11, 7, System.nanoTime(), 3, 2, local))
                 val localRequest = requireNotNull(decision.current(11, 7))
-                assertFalse(request.retireReceiverOwner())
-                assertFalse(localRequest.retireReceiverOwner())
+                assertNull(decision.retireDepartingOutput(remote = true))
                 assertTrue(localRequest.current())
             }
         }

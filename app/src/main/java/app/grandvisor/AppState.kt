@@ -1664,9 +1664,17 @@ class AppState(
         get() = remoteOwnsProgramme
         private set(value) {
             if (remoteOwnsProgramme == value) return
+            val departedRemote = remoteOwnsProgramme
             remoteOwnsProgramme = value
             retireCameraInputs()
+            retireDepartingCameraOutput(departedRemote)
         }
+    private fun retireDepartingCameraOutput(remote: Boolean) {
+        val retired = cameraDecisions.retireDepartingOutput(remote) ?: return
+        if (cameraBinding?.request === retired) cameraBinding = null
+        if (solvedLayout?.second?.request === retired) solvedLayout = null
+        if (pairedCameraReplacement?.publication?.request === retired) pairedCameraReplacement = null
+    }
     private val remoteCastClock = app.grandvisor.cast.local.RemotePlaybackClock { android.os.SystemClock.elapsedRealtime() }
     private val castTimingClockProbe = app.grandvisor.cast.local.CastTimingClockProbe {
         android.os.SystemClock.elapsedRealtime()
@@ -6080,10 +6088,8 @@ class AppState(
         castCoordinator.beginPreparation()
         castCoordinator.endLoad()
         if (!preserveDirectHandoff) {
-            cameraBinding?.takeIf { it.request.route.remote }?.let { binding ->
-                binding.request.retireReceiverOwner()
-                cameraBinding = null
-            }
+            retireDepartingCameraOutput(remote = true)
+            if (cameraBinding?.request?.route?.remote == true) cameraBinding = null
         }
         pairedCameraReplacement?.publication?.retire()
         pairedCameraReplacement = null
