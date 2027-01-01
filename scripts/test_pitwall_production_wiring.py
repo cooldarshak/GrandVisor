@@ -2317,6 +2317,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("restorePositionOverride=preparedHandoffPosition.takeIf { retainingRollingForClear }",finite)
         self.assertLess(finite.index("clearHandoff.beginDecoderRelease()"),finite.index("protectedRollingScene = null"))
         self.assertIn("previous rolling scene retained",finite)
+        self.assertIn("playbackWork.prepareRetainedCameraCapture(it, capture)", finite)
+        retirement = finite.index("playbackWork.beginRollingRefreshRetirement(captureTicket)")
+        self.assertLess(finite.index("host.feed.startArchiveVodPlayback("), retirement)
+        self.assertIn("if (!transferred && !clearHandoff.requiresRecovery && ownsRetainedRolling())", finite)
+        self.assertIn("playbackWork.restoreRollingRefresh(captureTicket)", finite)
+        fallback = finite.split("if (useExistingBackend && compositionDiagnosticOwner.isOwner(diagnosticGeneration))", 1)[1]
+        self.assertLess(fallback.index("if (ownsRetainedRolling())"),
+                        fallback.index("startRollingArchiveSingleDecoderComposition("))
         player=contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
         install=player.split("internal fun startArchiveVodPlayback(",1)[1].split("private fun applyArchiveAudioTrack(",1)[0]
         self.assertIn("protectedLiveDashSource = previousProtected",install)

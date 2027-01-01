@@ -16378,7 +16378,15 @@ class AppState(
                 else OriginRecoveryPriority.PROGRAMME)
         val diagnosticGeneration = compositionDiagnosticOwner.begin()
         singleDecoderDiagnostic = null
-        val captureTicket=playbackWork.prepareCapture(capture)
+        val captureTicket = if (retainingRollingForClear) {
+            playbackWork.capture?.let { playbackWork.prepareRetainedCameraCapture(it, capture) }
+                ?: run {
+                    try { capture.reset() }
+                    finally { pickerArchive?.close() }
+                    leaveProgrammePlaying("The current programme is still preparing. Retry the camera change.")
+                    return
+                }
+        } else playbackWork.prepareCapture(capture)
         if (!playbackWork.ownsCapture(captureTicket)) {
             pickerArchive?.close()
             return
@@ -17836,6 +17844,10 @@ class AppState(
                         planRHostInstalledAtMs=planRInstalledAt;planRHostGeneration++
                         singleDecoderFallbackTileId = null
                         transferred = true
+                        if (retainingRollingForClear) {
+                            playbackWork.claimCameraHandoff(captureTicket)
+                            playbackWork.beginRollingRefreshRetirement(captureTicket)
+                        }
                         if (compactTrialPreparationOwner === capture) compactTrialPreparationOwner = null
                         archiveCompositionStarting = false
                         host.feed.setAudible(localProgrammeAudible)
@@ -18282,9 +18294,15 @@ class AppState(
                     if (deferredColdFallback && !transferred && useExistingBackend) resumeNativeFallback()
                     if (!transferred && !useExistingBackend && settings.decoderMode == DecoderMode.MULTIPLE)
                         selected.filter { it in tiles }.forEach { it.feed.playerOrNull?.playWhenReady = playing }
+                    if (!transferred && !clearHandoff.requiresRecovery && ownsRetainedRolling())
+                        playbackWork.restoreRollingRefresh(captureTicket)
                 }
             }
             if (useExistingBackend && compositionDiagnosticOwner.isOwner(diagnosticGeneration)){
+                if (ownsRetainedRolling()) {
+                    leaveProgrammePlaying("The camera needs the rolling playback route. Retry the camera change.")
+                    return@launchCapture
+                }
                 // A real protected/growing offer cannot inherit a clear atlas
                 // owner or its immutable source mapping.
                 // An unsupported rolling feed count must not first destroy
