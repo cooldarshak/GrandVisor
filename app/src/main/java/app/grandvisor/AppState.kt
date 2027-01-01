@@ -15440,6 +15440,16 @@ class AppState(
                 selectionTransitions.accept(transition)
                 return@taskWithJob
             }
+            // A protected live contraction keeps both programme owners and
+            // uses the same staged publication as a mixed retained edit.
+            if (single && !fromStart && isLive && adds.isEmpty() && replacementOffers.isEmpty() &&
+                retainsProtectedProgrammeOnRemoval(contentId, freed)) {
+                if (!canStageMixedRollingEdit(freed) ||
+                    !stageMixedRollingEdit(contentId, freed, emptyMap(), transition, actionTrace,
+                        requestedPublication, ::currentSelection))
+                    message = "The current cameras are still playing. Retry the camera change."
+                return@taskWithJob
+            }
             // Keep the outgoing rolling atlas installed while the surviving
             // feeds are validated. No offer or licence may be substituted.
             if (single && !fromStart && adds.isEmpty() && replacementOffers.isEmpty() &&
@@ -20743,6 +20753,13 @@ class AppState(
         return programme.contentId == contentId && programme.audible && feed.sourceStream.licenseUrl != null &&
             feed.hasRenderedFirstFrame && feed.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1
     }
+
+    private fun retainsProtectedProgrammeOnRemoval(content: Long, retiring: List<Tile>): Boolean =
+        requiresRetainedProtectedCameraEdit(content) && retiring.isNotEmpty() &&
+            tiles.size - retiring.size >= 2 && retiring.all {
+                it in tiles && it.contentId == content && !it.audible &&
+                    it !== protectedCompositionHost && it !== protectedCompositionAudioMaster
+            }
 
     private fun canStageMixedRollingEdit(retiring: List<Tile>): Boolean =
         playbackDecoderPreference == DecoderMode.SINGLE && protectedRollingSceneActive &&
@@ -29569,6 +29586,7 @@ class AppState(
                 compositionReleaseGateOwner != null || composedSourceAwaitingFrame ||
                 composedArchiveFillingBuffer || decoderChanging) && tiles.size > 1) ||
             (protectedRollingSceneActive && tiles.size >= 3 && !isLive) ||
+            (isLive && retainsProtectedProgrammeOnRemoval(tile.contentId, listOf(tile))) ||
             (!retainedPair && survivor != null && canStageDirectSurvivor(survivor)) ||
             (tiles.any { it !== tile && deferredSourceScopes.containsKey(it.feed) } &&
             !canRetainFiniteHost(tile.contentId,tiles.filter{it!==tile}.map{it.feed.sourceStream},tile))) {

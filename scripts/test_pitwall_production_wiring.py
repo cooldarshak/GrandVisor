@@ -4713,6 +4713,24 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("directorEdit != null || removalPublication != null ||", replay)
         self.assertIn("protectedEditRequest.readWhileCurrent", replay)
 
+    def test_protected_manual_live_shrink_reuses_retained_publication(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        remove = sender.split("private fun removeSelected(", 1)[1].split(
+            "private fun stageAvcProgrammeRemoval(", 1
+        )[0]
+        self.assertLess(remove.index("isLive && retainsProtectedProgrammeOnRemoval"),
+                        remove.index("applyPickedFeedBatch"))
+        picker = sender.split("internal fun applyPickedFeedBatch(", 1)[1]
+        staged = picker.index("stageMixedRollingEdit(contentId, freed, emptyMap()")
+        self.assertLess(staged, picker.index("return@taskWithJob", staged))
+        self.assertLess(picker.index("return@taskWithJob", staged), picker.index("val clock = leaderTile()", staged))
+        self.assertIn("requestedPublication, ::currentSelection", picker[staged:staged+200])
+        guard = sender.split("private fun retainsProtectedProgrammeOnRemoval(", 1)[1].split(
+            "private fun canStageMixedRollingEdit", 1
+        )[0]
+        self.assertIn("!it.audible", guard)
+        self.assertIn("it !== protectedCompositionHost && it !== protectedCompositionAudioMaster", guard)
+
     def test_local_protected_preflight_prioritizes_the_retained_programme_and_incoming_lanes(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
