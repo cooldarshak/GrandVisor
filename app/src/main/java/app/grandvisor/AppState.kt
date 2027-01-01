@@ -18116,7 +18116,6 @@ class AppState(
         val directorDraft = directorEdit?.draft.orEmpty()
         val selectedTiles = tiles.filter { it.contentId == contentId && it.id !in retiringIds } + directorDraft
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
-        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null }
         if (directorEdit != null && (!directorEdit.admission.canStart() ||
                 selectionTransitions.currentEpoch() != directorEdit.epoch)) return
         if (pendingRemoval) {
@@ -18345,12 +18344,18 @@ class AppState(
                 val retained = directorEdit?.retainedManifests
                 capture.inheritRollingSources(previous, retained)
             }
+        val overlapsInstalled = overlap && playbackWork.canRefreshInstalled()
         val captureTicket=playbackWork.prepareCapture(capture,refreshInstalled=overlap) {
             ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
         }
         if(!playbackWork.ownsCapture(captureTicket))return
         var directorArmed = false
-        val retainUntilInstall = directorEdit != null || qualityRefresh
+        val protectedEditRequest = localPublication?.request?.takeIf {
+            directorEdit != null || additive && overlapsInstalled &&
+                !wirelessPreparation && !castingActive && !castPlaybackHandedOff
+        }
+        var retainedInstallAttempted = false
+        val retainUntilInstall = directorEdit != null || qualityRefresh || protectedEditRequest != null
         var rollingRetirement: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
         fun retireDirectorDraft() {
             if (directorEdit == null || directorEdit.committed || directorEdit.draftRetired) return
@@ -18395,9 +18400,10 @@ class AppState(
                 else if (!currentExternalArchiveHandoff(handoff))
                     throw kotlinx.coroutines.CancellationException("Wireless receiver handback is no longer current")
             }
+            if (!retainedInstallAttempted && protectedEditRequest?.current() == false)
+                throw kotlinx.coroutines.CancellationException("Protected replay request superseded")
             if (directorEdit != null && !directorEdit.committed) {
-                if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
-                    directorPreparation?.current() == false)
+                if (selectionTransitions.currentEpoch() != directorEdit.epoch)
                     throw kotlinx.coroutines.CancellationException("Protected Director selection superseded")
                 directorEdit.admission.requireCurrent(armed = directorArmed)
             }
@@ -18516,7 +18522,6 @@ class AppState(
         var releaseBudgetMs = 0L
         var movingInstallMs = 0L
         var preparedProtected:FeedPlayer.PreparedProtectedPlayback?=null
-        var retainedInstallAttempted = false
         var composedFirstFrameSeen = false
         var composedCodec: String? = null
 
@@ -18712,9 +18717,9 @@ class AppState(
                             }
                             val captureStarted = android.os.SystemClock.elapsedRealtime()
                             val clockWasPlaying = captureClock.isPlaying
-                            val snapshot = if (directorPreparation == null)
+                            val snapshot = if (protectedEditRequest == null)
                                 captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)
-                            else directorPreparation.readWhileCurrent {
+                            else protectedEditRequest.readWhileCurrent {
                                 captureProgramme(captureClockMs, prerequisiteLanes = localPrerequisites)
                             }
                             validateSelection()
@@ -18985,10 +18990,10 @@ class AppState(
                         val startPosition = (frozenFinitePosition ?: replacementProgrammePosition ?:
                             clockPosition(audioMaster.feed.player)) - nextArchiveOrigin
                         var rollingCut: CameraDecision.RollingCut? = null
-                        val preparedPosition = if (directorEdit == null && !qualityRefresh) startPosition.coerceAtLeast(0L) else {
+                        val preparedPosition = if (protectedEditRequest == null && directorEdit == null && !qualityRefresh) startPosition.coerceAtLeast(0L) else {
                             val timeline = requireNotNull(preparedProtected?.timeline)
                             val until = timeline.getWindow(0, Timeline.Window())
-                            val request = localPublication?.request?.takeIf { directorEdit != null }
+                            val request = protectedEditRequest
                             val position = if (request != null) {
                                 rollingCut = request.planRollingCut(outputVersion, startPosition,
                                     until.positionInFirstPeriodMs, until.durationMs)
@@ -19741,7 +19746,6 @@ class AppState(
         }
         val selectedTiles = labels.map { byLabel.getValue(it) }
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
-        val directorPreparation = localPublication?.request?.takeIf { directorEdit != null }
         val rollingTileBinding=try {
             InstalledClearTileBinding(labels,selectedTiles.map{it.id to it.feed.sourceStream.profileLabel})
         } catch(_:IllegalArgumentException) {
@@ -19755,6 +19759,8 @@ class AppState(
         val retainedFeed=retainedHost?.feed
         val retainedAudioFeed=retainedAudio?.feed
         val overlap = retainLive && playbackWork.canRefreshInstalled() && hasProtectedCaptureSlot()
+        var liveInstallAttempted=false
+        val protectedEditRequest = localPublication?.request?.takeIf { overlap }
         val localPrerequisites by lazy(LazyThreadSafetyMode.NONE) {
             if (overlap && previousScene != null && retainedAudio != null) {
                 labels.getOrNull(selectedTiles.indexOf(retainedAudio))?.let { programme ->
@@ -19818,7 +19824,6 @@ class AppState(
         if (audioTile != null && host.audible) setAudio(audioTile)
         var composedPlaybackStarted=false
         var liveReleaseStarted=false
-        var liveInstallAttempted=false
         var installedRepresentationId: String? = null
         val oldTileIdentity = oldTiles.map { it.id to it.feed }.toSet()
         fun ownsRetainedLive()=retainLive&&!composedPlaybackStarted&&
@@ -19844,9 +19849,10 @@ class AppState(
                 throw kotlinx.coroutines.CancellationException("Live composition superseded")
             if(retainLive&&!composedPlaybackStarted&&!ownsRetainedLive())
                 throw kotlinx.coroutines.CancellationException("Retained live programme superseded")
+            if (!composedPlaybackStarted && !liveInstallAttempted && protectedEditRequest?.current() == false)
+                throw kotlinx.coroutines.CancellationException("Protected live request superseded")
             if (directorEdit != null && !directorEdit.committed) {
                 if (selectionTransitions.currentEpoch() != directorEdit.epoch ||
-                    directorPreparation?.current() == false ||
                     !ownsProtectedPlaybackOutput(directorEdit.output))
                     throw kotlinx.coroutines.CancellationException("Protected live Director selection superseded")
                 directorEdit.admission.requireCurrent(armed = liveInstallAttempted)
@@ -20022,8 +20028,8 @@ class AppState(
                 val writerGroup = alternate?.group ?: group
                 val snapshot = try {
                     if (alternate == null) {
-                        if (directorPreparation != null && !composedPlaybackStarted && directorEdit?.committed == false)
-                            directorPreparation.readWhileCurrent {
+                        if (protectedEditRequest != null && !composedPlaybackStarted)
+                            protectedEditRequest.readWhileCurrent {
                                 capture.captureNext(group, feeds, published = probes, prerequisiteLanes = localPrerequisites,
                                     openedOffer = if (firstLookup)
                                         openedLocalPublishedFeed(localPublication?.request, feeds, localPrerequisites) else null)
@@ -20096,7 +20102,7 @@ class AppState(
                             var priorRetirement: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
                             val outputVersion = requireNotNull(outputWindow.publicationVersion)
                             var rollingCut: CameraDecision.RollingCut? = null
-                            val request = localPublication?.request?.takeIf { directorEdit != null }
+                            val request = protectedEditRequest
                             published = true
                             host.feed.replaceRollingAtlas(outputWindow, pssh, false,
                                 onInstallStarting = {

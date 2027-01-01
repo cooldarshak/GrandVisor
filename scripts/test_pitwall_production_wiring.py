@@ -4633,13 +4633,17 @@ class ProductionWiringTests(unittest.TestCase):
         for start, binding in (("startRollingArchiveSingleDecoderComposition", "selectedQualities"), ("startRealF1DashCapture", "liveQualities")):
             attempt = sender.split("private fun " + start + "(", 1)[1]
             capture = attempt.index("captureRollingCameraPublication(selectedTiles)")
-            self.assertIn("localPublication?.request?.takeIf { directorEdit != null }", attempt)
-            ownership = attempt.index("directorPreparation?.current() == false")
-            preflight = attempt.index("directorPreparation.readWhileCurrent")
+            self.assertIn("val protectedEditRequest = localPublication?.request?.takeIf", attempt)
+            self.assertIn("val request = protectedEditRequest", attempt)
+            ownership = attempt.index("protectedEditRequest?.current() == false")
+            preflight = attempt.index("protectedEditRequest.readWhileCurrent")
             publish = attempt.index("rollingTileBinding, " + binding + ", localPublication, outputVersion, rollingCut)")
             self.assertLess(capture, ownership)
             self.assertLess(ownership, preflight)
             self.assertLess(preflight, publish)
+
+        self.assertIn("directorEdit != null || additive && overlapsInstalled", sender)
+        self.assertIn("val protectedEditRequest = localPublication?.request?.takeIf { overlap }", sender)
 
     def test_local_protected_preflight_prioritizes_the_retained_programme_and_incoming_lanes(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

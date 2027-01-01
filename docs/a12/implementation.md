@@ -288,6 +288,8 @@ Retained local protected replay edits now require the moving programme reserve b
 
 Local replay and live rolling publication inspect the acquired version's atlas on the acquisition worker. Each producer can reuse one geometry proof when the initialization bytes, protection mode, source mapping, picture dimensions and cadence inputs are identical. Any change goes through the complete initializer and geometry checks. Main-looper ownership, decoder capability, alignment and publication checks still govern the handoff. An invalid update releases its candidate window. The live loop keeps its existing failure handling for an installed scene.
 
+For local protected replay and live camera edits, a matching manual request can use the same rolling entry reservation as a Director request when the incumbent capture can overlap. Replay keeps the incumbent through installation for an eligible additive edit. The original request fences preflight acquisition, and the accepted window version and reservation are carried into revision staging. Startup, non-overlapping replacements and quality-only refreshes retain their separate paths. Device coverage and the separate receiver entry check remain open.
+
 ### Cast preparation and publication after #215
 
 Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.
