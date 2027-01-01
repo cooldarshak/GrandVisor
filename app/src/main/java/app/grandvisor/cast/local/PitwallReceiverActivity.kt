@@ -598,7 +598,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallBakedSurfaceReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
-            .put("pitwallReservedProgrammeStartup", 1)
+            .put("pitwallReservedProgrammeStartup", 2)
             .put("pitwallQualityRecovery", 1)
             .put("pitwallQualityResize", 1)
             .put("pitwallNativeDirectorPreparation", 1)
@@ -937,7 +937,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
         }
         val reservedProgramme = custom?.optBoolean("pitwallReservedProgramme") == true
-        require(reservedProgramme == (custom?.optBoolean("pitwallA12ProgrammeStartup") == true))
+        require(ReceiverReservedProgrammePolicy.markerAllowed(
+            reservedProgramme, custom?.optBoolean("pitwallA12ProgrammeStartup") == true
+        )) { "A12 startup marker requires a reserved programme" }
         if (reservedProgramme) {
             val reserved = requireNotNull(custom)
             val model = CastSceneProtocol.decode(requireNotNull(requestedScene))
@@ -951,7 +953,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 license.channels.size == 1 && license.audioChannel == license.channels.single() &&
                 reserved.optInt("pitwallProgrammeChannel", -1) == license.audioChannel &&
                 model.sources == 2 && model.windows.size == 1 && model.windows.single().source == 0) {
-                "Protected startup qualification requires a fresh paired TV and one authorized programme"
+                "Protected reserved startup requires a fresh paired TV and one authorized programme"
             }
         }
         if (custom?.has("pitwallBakedClockId") == true) {

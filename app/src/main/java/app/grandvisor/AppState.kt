@@ -1524,7 +1524,8 @@ class AppState(
     private var localBakedSurfaceReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
-    private var localReservedProgrammeStartupSupported = false
+    private var localReservedProgrammeStartupVersion = 0
+    private val localReservedProgrammeStartupSupported get() = localReservedProgrammeStartupVersion in 1..2
     private var localNativeQualityRecoverySupported = false
     private var localNativeQualityResizeSupported = false
     private var passiveNativeQualityJob: Job? = null
@@ -3354,7 +3355,7 @@ class AppState(
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
         // A reserved protected startup is opt-in per receiver version. The
         // receiver must inspect the authorized stream and secure codec first.
-        localReservedProgrammeStartupSupported = body.optInt("pitwallReservedProgrammeStartup") == 1
+        localReservedProgrammeStartupVersion = body.optInt("pitwallReservedProgrammeStartup")
         localNativeQualityRecoverySupported = body.optInt("pitwallQualityRecovery") == 1
         localNativeQualityResizeSupported = localNativeQualityRecoverySupported && body.optInt("pitwallQualityResize") == 1
         localNativeDirectorPreparationSupported = body.optInt("pitwallNativeDirectorPreparation") == 1
@@ -4902,7 +4903,19 @@ class AppState(
         // independently inspect the authorized HLS rendition first, if one exists.
         if (localChosen && outputBlock != null) {
             if (!localWidevineSupported) { message = "Update GrandVisor TV on the receiver for protected/live playback."; return }
-            if (castTiles.size == 1) prepareDirectCast(castTiles.single()) else prepareNativeComposedCast(castTiles)
+            val programme = castTiles.singleOrNull()
+            if (programme == null) {
+                prepareNativeComposedCast(castTiles)
+            } else if (!replace && !qualityReplacement && !liveSources && !castBusy && !castingActive &&
+                !castPlaybackHandedOff && localLoadId.isEmpty() && localDirectSupported &&
+                localReservedProgrammeStartupVersion == 2 && localNativeAtlasLimit >= 2 &&
+                localConnection?.secureSession != null && settings.decoderMode == DecoderMode.SINGLE &&
+                settings.nativeRustStitching && programme.audible && programme.channel.channelId != null &&
+                programme.contentId in knownArchiveContentIds && programme.feed.sourceStream.licenseUrl != null &&
+                ManifestProtocol.fromUrl(programme.feed.sourceStream.url) == ManifestProtocol.DASH &&
+                liveSelectionSharesOffer(programme.contentId, listOf(programme.feed.sourceStream))) {
+                prepareNativeComposedCast(castTiles, reserveProgramme = true, allowReservedFallback = true)
+            } else prepareDirectCast(programme)
             return
         }
         if (outputBlock != null) {
@@ -6109,7 +6122,7 @@ class AppState(
         localBakedSurfaceReceiptSupported = false
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
-        localReservedProgrammeStartupSupported = false
+        localReservedProgrammeStartupVersion = 0
         localNativeQualityRecoverySupported = false
         localNativeQualityResizeSupported = false
         localNativeDirectorPreparationSupported = false
@@ -6226,7 +6239,8 @@ class AppState(
                                           director: NativeDirectorPreparation? = null,
                                           qualityRetry: Boolean = false,
                                           passiveOwner: app.grandvisor.cast.NativeComposedCastSession? = null,
-                                          reserveProgramme: Boolean = false) {
+                                          reserveProgramme: Boolean = false,
+                                          allowReservedFallback: Boolean = false) {
         val passive = passiveOwner != null
         val displacedRecovery = if (passive) null else passiveNativeQualityJob?.also { it.cancel() }
         val layoutRevision = castLayoutRevision.value
@@ -6299,6 +6313,8 @@ class AppState(
         val hlsOffset = incumbentClock?.hlsOffsetMs ?: windowUtc?.let { -it }
             ?: clock.wallClockMs()?.let { clock.player.currentPosition - it } ?: 0L
         val audio = selected.firstOrNull { it.audible } ?: selected.first()
+        val ordinaryReserve = if (reserveProgramme && allowReservedFallback)
+            A12PairedProgrammeArm(audio, audio.feed, audio.feed.sourceStream) else null
         val selection = selected.map { it.id to it.feed }
         val initialTarget=targetMs?:castFramePositionMs
         var admittedTarget=initialTarget
@@ -6332,6 +6348,8 @@ class AppState(
             var owned: app.grandvisor.cast.NativeComposedCastSession? = null
             var receiverPreparationSent = false
             var receiverLoadSent = false
+            var receiverLoadAttempted = false
+            var reservedPreparationFailed = false
             val retirementWatch = watchCameraPreparation(director?.publication?.request ?: cameraEdit?.request)
             try {
                 coroutineContext.ensureActive()
@@ -6494,6 +6512,7 @@ class AppState(
                 validateCastSelection()
                 castResources.ensureReplacementCapacity()
                 retirementWatch?.cancel()
+                receiverLoadAttempted = true
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
                     continueProgramme = continueProgramme, director = director, nextLoadId = nextLoadId, cameraEdit = cameraEdit)
                 receiverLoadSent = true
@@ -6532,12 +6551,14 @@ class AppState(
                 }
                 if (director != null) adoptPreparedDirectorLayout(next, director, layout)
             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                reservedPreparationFailed = true
                 if (!passive && director == null && generation == castPreparationGeneration) {
                     castStatus = "HD protected feeds did not become ready in time. Retry casting."
                     message = castStatus
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
+                reservedPreparationFailed = true
                 if (generation == castPreparationGeneration) {
                     if (director == null && !passive) {
                         castStatus = DiagnosticRedaction.redact(error.message ?: "Protected TV preparation failed").take(240)
@@ -6562,6 +6583,10 @@ class AppState(
                 if (!passive && generation == castPreparationGeneration) {
                     castBusy = false; castPreparationJob = null
                     castSceneWake.value++
+                    if (reservedPreparationFailed && !receiverLoadAttempted && ordinaryReserve != null &&
+                        localConnection === connection && localReady && !castingActive && !castPlaybackHandedOff &&
+                        localLoadId.isEmpty() && ordinaryReserve.isCurrent(tiles.singleOrNull()))
+                        prepareDirectCast(ordinaryReserve.programme)
                 }
             }
         }
@@ -6708,8 +6733,10 @@ class AppState(
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
         layout?.let { custom.put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(it)) }
-        if (session.encodedSlotCount > session.sourceLabels.size)
-            custom.put("pitwallReservedProgramme", true).put("pitwallA12ProgrammeStartup", true)
+        if (session.encodedSlotCount > session.sourceLabels.size) {
+            custom.put("pitwallReservedProgramme", true)
+            if (localReservedProgrammeStartupVersion == 1) custom.put("pitwallA12ProgrammeStartup", true)
+        }
         session.programmeInitializationIdentity?.let { custom.put("pitwallProgrammeInitId", it) }
         if (session.protectedOutput) {
             val channels = selected.map { requireNotNull(it.channel.channelId) } + director?.cameras.orEmpty().map { it.channelId }
@@ -11611,7 +11638,9 @@ class AppState(
 
     private var a12ColdControl=false
     private var a12ReservedReplayContent: Long? = null
-    private data class A12PairedProgrammeArm(val programme: Tile, val feed: FeedPlayer, val offer: PlayInfo)
+    private data class A12PairedProgrammeArm(val programme: Tile, val feed: FeedPlayer, val offer: PlayInfo) {
+        fun isCurrent(tile: Tile?): Boolean = tile === programme && tile.feed === feed && feed.sourceStream === offer
+    }
     private var a12PairedProgrammeArm: A12PairedProgrammeArm? = null
 
     internal fun armA12PairedProgramme() {
@@ -22317,12 +22346,21 @@ class AppState(
                 !castingActive && !castBusy && !castPlaybackHandedOff &&
                 (contentId in knownLiveContentIds || liveNow.any { it.contentId == contentId }) &&
                 streams.singleOrNull()?.second?.licenseUrl != null
-            val reserveProtectedReplay = a12ReservedReplayContent == contentId &&
+            // Reserve the protected programme only for a supported local DASH
+            // offer. A12's baseline remains an ordinary-player control; its
+            // acquisition arm explicitly selects this same production path.
+            val initialReplayLayout = if (pendingResume?.contentId != contentId) defaultLayoutMode else layoutMode
+            val reserveProtectedReplay = (!cameraSuiteRunning || a12ReservedReplayContent == contentId) &&
                 first && streams.size == 1 && requestedMode == DecoderMode.SINGLE &&
+                decoderMode == DecoderMode.SINGLE && settings.decoderMode == DecoderMode.SINGLE &&
                 settings.nativeRustStitching && contentId in knownArchiveContentIds && !inPip &&
                 !castingActive && !castBusy && !castPlaybackHandedOff && !externalDisplayActive &&
-                !externalDisplayRequested && streams.single().second.let { offer ->
-                    offer.licenseUrl != null && ManifestProtocol.fromUrl(offer.url) == ManifestProtocol.DASH
+                !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
+                !archiveCompositionStarting && protectedCompositionHost == null && observedActiveVideoDecoders == 0 &&
+                initialReplayLayout != LayoutMode.CUSTOM && initialReplayLayout != LayoutMode.TILE_TEST &&
+                initialReplayLayout != LayoutMode.SINGLE_DECODER_TEST && streams.single().second.let { offer ->
+                    offer.licenseUrl != null && ManifestProtocol.fromUrl(offer.url) == ManifestProtocol.DASH &&
+                        liveSelectionSharesOffer(contentId, listOf(offer))
                 }
             val reserveInitialAtlas = first && streams.size == 1 && requestedMode == DecoderMode.SINGLE &&
                 settings.nativeRustStitching && !settings.compactClearAtlasTrial && contentId in knownArchiveContentIds &&
