@@ -4,6 +4,29 @@ from a7_camera_evidence import report, camera_runs
 
 
 class CameraEvidenceTest(unittest.TestCase):
+    def test_natural_cast_motion_keeps_only_consistent_sender_evidence(self):
+        receipt = dict(request=3, epoch=1, revision=4, route="GRANDVISOR_CAST", drivers="4,44",
+                       detectedNs=100, senderDispatchNs=200, senderReceiptNs=500,
+                       evidence="RECEIVER_MOTION_UPPER_BOUND")
+        def line(**changes):
+            return "tag: A12_NATURAL_RECEIVER " + json.dumps(dict(receipt, **changes))
+        result = report([
+            "=== PITWALL_CAPTURE id=123-456 segment=1 ===",
+            line(), line(private="https://private.invalid"), line(request=6, epoch=True),
+            line(request=7, senderReceiptNs=199), line(request=8, drivers="4,4"),
+            line(request=9), line(request=9, revision=7), line(request=9),
+            "=== CONTEXT FROM PRIOR SEGMENTS", line(request=10), "=== END CONTEXT",
+            "=== PITWALL_CAPTURE id=123-457 segment=1 ===", line(senderReceiptNs=600),
+            line(route="GOOGLE_CAST"), line(route="PHONE"),
+        ])
+        self.assertEqual([400, 400, 500], sorted(r["upperBoundNs"] for r in result["naturalDirectorReceiver"]))
+        self.assertEqual({"GRANDVISOR_CAST", "GOOGLE_CAST"}, {r["route"] for r in result["naturalDirectorReceiver"]})
+        self.assertTrue(all(r["evidence"] == "RECEIVER_MOTION_UPPER_BOUND" for r in result["naturalDirectorReceiver"]))
+        self.assertNotIn("private", str(result))
+        self.assertEqual(4, result["otherRecords"]["malformedNaturalReceiverReceipts"])
+        self.assertEqual(1, result["otherRecords"]["conflictingNaturalReceiverReceipts"])
+        self.assertEqual({}, result["groups"])
+
     def test_correlated_read_failures_and_receiver_evidence_are_distinct(self):
         data = report(["A11_READ_FAILURE source=DISPATCH failureId=2",
                        "A7_OVERLAP lane=2 failureId=2", "A7_OVERLAP lane=2 failureId=3",

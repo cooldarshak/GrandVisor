@@ -272,10 +272,36 @@ def camera_runs(snapshots):
     return results
 
 
+def natural_receiver_receipt(payload):
+    row = json.loads(payload)
+    if not isinstance(row, dict):
+        raise ValueError("invalid receiver receipt")
+    keys = ("request", "epoch", "revision", "detectedNs", "senderDispatchNs", "senderReceiptNs")
+    if any(type(row.get(key)) is not int or not (0 if key == "epoch" else 1) <= row[key] <= 2**63 - 1
+           for key in keys):
+        raise ValueError("invalid receiver coordinates")
+    if (row.get("route") not in ("GRANDVISOR_CAST", "GOOGLE_CAST")
+            or row.get("evidence") != "RECEIVER_MOTION_UPPER_BOUND"
+            or not row["detectedNs"] <= row["senderDispatchNs"] < row["senderReceiptNs"]):
+        raise ValueError("invalid receiver route or clock")
+    drivers = row.get("drivers")
+    if not isinstance(drivers, str) or not re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{1,3}){0,9}", drivers):
+        raise ValueError("invalid receiver drivers")
+    driver_list = drivers.split(",")
+    if len(set(driver_list)) != len(driver_list):
+        raise ValueError("duplicate receiver driver")
+    return {**{key: row[key] for key in keys}, "route": row["route"], "drivers": sorted(driver_list),
+            "upperBoundNs": row["senderReceiptNs"] - row["detectedNs"],
+            "evidence": "RECEIVER_MOTION_UPPER_BOUND"}
+
+
 def report(source):
     suites = {}
     snapshots = {}
     receiver = {}
+    natural_receiver = {}
+    conflicting_receiver = set()
+    capture_id = None
     stages = Counter()
     read_failures = set()
     prebuild = Counter()
@@ -300,7 +326,11 @@ def report(source):
     interrupted = Counter()
     for line in source:
         # Rotated files can repeat the previous file's observations.
-        if line.startswith("=== PITWALL_CAPTURE ") or line.startswith("=== END CONTEXT"):
+        if line.startswith("=== PITWALL_CAPTURE "):
+            context = False
+            capture = re.match(r"=== PITWALL_CAPTURE id=([0-9]+-[0-9]+)\b", line)
+            capture_id = capture[1] if capture else None
+        elif line.startswith("=== END CONTEXT"):
             context = False
         elif line.startswith("=== CONTEXT FROM PRIOR SEGMENTS"):
             context = True
@@ -368,6 +398,22 @@ def report(source):
                 counts["malformedExperiment"] += 1
             continue
         if context:
+            continue
+        marker = "A12_NATURAL_RECEIVER "
+        if marker in line:
+            try:
+                receipt = natural_receiver_receipt(line.partition(marker)[2])
+                key = (capture_id, receipt["route"], receipt["epoch"], receipt["request"])
+                if key not in conflicting_receiver:
+                    previous = natural_receiver.get(key)
+                    if previous is None:
+                        natural_receiver[key] = receipt
+                    elif previous != receipt:
+                        del natural_receiver[key]
+                        conflicting_receiver.add(key)
+                        counts["conflictingNaturalReceiverReceipts"] += 1
+            except (ValueError, RecursionError):
+                counts["malformedNaturalReceiverReceipts"] += 1
             continue
         for name, marker in (
                 ("dispatch", "A7_DISPATCH trace="), ("headers", "A7_HEADERS driver="),
@@ -636,7 +682,10 @@ def report(source):
             "previousKeyframe": dict(catch_up) or None,
             "deliveryLogCounts": dict(stages) or None,
             "prebuiltCuts": dict(counts=dict(prebuild),recent=list(prebuild_samples)) if prebuild else None,
-            "receiverLayoutOnly": [receiver[k] for k in sorted(receiver)] or None, "priorStages": dict(prior) or None,
+            "receiverLayoutOnly": [receiver[k] for k in sorted(receiver)] or None,
+            "naturalDirectorReceiver": sorted(natural_receiver.values(),
+                key=lambda row: (row["detectedNs"], row["route"], row["request"])) or None,
+            "priorStages": dict(prior) or None,
             "trialsByMode": {k: dict(v) for k, v in modes.items()} or None,
             "freshChoiceToMotionMs": {k: cohort(v) for k, v in verified_choices.items()} or None,
             "coldTrialExclusions": {k: dict(v) for k, v in sorted(cold_exclusions.items())} or None,
