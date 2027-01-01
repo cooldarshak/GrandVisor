@@ -806,8 +806,10 @@ class CampaignCoverageTest(unittest.TestCase):
         self.assertEqual(1, cell["receiverUpperBounds"])
         self.assertEqual(0, cell["displayTimings"])
         self.assertEqual("PHYSICAL_REQUIRED", cell["status"])
-        self.assertEqual(99, cell["remainingAttempts"])
-        self.assertEqual(2, cell["remainingSessions"])
+        stratum, = cell["strata"]
+        self.assertEqual(99, stratum["remainingAttempts"])
+        self.assertEqual(2, stratum["remainingSessions"])
+        self.assertNotIn("remainingAttempts", cell)
         self.assertEqual(119, sum(c["status"] == "MISSING" for c in result["cells"]))
 
     def test_live_anchor_rejects_wrong_owner_stale_and_misaligned_samples(self):
@@ -825,6 +827,25 @@ class CampaignCoverageTest(unittest.TestCase):
         local = dict(row, liveClock=dict(anchor, scope="LOCAL_MEDIA_WINDOW", sampleAgeMs=0))
         self.assertIsNone(inspect_live_clock(local, live=True, remote=False))
         self.assertIsNotNone(inspect_live_clock(dict(local, positionMs=1000), live=True, remote=False))
+
+    def test_mixed_arms_and_controllers_cannot_pool_the_qualification_shortfall(self):
+        from a12_qualification import campaign_coverage
+        build, sha = 22, "a"*40
+        row = dict(initiated=True, restored=True, state="OBSERVED", gaps=[], failures=[],
+                   elapsedNs=None, submissionNs=None, upperBoundNs=250_000_000)
+        attempts = [dict(row, session=str(i % 2)) for i in range(50)]
+        common = dict(surface="TV", route="GRANDVISOR", secure=True, live=False, experiment="E4",
+                      build=build, sourceSha=sha, attempts=attempts)
+        manual = dict(common, controller="PICKER", candidate="BASELINE", arm="MATCHED")
+        director = dict(common, controller="DIRECTOR", candidate="ACQUISITION", arm="NATURAL")
+        result, = campaign_coverage([manual, director], [(build, sha)])
+        cell, = [c for c in result["cells"] if c["initiated"]]
+        self.assertEqual(100, cell["initiated"])
+        self.assertEqual(2, len(cell["strata"]))
+        for stratum in cell["strata"]:
+            self.assertEqual(50, stratum["remainingAttempts"])
+            self.assertEqual(1, stratum["remainingSessions"])
+        self.assertEqual(result, campaign_coverage([director, manual], [(build, sha)])[0])
 
     def test_unavailable_receiver_phase_is_open_without_a_started_attempt(self):
         row = dict(attempt(300_000_000), experiment="E6", state="OPEN", initiated=False,

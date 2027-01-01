@@ -9,7 +9,7 @@ from statistics import median
 from zipfile import BadZipFile, ZipFile
 
 from a11_qualification import CELLS
-from a12_pairs import inspect_live_clock, matched, verified_phase
+from a12_pairs import DIMENSIONS, inspect_live_clock, matched, verified_phase
 
 EXPERIMENTS = tuple(f"E{i}" for i in range(1, 7))
 CEILING = 700_000_000
@@ -759,10 +759,13 @@ def control_evidence(run):
 def campaign_coverage(strata, builds):
     """Inventory live and receiver-owned evidence by build without pooling strata for qualification."""
     dimensions = ("surface", "route", "secure", "live", "experiment")
-    inventory = defaultdict(list)
+    group_fields = tuple(field for field in DIMENSIONS if field not in (*dimensions, "build", "sourceSha"))
+    group_fields += ("candidate",)
+    inventory = defaultdict(lambda: defaultdict(list))
     for stratum in strata:
         key = (stratum["build"], stratum["sourceSha"], *(stratum[k] for k in dimensions))
-        inventory[key].extend(stratum["attempts"])
+        identity = tuple(stratum.get(field) for field in group_fields)
+        inventory[key][identity].extend(stratum["attempts"])
 
     reports = []
     for build, revision in sorted(builds, key=canonical):
@@ -773,7 +776,16 @@ def campaign_coverage(strata, builds):
                 continue
             for experiment in EXPERIMENTS:
                 cell = (surface, route, secure, live, experiment)
-                rows = inventory.get((build, revision, *cell), ())
+                groups = inventory.get((build, revision, *cell), {})
+                rows = [row for group in groups.values() for row in group]
+                detail = []
+                for identity, group in sorted(groups.items(), key=lambda entry: canonical(entry[0])):
+                    attempted = [row for row in group if row["initiated"]]
+                    distinct_sessions = {row["session"] for row in attempted if row["session"]}
+                    detail.append(dict(zip(group_fields, identity), initiated=len(attempted),
+                                       sessions=len(distinct_sessions),
+                                       remainingAttempts=max(0, 100-len(attempted)),
+                                       remainingSessions=max(0, 3-len(distinct_sessions))))
                 started = [r for r in rows if r["initiated"]]
                 sessions = {r["session"] for r in started if r["session"]}
                 intact = [r for r in started if r["restored"] and r["state"] == "OBSERVED"
@@ -794,7 +806,7 @@ def campaign_coverage(strata, builds):
                                   liveClockSamples=sum(r.get("liveClock") is not None for r in diagnostic) if live else 0,
                                   gaps=dict(gaps),
                                   failures=dict(Counter(reason for r in rows for reason in r["failures"])),
-                                  remainingAttempts=max(0, 100-len(started)), remainingSessions=max(0, 3-len(sessions))))
+                                  strata=detail))
         reports.append(dict(build=build, sourceSha=revision, scope="EVIDENCE_INVENTORY_ONLY", cells=cells))
     return reports
 
