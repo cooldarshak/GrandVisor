@@ -57,8 +57,12 @@ internal class NativeComposedCastSession(
     initialNativeRequested: Boolean = false,
     private val autoBandwidthBps: Long? = null,
     private val trackLiveHandoffCoverage: Boolean = false,
+    private val reserveProgrammeSlot: Boolean = false,
 ) : AutoCloseable {
+    // The spare slot is coded from the programme picture. It is not an
+    // authorized feed, an audio track or a second network source.
     val sourceLabels = feeds.map { it.label }
+    val encodedSlotCount: Int get() = if (reserveProgrammeSlot) 2 else feeds.size
     internal var installedLayout: VideoScene? = null
         private set
     internal var installedWindowIds: Map<Int, Int> = emptyMap()
@@ -66,7 +70,12 @@ internal class NativeComposedCastSession(
     private var installedOffers: Map<String, PlayInfo> = emptyMap()
 
     fun bindInstalledSources(layout: VideoScene, offers: List<PlayInfo>) {
-        check(layout.sources == feeds.size && layout.windows.size == feeds.size)
+        check(layout.sources == encodedSlotCount && layout.windows.size == feeds.size)
+        if (reserveProgrammeSlot) {
+            check(layout.windows.single().source == 0)
+            // Validate crops and atlas geometry before binding a receiver LOAD.
+            layout.quads()
+        }
         check(offers.map { it.profileLabel } == sourceLabels)
         installedWindowIds = layout.windows.associate { it.source to it.id }
         check(installedWindowIds.size == feeds.size)
@@ -83,13 +92,20 @@ internal class NativeComposedCastSession(
         return NativeComposedCastSession(feeds, contentId, userAgent, token, entitlement, factory,
             address, peer, preferredHeight, language, live, durationMs, dashClockOffsetMs, hlsClockOffsetMs,
             audioLabel, phoneWindowStartMs = phoneWindowStartMs, tls = tls, nativeContext = nativeContext,
-            initialNativeRequested = nativeRequested, autoBandwidthBps = autoBandwidthBps, trackLiveHandoffCoverage = live)
+            initialNativeRequested = nativeRequested, autoBandwidthBps = autoBandwidthBps,
+            trackLiveHandoffCoverage = live, reserveProgrammeSlot = reserveProgrammeSlot)
     }
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
     private val group = "cast-${UUID.randomUUID()}"
     val videoRepresentationId = "$group-video"
     val compositionGroup: String get() = group
-    init { require(feeds.size in 2..NativeCastFeedLimit.CURRENT && sourceLabels.distinct().size == feeds.size) }
+    init {
+        require((if (reserveProgrammeSlot) feeds.size == 1 else feeds.size in 2..NativeCastFeedLimit.CURRENT) &&
+            sourceLabels.distinct().size == feeds.size && sourceLabels.all { it.isNotBlank() })
+        require(!reserveProgrammeSlot || feeds.single().label == audioLabel) {
+            "The reserved picture must belong to the authorized programme"
+        }
+    }
     @Volatile private var nativeRequested = initialNativeRequested
     @Volatile private var preparingProtectedWindow = false
     fun setNativePreference(enabled: Boolean) { nativeRequested = enabled }
@@ -268,7 +284,7 @@ internal class NativeComposedCastSession(
             ProtectedHevcLiveComposition.selectProductionFeeds(group, sourceLabels, fullPictures = true,
                 castNativeHeader = true, requireFreeSlot = true, nativeContext = requireNotNull(nativeContext) {
                     "Production cast composition requires native memory admission"
-                })
+                }, reserveProgrammeSlot = reserveProgrammeSlot)
             registered=true
             coroutineContext.ensureActive()
             check(!closed)
@@ -302,6 +318,14 @@ internal class NativeComposedCastSession(
         var packaged: ProtectedHevcComposedDashPackageBuilder.Package? = null
         var windowTransferred = false
         try {
+            if (reserveProgrammeSlot) {
+                // A licence URL is not proof that the selected media is CBCS.
+                // Validate the actual initialization, frame geometry and
+                // encrypted track before exposing a reserved Cast atlas.
+                require(!capture.clearOutput) { "A reserved protected programme requires CBCS media" }
+                val scene = ProtectedHevcSceneGeometry.fromWindow(window, feeds = 1, clearOutput = false)
+                require(scene.geometry.atlasColumns * scene.geometry.atlasRows == encodedSlotCount)
+            }
             val sizes = castPublishedSourceSizes(sourceLabels, window.fragments.lastOrNull()?.sourceSizes.orEmpty()) {
                 window.sourceGeometry?.let { geometry ->
                     app.grandvisor.ComposedSourceRenditions.fromSourceRects(sourceLabels,

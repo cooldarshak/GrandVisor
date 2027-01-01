@@ -2020,7 +2020,7 @@ class ProductionWiringTests(unittest.TestCase):
         play=receiver.split("private fun play(body: JSONObject)",1)[1].split("private fun selectNativeAudio(",1)[0]
         auth=contents(prefix+"cast/local/ReceiverWidevine.kt")
         account=auth.split("suspend fun prepareAccount(",1)[1]
-        authorize="requireNotNull(account).authorize(request)"
+        authorize="requireNotNull(account).authorize(request, prepareSharedProgramme = reserved)"
         self.assertIn("val retainPrevious=active&&player!=null&&renderingReported",play)
         self.assertIn("pendingAuthorization!==candidate",play)
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),
@@ -4601,7 +4601,7 @@ class ProductionWiringTests(unittest.TestCase):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         play = receiver.split("private fun play(body: JSONObject)", 1)[1].split("private fun ownReplayStartup(", 1)[0]
         gate = "replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned)"
-        self.assertLess(play.index("requireNotNull(account).authorize(request)"), play.index(gate))
+        self.assertLess(play.index("requireNotNull(account).authorize(request, prepareSharedProgramme = reserved)"), play.index(gate))
         self.assertLess(play.index("activeGrant.coversContinuation(request)"), play.index("retainedGrant = requireNotNull(activeGrant)"))
         self.assertIn("require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null", play)
         fast = play.split("if (continuation != null)", 1)[1].split("stopPlayback()", 1)[0]
@@ -4911,6 +4911,23 @@ class ProductionWiringTests(unittest.TestCase):
         capture = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
         self.assertIn("priority = mediaPriority.ifEmpty { urgentLanes }", capture)
         self.assertIn("prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority", capture)
+
+    def test_paired_protected_startup_qualifies_only_a_fresh_grant_and_retains_on_first_camera_failure(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        cast = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun loadGoogleCastMedia(", 1)[0]
+        self.assertIn("a12PairedProgrammeArm.also { a12PairedProgrammeArm = null }", cast)
+        self.assertIn("!localChosen || !localReservedProgrammeStartupSupported || replace || castingActive", cast)
+        self.assertIn("programme.feed.sourceStream !== pairedQualification.offer", cast)
+        self.assertIn("prepareNativeComposedCast(castTiles, reserveProgramme = true)", cast)
+        self.assertIn("if (castTiles.size == 1) prepareDirectCast(castTiles.single())", cast)
+
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        self.assertIn('require(reservedProgramme == (custom?.optBoolean("pitwallA12ProgrammeStartup") == true))', receiver)
+        self.assertIn("require(!prepareOnly && !active && player == null && pendingAuthorization == null", receiver)
+        self.assertIn("prepareSharedProgramme = reserved", receiver)
+        self.assertIn("require(!continuityRequired) {", receiver)
+        self.assertIn("if (continuityRequired) {", receiver)
+        self.assertIn("encodedSlots = model.sources", receiver)
 
     def test_a12_protected_replay_qualification_owns_a_cancelled_candidate_through_refill(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

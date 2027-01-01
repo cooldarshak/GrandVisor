@@ -32,7 +32,7 @@ internal fun GoogleRoutePickerButton(app: AppState) {
             val themed = ContextThemeWrapper(viewContext, androidx.appcompat.R.style.Theme_AppCompat)
             object : MediaRouteButton(themed) {
                 override fun showDialog(): Boolean = super.showDialog().also { opened ->
-                    if (opened) app.castPickerOpen = false
+                    if (opened) app.dismissCastPicker()
                 }
             }.apply {
                 contentDescription = "Choose a Google Cast device"

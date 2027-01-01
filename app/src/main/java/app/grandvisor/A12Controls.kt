@@ -55,6 +55,11 @@ internal fun A12Controls(app:AppState) {
             results=false
             app.startA12(single,qualification,candidate=options[candidate])
         }
+        if (qualification && single == "E3" && options[candidate] == CameraCoordinator.Candidate.ACQUISITION) {
+            PlayerSecondaryButton("Qualify protected startup on GrandVisor TV") {
+                app.armA12PairedProgramme()
+            }
+        }
         PlayerSecondaryButton("Resume") { results=false; app.startA12(resume=true) }
         PlayerSecondaryButton("Run failed or missing cases") { results=false; app.startA12(retry=true) }
         PlayerSecondaryButton(if (results) "Hide results" else "Results") {

@@ -35,7 +35,7 @@ internal fun PitwallCastSheet(app: AppState) {
         app.startLocalDiscovery()
         onDispose { app.stopLocalDiscovery() }
     }
-    ModalBottomSheet(onDismissRequest = { app.castPickerOpen = false }, containerColor = Ink.surface) {
+    ModalBottomSheet(onDismissRequest = { app.dismissCastPicker() }, containerColor = Ink.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Cast to TV", style = Type.title2)
             GrandVisorWordmark(height = 24.dp, maxWidth = 180.dp)
@@ -56,7 +56,7 @@ internal fun PitwallCastSheet(app: AppState) {
             }
             SecondaryButton("Search again") { app.startLocalDiscovery() }
             SecondaryButton("Forget paired TVs") { app.forgetLocalCastPeers() }
-            SecondaryButton("Receive on this device") { app.castPickerOpen = false; app.openTvReceiver() }
+            SecondaryButton("Receive on this device") { app.dismissCastPicker(); app.openTvReceiver() }
             if (app.castVideoOnlyOffer) {
                 Text("This Google Cast receiver cannot display the native timing tower or track map.",
                     style = Type.footnote)

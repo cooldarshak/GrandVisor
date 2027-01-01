@@ -82,9 +82,12 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
             api.platform == other.api.platform && softwareDrm == other.softwareDrm
 
         /** PLAY can replace the provider session. Call only after the receiver commits to the change. */
-        suspend fun authorize(request: ReceiverLicenseRequest): ReceiverWidevine {
+        suspend fun authorize(request: ReceiverLicenseRequest, prepareSharedProgramme: Boolean = false): ReceiverWidevine {
+            // A shared PLAY may replace a provider session. Callers must opt in
+            // only before programme playback begins, never during a camera edit.
+            require(!prepareSharedProgramme || request.channels.size == 1)
             val network = DefaultNetworkEpoch.snapshot()
-            val offered = if (request.channels.size == 1) mapOf(request.audioChannel to api.contentPlay(request.contentId, request.audioChannel)) else {
+            val offered = if (request.channels.size == 1 && !prepareSharedProgramme) mapOf(request.audioChannel to api.contentPlay(request.contentId, request.audioChannel)) else {
                 val play = api.multiPlay(request.contentId, request.audioChannel)
                 require(request.channels.all { it in play.feeds }) { "The TV subscription did not authorize every selected channel" }
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
@@ -94,13 +97,21 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
             }
             val streams = request.channels.map { offered.getValue(it) }
             val urls = streams.map { it.licenseUrl }
+            val sharedGrant = if (prepareSharedProgramme) {
+                val channels = ReceiverSharedGrant.channels(request.audioChannel, request.channels,
+                    offered.mapValues { it.value.licenseUrl })
+                require(channels != null && channels.size > 1) {
+                    "The TV's shared programme grant has no eligible additional camera"
+                }
+                channels
+            } else null
             val media = DefaultHttpDataSource.Factory().setUserAgent(agent).setAllowCrossProtocolRedirects(false)
                 .setDefaultRequestProperties(mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
             if (urls.all { it.isNullOrBlank() })
                 return ReceiverWidevine(null, null, false, streams.first(), media, this, request.contentId, network,
                     emptySet(), request.audioChannel)
             require(urls.all { !it.isNullOrBlank() } && urls.distinct().size == 1) { "Selected channels do not share the TV's authorized Widevine licence" }
-            val sameGrant = offered.filterValues { it.licenseUrl == urls.first() }.keys.toSet()
+            val sameGrant = sharedGrant ?: offered.filterValues { it.licenseUrl == urls.first() }.keys.toSet()
             val http = DefaultHttpDataSource.Factory().setUserAgent(agent).setAllowCrossProtocolRedirects(false)
             val callback = HttpMediaDrmCallback(urls.first(), http).apply {
                 setKeyRequestProperty("ascendontoken", api.ascendon.orEmpty())

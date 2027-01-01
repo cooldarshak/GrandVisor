@@ -598,6 +598,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallBakedSurfaceReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
+            .put("pitwallReservedProgrammeStartup", 1)
             .put("pitwallQualityRecovery", 1)
             .put("pitwallQualityResize", 1)
             .put("pitwallNativeDirectorPreparation", 1)
@@ -933,6 +934,24 @@ class PitwallReceiverActivity : ComponentActivity() {
                 nativeComposedRepresentation(custom) != null && NativeAudioControl.initialIndex(custom) != null &&
                 body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true)) {
                 "An extended atlas requires an authorized paired HEVC composition"
+            }
+        }
+        val reservedProgramme = custom?.optBoolean("pitwallReservedProgramme") == true
+        require(reservedProgramme == (custom?.optBoolean("pitwallA12ProgrammeStartup") == true))
+        if (reservedProgramme) {
+            val reserved = requireNotNull(custom)
+            val model = CastSceneProtocol.decode(requireNotNull(requestedScene))
+            val license = ReceiverLicenseRequest.decode(reserved.getJSONObject("pitwallLicense"))
+            val stream = reserved.getJSONObject("pitwallStream")
+            require(!prepareOnly && !active && player == null && pendingAuthorization == null &&
+                pitwallPeer && direct == null && connection?.secureSession != null &&
+                body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true) &&
+                nativeComposedRepresentation(reserved) != null && NativeAudioControl.initialIndex(reserved) == 0 &&
+                !stream.optBoolean("live") && stream.optLong("contentId") == license.contentId &&
+                license.channels.size == 1 && license.audioChannel == license.channels.single() &&
+                reserved.optInt("pitwallProgrammeChannel", -1) == license.audioChannel &&
+                model.sources == 2 && model.windows.size == 1 && model.windows.single().source == 0) {
+                "Protected startup qualification requires a fresh paired TV and one authorized programme"
             }
         }
         if (custom?.has("pitwallBakedClockId") == true) {
@@ -1313,11 +1332,22 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
             val extendedNative = metadata.has("pitwallStream") &&
                 (metadata.optJSONObject("pitwallScene")?.optInt("sources") ?: 0) > NativeCastFeedLimit.LEGACY
-            val relayPreflight = (retainPrevious || extendedNative) && pitwallPeer && !metadata.optBoolean("pitwallDirect") &&
+            val relayPreflight = (retainPrevious || extendedNative || metadata.optBoolean("pitwallReservedProgramme")) &&
+                pitwallPeer && !metadata.optBoolean("pitwallDirect") &&
                 body.getString("container").lowercase() in setOf("application/x-mpegurl", "application/vnd.apple.mpegurl", "application/dash+xml")
             PreparedPlay(metadata, authorization, if (relayPreflight) relayDataFactory(body, preflight = true) else null)
         } catch (error: Exception) {
             if (!rejectUnvalidatedPlay(body)) throw error
+            return
+        }
+        val oldMetadata = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+        val addingReservedCamera = oldMetadata?.optBoolean("pitwallReservedProgramme") == true &&
+            prepared.metadata.optJSONObject("pitwallStream")?.optLong("contentId") ==
+                oldMetadata.optJSONObject("pitwallStream")?.optLong("contentId") &&
+            (prepared.metadata.optJSONObject("pitwallScene")?.optJSONArray("windows")?.length() ?: 0) > 1
+        if (addingReservedCamera && (!retainPrevious || !pitwallPeer ||
+                prepared.metadata.optString("pitwallReplayContinuation") != playbackId())) {
+            rejectUnvalidatedPlay(body)
             return
         }
         val qualityRecovery = prepared.metadata.optBoolean("pitwallQualityRecovery")
@@ -1383,6 +1413,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             try {
                 val preparationStartedMs = receivedMs
                 val automaticCamera = candidate.automatic
+                val continuityRequired = automaticCamera || addingReservedCamera
                 val liveContinuationId = candidateMetadata.optString("pitwallLiveContinuation")
                 val liveContinuation = liveContinuationId.isNotBlank()
                 val continuationId = liveContinuationId.ifEmpty { candidateMetadata.optString("pitwallReplayContinuation") }
@@ -1624,7 +1655,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         retainedGrant = requireNotNull(activeGrant)
                         Log.i("PitwallReceiver", "TV_COMPOSED_GRANT_REUSED load=${candidate.id} channels=${request.channels.size}")
                     } else {
-                        require(!automaticCamera) { "The automatic camera needs a new playback grant" }
+                        require(!continuityRequired) { "The new camera needs authorization; the programme was retained" }
                         val grantRequestedMs = android.os.SystemClock.elapsedRealtime()
                         // A fresh PLAY may supersede the incumbent. Stop
                         // extending that relay before the provider request.
@@ -1635,7 +1666,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                         authorizationStarted = true
                         rollback?.entitlementUntouched = false
                         owned = try {
-                            requireNotNull(account).authorize(request)
+                            val reserved = candidateMetadata.optBoolean("pitwallReservedProgramme")
+                            check(!reserved || priorPlayer == null && player == null)
+                            requireNotNull(account).authorize(request, prepareSharedProgramme = reserved)
                         } catch (failure: F1TvHttpException) {
                             if (reusableAccount == null || failure.status != 401 || failure.endpoint != "CONTENT/PLAY") throw failure
                             if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REFRESH load=${candidate.id} status=401")
@@ -1655,14 +1688,20 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if (!ownsCandidate()) return@launch
                 val nativeSources = candidateMetadata.optJSONObject("pitwallScene")?.optInt("sources") ?: 0
-                if (nativeSources > NativeCastFeedLimit.LEGACY && candidateMetadata.has("pitwallStream")) {
+                if (candidateMetadata.optBoolean("pitwallReservedProgramme")) {
+                    require(request != null && (retainedGrant ?: owned)?.sessions != null && nativeFormat?.drmInitData != null) {
+                        "The TV could not establish protected programme authorization"
+                    }
+                }
+                if ((nativeSources > NativeCastFeedLimit.LEGACY || candidateMetadata.optBoolean("pitwallReservedProgramme")) &&
+                    candidateMetadata.has("pitwallStream")) {
                     val format = requireNotNull(nativeFormat)
                     val actualSecureOutput = (retainedGrant ?: owned)?.secureOutput == true
                     val supported = withContext(Dispatchers.Default) {
                         ReceiverCodecSelector().offersVideoFormat(applicationContext, format, request != null, actualSecureOutput)
                     }
                     if (!ownsCandidate()) return@launch
-                    require(supported) { "The TV's authorized output mode cannot decode the extended HEVC atlas" }
+                    require(supported) { "The TV's authorized output mode cannot decode the HEVC atlas" }
                 }
                 // The clock can move again while the TV obtains the grant.
                 checkReplayWindow()
@@ -1804,7 +1843,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             return@launch
                         }
                     }
-                    val edge = if (automaticCamera || continuation?.resized == true) null
+                    val edge = if (continuityRequired || continuation?.resized == true) null
                     else alignedCut(reusableTimeline, requested.positionMs)?.takeIf {
                         startup?.coversCut(reusableTimeline.manifest, replayOrigin, it.programmePositionMs, programme) == true
                     }
@@ -1829,7 +1868,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 // which mutes the incumbent while a new track is selected. Retain
                 // the playing programme instead. Explicit changes and recovery keep
                 // their ordinary continuation path.
-                if (automaticCamera) {
+                if (continuityRequired) {
                     if (qualityRecovery) throw java.io.IOException("No uninterrupted receiver quality cut")
                     if (DiagnosticLogs.recording) Log.i("PitwallReceiver",
                         "CAST_CAMERA_RETAIN owner=PAIRED_RECEIVER live=$liveContinuation protected=${request != null} " +
@@ -1938,10 +1977,14 @@ class PitwallReceiverActivity : ComponentActivity() {
         val stream = metadata?.optJSONObject("pitwallStream")
         val codedWidth = stream?.optInt("codedWidth")?.takeIf { it >= model.atlasWidth } ?: model.atlasWidth
         val codedHeight = stream?.optInt("codedHeight")?.takeIf { it >= model.atlasHeight } ?: model.atlasHeight
-        return InstalledAtlasDescriptor(owner, (0 until model.sources).map { it.toString() },
+        val sourceLabels = if (metadata?.optBoolean("pitwallReservedProgramme") == true) {
+            val grant = ReceiverLicenseRequest.decode(metadata.getJSONObject("pitwallLicense"))
+            listOf("channel-${grant.audioChannel}")
+        } else (0 until model.sources).map { it.toString() }
+        return InstalledAtlasDescriptor(owner, sourceLabels,
             model.atlasWidth, model.atlasHeight, codedWidth, codedHeight, model.atlasColumns,
             model.sourceCodedWidth, model.sourceCodedHeight, model.sourceDisplayWidth, model.sourceDisplayHeight,
-            model.sourceRects, model.sourceFrameRate, formatId, retainedInput)
+            model.sourceRects, model.sourceFrameRate, formatId, retainedInput, encodedSlots = model.sources)
     }
 
     private data class ReplayContinuation(val owner: ExoPlayer, val atlas: InstalledAtlasDescriptor,

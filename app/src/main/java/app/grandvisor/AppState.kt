@@ -1524,6 +1524,7 @@ class AppState(
     private var localBakedSurfaceReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
+    private var localReservedProgrammeStartupSupported = false
     private var localNativeQualityRecoverySupported = false
     private var localNativeQualityResizeSupported = false
     private var passiveNativeQualityJob: Job? = null
@@ -2056,7 +2057,14 @@ class AppState(
         }
     }
 
-    fun openCastPicker() { castPickerOpen = true }
+    fun openCastPicker() {
+        a12PairedProgrammeArm = null
+        castPickerOpen = true
+    }
+    internal fun dismissCastPicker() {
+        a12PairedProgrammeArm = null
+        castPickerOpen = false
+    }
     internal fun startLocalDiscovery() {
         localDiscovery?.close()
         localCastDevices = emptyList(); localCastDiscoveryStatus = "Looking for GrandVisor TVs…"
@@ -3344,6 +3352,9 @@ class AppState(
         localBakedSurfaceReceiptSupported = body.optInt("pitwallBakedSurfaceReceipt") == 1
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
+        // A reserved protected startup is opt-in per receiver version. The
+        // receiver must inspect the authorized stream and secure codec first.
+        localReservedProgrammeStartupSupported = body.optInt("pitwallReservedProgrammeStartup") == 1
         localNativeQualityRecoverySupported = body.optInt("pitwallQualityRecovery") == 1
         localNativeQualityResizeSupported = localNativeQualityRecoverySupported && body.optInt("pitwallQualityResize") == 1
         localNativeDirectorPreparationSupported = body.optInt("pitwallNativeDirectorPreparation") == 1
@@ -4769,6 +4780,19 @@ class AppState(
             return
         }
         val castTiles = tiles.toList()
+        val pairedQualification = a12PairedProgrammeArm.also { a12PairedProgrammeArm = null }
+        if (pairedQualification != null) {
+            val programme = castTiles.singleOrNull()
+            if (programme == null || !localChosen || !localReservedProgrammeStartupSupported || replace || castingActive ||
+                castPlaybackHandedOff || castBusy || programme !== pairedQualification.programme ||
+                programme.feed !== pairedQualification.feed || programme.feed.sourceStream !== pairedQualification.offer ||
+                isLive || !programme.audible) {
+                message = "This qualification requires the same protected replay and a fresh compatible GrandVisor TV."
+                return
+            }
+            prepareNativeComposedCast(castTiles, reserveProgramme = true)
+            return
+        }
         if (!localChosen) googleCastSourceUnavailable(castTiles)?.let { reason ->
             reportGoogleCastFailure(reason)
             return
@@ -6085,6 +6109,7 @@ class AppState(
         localBakedSurfaceReceiptSupported = false
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
+        localReservedProgrammeStartupSupported = false
         localNativeQualityRecoverySupported = false
         localNativeQualityResizeSupported = false
         localNativeDirectorPreparationSupported = false
@@ -6200,7 +6225,8 @@ class AppState(
     private fun prepareNativeComposedCast(selected: List<Tile>, targetMs: Long? = null, liveEdge: Boolean = false,
                                           director: NativeDirectorPreparation? = null,
                                           qualityRetry: Boolean = false,
-                                          passiveOwner: app.grandvisor.cast.NativeComposedCastSession? = null) {
+                                          passiveOwner: app.grandvisor.cast.NativeComposedCastSession? = null,
+                                          reserveProgramme: Boolean = false) {
         val passive = passiveOwner != null
         val displacedRecovery = if (passive) null else passiveNativeQualityJob?.also { it.cancel() }
         val layoutRevision = castLayoutRevision.value
@@ -6220,7 +6246,12 @@ class AppState(
             return
         }
         val extra = director?.cameras.orEmpty()
-        if (selected.size + extra.size !in 2..localNativeAtlasLimit || selected.any { it.channel.channelId == null }) {
+        if (reserveProgramme && (!localChosen || !localReady || !localWidevineSupported ||
+                !localReservedProgrammeStartupSupported || castingActive || castPlaybackHandedOff ||
+                selected.size != 1 || extra.isNotEmpty() || director != null || qualityRetry || passive ||
+                selected.single().feed.sourceStream.licenseUrl == null)) return
+        if ((!reserveProgramme && selected.size + extra.size !in 2..localNativeAtlasLimit) ||
+            selected.any { it.channel.channelId == null }) {
             message = "This TV accepts 2–$localNativeAtlasLimit explicit F1 channels from one session."
             return
         }
@@ -6335,7 +6366,8 @@ class AppState(
                     dashOffset, hlsOffset, audio.feed.sourceStream.profileLabel, liveEdge, windowUtc,
                     tls = requireNotNull(connection.secureSession),
                     nativeContext = context, initialNativeRequested = settings.nativeRustStitching,
-                    autoBandwidthBps = compositionBandwidthBudget(selectedQualities), trackLiveHandoffCoverage = live)
+                    autoBandwidthBps = compositionBandwidthBudget(selectedQualities), trackLiveHandoffCoverage = live,
+                    reserveProgrammeSlot = reserveProgramme)
                 val next = requireNotNull(owned)
                 priorWithSameProgramme?.let { next.inheritRollingSources(it, streams) }
                 preparingNativeCast = next
@@ -6647,10 +6679,18 @@ class AppState(
         val geometry = session.geometry ?: return null
         val windows = castWindows(session.sourceLabels, allowSubset,
             if (allowSubset) session.installedWindowIds else emptyMap()) ?: return null
+        val sourceRects = geometry.mixedSourceRects.map {
+            app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height)
+        }
+        val encodedRects = if (session.encodedSlotCount == 2 && session.sourceLabels.size == 1 && sourceRects.isNotEmpty()) {
+            val programme = sourceRects.single()
+            val hidden = if (geometry.atlasColumns == 2) programme.copy(x = programme.x + geometry.codedWidth)
+                else programme.copy(y = programme.y + geometry.codedHeight)
+            sourceRects + hidden
+        } else sourceRects
         return VideoScene(canvasW, canvasH,
-            session.width, session.height, session.sourceLabels.size, windows, geometry.atlasColumns,
-            geometry.codedWidth, geometry.codedHeight, geometry.displayWidth, geometry.displayHeight,
-            geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) })
+            session.width, session.height, session.encodedSlotCount, windows, geometry.atlasColumns,
+            geometry.codedWidth, geometry.codedHeight, geometry.displayWidth, geometry.displayHeight, encodedRects)
     }
 
     private fun nativeCastMediaDescriptor(session: app.grandvisor.cast.NativeComposedCastSession,
@@ -6668,6 +6708,8 @@ class AppState(
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
         layout?.let { custom.put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(it)) }
+        if (session.encodedSlotCount > session.sourceLabels.size)
+            custom.put("pitwallReservedProgramme", true).put("pitwallA12ProgrammeStartup", true)
         session.programmeInitializationIdentity?.let { custom.put("pitwallProgrammeInitId", it) }
         if (session.protectedOutput) {
             val channels = selected.map { requireNotNull(it.channel.channelId) } + director?.cameras.orEmpty().map { it.channelId }
@@ -11569,6 +11611,24 @@ class AppState(
 
     private var a12ColdControl=false
     private var a12ReservedReplayContent: Long? = null
+    private data class A12PairedProgrammeArm(val programme: Tile, val feed: FeedPlayer, val offer: PlayInfo)
+    private var a12PairedProgrammeArm: A12PairedProgrammeArm? = null
+
+    internal fun armA12PairedProgramme() {
+        val programme = tiles.singleOrNull()
+        if (programme == null || !programme.audible || programme.channel.channelId == null ||
+            programme.feed.sourceStream.licenseUrl == null || isLive ||
+            ManifestProtocol.fromUrl(programme.feed.sourceStream.url) != ManifestProtocol.DASH ||
+            settings.decoderMode != DecoderMode.SINGLE || castingActive || castBusy || castPlaybackHandedOff ||
+            externalDisplayActive || externalDisplayRequested) {
+            a12Status = "Play one authorized protected DASH replay before choosing a fresh GrandVisor TV."
+            return
+        }
+        a12PairedProgrammeArm = A12PairedProgrammeArm(programme, programme.feed, programme.feed.sourceStream)
+        a12Status = "Choose a fresh GrandVisor TV to qualify protected programme startup."
+        castPickerOpen = true
+    }
+
     private var a12Replay=false
     @Volatile private var a12ReadJitterMs=0L
     private val a12Session = java.util.UUID.randomUUID().toString()
@@ -30693,6 +30753,7 @@ class AppState(
     fun stopAll() = stopAllInternal(cancelOffer = true)
 
     private fun stopAllInternal(cancelOffer: Boolean) {
+        a12PairedProgrammeArm = null
         cancelDirectorReadWait()
         cameraEvidence.finish("STOP", ::logCameraSpan)
         directorCoverageFeeds.clear()
