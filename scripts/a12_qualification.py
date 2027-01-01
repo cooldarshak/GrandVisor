@@ -286,7 +286,9 @@ def assess(row, remote=False, *, secure=False, live=False):
     limit = CEILING if remote or "receiver" in report else LIMITS.get(category, CEILING)
     prep = row.get("prepNs")
     reasons, gaps = [], []
-    receiver = report.get("receiver") or {}
+    receiver = report.get("receiver")
+    if not isinstance(receiver, dict):
+        receiver = {}
     upper = receiver_bound(row, report, same, remote)
     if remote and upper is None:
         gaps.append("RECEIVER_IDENTITY_OR_CLOCK")
@@ -295,14 +297,15 @@ def assess(row, remote=False, *, secure=False, live=False):
         gaps.append("OWNER_MISMATCH")
         same = False
         upper = None
-    if remote and upper is not None:
-        if not (ns(receiver.get("firstPtsUs")) and ns(receiver.get("nextPtsUs"))
-                and 0 < receiver["nextPtsUs"]-receiver["firstPtsUs"] <= 1_000_000
-                and ns(receiver.get("receiverFirstNs")) and ns(receiver.get("receiverMotionNs"))
-                and receiver["receiverFirstNs"] <= receiver["receiverMotionNs"]):
-            gaps.append("RECEIVER_MOTION_PAIR")
     local = receiver.get("receiverMotionNs")
-    if upper is not None and ns(local) and local >= limit:
+    motion_valid = (upper is not None and ns(receiver.get("firstPtsUs")) and ns(receiver.get("nextPtsUs"))
+                    and 0 < receiver["nextPtsUs"]-receiver["firstPtsUs"] <= 1_000_000
+                    and ns(receiver.get("receiverFirstNs")) and ns(local)
+                    and receiver["receiverFirstNs"] <= local
+                    and local < receiver["senderReceiptNs"] - receiver["senderDispatchNs"] + 1_000_000)
+    if remote and upper is not None and not motion_valid:
+        gaps.append("RECEIVER_MOTION_PAIR")
+    if motion_valid and local >= limit:
         reasons.append("RECEIVER_DEADLINE")
     if upper is not None and (exceeds(receiver, "videoDecoders", 1) or exceeds(receiver, "underruns") or
                               exceeds(receiver, "drops") or receiver.get("sameDecoder") is False):

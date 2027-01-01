@@ -133,6 +133,21 @@ internal object A12Report {
         return if (dispatched>=start && received>=dispatched) received-start else null
     }
 
+    private fun validReceiverMotion(receiver: JSONObject): Boolean {
+        fun integer(key: String): Long = when (val value = receiver.opt(key)) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> -1L
+        }
+        val firstPts = integer("firstPtsUs")
+        val nextPts = integer("nextPtsUs")
+        val first = integer("receiverFirstNs")
+        val motion = integer("receiverMotionNs")
+        val span = integer("senderReceiptNs") - integer("senderDispatchNs")
+        return firstPts >= 0 && nextPts > firstPts && nextPts - firstPts <= 1_000_000L &&
+            first >= 0 && motion >= first && (motion <= span || motion - span < 1_000_000L)
+    }
+
     fun observe(row: JSONObject, report: JSONObject) {
         if (!row.has("report")) installObservation(row, assess(row, report))
     }
@@ -244,13 +259,15 @@ internal object A12Report {
             if (movingTimes.size==mask.countOneBits()) evidence.put("lastIncomingMotionNs",movingTimes.maxOrNull())
         }
         observation.put("report",evidence.put("feeds",feeds))
+        val hasReceiver = report.has("receiver")
         val receiver = report.optJSONObject("receiver")?.select(
             "intent layoutRevision senderDispatchNs senderReceiptNs senderElapsedMs decisionReceiptNs receiverFirstNs receiverMotionNs firstPtsUs nextPtsUs videoDecoders underruns drops sameDecoder audioEnabled")
         receiver?.put("matchedAtlas",matchedAtlas(report.optJSONObject("receiver")?.optJSONObject("matchedAtlas")))
-        evidence.put("receiver",receiver)
+        if (hasReceiver) evidence.put("receiver", receiver ?: JSONObject())
         val upper = if (same) receiverBound(receiver,id,start) else null
         observation.put("upperBoundNs",upper)
-        val pair = receiver == null && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
+        val receiverMotionValid = upper != null && receiver != null && validReceiverMotion(receiver)
+        val pair = !hasReceiver && same && start > 0 && report.optString("clock") == "MONOTONIC" &&
             report.optString("outcome") == "MOVING_REQUESTED_ATLAS" && a7.opt("senderOnly") == false &&
             report.optLong("tapMonotonicNs") in start..first && end > first && pts >= 0 &&
             report.optLong("confirmedMovingCodecPtsUs",-1) > pts
@@ -259,10 +276,10 @@ internal object A12Report {
         val submitted = pair && report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION"
         // TextureView gives a lower bound only. A late submission proves a miss.
         // A fast submission cannot prove presentation.
-        if (submitted) row.put("submissionNs",end-start)
+        if (submitted) observation.put("submissionNs",end-start)
         val category = a7.optString("category")
         // Sender-side residency does not establish receiver-side residency.
-        val limit = if (receiver != null) CEILING else when (category) {
+        val limit = if (hasReceiver) CEILING else when (category) {
             "MOVING" -> 100_000_000L
             "PREPARED" -> 300_000_000L
             else -> CEILING
@@ -272,11 +289,11 @@ internal object A12Report {
         observation.put("origin",origin)
         val elapsed = end - start
         val late = (displayed || submitted) && (elapsed >= limit || category != "MOVING" && prep >= CEILING - elapsed) ||
-            upper != null && receiver != null && receiver.optLong("receiverMotionNs",-1) >= limit
+            receiverMotionValid && receiver?.optLong("receiverMotionNs",-1)?.let { it >= limit } == true
         val interrupted = row.optString("continuity") == "Fail" ||
             receiver != null && upper != null && (receiver.optInt("videoDecoders") > 1 ||
             receiver.optInt("underruns") > 0 || receiver.optInt("drops") > 0 || receiver.opt("sameDecoder")==false) ||
-            receiver == null && same && (listOf("audioUnderruns","audioErrors","videoDecoderEvents","audioTrackEvents")
+            !hasReceiver && same && (listOf("audioUnderruns","audioErrors","videoDecoderEvents","audioTrackEvents")
             .any { a7.optLong(it) > 0 } || listOf("decoderCountAtStart","decoderCountAtEnd").any { a7.optInt(it) > 1 })
         val failed = when {
             row.optBoolean("missed") || late -> "DEADLINE"
@@ -289,7 +306,8 @@ internal object A12Report {
         }
         val gap = when {
             !same -> "INTENT_MISMATCH"
-            receiver != null && upper == null -> "RECEIVER_IDENTITY_OR_CLOCK"
+            hasReceiver && upper == null -> "RECEIVER_IDENTITY_OR_CLOCK"
+            receiver != null && !receiverMotionValid -> "RECEIVER_MOTION_PAIR"
             receiver != null -> "RECEIVER_UPPER_BOUND_ONLY"
             submitted -> "SUBMISSION_ONLY"
             displayed && !moving -> "INCOMPLETE_FEEDS"
@@ -452,7 +470,10 @@ internal object A12Report {
         if (remote.isNotEmpty()) {
             appendLine("Sender receipt upper bound · " + distribution(remote))
             appendLine("Includes return transport · receiver presentation unverified · ${remote.count { it >= CEILING }} late receipts")
-            val local = rows.filter { it.has("upperBoundNs") }.mapNotNull { (it.optJSONObject("report")?.optJSONObject("receiver")?.opt("receiverMotionNs") as? Number)?.toLong() }
+            val local = rows.filter { it.has("upperBoundNs") }.mapNotNull {
+                it.optJSONObject("report")?.optJSONObject("receiver")?.takeIf(::validReceiverMotion)
+                    ?.optLong("receiverMotionNs")
+            }
             appendLine("Receiver-local interval · " + distribution(local))
         }
         val first = all.firstOrNull { it.optString("state")=="FAIL" || it.optBoolean("missed") }
@@ -460,7 +481,8 @@ internal object A12Report {
         for ((title,row) in listOf("First failure" to first,"Worst" to worst,"First gap" to all.firstOrNull { it.optString("state")=="OPEN" })) {
             if (row == null) continue
             val receipt = row.optJSONObject("report")
-            val local = receipt?.takeIf { row.has("upperBoundNs") }?.optJSONObject("receiver")?.optLong("receiverMotionNs",-1) ?: -1L
+            val local = receipt?.takeIf { row.has("upperBoundNs") }?.optJSONObject("receiver")
+                ?.takeIf(::validReceiverMotion)?.optLong("receiverMotionNs") ?: -1L
             val elapsed = row.optLong("elapsedNs",row.optLong("submissionNs",local))
             val prep = if (row.optString("origin")=="MOVING" || local >= 0) 0L else row.optLong("prepNs")
             val over = when {

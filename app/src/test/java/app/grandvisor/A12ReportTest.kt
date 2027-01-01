@@ -346,7 +346,8 @@ class A12ReportTest {
     @Test fun upperBoundIncludesTransportWithoutClaimingReceiverPresentation() {
         val row = attempt()
         val pair = JSONObject().put("intent",1).put("layoutRevision",3).put("senderDispatchNs",start+100).put("senderReceiptNs",start+2_000_000_000L)
-            .put("receiverMotionNs",200_000_000L)
+            .put("receiverFirstNs",150_000_000L).put("receiverMotionNs",200_000_000L)
+            .put("firstPtsUs",1L).put("nextPtsUs",40_001L)
         val report = receipt(50_000_000).put("receiver",pair)
         A12Report.observe(row,report)
         assertEquals("OPEN",row.getString("state"))
@@ -356,6 +357,24 @@ class A12ReportTest {
         val late = attempt()
         A12Report.observe(late,report)
         assertEquals("FAIL",late.getString("state"))
+        pair.put("receiverMotionNs",2_001_000_000L)
+        val invalid = attempt()
+        A12Report.observe(invalid,report)
+        assertEquals("OPEN",invalid.getString("state"))
+        assertEquals("RECEIVER_MOTION_PAIR",invalid.getString("evidence"))
+        assertEquals(2_000_000_000L,invalid.getLong("upperBoundNs"))
+        val malformed = attempt()
+        A12Report.observe(malformed, report.put("receiver", "malformed"))
+        assertEquals("RECEIVER_IDENTITY_OR_CLOCK",malformed.getString("evidence"))
+        assertTrue(!malformed.has("elapsedNs"))
+    }
+
+    @Test fun backgroundAssessmentPreservesSubmissionTimestamp() = kotlinx.coroutines.runBlocking {
+        val row = attempt()
+        A12Report.observeWhilePlaying(row, receipt(100_000_000L)
+            .put("frameEvidenceScope", "TEXTURE_VIEW_SWAP_SUBMISSION"))
+        assertEquals(100_000_000L, row.getLong("submissionNs"))
+        assertTrue(!row.has("elapsedNs"))
     }
 
     @Test fun independentSessionsAndPartsStaySeparateFromRepeatedCallbacks() {

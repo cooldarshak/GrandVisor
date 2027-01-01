@@ -410,7 +410,8 @@ class Qualification(unittest.TestCase):
         row = attempt(100_000_000)
         start = row["intentNs"]
         receipt = dict(intent=1, layoutRevision=2, senderDispatchNs=start+10, senderReceiptNs=start+900_000_000,
-                       receiverMotionNs=800_000_000, videoDecoders=2)
+                       receiverFirstNs=700_000_000, receiverMotionNs=800_000_000,
+                       firstPtsUs=1, nextPtsUs=40_001, videoDecoders=2)
         for mutation in (dict(intent=2), dict(intent=True), dict(layoutRevision=0), dict(layoutRevision=True),
                          dict(senderDispatchNs=start-1), dict(senderDispatchNs=start+1_000_000_000),
                          dict(senderDispatchNs=None), dict(senderReceiptNs=None)):
@@ -538,13 +539,23 @@ class Qualification(unittest.TestCase):
         row = attempt(150_000_000)
         row["report"]["receiver"] = dict(intent=row["intent"], layoutRevision=2, senderDispatchNs=row["intentNs"]+100,
                                          senderReceiptNs=row["intentNs"]+900_000_000,
-                                           receiverMotionNs=100_000_000)
+                                         receiverFirstNs=90_000_000, receiverMotionNs=100_000_000,
+                                         firstPtsUs=1, nextPtsUs=40_001)
         result = assess(row, remote=True)
         self.assertIsNone(result["elapsedNs"])
         self.assertEqual(900_000_000, result["upperBoundNs"])
         self.assertEqual([], result["failures"])
         row["report"]["receiver"]["receiverMotionNs"] = 700_000_000
         self.assertIn("RECEIVER_DEADLINE", assess(row, remote=True)["failures"])
+        row["report"]["receiver"]["receiverMotionNs"] = 901_000_000
+        result = assess(row, remote=True)
+        self.assertEqual(900_000_000, result["upperBoundNs"])
+        self.assertIn("RECEIVER_MOTION_PAIR", result["gaps"])
+        self.assertNotIn("RECEIVER_DEADLINE", result["failures"])
+        row["report"]["receiver"] = ["malformed"]
+        result = assess(row, remote=True)
+        self.assertIsNone(result["upperBoundNs"])
+        self.assertIn("RECEIVER_IDENTITY_OR_CLOCK", result["gaps"])
 
 
 if __name__ == "__main__":
