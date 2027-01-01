@@ -292,6 +292,8 @@ For local protected replay and live camera edits, a matching manual request can 
 
 The retained protected replay handoff checks programme reserve and decoder ownership before it can freeze the programme or release a video role. Manual and Director edits use the same release guard. For a non-overlapping live replacement, the current implementation disables the active video roles and waits for zero active decoders before installing the new source. That path cannot qualify for uninterrupted main video. It requires a compatible same-decoder handoff or a safe refusal before the selection is committed.
 
+Local protected camera selection refuses an unsupported addition before creating a draft and refuses an unsupported mixed edit before committing the batch. Individual tile replacements use the same staged batch path. A compatible replacement still stages its candidate on the existing decoder path. The refusal covers the local protected selector for replay and live on phone and TV. It does not establish an uninterrupted transition for incompatible decoders or sub-700 ms device timing.
+
 ### Cast preparation and publication after #215
 
 Clear archive startup and replacement on both Cast routes validate commentary, the archive timeline and the layout concurrently. A failed check discards the candidate before any playback LOAD. The sender confirms the incumbent receiver, load and clock again before publication. `CAST_ARCHIVE_VALIDATION` reports the three readiness times and the total interval using the same sender clock.

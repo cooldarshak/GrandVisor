@@ -4625,6 +4625,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("owner.presentation === externalDisplayOutput", owner)
         self.assertIn("it.supportsProtectedEdits()", owner)
 
+    def test_protected_edits_refuse_before_mutating_installed_selection(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        gate = "if (single && !fromStart && adds.isNotEmpty() && requiresRetainedProtectedCameraEdit(contentId))"
+        self.assertIn(gate, sender)
+        refusal = sender.index(gate)
+        self.assertLess(sender.index("stageMixedRollingEdit(contentId, freed, offers"), refusal)
+        self.assertLess(refusal, sender.index("stagedAdds.sortBy", refusal))
+        addition = sender.index("if (manualProtected && manualAdmission == null)")
+        self.assertLess(addition, sender.index("draft += Tile", addition))
+        switch = sender.split("private fun switchFeed(tile: Tile, channel: Channel, directCandidate:", 1)[1]
+        self.assertLess(switch.index("applyPickedFeedBatch("), switch.index("val transition=beginCameraSelection"))
+
     def test_protected_rolling_capture_cannot_publish_a_newer_camera_request(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         publisher = sender.split("private fun publishInstalledRollingScene(", 1)[1].split("private fun sameRollingAtlasGeometry(", 1)[0]

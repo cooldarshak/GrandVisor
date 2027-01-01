@@ -15420,6 +15420,10 @@ class AppState(
                 replacementOffers.size == plan.replacements.size && canStageMixedRollingEdit(freed) &&
                 stageMixedRollingEdit(contentId, freed, offers, transition, actionTrace, ::currentSelection))
                 return@taskWithJob
+            if (single && !fromStart && adds.isNotEmpty() && requiresRetainedProtectedCameraEdit(contentId)) {
+                message = "The programme is playing. The selected cameras are unavailable on this protected output."
+                return@taskWithJob
+            }
             // A tile closed during a handoff could not project against the old
             // owner. Retry once on the now published binding before rebuilding.
             if (single && allowClearProjection && adds.isEmpty() && !fromStart &&
@@ -20689,6 +20693,11 @@ class AppState(
         var draftRetired = false
     }
 
+    private fun requiresRetainedProtectedCameraEdit(contentId: Long): Boolean =
+        protectedRollingSceneActive && protectedCompositionAudioMaster?.let {
+            it.contentId == contentId && it.feed.sourceStream.licenseUrl != null
+        } == true && !castingActive && !castPlaybackHandedOff
+
     private fun canStageMixedRollingEdit(retiring: List<Tile>): Boolean =
         playbackDecoderPreference == DecoderMode.SINGLE && protectedRollingSceneActive &&
             !castingActive && !castPlaybackHandedOff && !castBusy && !isTclG09() &&
@@ -21288,12 +21297,10 @@ class AppState(
             val programme = tiles.singleOrNull { it.audible }
             val secureOutput = protectedPlaybackOutput()
             val manualProtected = directorPit == null && !fromStart && requestedMode == DecoderMode.SINGLE &&
-                protectedRollingSceneActive && programme?.feed?.sourceStream?.licenseUrl != null &&
-                !castingActive && !castPlaybackHandedOff
+                requiresRetainedProtectedCameraEdit(contentId)
             val manualAdmission = if (manualProtected && programme != null && secureOutput != null)
                 protectedManualCameraAdmission(programme, secureOutput) else null
-            if (manualProtected && manualAdmission == null && !canRetainLiveAddition(contentId, proposedStreams) &&
-                !canRetainRollingHost(contentId, proposedStreams, prospectiveResize = true)) {
+            if (manualProtected && manualAdmission == null) {
                 message = "The programme is playing. The selected cameras are unavailable on this protected output."
                 return@task
             }
@@ -26486,6 +26493,12 @@ class AppState(
         tileMenu = null
         if (tile !in tiles || channel == tile.channel) { directCandidate?.close(); return }
         if (directorCut != null && (pickerArchive == null || !directorCut.isCurrent())) return
+        if (playbackDecoderPreference == DecoderMode.SINGLE && requiresRetainedProtectedCameraEdit(tile.contentId)) {
+            directCandidate?.close()
+            pickerArchive?.close()
+            if (directorCut == null) applyPickedFeedBatch(tile.contentId, listOf(tile), listOf(channel), false, actionTrace)
+            return
+        }
         // Map taps and tile-menu swaps can also reclaim an uncommitted retirement.
         prioritizeCameraEdit(tile.contentId, listOf(channel))
         val restartComposition = playbackDecoderPreference == DecoderMode.SINGLE || isTv && playbackWork.captureJob != null
