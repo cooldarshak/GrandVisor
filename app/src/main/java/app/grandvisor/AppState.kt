@@ -15318,6 +15318,7 @@ class AppState(
                     applyPickedFeedBatch(contentId, freed, adds, fromStart, actionTrace, allowClearProjection = false)
                 } ||
                 hideDuringExpansion(contentId,freed) || projectFiniteArchiveSelection(contentId,freed)!=null)) return
+        val requestedPublication = cameraBinding
         var snapshot = tiles.map { it.id to it.feed }
         val single = playbackDecoderPreference == DecoderMode.SINGLE
         if (single && !fromStart && adds.isNotEmpty() && tiles.size - freed.size + adds.size > 1 &&
@@ -15425,7 +15426,7 @@ class AppState(
             mayReorder = false
             if (single && !fromStart && adds.isNotEmpty() && failures.isEmpty() &&
                 replacementOffers.size == plan.replacements.size && canStageMixedRollingEdit(freed) &&
-                stageMixedRollingEdit(contentId, freed, offers, transition, actionTrace, ::currentSelection))
+                stageMixedRollingEdit(contentId, freed, offers, transition, actionTrace, requestedPublication, ::currentSelection))
                 return@taskWithJob
             if (single && !fromStart && adds.isNotEmpty() && requiresRetainedProtectedCameraEdit(contentId)) {
                 message = "The programme is playing. The selected cameras are unavailable on this protected output."
@@ -18131,7 +18132,7 @@ class AppState(
         val directorDraft = directorEdit?.draft.orEmpty()
         val selectedTiles = tiles.filter { it.contentId == contentId && it.id !in retiringIds } + directorDraft
         val localPublication = if (qualityRefresh) null else captureRollingCameraPublication(selectedTiles)
-        if (directorEdit != null && (!directorEdit.admission.canStart() ||
+        if (directorEdit != null && (localPublication !== directorEdit.publication || !directorEdit.admission.canStart() ||
                 selectionTransitions.currentEpoch() != directorEdit.epoch)) return
         if (pendingRemoval) {
             if (selectionTransitions.authority().epoch != removalEpoch) return
@@ -19793,7 +19794,7 @@ class AppState(
         }
         if (qualityRefresh && (!overlap || retainedOutput==null || labels!=previousScene?.sourceLabels ||
                 !liveSelectionSharesOffer(contentId,selectedTiles.map { it.feed.sourceStream }))) return
-        if (directorEdit != null && (!overlap || !directorEdit.admission.canStart() ||
+        if (directorEdit != null && (localPublication !== directorEdit.publication || !overlap || !directorEdit.admission.canStart() ||
                 !ownsProtectedPlaybackOutput(directorEdit.output) || qualityRestartPending ||
                 !liveSelectionSharesOffer(contentId, selectedTiles.map { it.feed.sourceStream }))) return
         if (previousScene != null && labels.size > previousScene.sourceLabels.size && !overlap) {
@@ -20704,6 +20705,7 @@ class AppState(
         val epoch: Long,
         val output: ProtectedPlaybackOutput,
         val draft: List<Tile>,
+        val publication: CameraPublication,
         val onInstalled: (Tile) -> Unit = {},
         val dismissal: DirectorDismissal? = null,
         val manualBatch: Boolean = false,
@@ -20740,7 +20742,9 @@ class AppState(
     /** Keep both installed owners, all unchanged inputs and the old tile
      * binding until the rolling producer accepts the entire mixed edit. */
     private fun stageMixedRollingEdit(content: Long, retiring: List<Tile>, offers: Map<Channel, PlayInfo>,
-                                      epoch: Long, trace: SelectionPresentationTrace?, current: () -> Boolean): Boolean {
+                                      epoch: Long, trace: SelectionPresentationTrace?, publication: CameraPublication?,
+                                      current: () -> Boolean): Boolean {
+        if (publication == null || cameraBinding !== publication || !publication.request.current()) return false
         val installed = protectedRollingScene ?: return false
         val programme = protectedCompositionAudioMaster ?: return false
         val host = protectedCompositionHost ?: return false
@@ -20771,7 +20775,7 @@ class AppState(
             val retained = remaining.filter { it.id in delta.retained }.flatMapTo(mutableSetOf()) {
                 listOfNotNull(it.feed.sourceStream.url, it.feed.sourceStream.authorizedHlsCandidateUrl)
             }
-            val candidate = ProtectedDirectorEdit(admission, epoch, output, draft.toList(), manualBatch = true,
+            val candidate = ProtectedDirectorEdit(admission, epoch, output, draft.toList(), publication, manualBatch = true,
                 retainedManifests = retained)
             edit = candidate
             if (isLive && composedLiveProgrammeClock == null)
@@ -21085,6 +21089,7 @@ class AppState(
             message = "Single decoder needs feeds from one archive. Choose Multiple decoders to combine sessions."
             return
         }
+        val requestedPublication = cameraBinding
         val initialPicks = requested.take(roomForFeeds)
         val dropped = requested.size - initialPicks.size
         val allowInstalledOutput = directorPit != null || confirmedClearCameraOutput(contentId)
@@ -21340,6 +21345,8 @@ class AppState(
                 return@task
             }
             if (directorPit?.protectedComposed == true || manualAdmission != null) {
+                val publication = requestedPublication?.takeIf { cameraBinding === it && it.request.current() }
+                    ?: return@task
                 val audioProgramme = programme ?: return@task
                 val output = secureOutput ?: return@task
                 val admission = manualAdmission
@@ -21361,7 +21368,7 @@ class AppState(
                         feed.setProtectedCompositionVideoRole(false, 1, 1)
                     }
                     if (!currentAddition() || !selectionTransitions.accept(transition)) return@task
-                    val candidate = ProtectedDirectorEdit(admission, transition, output, draft.toList(), added)
+                    val candidate = ProtectedDirectorEdit(admission, transition, output, draft.toList(), publication, added)
                     edit = candidate
                     if (isLive && composedLiveProgrammeClock == null) {
                         val labels = (tiles + draft).map { it.feed.sourceStream.profileLabel }
@@ -23326,7 +23333,7 @@ class AppState(
         val trace = cameraInput(programme.contentId, tiles.filterNot(expired::contains).map { it.channel }, origin)
         if (protectedComposed) {
             val eventClose = origin == "DIRECTOR_VIEW_CLOSE" || origin == "DIRECTOR_PIT_CLOSE"
-            if (!startProtectedDirectorRemoval(programme, expired, eventClose)) finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
+            if (!startProtectedDirectorRemoval(programme, expired, eventClose, existingIntent = true)) finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
             return false
         }
         val removed = removeDirectorOnboards(programme, expired, scene)
@@ -23338,7 +23345,8 @@ class AppState(
     private var directorProtectedRetireRetryAtMs = 0L
 
     private fun startProtectedDirectorRemoval(programme: Tile, expired: List<Tile>, eventClose: Boolean = false,
-                                             dismissal: DirectorDismissal? = null): Boolean {
+                                             dismissal: DirectorDismissal? = null,
+                                             existingIntent: Boolean = false): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < directorProtectedRetireRetryAtMs || selectionTransitions.pending != null ||
             expired.isEmpty() || tiles.size - expired.size < 2 || expired.any { !isTemporaryDirectorOnboard(it) }) return false
@@ -23375,18 +23383,21 @@ class AppState(
             },
         )
         if (!admission.canStart()) return false
+        val survivors = tiles.filterNot(expired::contains)
+        if (!existingIntent) cameraInput(programme.contentId, survivors.map { it.channel }, "DIRECTOR_VIEW_CLOSE")
+        val publication = captureRollingCameraPublication(survivors) ?: return false
         val epoch = beginCameraSelection(scene.binding, BatchSelectionIntent(expired.map { it.id }, emptyList()))
         if (!selectionTransitions.isPending(epoch) || !selectionTransitions.accept(epoch)) return false
         directorProtectedRetireRetryAtMs = now + DIRECTOR_PROTECTED_RETIRE_RETRY_MS
-        val edit = ProtectedDirectorEdit(admission, epoch, output, emptyList(), dismissal = dismissal)
+        val edit = ProtectedDirectorEdit(admission, epoch, output, emptyList(), publication, dismissal = dismissal)
         if (live && composedLiveProgrammeClock == null) {
-            val labels = tiles.filterNot(expired::contains).map { it.feed.sourceStream.profileLabel }
+            val labels = survivors.map { it.feed.sourceStream.profileLabel }
             startRealF1DashCapture(programme.contentId, labels, directorEdit = edit, retiring = expired.toSet())
         } else {
             startRollingArchiveSingleDecoderComposition(programme.contentId, 0, selectionTrace?.id,
                 expired.map { it.id }.toSet(), epoch, directorEdit = edit)
         }
-        return true
+        return edit.captureAccepted
     }
 
     /** Independent feeds can retire while paused. A protected composition waits
@@ -25313,7 +25324,7 @@ class AppState(
         if (protectedDirectorPolicy(programme) != null) {
             // Admission is asynchronous. Only the winning media commit owns
             // dismissal, never a failed or superseded replacement.
-            if (!startProtectedDirectorRemoval(programme, added, dismissal = dismissed))
+            if (!startProtectedDirectorRemoval(programme, added, dismissal = dismissed, existingIntent = true))
                 finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
             return
         }

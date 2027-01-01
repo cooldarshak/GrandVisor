@@ -2221,8 +2221,12 @@ class ProductionWiringTests(unittest.TestCase):
                         commit.index('rollingPause("INSTALL_HOLD")'))
         self.assertIn("if (incumbentUntouchedByEdit()) return", rolling)
         self.assertIn("if(!incumbentUntouchedByEdit() && !retainRollingFallback())", rolling)
-        self.assertLess(commit.index("retainedInstallAttempted = retainUntilInstall"),
-                        commit.index("host.feed.installPreparedProtectedPlayback"))
+        install = commit.split("host.feed.installPreparedProtectedPlayback", 1)[1].split(
+            "playbackWork.claimCameraHandoff", 1
+        )[0]
+        self.assertIn("validatePrepared = {", install)
+        self.assertLess(install.index("validateReplayInstallCut()"),
+                        install.index("retainedInstallAttempted = retainUntilInstall"))
         self.assertEqual(2, app.count("startRollingArchiveSingleDecoderComposition(contentId, attempt, actionTrace?.id)"))
         self.assertIn("it.id == traceId && it.contentId == contentId",rolling)
         self.assertIn("observeSelectionOwner(host.feed, trace)",rolling)
@@ -4670,6 +4674,27 @@ class ProductionWiringTests(unittest.TestCase):
 
         self.assertIn("directorEdit != null || additive && overlapsInstalled", sender)
         self.assertIn("val protectedEditRequest = localPublication?.request?.takeIf { overlap }", sender)
+
+    def test_protected_director_edit_requires_an_owned_request_before_capture(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        for start in ("startRollingArchiveSingleDecoderComposition", "startRealF1DashCapture"):
+            attempt = sender.split("private fun " + start + "(", 1)[1]
+            binding = attempt.index("captureRollingCameraPublication(selectedTiles)")
+            refusal = attempt.index("if (directorEdit != null && (localPublication !== directorEdit.publication")
+            self.assertLess(binding, refusal)
+            self.assertLess(refusal, attempt.index("playbackWork.prepareCapture("))
+        removal = sender.split("private fun startProtectedDirectorRemoval(", 1)[1].split(
+            "/** Independent feeds", 1
+        )[0]
+        self.assertIn('if (!existingIntent) cameraInput(programme.contentId, survivors.map { it.channel }, "DIRECTOR_VIEW_CLOSE")',
+                      removal)
+        self.assertLess(removal.index("captureRollingCameraPublication(survivors) ?: return false"),
+                        removal.index("selectionTransitions.accept(epoch)"))
+        self.assertIn("return edit.captureAccepted", removal)
+        addition = sender.split("private fun addFeeds(", 1)[1]
+        self.assertLess(addition.index("val requestedPublication = cameraBinding"),
+                        addition.index("val publication = requestedPublication?.takeIf"))
+        self.assertIn("cameraBinding === it && it.request.current()", addition)
 
     def test_local_protected_preflight_prioritizes_the_retained_programme_and_incoming_lanes(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
