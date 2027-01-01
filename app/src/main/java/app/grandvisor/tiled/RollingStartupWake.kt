@@ -76,8 +76,8 @@ internal class RollingStartupAlignment {
         return minOf(spareMs, (limitMs - elapsedMs).coerceAtLeast(0L))
     }
 
-    fun align(lagMs: Long, buffered: Boolean, seekVideo: () -> Unit) {
-        if (corrected || !buffered || lagMs !in 61L..300L) return
+    fun align(lagMs: Long, buffered: Boolean, retainedEdit: Boolean = false, seekVideo: () -> Unit) {
+        if (corrected || !buffered || lagMs <= 60L || !retainedEdit && lagMs > 300L) return
         corrected = true
         seekVideo()
     }

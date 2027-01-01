@@ -20101,7 +20101,8 @@ class AppState(
                         host.feed.playerOrNull !== installedVideo || audioMaster.feed.playerOrNull !== installedAudio ||
                         tiles.map { it.id to it.feed } != sourceIdentity ||
                         selectedTiles.map(::qualityFor) != selectedQualities ||
-                        observedActiveVideoDecoders > 1 || host.feed.activeVideoDecoderHardware == "hardware NO"
+                        observedActiveVideoDecoders > 1 || host.feed.activeVideoDecoderHardware == "hardware NO" ||
+                        retainUntilInstall && !ownsProtectedPlaybackOutput(handoffOutput)
                     ) return@admit false
                     // Never sample a placeholder clock while the finite audio
                     // owner is being restored. Both actual players are READY.
@@ -20114,6 +20115,10 @@ class AppState(
                     val covered = composedArchiveFillingBuffer && frozenFinitePosition == null &&
                         rollingPublication.coversProgramme(at, clockDuration(installedAudio),
                             measuredStartupLead.minimumUs(playbackSpeed))
+                    if (covered && retainUntilInstall && movingProgramme === installedAudio) {
+                        val origin = composedArchiveOriginMs ?: return@admit false
+                        return@admit host.feed.recoverRetainedRollingStartup(at, origin, alignment)
+                    }
                     if (covered && movingProgramme === installedAudio && playing && !browsing &&
                         !castPlaybackHandedOff && pressurePausedFeed == null) {
                         composedArchiveOriginMs?.let { origin ->
@@ -20129,6 +20134,7 @@ class AppState(
                         installedVideo.playWhenReady = true
                         installedAudio.playWhenReady = true
                     }
+                    if (retainUntilInstall && compositionHandoffOwner === capture) compositionHandoffOwner = null
                 })
                 startupWake = wake
                 wake.attach()
@@ -20162,12 +20168,15 @@ class AppState(
                             validateSelection()
                         }
                     }
-                    if (composedArchiveFillingBuffer && compositionHandoffOwner === capture &&
+                    if (!retainUntilInstall && composedArchiveFillingBuffer && compositionHandoffOwner === capture &&
                         host.feed.playerOrNull === installedVideo && audioMaster.feed.playerOrNull === installedAudio) {
                         if (installedAudio.playWhenReady) activeTrace()?.rollingPause("STARTUP_TIMEOUT")
                         installedAudio.playWhenReady = false
                     }
-                    if (compositionHandoffOwner === capture) compositionHandoffOwner = null
+                    // While a retained edit is still waiting, keep generic sync
+                    // from interpreting the video hold as an audio pause.
+                    if ((!retainUntilInstall || startupReady.isCompleted) && compositionHandoffOwner === capture)
+                        compositionHandoffOwner = null
                 }
                 val draining = rollingRetirement
                 if (draining == null) playbackWork.allowRollingRefresh(captureTicket)

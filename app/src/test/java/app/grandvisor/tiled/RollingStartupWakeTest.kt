@@ -6,6 +6,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RollingStartupWakeTest {
+    @Test fun lateRetainedVideoCanSeekOnceOnlyInsideTheVerifiedBuffer() {
+        val alignment = RollingStartupAlignment()
+        var seeks = 0
+        alignment.align(800L, buffered = true) { seeks++ }
+        alignment.align(800L, buffered = false, retainedEdit = true) { seeks++ }
+        assertEquals(0, seeks)
+        alignment.align(800L, buffered = true, retainedEdit = true) { seeks++ }
+        alignment.align(900L, buffered = true, retainedEdit = true) { seeks++ }
+        assertEquals(1, seeks)
+    }
+
     @Test fun optionalReplacementMustBeReadyAndCoverTheMovingProgrammeBeforeCommit() {
         fun eligible(ready: Boolean = true, decoders: Int = 1, programme: Long = 1_250L,
                      buffered: Long = 1_500L) =

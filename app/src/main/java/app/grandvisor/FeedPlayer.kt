@@ -3593,6 +3593,24 @@ class FeedPlayer(
         }
     }
 
+    /** A committed retained edit can fall behind while video is buffering.
+     * Correct video once within the validated buffer and leave programme audio alone. */
+    internal fun recoverRetainedRollingStartup(positionMs: Long, originMs: Long,
+                                               alignment: app.grandvisor.tiled.RollingStartupAlignment): Boolean {
+        val source = protectedLiveDashSource ?: return false
+        if (player.currentMediaItem?.mediaId != source.codecFormatId || player.playerError != null) return false
+        val target = protectedArchiveWindowPosition(positionMs, originMs) ?: return false
+        val current = player.currentPosition
+        if (current < 0L || target < current || !canSeekBufferedPosition(target)) return false
+        alignment.align(target - current, buffered = true, retainedEdit = true) {
+            setSpeed(1f)
+            player.seekTo(target)
+        }
+        return player.playbackState == Player.STATE_READY && activeVideoDecoderCount == 1 &&
+            player.currentPosition in 0L..target && target - player.currentPosition <= 60L &&
+            canSeekBufferedPosition(target)
+    }
+
     internal fun canSeekBufferedProtectedArchive(positionMs:Long,originMs:Long):Boolean=
         protectedArchiveWindowPosition(positionMs,originMs)?.let(::canSeekBufferedPosition)==true
     internal fun seekBufferedProtectedArchive(positionMs:Long,originMs:Long){

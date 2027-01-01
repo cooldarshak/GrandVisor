@@ -5057,6 +5057,21 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_retained_rolling_timeout_does_not_pause_programme(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        route = sender.split("val startupReady = kotlinx.coroutines.CompletableDeferred<Unit>()", 1)[1].split(
+            "val draining = rollingRetirement", 1)[0]
+        self.assertIn("!retainUntilInstall && composedArchiveFillingBuffer", route)
+        self.assertIn("(!retainUntilInstall || startupReady.isCompleted) && compositionHandoffOwner === capture", route)
+        self.assertIn("retainUntilInstall && !ownsProtectedPlaybackOutput(handoffOutput)", route)
+        self.assertIn("return@admit host.feed.recoverRetainedRollingStartup", route)
+        player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
+        recovery = player.split("fun recoverRetainedRollingStartup(", 1)[1].split(
+            "internal fun canSeekBufferedProtectedArchive", 1)[0]
+        self.assertIn("canSeekBufferedPosition(target)", recovery)
+        self.assertIn("activeVideoDecoderCount == 1", recovery)
+        self.assertIn("player.seekTo(target)", recovery)
+
     def test_a125_retained_rolling_replay_installs_require_the_actual_media3_timeline(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
         route = state.split("val prepared = requireNotNull(preparedProtected)", 1)[1].split(
