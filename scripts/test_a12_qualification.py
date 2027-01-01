@@ -867,6 +867,45 @@ class PairedResourceTest(unittest.TestCase):
         self.assertEqual({"UNVERIFIED_LIVE_CLOCK": 12}, result["blocked"])
         self.assertFalse(result["sessionMedians"])
 
+    def test_matching_live_programme_does_not_match_by_sliding_window_position(self):
+        from a12_pairs import matched
+        base = 1_745_000_000_000
+        arms = self.strata()
+        for index, arm in enumerate(arms):
+            arm.update(live=True, route="PHONE", receiverOwned=False, experiment="E5")
+            for row in arm["attempts"]:
+                row["liveClock"] = dict(scope="LOCAL_MEDIA_WINDOW", baseMs=base-index*100,
+                                        samplePositionMs=1000+index*100, sampleAgeMs=0, programmeUtcMs=base+1000)
+                row["observations"]["positionMs"] = 1000+index*100
+        result, = matched(arms)
+        self.assertEqual("DESCRIPTIVE_ONLY", result["status"])
+        self.assertEqual(6, result["sessionMedians"]["motionNs"]["n"])
+        row = arms[1]["attempts"][0]
+        row["liveClock"].update(baseMs=base, programmeUtcMs=base+1100)
+        result, = matched(arms)
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertFalse(result["sessionMedians"])
+
+    def test_grandvisor_sender_upper_bound_never_populates_display_timing(self):
+        from a12_pairs import matched
+        base = 1_745_000_000_000
+        arms = self.strata()
+        for arm in arms:
+            arm.update(live=True, route="GRANDVISOR", receiverOwned=True, experiment="E5")
+            for row in arm["attempts"]:
+                row.update(liveClock=dict(scope="PAIRED_PROGRAMME_SAMPLE", baseMs=base,
+                    samplePositionMs=1000, sampleAgeMs=30, programmeUtcMs=base+1000),
+                    upperBoundNs=row["elapsedNs"], elapsedNs=None, inclusiveNs=None,
+                    receiverContinuity=dict(decoder="OBSERVED", audioSinkProgress="ADVANCING"))
+        result, = matched(arms)
+        self.assertEqual("DESCRIPTIVE_ONLY", result["status"])
+        self.assertNotIn("motionNs", result["sessionMedians"])
+        self.assertEqual(6, result["sessionMedians"]["receiverUpperNs"]["n"])
+        arms[1]["attempts"][0]["receiverContinuity"]["audioSinkProgress"] = "CONFIGURATION_ONLY"
+        result, = matched(arms)
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertEqual({"RECEIVER_CONTINUITY_UNVERIFIED": 1}, result["blocked"])
+
     def test_duplicate_stratum_cannot_hide_an_unrestored_attempt(self):
         from a12_pairs import matched
         baseline, candidate = self.strata()

@@ -9,7 +9,7 @@ from statistics import median
 from zipfile import BadZipFile, ZipFile
 
 from a11_qualification import CELLS
-from a12_pairs import matched, verified_phase
+from a12_pairs import inspect_live_clock, matched, verified_phase
 
 EXPERIMENTS = tuple(f"E{i}" for i in range(1, 7))
 CEILING = 700_000_000
@@ -63,24 +63,6 @@ def timeline(start, end, reads):
 
 def exact(value, expected):
     return ns(value) and value == expected
-
-
-def inspect_live_clock(row, live, remote):
-    """Validate the owning programme sample without extrapolating its playhead."""
-    sample = row.get("liveClock")
-    if live is not True or not isinstance(sample, dict):
-        return None
-    expected = "PAIRED_PROGRAMME_SAMPLE" if remote else "LOCAL_MEDIA_WINDOW"
-    fields = ("baseMs", "samplePositionMs", "sampleAgeMs", "programmeUtcMs")
-    if sample.get("scope") != expected or not all(ns(sample.get(key)) for key in fields):
-        return None
-    base, position, age, utc = (sample[key] for key in fields)
-    if (not 946684800000 <= base <= utc <= 4102444800000 or not 0 <= position <= 86_400_000
-            or not 0 <= age <= 250 or base+position != utc):
-        return None
-    if not remote and (age != 0 or not exact(row.get("positionMs"), position)):
-        return None
-    return {"scope": expected, **{key: sample[key] for key in fields}}
 
 
 def receiver_bound(row, report, same, remote):

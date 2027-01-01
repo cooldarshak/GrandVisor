@@ -11,6 +11,24 @@ CONDITIONS = ("actualDriver", "positionMs", "requestedHeight", "actualHeight", "
               "programmeHeight", "speedMilli")
 
 
+def inspect_live_clock(row, live, remote):
+    """Validate the owning programme sample without extrapolating its playhead."""
+    sample = row.get("liveClock")
+    if live is not True or not isinstance(sample, dict):
+        return None
+    expected = "PAIRED_PROGRAMME_SAMPLE" if remote else "LOCAL_MEDIA_WINDOW"
+    fields = ("baseMs", "samplePositionMs", "sampleAgeMs", "programmeUtcMs")
+    if sample.get("scope") != expected or not all(type(sample.get(key)) is int and 0 <= sample[key] < 2**63 for key in fields):
+        return None
+    base, position, age, utc = (sample[key] for key in fields)
+    if (not 946684800000 <= base <= utc <= 4102444800000 or not 0 <= position <= 86_400_000
+            or not 0 <= age <= 250 or base+position != utc):
+        return None
+    if not remote and (age != 0 or (type(row.get("positionMs")) is not int or row["positionMs"] != position)):
+        return None
+    return {"scope": expected, **{key: sample[key] for key in fields}}
+
+
 def key(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
@@ -39,14 +57,26 @@ def workload_key(row, conditions):
             type(obs["tower"]) is not bool or obs["process"] != "WARM" or obs["decoders"] != 1 or
             obs["speedMilli"] != 1000 or obs["programmeHeight"] <= 0 or obs["actualHeight"] <= 0):
         return None
-    if conditions.get("live") is True:
+    live = conditions.get("live") is True
+    remote = conditions.get("receiverOwned") is True
+    clock = inspect_live_clock({"liveClock": row.get("liveClock"), "positionMs": obs["positionMs"]}, live, remote)
+    if live and clock is None:
         return None
+    if live:
+        actual[CONDITIONS.index("positionMs")] = (clock["scope"], clock["programmeUtcMs"], clock["sampleAgeMs"])
     phase = row["actualPhase"]
     if conditions.get("experiment") in ("E1", "E2", "E4", "E6"):
         entry = verified_phase(obs, phase)
         if entry is None:
             return None
-        actual[CONDITIONS.index("positionMs")] = entry
+        if live:
+            if remote:
+                # A receiver playhead sample cannot attest the indexed local dispatch phase.
+                return None
+            base = clock["baseMs"] * 1_000
+            actual[CONDITIONS.index("positionMs")] += (base+entry[0], base+entry[1], *entry[2:])
+        else:
+            actual[CONDITIONS.index("positionMs")] = entry
     return key([row["run"], row["session"], phase, *actual])
 
 
@@ -72,14 +102,17 @@ def comparison(pairs):
     return result
 
 
-def measure(r):
+def measure(r, remote=False):
     obs, ui = r["observations"], r["uiWindow"]
-    out = dict(motionNs=r["inclusiveNs"] if r["inclusiveNs"] is not None else r["elapsedNs"],
-               cpuMs=obs.get("attemptCpuMs"), wallNs=obs.get("attemptWallNs"),
+    timing = "receiverUpperNs" if remote else "motionNs"
+    latency = r.get("upperBoundNs") if remote else (
+        r["inclusiveNs"] if r["inclusiveNs"] is not None else r["elapsedNs"])
+    out = dict(cpuMs=obs.get("attemptCpuMs"), wallNs=obs.get("attemptWallNs"),
                beforePssKb=obs.get("pssKb"), frameP95Ms=ui.get("p95Ms"), stalls=ui.get("stalls100Ms"))
+    out[timing] = latency
     if any(type(x) is not int or x < 0 for x in out.values()):
         return None
-    if (not out["motionNs"] or not out["wallNs"] or not out["beforePssKb"] or
+    if (not out[timing] or not out["wallNs"] or not out["beforePssKb"] or
             out["frameP95Ms"] > 500 or ui.get("lostReports") != 0 or not ui.get("frames") or
             ui.get("overDeadline", -1) not in range(ui["frames"]+1) or out["stalls"] > ui["frames"]):
         return None
@@ -95,11 +128,16 @@ def matched(strata):
     results = []
     for group, arms in sorted(groups.items()):
         conditions = json.loads(group)
+        remote = conditions["receiverOwned"] is True
         for name in sorted(k for k in arms if isinstance(k, str) and k and k != "BASELINE"):
             blocked = Counter()
             by_case = defaultdict(lambda: defaultdict(list))
             for arm in ("BASELINE", name):
                 for r in arms.get(arm, []):
+                    if conditions["route"] in ("GOOGLE", "GRANDVISOR") and (
+                            not remote or conditions["route"] == "GOOGLE"):
+                        blocked["RECEIVER_EVIDENCE_UNAVAILABLE"] += 1
+                        continue
                     workload = workload_key(r, conditions)
                     if workload is None:
                         reason = "UNVERIFIED_LIVE_CLOCK" if conditions.get("live") is True else "MISSING_WORKLOAD"
@@ -113,11 +151,16 @@ def matched(strata):
                     continue
                 a, b = pair["BASELINE"][0], pair[name][0]
                 if any(r["gaps"] or r["failures"] or not r["restored"] or not r["initiated"]
-                       or r["state"] != "OBSERVED" or r["observations"].get("continuity") != "Observed"
+                       or r["state"] != "OBSERVED" or (not remote and r["observations"].get("continuity") != "Observed")
                        for r in (a,b)):
                     blocked["INVALID_OR_FAILED"] += 1
                     continue
-                x, y = measure(a), measure(b)
+                if remote and any((r.get("receiverContinuity") or {}).get("decoder") != "OBSERVED" or
+                                  (r.get("receiverContinuity") or {}).get("audioSinkProgress") != "ADVANCING"
+                                  for r in (a, b)):
+                    blocked["RECEIVER_CONTINUITY_UNVERIFIED"] += 1
+                    continue
+                x, y = measure(a, remote), measure(b, remote)
                 if not x or not y:
                     blocked["MISSING_RESOURCES"] += 1
                     continue
