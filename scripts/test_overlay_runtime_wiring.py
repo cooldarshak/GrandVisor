@@ -101,7 +101,9 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("TvTowerRow(drivers[number]", laptop)
         row = source("TvTowerRow.kt")
         self.assertIn("remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,", row)
-        self.assertIn("kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText)", row)
+        self.assertIn("kmh, gear, speedUnit, sectorsForDraw, showPitInLast)", row)
+        self.assertIn("mutableStateOf(preparedText, referentialEqualityPolicy())", row)
+        self.assertIn("value = preparedText", row)
         self.assertIn("remember(state.sectors, state.lapSectors)", row)
         self.assertNotIn("remember(number, driver?.tla, state, tyre, kmh, gear, speedUnit)", row)
 
@@ -255,8 +257,9 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("listState.layoutInfo.visibleItemsInfo", tower)
         self.assertIn("renderContent = !alternate", tower)
         row = source("TvTowerRow.kt")
-        self.assertIn("if(renderContent)", row)
-        self.assertLess(row.index(".semantics { contentDescription = summary }"), row.index("if(renderContent)"))
+        self.assertIn("!renderContent -> null", row)
+        drawing_gate = "if (text == null) Modifier else towerRowDrawing("
+        self.assertLess(row.index(".semantics { contentDescription = summary }"), row.index(drawing_gate))
         self.assertEqual(row.count("drawTowerRegion(canvas,"), 2)
         self.assertIn("val towerFontScale = density.fontScale", row)
         self.assertIn("unit, towerFontScale, driver, state, tyre, highlight, content,paintPart)", row)
@@ -471,8 +474,8 @@ class LiveOverlayWiringTest(unittest.TestCase):
         app = source("AppState.kt")
         viewer = source("Viewer.kt")
         self.assertIn("private var protectedCompositionHost by mutableStateOf<Tile?>(null)", app)
-        rolling = app.split("replaceHost = { window ->", 1)[1].split(
-            "restoreSources = ::restore,", 1
+        rolling = app.split("replaceHost = { (window, scene) ->", 1)[1].split(
+            "restoreSources = ::restoreRollingAttempt,", 1
         )[0]
         self.assertLess(
             rolling.index("host.feed.installPreparedProtectedPlayback("),
@@ -480,7 +483,7 @@ class LiveOverlayWiringTest(unittest.TestCase):
         )
         self.assertLess(
             rolling.index("showProtectedCompositionPresentation(host, selectedTiles,"),
-            rolling.index("publishInstalledRollingScene(host.feed, labels, scene, selectedTiles, rollingTileBinding, selectedQualities)")
+            rolling.index("publishInstalledRollingScene(host.feed, labels, scene, selectedTiles,")
         )
         self.assertIn("check(protectedCompositionHost === host)", rolling)
         publication=app.split("private fun publishInstalledRollingScene(",1)[1].split("private fun sameRollingAtlasGeometry",1)[0]
@@ -548,7 +551,7 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("if (!composedPlaybackStarted && ownsRetainedLive())", retained)
         self.assertLess(
             activation.index("showProtectedCompositionPresentation(host, selectedTiles, audioTile,"),
-            activation.index("publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding, liveQualities)")
+            activation.index("publishInstalledRollingScene(host.feed, labels, layout, selectedTiles,")
         )
         self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_LIVE", activation)
         self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_ARCHIVE", app)
