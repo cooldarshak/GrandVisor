@@ -4598,6 +4598,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(rollback.index("rollbackMediaSource(boundary, prior, failure)"),
                         rollback.index("installed.release()"))
         self.assertIn("retainedFeed?.ownsRollingAtlasSource(previousScene?.descriptor?.codecFormatId)", sender)
+        self.assertLess(rollback.index("incumbentRestored = rollbackMediaSource"),
+                        rollback.index("throw app.grandvisor.scene.RollingAtlasPreviousSourceRestored"))
+        replay = sender.split("catch (restored: app.grandvisor.scene.RollingAtlasPreviousSourceRestored)", 1)[1]
+        self.assertLess(replay.index("ownsRollingAtlasSource(installedRepresentationId)"),
+                        replay.index("rollingPublication.rolledBack"))
+        live = sender.split("if (error is app.grandvisor.scene.RollingAtlasPreviousSourceRestored)", 1)[1]
+        self.assertLess(live.index("ownsRollingAtlasSource(installedRepresentationId)"),
+                        live.index("publication.rolledBack"))
+
         self.assertLess(wait.index("val revision = rollingTimelineRevision.value"), wait.index("val timeline = player.currentTimeline"))
         self.assertIn("rollingTimelineRevision.first { it != revision }", wait)
         self.assertNotIn("delay(20L)", wait)

@@ -19498,9 +19498,16 @@ class AppState(
                         }
                         handedOff = true
                         if (geometryChanged && !inPlace) {
-                            host.feed.replaceRollingAtlas(updated, pssh, writer.clearOutput) {
+                            try {
+                                host.feed.replaceRollingAtlas(updated, pssh, writer.clearOutput) {
+                                    validateSelection()
+                                    check(protectedCompositionHost === host)
+                                }
+                            } catch (restored: app.grandvisor.scene.RollingAtlasPreviousSourceRestored) {
                                 validateSelection()
-                                check(protectedCompositionHost === host)
+                                if (!host.feed.ownsRollingAtlasSource(installedRepresentationId)) throw restored
+                                rollingPublication.rolledBack(requireNotNull(outputVersion))
+                                return@let
                             }
                         } else if(!inPlace && !host.feed.publishProtectedComposedOutput(updated, pssh, installedRepresentationId))
                             throw kotlinx.coroutines.CancellationException("Rolling source owner replaced")
@@ -20314,6 +20321,10 @@ class AppState(
                         continue
                     }
                     if(!composedPlaybackStarted || error is app.grandvisor.scene.RollingAtlasReplacementRequired)throw error
+                    if (error is app.grandvisor.scene.RollingAtlasPreviousSourceRestored) {
+                        if (!host.feed.ownsRollingAtlasSource(installedRepresentationId)) throw error
+                        publication.rolledBack(requireNotNull(latestOutputVersion))
+                    }
                     message = "Protected composed playback: ${DiagnosticRedaction.redact(error.message.orEmpty()).take(180)}"
                 }
                 val nextMessage = when {

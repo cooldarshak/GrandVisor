@@ -5,7 +5,8 @@ package app.grandvisor.tiled
  * Network polling and an unchanged fragment are not new composed video.
  *
  * Only a successfully published output advances the version. Failures remain
- * retryable and a new session has an independent gate. No encrypted payload
+ * retryable until a candidate crossed the install boundary and was rolled back.
+ * A new session has an independent gate. No encrypted payload
  * or license data is retained here, only the output version and its validated clock interval.
  */
 internal class RollingPublicationVersion {
@@ -26,6 +27,7 @@ internal class RollingPublicationVersion {
     }
 
     private var lastPublishedVersion: Long? = null
+    private var rolledBackVersion: Long? = null
 
     internal var installedTiming: CmafWindowTiming? = null
         private set
@@ -40,7 +42,12 @@ internal class RollingPublicationVersion {
     }
 
     fun shouldPublish(latestVersion: Long?): Boolean =
-        latestVersion != null && latestVersion != lastPublishedVersion
+        latestVersion != null && latestVersion != lastPublishedVersion && latestVersion != rolledBackVersion
+
+    fun rolledBack(version: Long) {
+        require(version > 0)
+        rolledBackVersion = version
+    }
 
     fun published(latestVersion: Long, timing: CmafWindowTiming? = null) {
         require(latestVersion > 0L)

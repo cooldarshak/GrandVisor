@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RollingPublicationVersionTest {
+    @Test fun restoredIncumbentKeepsItsTimingAndSkipsTheSameRejectedOutput() {
+        val gate = RollingPublicationVersion()
+        val incumbent = CmafWindowTiming(1_000_000L, 4_000_000L)
+        gate.published(10L, incumbent)
+        assertTrue(gate.shouldPublish(11L))
+        gate.rolledBack(11L)
+        assertFalse(gate.shouldPublish(10L))
+        assertFalse(gate.shouldPublish(11L))
+        assertTrue(gate.shouldPublish(12L))
+        assertSame(incumbent, gate.installedTiming)
+    }
+
     @Test fun liveProbeIsSingleUseAndOnlyNewUnpublishedMediaCanAccelerateOnce() {
         val gate=RollingPublicationVersion()
         assertTrue(gate.claimFirstLookup())

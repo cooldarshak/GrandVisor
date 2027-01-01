@@ -3751,13 +3751,14 @@ class FeedPlayer(
                     } ?: false
                     check(timelineQualified) { "Replacement atlas timeline was not qualified" }
                 } catch (failure: Throwable) {
+                    var incumbentRestored = false
                     if (playerOrNull === owner && protectedLiveDashSource === installed &&
                         installedComposedSource === prepared.mediaSource && !remotePlaybackSuspended) {
                         protectedLiveDashSource = previous
                         firstFrameRendered = false
                         sceneCodecCorrelation.atlasFence.install(priorFence)
-                        val restored = rollbackMediaSource(boundary, prior, failure)
-                        if (restored) {
+                        incumbentRestored = rollbackMediaSource(boundary, prior, failure)
+                        if (incumbentRestored) {
                             try { setSpeed(priorSpeed) }
                             catch (restore: Throwable) { if (restore !== failure) failure.addSuppressed(restore) }
                         } else {
@@ -3773,6 +3774,9 @@ class FeedPlayer(
                         try { previous.release() }
                         catch (retire: Throwable) { if (retire !== failure) failure.addSuppressed(retire) }
                     }
+                    if (incumbentRestored && failure is Exception &&
+                        failure !is kotlinx.coroutines.CancellationException)
+                        throw app.grandvisor.scene.RollingAtlasPreviousSourceRestored(failure)
                     throw failure
                 }
                 try { onInstalled() } finally { previous.release() }
@@ -3780,6 +3784,8 @@ class FeedPlayer(
         } catch (failure: kotlinx.coroutines.CancellationException) {
             throw failure
         } catch (failure: app.grandvisor.scene.RollingAtlasWindowNotReady) {
+            throw failure
+        } catch (failure: app.grandvisor.scene.RollingAtlasPreviousSourceRestored) {
             throw failure
         } catch (failure: Exception) {
             throw app.grandvisor.scene.RollingAtlasReplacementRequired(failure)
