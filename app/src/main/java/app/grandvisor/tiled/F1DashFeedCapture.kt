@@ -494,6 +494,7 @@ internal class F1DashFeedCapture(
         require(feeds.size == aligned.size)
         val owned = arrayOfNulls<ByteArray>(feeds.size)
         val reports = arrayOfNulls<CmafBoxInspector.Report>(feeds.size)
+        val inspectedBeforeEnd = BooleanArray(feeds.size)
         val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
         val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(feeds.size)
         val reusedSources = BooleanArray(feeds.size)
@@ -566,13 +567,31 @@ internal class F1DashFeedCapture(
                         val retained = runInterruptible {
                             key?.let { rollingSources?.read(it) }?.also { owned[index] = it.bytes }
                         }
+                        var inspected: Triple<ByteArray, InitState, CmafBoxInspector.Report>? = null
                         fun freshRead() {
+                            inspected = null
                             if (!initializationVerified.get()) mediaReadStartedBeforeInitialization.set(true)
                             val range = feed.index.getSegmentUrl(aligned[index].number)
                             val request = DashUtil.buildDataSpec(feed.representation, feed.baseUrl, range, 0, emptyMap())
+                            val inspectBeforeEnd: ((ByteArray, Int) -> Unit)? = if (prefix == null) null else { bytes, committed ->
+                                prefix(bytes, committed)
+                                // Only the full bounded array may be inspected. The
+                                // result remains private until the ordinary EOF probe
+                                // and exact initialization/array identity checks pass.
+                                if (committed == bytes.size && inspected == null && initializationVerified.get()) {
+                                    val initState = initializationByLabel[feed.feed.label]
+                                    if (initState != null && inspectors.tryAcquire()) {
+                                        try {
+                                            inspected = Triple(bytes, initState, inspectAlignedDashBody(bytes, initState))
+                                        } finally {
+                                            inspectors.release()
+                                        }
+                                    }
+                                }
+                            }
                             val response = reader.read(request, MAX_MEDIA_FRAGMENT_BYTES, verifyEnd = true,
                                 cacheMetadata = key != null, validateContainerFraming = true,
-                                programmeSegmentGroup = archive, protectedPrefix = prefix)
+                                programmeSegmentGroup = archive, protectedPrefix = inspectBeforeEnd)
                             owned[index] = response.bytes
                             if (response.bytes.size < 8)
                                 throw PermanentCaptureException("${feed.feed.label}: media fragment is too small to contain a CMAF box")
@@ -601,11 +620,17 @@ internal class F1DashFeedCapture(
                             handoffBodies[index] = RollingSourceHistory.Body(fetched.bytes,
                                 requireNotNull(sourceInit.rollingId), fetched.expiresAtMs)
                         }
-                        if (early) inspectors.withPermit {
-                            runInterruptible {
-                                val init=initializationByLabel[feed.feed.label]
-                                    ?: throw PermanentCaptureException("Source initialization was not captured")
-                                reports[index]=CmafBoxInspector.inspect(requireNotNull(owned[index]),init.report)
+                        if (early) {
+                            inspected?.let { (bytes, initState, report) ->
+                                if (bytes === owned[index] && initState === sourceInit) {
+                                    reports[index] = report
+                                    inspectedBeforeEnd[index] = true
+                                }
+                            }
+                            if (reports[index] == null) inspectors.withPermit {
+                                runInterruptible {
+                                    reports[index] = inspectAlignedDashBody(requireNotNull(owned[index]), sourceInit)
+                                }
                             }
                             currentTransaction.get()?.let { verified -> withContext(compositionDispatcher) {
                                 verified.prepare(ProtectedHevcLiveComposition.AlignedMedia(
@@ -656,6 +681,7 @@ internal class F1DashFeedCapture(
                 "archive=$archive ioParallel=true initReadOverlap=${mediaReadStartedBeforeInitialization.get()} " +
                 "compositionWorker=BELOW_UI_PRIORITY " +
                 "fetchMs=$fetchMs composeMs=$composeMs retainedSources=${reusedSources.count { it }} " +
+                "inspectedBeforeEof=${inspectedBeforeEnd.count { it }} " +
                 "sourceBytes=${owned.sumOf { it?.size?.toLong() ?: 0L }}")
             return labels
         } finally {
@@ -666,6 +692,9 @@ internal class F1DashFeedCapture(
             }
         }
     }
+
+    private fun inspectAlignedDashBody(bytes: ByteArray, init: InitState): CmafBoxInspector.Report =
+        CmafBoxInspector.inspect(bytes, init.report)
 
     /** Defensive copy of the selected DASH representation's Widevine initialization data. */
     fun widevinePssh(): ByteArray? = latestWidevinePssh?.copyOf()

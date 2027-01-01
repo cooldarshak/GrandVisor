@@ -458,6 +458,30 @@ class CmafHttpReaderTest {
         assertArrayEquals(original, response.bytes)
     }
 
+    @Test fun completeProtectedBodyIsAvailableToThePlannerBeforeTheEofProbe() {
+        val media = declaredMedia()
+        var completePrefix: ByteArray? = null
+        var probed = false
+        val httpReader = CmafHttpReader(DataSource.Factory {
+            val source = BytesSource(media, media.size.toLong())
+            object : DataSource by source {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (offset == 0 && length == 1) {
+                        assertArrayEquals(media, completePrefix)
+                        probed = true
+                    }
+                    return source.read(buffer, offset, length)
+                }
+            }
+        })
+        val response = httpReader.read(DataSpec.Builder().setUri(uri).build(), media.size, verifyEnd = true,
+            validateContainerFraming = true, protectedPrefix = { bytes, committed ->
+                if (committed == bytes.size) completePrefix = bytes
+            })
+        assertTrue(probed)
+        assertSame(completePrefix, response.bytes)
+    }
+
     @Test fun trailingBoxRejectsProvisionalIdentityWithoutLosingBytes(){
         val original=declaredMedia()+boxHeader(8,"free")
         var owner:ByteArray?=null

@@ -2518,9 +2518,11 @@ class ProductionWiringTests(unittest.TestCase):
                                 aligned.index("if (retained == null) runInterruptible { freshRead() }"))
                 self.assertLess(aligned.index("if (retained == null) runInterruptible { freshRead() }"),
                                 aligned.index("init?.await()"))
-                self.assertLess(aligned.index("init?.await()"),aligned.index("CmafBoxInspector.inspect("))
-                self.assertLess(aligned.index("CmafBoxInspector.inspect("),
+                self.assertIn("committed == bytes.size && inspected == null && initializationVerified.get()", aligned)
+                self.assertIn("bytes === owned[index] && initState === sourceInit", aligned)
+                self.assertLess(aligned.index("init?.await()"),
                                 aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
+                self.assertIn("CmafBoxInspector.inspect(bytes, init.report)", aligned)
                 self.assertIn("if (transaction != null) transaction.commit(alignedMedia)",aligned)
             self.assertIn("try { earlyGroup?.close() }",capture)
         hls=contents(prefix+"F1HlsFeedCapture.kt")
