@@ -15457,9 +15457,16 @@ class AppState(
                 val survivors = app.grandvisor.tiled.ArchiveCameraChange.rollingSurvivors(
                     tiles.map { it.id },retiring,protectedCompositionHost?.id,protectedCompositionAudioMaster?.id,successor?.id)
                 if (survivors != null) {
+                    val publication = if (successor == null) captureRollingCameraPublication(tiles.filterNot(freed::contains))
+                        ?.takeIf { it === requestedPublication } else null
+                    if (successor == null && publication == null) {
+                        message = "The current cameras are still playing. Retry the camera change."
+                        return@taskWithJob
+                    }
                     if (!selectionTransitions.accept(transition)) return@taskWithJob
                     playbackWork.cancelRetry()
-                    startRollingArchiveSingleDecoderComposition(contentId,0,actionTrace?.id,retiring,transition,successor?.id)
+                    startRollingArchiveSingleDecoderComposition(contentId,0,actionTrace?.id,retiring,transition,
+                        successor?.id, removalPublication = publication)
                     return@taskWithJob
                 }
             }
@@ -18116,6 +18123,7 @@ class AppState(
         directorEdit: ProtectedDirectorEdit? = null, retainedOutput: ProtectedPlaybackOutput? = null,
         qualityRefresh:Boolean = false,
         wirelessHandoff: ExternalArchiveHandoff? = null,
+        removalPublication: CameraPublication? = null,
         positionedLiveClock: app.grandvisor.cast.CastLiveProgrammeClock? = composedLiveProgrammeClock) {
         // Rolling captures can outlive the tap by hours. Keep only its ID.
         fun activeTrace() = selectionTrace?.takeIf { it.id == traceId && it.contentId == contentId }
@@ -18135,6 +18143,8 @@ class AppState(
         if (directorEdit != null && (localPublication !== directorEdit.publication || !directorEdit.admission.canStart() ||
                 selectionTransitions.currentEpoch() != directorEdit.epoch)) return
         if (pendingRemoval) {
+            if (directorEdit == null && successorId == null &&
+                (removalPublication == null || localPublication !== removalPublication)) return
             if (selectionTransitions.authority().epoch != removalEpoch) return
             val installed = tiles.map { it.id }
             val survivors = if (directorEdit != null && successorId == null)
@@ -18361,14 +18371,18 @@ class AppState(
                 capture.inheritRollingSources(previous, retained)
             }
         val overlapsInstalled = overlap && playbackWork.canRefreshInstalled()
+        if (removalPublication != null && !overlapsInstalled) {
+            message = "The current cameras are still playing. Retry the camera change."
+            return
+        }
         val captureTicket=playbackWork.prepareCapture(capture,refreshInstalled=overlap) {
             ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
         }
         if(!playbackWork.ownsCapture(captureTicket))return
         var directorArmed = false
         val protectedEditRequest = localPublication?.request?.takeIf {
-            directorEdit != null || additive && overlapsInstalled &&
-                !wirelessPreparation && !castingActive && !castPlaybackHandedOff
+            directorEdit != null || removalPublication != null ||
+                additive && overlapsInstalled && !wirelessPreparation && !castingActive && !castPlaybackHandedOff
         }
         var retainedInstallAttempted = false
         val retainUntilInstall = directorEdit != null || qualityRefresh || protectedEditRequest != null

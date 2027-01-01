@@ -4672,7 +4672,7 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertLess(ownership, preflight)
             self.assertLess(preflight, publish)
 
-        self.assertIn("directorEdit != null || additive && overlapsInstalled", sender)
+        self.assertIn("directorEdit != null || removalPublication != null ||", sender)
         self.assertIn("val protectedEditRequest = localPublication?.request?.takeIf { overlap }", sender)
 
     def test_protected_director_edit_requires_an_owned_request_before_capture(self):
@@ -4695,6 +4695,23 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(addition.index("val requestedPublication = cameraBinding"),
                         addition.index("val publication = requestedPublication?.takeIf"))
         self.assertIn("cameraBinding === it && it.request.current()", addition)
+
+    def test_protected_manual_removal_keeps_the_original_coordinator_request(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        picker = sender.split("internal fun applyPickedFeedBatch(", 1)[1]
+        entry = picker.index("val requestedPublication = cameraBinding")
+        binding = picker.index("captureRollingCameraPublication(tiles.filterNot(freed::contains))")
+        self.assertLess(entry, binding)
+        self.assertIn("?.takeIf { it === requestedPublication }", picker[binding:binding+220])
+        self.assertLess(picker.index("successor == null && publication == null", binding),
+                        picker.index("removalPublication = publication", binding))
+        replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1]
+        self.assertLess(replay.index("localPublication !== removalPublication"),
+                        replay.index("playbackWork.prepareCapture("))
+        self.assertLess(replay.index("removalPublication != null && !overlapsInstalled"),
+                        replay.index("playbackWork.prepareCapture("))
+        self.assertIn("directorEdit != null || removalPublication != null ||", replay)
+        self.assertIn("protectedEditRequest.readWhileCurrent", replay)
 
     def test_local_protected_preflight_prioritizes_the_retained_programme_and_incoming_lanes(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
