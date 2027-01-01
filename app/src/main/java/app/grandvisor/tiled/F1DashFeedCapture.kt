@@ -229,7 +229,8 @@ internal class F1DashFeedCapture(
      */
     suspend fun captureNext(group: String, feeds: List<Feed>,
                             published: List<RollingFeedPreparation> = emptyList(),
-                            prerequisiteLanes: Set<Int> = emptySet()): Snapshot = withContext(Dispatchers.IO) {
+                            prerequisiteLanes: Set<Int> = emptySet(),
+                            openedOffer: PublishedFeedRead? = null): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
             "Live protected HEVC composition supports two to eight selected feeds"
@@ -240,7 +241,7 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            withSelected(group, feeds, null, published, prerequisiteLanes = prerequisiteLanes) { selectedWithIndexes, awaitInitialization ->
+            withSelected(group, feeds, null, published, prerequisiteLanes = prerequisiteLanes, openedOffer = openedOffer) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item -> publishedCandidates(item, recentSegments(item)) }
                 val aligned = findNewestAligned(candidates = candidateWindows, afterUs = lastCapturedSegmentStartUs)
@@ -310,7 +311,9 @@ internal class F1DashFeedCapture(
         playbackPositionMs: Long,
         published: List<RollingFeedPreparation> = emptyList(),
         prerequisiteLanes: Set<Int> = emptySet(),
-    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, published, prerequisiteLanes = prerequisiteLanes)
+        openedOffer: PublishedFeedRead? = null,
+    ): Snapshot = captureArchive(group, feeds, playbackPositionMs, published, prerequisiteLanes = prerequisiteLanes,
+        openedOffer = openedOffer)
 
     internal suspend fun captureFiniteSuccessor(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, exactStartUs: Long?,
@@ -326,6 +329,7 @@ internal class F1DashFeedCapture(
         group: String, feeds: List<Feed>, playbackPositionMs: Long, published: List<RollingFeedPreparation>,
         successor: SuccessorIndex? = null, exactStartUs: Long? = null,
         prerequisiteLanes: Set<Int> = emptySet(),
+        openedOffer: PublishedFeedRead? = null,
     ): Snapshot = withContext(Dispatchers.IO) {
         require(group.isNotBlank()) { "Composition group is required" }
         require(feeds.size in 2..8) {
@@ -338,7 +342,7 @@ internal class F1DashFeedCapture(
         }
 
         try {
-            withSelected(group, feeds, playbackPositionMs, published, successor, prerequisiteLanes) { selectedWithIndexes, awaitInitialization ->
+            withSelected(group, feeds, playbackPositionMs, published, successor, prerequisiteLanes, openedOffer) { selectedWithIndexes, awaitInitialization ->
                 val chosenSize = selectedWithIndexes.first().representation.format.let { it.width to it.height }
                 val candidateWindows = selectedWithIndexes.map { item ->
                     val candidates = publishedCandidates(item, archiveSegmentsNearPosition(item, playbackPositionMs),
@@ -831,6 +835,7 @@ internal class F1DashFeedCapture(
         group: String, feeds: List<Feed>, positionMs: Long?, published: List<RollingFeedPreparation>,
         successor: SuccessorIndex? = null,
         prerequisiteLanes: Set<Int>,
+        openedOffer: PublishedFeedRead?,
         capture: suspend (List<LoadedFeed>, suspend () -> Unit) -> Result,
     ): Result = coroutineScope {
         val caps = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
@@ -838,7 +843,9 @@ internal class F1DashFeedCapture(
             throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumVideoHeight}p")
         val priority = prerequisiteLanes.ifEmpty { app.grandvisor.CameraDemand.rollingBatch(feeds.size) }
         suspend fun source(feed: Feed): LoadedFeed {
-            val item = takePublished(feed, positionMs, published) ?: loadFeed(feed, positionMs)
+            val item = takePublished(feed, positionMs, published)
+                ?: openedOffer?.invoke(feed, ManifestProtocol.DASH)?.use { takePublished(feed, positionMs, listOf(it)) }
+                ?: loadFeed(feed, positionMs)
             if (successor == null) return item
             val origin = successor.publicationOriginMs
             if (origin != null) {

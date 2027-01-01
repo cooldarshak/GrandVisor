@@ -459,7 +459,11 @@ class F1DashFeedCaptureTest {
         }
     }
 
-    private suspend fun assertMediaOverlapsInit(replay: Boolean, successor: Boolean = false) {
+    @Test fun laneOwnedDashOffersAreConsumedBeforeInitAndMediaValidation() = runBlocking<Unit> {
+        assertMediaOverlapsInit(replay = true, laneOwned = true)
+    }
+
+    private suspend fun assertMediaOverlapsInit(replay: Boolean, successor: Boolean = false, laneOwned: Boolean = false) {
         val start = java.time.Instant.now().minusSeconds(60)
         val presentation = if (replay) "type=\"static\" mediaPresentationDuration=\"PT12S\""
             else "type=\"dynamic\" availabilityStartTime=\"$start\" minimumUpdatePeriod=\"PT1S\""
@@ -517,9 +521,18 @@ class F1DashFeedCaptureTest {
             val selected = (1..5).map { F1DashFeedCapture.Feed("channel-$it", "https://example.test/f$it.mpd") }
             if (replay && !successor)
                 selected.forEach { published += requireNotNull(capture.preparePublishedFeed(it, replay = true)) }
+            val opened: PublishedFeedRead? = if (laneOwned) {
+                val byFeed = selected.zip(published).toMap()
+                val claim: PublishedFeedRead = { feed, protocol ->
+                    assertEquals(ManifestProtocol.DASH, protocol)
+                    byFeed.getValue(feed)
+                }
+                claim
+            } else null
             val snapshot = when {
                 successor && replay -> capture.captureFiniteSuccessor(group, selected, 10_000, 10_000_000L)
                 successor -> capture.capturePublishedSuccessor(group, selected, 10_000, 10_000_000L, start.toEpochMilli())
+                laneOwned -> capture.captureAtPosition(group, selected, 10_000, openedOffer = opened)
                 replay -> capture.captureAtPosition(group, selected, 10_000, published)
                 else -> capture.captureNext(group, selected)
             }

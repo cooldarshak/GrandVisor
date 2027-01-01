@@ -3,6 +3,7 @@ package app.grandvisor.tiled
 import app.grandvisor.DefaultNetworkEpoch
 import app.grandvisor.DefaultNetworkEpochReducer
 import app.grandvisor.CameraDecision
+import app.grandvisor.ManifestProtocol
 import app.grandvisor.PickerWarmSelectionPolicy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
@@ -19,6 +20,8 @@ internal interface RollingFeedPreparation : AutoCloseable {
     val window: PublishedMediaWindow
     fun reusable(nowMs:Long):Boolean
 }
+
+internal typealias PublishedFeedRead = suspend (F1DashFeedCapture.Feed, ManifestProtocol) -> RollingFeedPreparation?
 
 /** An overlap measured against an incumbent, tied to the original single-use
  * probe. A new shortlist cannot refresh its time window or substitute a probe. */
@@ -184,6 +187,7 @@ internal class PublishedReadPool(limit: Int,
 
     private class Flight(var target: F1DashFeedCapture.Feed, private val originalOrder: Long) {
         lateinit var job: Job
+        var opened = false
         var completed: RollingFeedPreparation? = null
         val waiters = mutableListOf<Long>()
         fun order(): Long = minOf(originalOrder,waiters.minOrNull() ?: originalOrder)
@@ -211,6 +215,26 @@ internal class PublishedReadPool(limit: Int,
         if (probe.reusable(now)) return probe
         probe.close()
         return null
+    }
+
+    /** A foreground lane can adopt an active read without queueing behind a
+     * forecast that has yet to obtain a permit. Neither deadline is renewed. */
+    suspend fun takeOpened(feed: F1DashFeedCapture.Feed, budgetMs: Long,
+                          current: () -> Boolean): RollingFeedPreparation? {
+        if (!current()) return null
+        val started = nowMs()
+        takeReady(feed, started)?.let { return it }
+        if (budgetMs <= 0 || closed) return null
+        val key = identity(feed)
+        if (retained?.containsKey(key) != true) return null
+        val flight = pending[key]?.takeIf { it.opened } ?: return null
+        return withTimeoutOrNull(budgetMs) {
+            flight.job.join()
+            val now = nowMs()
+            if (!current() || remaining(started, budgetMs, now) == 0L ||
+                ready[flight.target] !== flight.completed || flight.completed == null) null
+            else takeReady(feed, now)
+        }
     }
 
     // A busy looper can delay both LAZY dispatch and timeout delivery. The
@@ -293,6 +317,7 @@ internal class PublishedReadPool(limit: Int,
                                 if (closed || pending[key] !== fresh ||
                                     remaining(registered, budgetMs, nowMs()) == 0L) return@withTimeoutOrNull false
                                 if (programmeBusy?.invoke() != true) {
+                                    fresh.opened = true
                                     result = load()
                                     dispatched = true
                                 }

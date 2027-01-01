@@ -19,6 +19,81 @@ class RollingFeedPreparationTest {
     private fun staged(responseExpiry: Long = 2_500, snapshot: DefaultNetworkEpochReducer.Snapshot = network) =
         RollingFeedHandoff(programme, authority, snapshot, 1_000, responseExpiry, window, body)
 
+    @Test fun playbackClaimsAnExactOpenedReadOnceWithoutWaitingForAQueuedForecast() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val owner = this
+        val opened = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val offer = object : RollingFeedPreparation {
+            override val window = this@RollingFeedPreparationTest.window
+            override fun reusable(nowMs: Long) = true
+            override fun close() = Unit
+        }
+        val queued = programme.copy(preferredHeight = 720)
+        pool.retain(listOf(programme, queued), 1_000L)
+        val producer = async {
+            pool.acquire(owner, programme, 2_500L) {
+                opened.complete(Unit)
+                release.await()
+                offer
+            }
+        }
+        withTimeout(1_000L) { opened.await() }
+        val queuedProducer = async(start = CoroutineStart.UNDISPATCHED) {
+            pool.acquire(owner, queued, 2_500L) { null }
+        }
+        try {
+            assertNull(pool.takeOpened(queued, 700L) { true })
+            assertNull(pool.takeOpened(programme.copy(alternativeManifestUrls = emptyList()), 700L) { true })
+            var retired = false
+            val stale = async(start = CoroutineStart.UNDISPATCHED) { pool.takeOpened(programme, 700L) { !retired } }
+            val current = async(start = CoroutineStart.UNDISPATCHED) {
+                pool.takeOpened(programme.copy(label = "new slot"), 700L) { true }
+            }
+            assertFalse(current.isCompleted)
+            retired = true
+            release.complete(Unit)
+            assertNull(stale.await())
+            assertSame(offer, current.await())
+            assertNull(pool.takeOpened(programme, 700L) { true })
+            joinAll(producer, queuedProducer)
+        } finally {
+            release.complete(Unit)
+            pool.close()
+        }
+    }
+
+    @Test fun shortPlaybackDeadlineLeavesTheOriginalReadReusable() = runBlocking<Unit> {
+        val pool = PublishedReadPool(1) { 1_000L }
+        val owner = this
+        val opened = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val offer = object : RollingFeedPreparation {
+            override val window = this@RollingFeedPreparationTest.window
+            override fun reusable(nowMs: Long) = true
+            override fun close() = Unit
+        }
+        pool.retain(listOf(programme), 1_000L)
+        val producer = async {
+            pool.acquire(owner, programme, 2_500L) {
+                opened.complete(Unit)
+                release.await()
+                offer
+            }
+        }
+        try {
+            withTimeout(1_000L) { opened.await() }
+            assertNull(pool.takeOpened(programme, 10L) { true })
+            assertFalse(producer.isCompleted)
+            release.complete(Unit)
+            assertSame(window, producer.await())
+            assertSame(offer, pool.takeReady(programme, 1_000L))
+        } finally {
+            release.complete(Unit)
+            pool.close()
+        }
+    }
+
     @Test fun foregroundTakesOnlyACompletedExactForecastWithinItsOriginalLifetime() = runBlocking<Unit> {
         val pool = PublishedReadPool(1) { 1_000L }
         val started = CompletableDeferred<Unit>()

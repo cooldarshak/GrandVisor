@@ -4645,6 +4645,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("CameraDemand.rollingEditPrerequisites(previousScene.sourceLabels, labels, programme, localPublication?.request)", live)
         self.assertIn("prerequisiteLanes = if (composedPlaybackStarted) emptySet() else localPrerequisites", live)
         self.assertIn("prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes", replay)
+        self.assertIn("openedLocalPublishedFeed(localPublication?.request, feeds, prerequisiteLanes)", replay)
+        self.assertIn("openedLocalPublishedFeed(localPublication?.request, feeds, localPrerequisites)", live)
+        adoption = sender.split("private fun openedLocalPublishedFeed(", 1)[1].split(
+            "private fun clearPublishedPreparation(", 1)[0]
+        self.assertIn("request.deadline - System.nanoTime()", adoption)
+        self.assertIn("publishedFeedHandoff === handoff && request.current() && handoff.authorized()", adoption)
         capture = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
         self.assertIn("priority = mediaPriority.ifEmpty { urgentLanes }", capture)
         self.assertIn("prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority", capture)

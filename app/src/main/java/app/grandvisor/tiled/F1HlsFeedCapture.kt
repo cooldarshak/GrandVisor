@@ -2200,7 +2200,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                   allowGrowing: Boolean = false,
                                   published: List<RollingFeedPreparation> = emptyList(),
                                   prerequisiteLanes: Set<Int> = emptySet(),
-                                  mediaPriority: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+                                  mediaPriority: Set<Int> = emptySet(),
+                                  openedOffer: PublishedFeedRead? = null): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
         var format: Format? = null
         var stage = "source-manifests"
         val startedMs = android.os.SystemClock.elapsedRealtime()
@@ -2231,17 +2232,23 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     Math.addExact(growingReference.startUs / 1000L, positionMs)
                 else -> null
             }
-            val adopted = if (published.isNotEmpty())
-                feeds.map { feed -> takePublished(feed, utc, published)?.takeIf { prepared ->
+            fun adopt(feed: F1DashFeedCapture.Feed, candidates: List<RollingFeedPreparation>) =
+                takePublished(feed, utc, candidates)?.takeIf { prepared ->
                     if (live) !prepared.playlist.hasEndTag else prepared.playlist.hasEndTag || allowGrowing && utc != null
                 }?.also { prepared ->
-                    // A second poll may otherwise reopen a slow sibling on the
-                    // foreground path. Retain only this authorized ladder, never
-                    // a live playlist, and keep the original handoff deadline.
+                    // Retain the authorized ladder with the original expiry.
                     offers[feed.label] = Ladder(feed, prepared.offers,
                         transientSibling = prepared.transientSibling,
                         handoffExpiryMs = prepared.expiryMs, handoffEpoch = prepared.epoch)
-                } } else emptyList()
+                }
+            val adopted = feeds.map { adopt(it, published) }.toTypedArray()
+            val checked = BooleanArray(feeds.size)
+            suspend fun joinOpenedOffer(index: Int) {
+                if (openedOffer == null || checked[index] || adopted[index] != null) return
+                checked[index] = true
+                val feed = feeds[index]
+                adopted[index] = openedOffer(feed, ManifestProtocol.HLS)?.use { adopt(feed, listOf(it)) }
+            }
             // A slow neighbouring camera can outlive an adopted master's lease.
             // Check at consumption and again at the alignment barrier. Refit
             // the full common ladder once, before reading any init or fragment.
@@ -2269,6 +2276,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // cross-feed barrier for common quality and for segment alignment.
                 stage = "source-manifests"
                 val independent = if (individual) mapArchiveFeedsBounded(feeds.indices.toList(), priority = metadataPriority) { index ->
+                    joinOpenedOffer(index)
                     val offers = runInterruptible { ladder(index) }
                     val offer = chooseIndividual(listOf(offers), heights, maximumHeight, minimumCaptureHeight).single()
                     offer to runInterruptible { playlist(index, offer) }
@@ -2280,6 +2288,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 val resolved = arrayOfNulls<Pair<Offer,HlsMediaPlaylist>>(feeds.size)
                 val selected = independent?.map { it.first } ?: run {
                     val ladders = mapArchiveFeedsBounded(feeds.indices.toList(), priority = metadataPriority) { index ->
+                        joinOpenedOffer(index)
                         runInterruptible {
                             val ladder = ladder(index)
                             ladder.singleOrNull()?.takeIf { it.master != null && it.uri.scheme == "https" }?.let {

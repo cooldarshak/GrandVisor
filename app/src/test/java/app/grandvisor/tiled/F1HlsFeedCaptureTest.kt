@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import app.grandvisor.ManifestProtocol
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -1238,6 +1239,53 @@ class F1HlsFeedCaptureTest {
                 prepared.close()
                 apply.reset()
             }
+        }
+    }
+
+    @Test fun rollingHlsJoinsAnOpenedOfferWhileTheProgrammeManifestContinues() = runBlocking<Unit> {
+        val sources = feeds(2)
+        val net = Network(network(2).files, mapOf("Cache-Control" to listOf("max-age=8")))
+        val authority = RollingFeedAuthority("ua", "account", "offer", net.factory) {
+            app.grandvisor.DefaultNetworkEpochReducer.Snapshot(1, true, 7)
+        }
+        val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        net.beforeOpen = { spec ->
+            when (spec.uri.toString()) {
+                sources[1].manifestUrl -> {
+                    opened.complete(Unit)
+                    check(release.await(4, java.util.concurrent.TimeUnit.SECONDS))
+                }
+                sources[0].manifestUrl -> release.countDown()
+            }
+        }
+        val owner = this
+        val pool = PublishedReadPool(1)
+        pool.retain(sources, android.os.SystemClock.elapsedRealtime())
+        val probe = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
+        val capture = F1HlsFeedCapture(net.factory, rollingAuthority = authority)
+        val producer = async {
+            pool.acquire(owner, sources[1], 4_000L) { probe.preparePublishedFeed(sources[1], replay = true) }
+        }
+        try {
+            kotlinx.coroutines.withTimeout(4_000L) { opened.await() }
+            val snapshot = capture.captureAtPosition("joined-rolling", sources, 100,
+                openedOffer = { feed, protocol ->
+                    assertEquals(app.grandvisor.ManifestProtocol.HLS, protocol)
+                    kotlinx.coroutines.withContext(owner.coroutineContext.minusKey(kotlinx.coroutines.Job)) {
+                        pool.takeOpened(feed, 4_000L) { true }
+                    }
+                })
+            assertNull(snapshot.detail, snapshot.failure)
+            assertEquals(2, snapshot.capturedFeeds)
+            assertEquals(1, net.requested.count { it == sources[1].manifestUrl })
+            producer.await()
+        } finally {
+            release.countDown()
+            producer.cancelAndJoin()
+            pool.close()
+            probe.reset()
+            capture.reset()
         }
     }
 

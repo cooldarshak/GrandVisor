@@ -18297,15 +18297,18 @@ class AppState(
         }
         var claimedPublishedFeeds = false
         suspend fun captureProgramme(positionMs: Long, prerequisiteLanes: Set<Int> = emptySet()): F1DashFeedCapture.Snapshot {
-            val probes = if (claimedPublishedFeeds) emptyList()
-                else takePublishedFeeds(contentId, feeds, receiver = false)?.probes.orEmpty()
+            val firstLookup = !claimedPublishedFeeds
             claimedPublishedFeeds = true
+            val probes = if (firstLookup) takePublishedFeeds(contentId, feeds, receiver = false)?.probes.orEmpty()
+                else emptyList()
+            val openedOffer = if (firstLookup) openedLocalPublishedFeed(localPublication?.request, feeds, prerequisiteLanes)
+                else null
             try {
                 return if (liveProgrammeClock == null) capture.captureAtPosition(group, feeds, positionMs,
                     growingReference = growingReference(), allowGrowing = true, published = probes,
-                    prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes)
+                    prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes, openedOffer = openedOffer)
                 else capture.captureLiveProgramme(group, feeds, liveProgrammeClock, positionMs, published = probes,
-                    prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes)
+                    prerequisiteLanes = prerequisiteLanes, mediaPriority = prerequisiteLanes, openedOffer = openedOffer)
             } finally {
                 probes.forEach { it.close() }
             }
@@ -19963,16 +19966,18 @@ class AppState(
                 // A live edit can already own a short-lived, authorised
                 // manifest. The capture still validates each offer and
                 // requires a common published segment on the receiver clock.
-                val probes = if (publication.claimFirstLookup())
-                    takePublishedFeeds(contentId,feeds,receiver=false)?.probes.orEmpty() else emptyList()
                 val alternate = cropProducer
+                val firstLookup = alternate == null && publication.claimFirstLookup()
+                val probes = if (firstLookup) takePublishedFeeds(contentId, feeds, receiver = false)?.probes.orEmpty()
+                    else emptyList()
                 val writerGroup = alternate?.group ?: group
                 val snapshot = try {
                     if (alternate == null) {
                         if (directorPreparation != null && !composedPlaybackStarted && directorEdit?.committed == false)
                             directorPreparation.readWhileCurrent {
-                                capture.captureNext(group, feeds, published = probes,
-                                    prerequisiteLanes = localPrerequisites)
+                                capture.captureNext(group, feeds, published = probes, prerequisiteLanes = localPrerequisites,
+                                    openedOffer = if (firstLookup)
+                                        openedLocalPublishedFeed(localPublication?.request, feeds, localPrerequisites) else null)
                             }
                         else {
                             capture.captureNext(group, feeds, published = probes,
@@ -25321,6 +25326,30 @@ class AppState(
         val probes = feeds.mapNotNull { prepared.pool.takeReady(it, now) }
         if (probes.isEmpty()) return null
         return PublishedFeedClaim(prepared.transport, probes)
+    }
+
+    private fun openedLocalPublishedFeed(request: CameraDecision.Request?, feeds: List<F1DashFeedCapture.Feed>,
+                                         lanes: Set<Int>): app.grandvisor.tiled.PublishedFeedRead? {
+        if (request == null || lanes.isEmpty() || !request.current() || castingActive || castPlaybackHandedOff) return null
+        val handoff = publishedFeedHandoff?.takeIf {
+            it.content == request.content && !it.receiver && it.authorized()
+        } ?: return null
+        val selected = lanes.map { feeds[it] }.toSet()
+        return read@{ feed, protocol ->
+            if (feed !in selected || ManifestProtocol.fromUrl(feed.manifestUrl) != protocol) return@read null
+            var claimed: app.grandvisor.tiled.RollingFeedPreparation? = null
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    val leftMs = (request.deadline - System.nanoTime()).coerceAtLeast(0L) / 1_000_000L
+                    claimed = handoff.pool.takeOpened(feed, leftMs) {
+                        publishedFeedHandoff === handoff && request.current() && handoff.authorized()
+                    }
+                }
+                claimed.also { claimed = null }
+            } finally {
+                claimed?.close()
+            }
+        }
     }
 
     private fun clearPublishedPreparation() {
