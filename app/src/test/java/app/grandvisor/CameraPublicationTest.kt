@@ -120,23 +120,26 @@ class CameraPublicationTest {
         val replacement = PairedCameraReplacement(publication,"candidate",3,"4:0,7:1")
         val window = ReceiverProgrammeWindow()
         fun sample(load: String, n: Int, lanes: String) = window.observe(receiver,
-            ReceiverDecoderReceipt(load,0,1,100L+n,1,n,0),100L+n,
+            ReceiverDecoderReceipt(load,9,1,100L+n,1,n,0),100L+n,
             JSONObject().put("ptsUs",n*40_000L).put("decoderSerial",1).put("breaks",0)
+                .put("audible", true).put("dropsAudio", 0).put("sinkErrors", 0).put("trackEvents", 1)
                 .put("sourceRevision",1).put("frameGeneration",1).put("lanes",lanes))
 
         sample("incumbent",1,"4:0,7:1")
         sample("incumbent",2,"4:0,7:1")
-        assertNull(replacement.receive(receiver,7,channels,window,102,signal+100))
+        assertNull(replacement.receive(receiver,7,channels,window,102,signal+100,9))
         sample("candidate",3,"4:0,7:0")
         sample("candidate",4,"4:0,7:0")
-        assertNull(replacement.receive(receiver,7,channels,window,104,signal+200))
+        assertNull(replacement.receive(receiver,7,channels,window,104,signal+200,9))
         sample("candidate",5,"4:0,7:1")
-        assertNull(replacement.receive(receiver,7,channels,window,105,signal+300))
+        assertNull(replacement.receive(receiver,7,channels,window,105,signal+300,9))
         sample("candidate",6,"4:0,7:1")
-        assertNull(replacement.receive(Any(),7,channels,window,106,signal+400))
-        assertNull(replacement.receive(receiver,8,channels,window,106,signal+400))
+        assertNull(replacement.receive(Any(),7,channels,window,106,signal+400,9))
+        assertNull(replacement.receive(receiver,8,channels,window,106,signal+400,9))
         assertEquals(signal+700_000_000L,request.deadline)
-        assertEquals(400L,replacement.receive(receiver,7,channels,window,106,signal+400))
+        assertNull(replacement.receive(receiver,7,channels,window,106,signal+400,0))
+        assertEquals(PairedCameraReplacement.Evidence(400L, true),
+            replacement.receive(receiver,7,channels,window,106,signal+400,9))
         assertFalse(request.current())
     }
 

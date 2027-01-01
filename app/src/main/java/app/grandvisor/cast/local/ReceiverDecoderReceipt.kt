@@ -13,6 +13,7 @@ internal class ReceiverProgrammeWindow {
     private var last: Sample? = null
     private var advancing = false
     private var healthy = false
+    private var audioObserved = false
     private var provenLanes: String? = null
     private var firstDrawAt: Long? = null
 
@@ -20,6 +21,7 @@ internal class ReceiverProgrammeWindow {
         last = null
         advancing = false
         healthy = false
+        audioObserved = false
         provenLanes = null
         firstDrawAt = null
     }
@@ -55,14 +57,19 @@ internal class ReceiverProgrammeWindow {
             provenLanes = sample.lanes
             firstDrawAt = before.at
         }
-        healthy = before.audible && sample.audible && sample.underruns >= 0 && sample.underruns == before.underruns &&
-            sample.errors >= 0 && sample.errors == before.errors && sample.tracks >= 0 && sample.tracks == before.tracks
+        audioObserved = before.audible && sample.audible &&
+            minOf(before.underruns, sample.underruns, before.errors, sample.errors, before.tracks, sample.tracks) >= 0
+        healthy = audioObserved && sample.underruns == before.underruns &&
+            sample.errors == before.errors && sample.tracks == before.tracks
         return before.at
     }
 
     fun matchesScene(lanes: String) = provenLanes == lanes
     fun sceneStart(owner: Any, load: String, epoch: Long, now: Long, lanes: String): Long? =
         firstDrawAt.takeIf { current(owner,load,epoch,now,requireAudio = false) && matchesScene(lanes) }
+
+    fun sceneAudioHealthy(owner: Any, load: String, epoch: Long, now: Long, lanes: String): Boolean? =
+        healthy.takeIf { audioObserved && sceneStart(owner, load, epoch, now, lanes) != null }
 
     fun containsLane(window: Int, source: Int): Boolean {
         val lanes = provenLanes ?: return false

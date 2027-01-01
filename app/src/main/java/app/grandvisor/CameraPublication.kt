@@ -114,12 +114,15 @@ internal class CameraPublication(
  * or two samples from the incumbent load cannot settle the selection. */
 internal class PairedCameraReplacement(val publication: CameraPublication, private val load: String,
                                        private val revision: Long, private val lanes: String) {
+    data class Evidence(val elapsedNs: Long, val audioHealthy: Boolean?)
+
     fun receive(receiver: Any, epoch: Long, selected: List<Channel>,
                 window: app.grandvisor.cast.local.ReceiverProgrammeWindow,
-                atMs: Long, atNs: Long): Long? {
+                atMs: Long, atNs: Long, receiverEpoch: Long): Evidence? {
         val request = publication.request
         if (!publication.matches(request.content, epoch, selected, receiver) ||
-            window.sceneStart(receiver, load, 0L, atMs, lanes) == null) return null
-        return publication.receive(load, revision, atNs)
+            window.sceneStart(receiver, load, receiverEpoch, atMs, lanes) == null) return null
+        val elapsed = publication.receive(load, revision, atNs) ?: return null
+        return Evidence(elapsed, window.sceneAudioHealthy(receiver, load, receiverEpoch, atMs, lanes))
     }
 }

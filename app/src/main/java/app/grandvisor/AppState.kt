@@ -13701,11 +13701,12 @@ class AppState(
             pairedCameraReplacement = null
             return
         }
-        val elapsed = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },draws,atMs,atNs) ?: return
+        val evidence = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },draws,atMs,atNs,castTimingEpoch) ?: return
         pairedCameraReplacement = null
         if (cameraBinding === pending.publication) cameraBinding = null
         if (DiagnosticLogs.recording) logCameraSpan("A11_PAIRED_CAMERA_REPLACEMENT " +
-            "intent=${pending.publication.request.id} elapsedMs=${elapsed / 1_000_000.0} scope=DRAW_INTERVAL")
+            "intent=${pending.publication.request.id} elapsedMs=${evidence.elapsedNs / 1_000_000.0} " +
+                "audioHealthy=${evidence.audioHealthy} scope=DRAW_INTERVAL")
     }
 
     private fun matchingReceiverPublication(googleArchiveLoad: Boolean = false): CameraPublication? {
