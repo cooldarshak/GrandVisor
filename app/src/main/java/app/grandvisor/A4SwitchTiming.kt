@@ -288,7 +288,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
         }
         fun received(count:Int) { if (count > 0) received += count }
         fun finish(bytes: Int?, requestId: Long = 0, admitted: Long = -1, invoked: Long = -1,
-                   opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null) {
+                   opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null,
+                   requestOpenNs: Long = 0L, upstreamInvocationNs: Long = 0L, firstBodyDeliveredNs: Long = 0L) {
             val endNs = now()
             val end = (endNs - startNs).coerceAtLeast(0L) / 1e6
             val item = JSONObject().put("role", role.name).put("group",group).put("lane",lane)
@@ -303,6 +304,14 @@ internal class A4SwitchTiming(private val startNs: Long, private val intent: Lon
                     completedBytes = bytes
                 }
                 item.put("requestId",requestId)
+                if (beginNs <= requestOpenNs && requestOpenNs > 0L && requestOpenNs <= endNs) {
+                    item.put("requestOpenNs",requestOpenNs)
+                    if (upstreamInvocationNs in requestOpenNs..endNs) {
+                        item.put("upstreamInvocationNs",upstreamInvocationNs)
+                        if (firstBodyDeliveredNs in upstreamInvocationNs..endNs)
+                            item.put("firstBodyDeliveredNs",firstBodyDeliveredNs)
+                    }
+                }
                 if (headerWaitNs != null && headerWaitNs >= 0)
                     item.put("requestToResponseHeadersMs",headerWaitNs / 1_000_000.0)
                 if (admitted >= 0) item.put("admissionMs",admitted)

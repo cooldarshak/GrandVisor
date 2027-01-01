@@ -145,18 +145,26 @@ internal object A7PhoneEvidence {
         }
         result.put("bodyHistory",history)
         if (history=="REFETCH") result.put("coldCamera",false)
-        // Read admission and the network invocation can be separated by
-        // scheduling, coalescing or transport slots. Account for both.
-        val began=media.map { it.optDouble("beginMs") }.filter { it.isFinite() && it>=0 }.minOrNull() ?: return
-        result.put("choiceToReadMs",traceDelay+began)
-        val arrivals=media.mapNotNull {
-            val at=it.optDouble("beginMs")
-            val queued=it.optDouble("beforeUpstreamMs")
-            val wait=it.optDouble("upstreamToFirstByteMs")
-            if (at>=0 && queued>=0 && wait>=0 && (at+queued+wait).isFinite())
-                Pair(traceDelay+at+queued,traceDelay+at+queued+wait) else null
+        val traceNs=report.optLong("tapMonotonicNs",-1)
+        if (traceNs <= 0) return
+        fun validBody(read: JSONObject): Long? {
+            if (read.has("source") || read.optBoolean("completed") != true || read.optLong("bytes",0) <= 0) return null
+            val begin=read.optLong("beginNs",-1)
+            val open=read.optLong("requestOpenNs",-1)
+            val invoked=read.optLong("upstreamInvocationNs",-1)
+            val body=read.optLong("firstBodyDeliveredNs",-1)
+            val end=read.optLong("endNs",-1)
+            if (begin < traceNs || open < begin || invoked < open || body < invoked || body > end) return null
+            return body.takeIf { motion == null || traceDelay+(body-traceNs)/1e6 <= motion }
         }
-        val (sent,body)=arrivals.minByOrNull { it.second } ?: return
+        val sampled=media.mapNotNull { read -> validBody(read)?.let { body -> read to body } }
+            .minByOrNull { it.second } ?: return
+        val (read,bodyNs)=sampled
+        val body=traceDelay+(bodyNs-traceNs)/1e6
+        val sent=traceDelay+(read.getLong("upstreamInvocationNs")-traceNs)/1e6
+        result.put("choiceToReadMs",traceDelay+(read.getLong("beginNs")-traceNs)/1e6)
+            .put("transportReadId",read.getLong("requestId"))
+            .put("transportTimingScope","EARLIEST_COMPLETED_INCOMING_READ")
         result.put("choiceToNetworkMs",sent).put("choiceToFirstByteMs",body)
         if (motion!=null && motion>=body) result.put("firstByteToMotionMs",motion-body)
     }

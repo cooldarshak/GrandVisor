@@ -145,35 +145,39 @@ def acquisition(row, report, a7, same, remote):
 
 
 def video_stages(row, reads, start, end):
-    """Earliest body from a completed incoming VIDEO read, for single append operations only.
-    Transport counters have millisecond precision. This does not prove decoder adoption.
-    """
+    """Use one completed incoming video read's monotonic transport marks."""
+    report = row.get("report") or {}
     count = row.get("feedCount")
     if (row.get("operation") not in ("ADD", "DIRECTOR_REPLAY", "DIRECTOR_NATURAL") or
             not ns(count) or not 2 <= count <= 10 or
-            (row.get("report") or {}).get("a7", {}).get("category") != "FRESH_NETWORK"):
+            report.get("a7", {}).get("category") != "FRESH_NETWORK"):
         return {}
-    drivers = [d for d in str(row.get("actualDriver") or "").split(",") if d]
-    if len(drivers) != count - 1 or (row.get("operation") != "ADD" and count != 2):
+    intent = report.get("atIntent")
+    if not isinstance(intent, dict) or intent.get("laneOrderMismatch") is True:
+        return {}
+    lane = intent.get("incomingLane", intent.get("visibleCount"))
+    if (not exact(intent.get("incomingCount"), 1) or not ns(lane) or not 0 < lane < count or
+            ("incomingLane" in intent and not exact(intent.get("incomingMask"), 1 << lane))):
         return {}
     arrivals = []
     for i, read in enumerate(reads):
-        if (read.get("role") != "VIDEO" or not exact(read.get("lane"), count - 1) or
-                read.get("completed") is not True or not exceeds(read, "requestId") or not exceeds(read, "bytes")):
+        if (read.get("role") != "VIDEO" or not exact(read.get("lane"), lane) or "source" in read or
+                read.get("completed") is not True or not exceeds(read, "requestId") or
+                not exceeds(read, "bytes")):
             continue
         begin, finish = read.get("beginNs"), read.get("endNs")
-        queued, wait = read.get("beforeUpstreamMs"), read.get("upstreamToFirstByteMs")
-        if not all(map(ns, (begin, finish, queued, wait))):
-            continue
-        sent = begin + queued * 1_000_000
-        body = sent + wait * 1_000_000
-        if start <= begin <= body <= min(end, finish):
-            arrivals.append((body, i, begin, sent))
+        opened, sent, body = (read.get(name) for name in
+                              ("requestOpenNs", "upstreamInvocationNs", "firstBodyDeliveredNs"))
+        if (all(map(ns, (begin, finish, opened, sent, body))) and
+                start <= begin <= opened <= sent <= body <= min(end, finish)):
+            arrivals.append((body, i, begin, opened, sent, finish))
     if not arrivals:
         return {}
-    body, i, begin, sent = min(arrivals)
-    return dict(readIndex=i, intentToReadNs=begin-start, readToDispatchNs=sent-begin,
-                dispatchToBodyNs=body-sent, bodyToMotionNs=end-body)
+    body, i, begin, opened, sent, finish = min(arrivals)
+    return dict(readIndex=i, requestId=reads[i]["requestId"], scope="EARLIEST_COMPLETED_INCOMING_READ",
+                intentToReadNs=begin-start, readToOpenNs=opened-begin, openToInvocationNs=sent-opened,
+                invocationToBodyNs=body-sent, bodyToEndpointNs=end-body,
+                readCompletedAfterEndpoint=finish > end)
 
 
 def removed_windows_match(row, report):
@@ -332,11 +336,14 @@ def assess(row, remote=False):
     overrun = max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None
     if partial:
         elapsed = inclusive = None
+    stages = video_stages(row, reads, start, end) if (proof or submitted) and exact(report.get("dropped"), 0) else {}
+    stage_evidence = ("SAMPLED_INCOMING_READ" if stages else "NO_MATCHED_MONOTONIC_READ"
+                      if (proof or submitted) and category == "FRESH_NETWORK" else "NO_FRESH_LOCAL_ENDPOINT")
     return dict(index=row.get("index"), intent=intent, state=row.get("state"), initiated=row.get("initiated") is True,
                 failures=sorted(set(reasons)), gaps=sorted(set(gaps)), elapsedNs=elapsed, inclusiveNs=inclusive,
                 history=history, submissionNs=submission,
-                submissionStages=video_stages(row, reads, start, end) if submitted else {},
-                videoStages=video_stages(row, reads, start, end) if proof else {},
+                submissionStages=stages if submitted else {}, videoStages=stages if proof else {},
+                videoStageEvidence=stage_evidence,
                 traceLoss=dict(evicted=report.get("evicted") is True, dropped=report.get("dropped"),
                                readersTruncated=report.get("progressiveTruncated") is True),
                 progressiveDelivery=row.get("progressiveDelivery"), progressiveReaders=report.get("progressiveReaders", []),
@@ -665,8 +672,10 @@ def summarize(paths):
             missingPhases=sorted(set(range(spec[-1]))-set(phases)) if ns(spec[-1]) and spec[-1] <= 512 else None,
             gaps=Counter(reason for r in rows for reason in r["gaps"]),
             failureReasons=Counter(reason for r in rows for reason in r["failures"]),
+            videoStageEvidence=Counter(r["videoStageEvidence"] for r in started),
             videoStages={k: distribution([r["videoStages"][k] for r in started if k in r["videoStages"]])
-                         for k in ("intentToReadNs", "readToDispatchNs", "dispatchToBodyNs", "bodyToMotionNs")},
+                         for k in ("intentToReadNs", "readToOpenNs", "openToInvocationNs",
+                                   "invocationToBodyNs", "bodyToEndpointNs")},
             submissionNs=distribution([r["submissionNs"] for r in started if r["submissionNs"] is not None]),
             senderUpperNs=distribution([r["upperBoundNs"] for r in started if r["upperBoundNs"] is not None]),
             states=Counter(r["state"] for r in rows), failed=sum(bool(r["failures"]) for r in rows),

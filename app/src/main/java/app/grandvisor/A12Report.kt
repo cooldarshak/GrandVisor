@@ -157,7 +157,7 @@ internal object A12Report {
             timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
             .put("removal",report.optJSONObject("removal")?.select("intent before removed visible firstNs secondNs atlasGeneration"))
-            .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs"))
+            .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs transportReadId transportTimingScope"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("evicted",trace?.optBoolean("evicted") == true)
             .put("events",trace?.optJSONArray("events"))
@@ -174,7 +174,7 @@ internal object A12Report {
             .put("atIntent",timing.optJSONObject("atIntent")?.select("visibleCount incomingCount incomingLane incomingMask laneOrderMismatch incomingAlreadyInstalled pendingPreviouslySelected"))
             .put("picker",timing.optJSONObject("pickerActivation")?.select("choiceNs applyNs choiceToApplyMs applyToTraceMs predecodeAtApply"))
             .put("reads",JSONArray(timing.rows("reads").map {
-                it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs beginMs endMs storedFromTraceMs waitMs completed source bodyHistory bytes discardedBodyBytes beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
+                it.select("role group lane requestId earlyRequestId workerQueueMs beginNs endNs beginMs endMs storedFromTraceMs waitMs completed source bodyHistory bytes discardedBodyBytes requestOpenNs upstreamInvocationNs firstBodyDeliveredNs beforeUpstreamMs upstreamToFirstByteMs requestToResponseHeadersMs")
             }))
         for (key in listOf("groups","arms","missedCuts","boundaries","forecasts","abandonedParents")) {
             evidence.put(key,JSONArray(timing.rows(key).map {

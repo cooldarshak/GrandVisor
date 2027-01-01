@@ -93,13 +93,18 @@ class CameraDelivery183Test {
     }
 
     @Test fun selectedLaneAccountsForQueueAndControllerClocks() {
+        val traceNs=900_000_000L
         val read=JSONObject().put("lane",1).put("role","VIDEO").put("requestId",1)
-            .put("bodyHistory","UNSEEN_IN_EPOCH").put("beginMs",20)
+            .put("bodyHistory","UNSEEN_IN_EPOCH").put("completed",true).put("bytes",512)
+            .put("beginNs",traceNs+20_000_000).put("requestOpenNs",traceNs+35_000_000)
+            .put("upstreamInvocationNs",traceNs+50_000_000).put("firstBodyDeliveredNs",traceNs+460_000_000)
+            .put("endNs",traceNs+700_000_000)
             .put("beforeUpstreamMs",30).put("upstreamToFirstByteMs",410)
         val timing=JSONObject().put("atIntent",JSONObject().put("visibleCount",1).put("incomingCount",1))
             .put("pickerActivation",JSONObject().put("choiceToApplyMs",110).put("applyToTraceMs",5))
             .put("reads",org.json.JSONArray().put(read))
-        val event=JSONObject().put("switchTiming",timing).put("confirmedMovingRequestedAtlasEglMs",600)
+        val event=JSONObject().put("switchTiming",timing).put("tapMonotonicNs",traceNs)
+            .put("confirmedMovingRequestedAtlasEglMs",600)
             .put("outcome","MOVING_REQUESTED_ATLAS").put("hasMovingRequestedEglEdge",true)
             .put("eglMotionEvidence","MATCHED_ATLAS_MOTION")
         val manual=A7PhoneEvidence.summarize(event)
@@ -108,12 +113,13 @@ class CameraDelivery183Test {
         assertEquals(575,manual.getInt("choiceToFirstByteMs"))
         assertEquals(715,manual.getInt("choiceToMotionMs"))
         assertEquals(140,manual.getInt("firstByteToMotionMs"))
+        assertEquals(1,manual.getInt("transportReadId"))
         event.put("input",JSONObject().put("source","DIRECTOR_PIT_OPEN"))
             .put("a6",JSONObject().put("detectionToTraceMs",55))
         val director=A7PhoneEvidence.summarize(event)
         assertEquals(515,director.getInt("choiceToFirstByteMs"))
         assertEquals(655,director.getInt("choiceToMotionMs"))
-        read.remove("beforeUpstreamMs")
+        read.remove("requestOpenNs")
         assertFalse(A7PhoneEvidence.summarize(event).has("choiceToFirstByteMs"))
     }
 

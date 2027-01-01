@@ -177,20 +177,34 @@ class Qualification(unittest.TestCase):
 
     def test_video_breakdown_does_not_mix_requests_or_programme(self):
         row = attempt(600_000_000)
-        row.update(operation="ADD", feedCount=2, actualDriver="23")
+        row.update(operation="ADD", feedCount=3)
         start = row["intentNs"]
+        row["report"]["atIntent"] = dict(visibleCount=3, incomingCount=1, incomingLane=1, incomingMask=2)
         video = dict(role="VIDEO", lane=1, completed=True, requestId=30, bytes=512,
-                     beginNs=start+10_000_000, endNs=start+550_000_000,
-                     beforeUpstreamMs=50, upstreamToFirstByteMs=240)
-        row["report"]["reads"] = [dict(video, lane=0, upstreamToFirstByteMs=1),
-                                   dict(video, completed=False, upstreamToFirstByteMs=1),
+                     beginNs=start+10_000_000, endNs=start+650_000_000, requestOpenNs=start+45_000_000,
+                     upstreamInvocationNs=start+60_000_000, firstBodyDeliveredNs=start+300_000_000)
+        row["report"]["reads"] = [dict(video, lane=0, firstBodyDeliveredNs=start+61_000_000),
+                                   dict(video, completed=False, firstBodyDeliveredNs=start+61_000_000),
                                    dict(video, beginNs=start-1), video,
-                                   dict(video, requestId=31, beforeUpstreamMs=5, upstreamToFirstByteMs=400)]
+                                   dict(video, requestId=31, firstBodyDeliveredNs=start+400_000_000),
+                                   dict(video, requestId=32, source="JOINED", firstBodyDeliveredNs=start+61_000_000),
+                                   dict(video, requestId=33, requestOpenNs=start+61_000_000),
+                                   dict(video, requestId=34, firstBodyDeliveredNs=True)]
         for op in ("ADD", "DIRECTOR_REPLAY", "DIRECTOR_NATURAL"):
             row.update(operation=op)
-            self.assertEqual(dict(readIndex=3, intentToReadNs=10_000_000, readToDispatchNs=50_000_000,
-                                  dispatchToBodyNs=240_000_000, bodyToMotionNs=300_000_000),
+            self.assertEqual(dict(readIndex=3, requestId=30, scope="EARLIEST_COMPLETED_INCOMING_READ",
+                                  intentToReadNs=10_000_000, readToOpenNs=35_000_000,
+                                  openToInvocationNs=15_000_000, invocationToBodyNs=240_000_000,
+                                  bodyToEndpointNs=300_000_000, readCompletedAfterEndpoint=True),
                              assess(row)["videoStages"])
+        row["report"]["atIntent"]["incomingMask"] = 4
+        self.assertEqual({}, assess(row)["videoStages"])
+        row["report"]["atIntent"]["incomingMask"] = 2
+        row["report"]["reads"] = [dict(role="VIDEO", lane=1, completed=True, requestId=30, bytes=512,
+                                       beginNs=start+10, endNs=start+500_000_000,
+                                       beforeUpstreamMs=50, upstreamToFirstByteMs=240)]
+        self.assertEqual({}, assess(row)["videoStages"])
+        self.assertEqual("NO_MATCHED_MONOTONIC_READ", assess(row)["videoStageEvidence"])
         row.update(operation="BATCH")
         self.assertEqual({}, assess(row)["videoStages"])
 

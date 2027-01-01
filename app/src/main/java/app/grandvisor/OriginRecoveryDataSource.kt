@@ -122,6 +122,9 @@ internal class OriginRecoveryDataSource(
     private var headersAt=-1L
     private var firstBodyAt=-1L
     private var closeStartedAt=-1L
+    private var requestOpenNs=0L
+    private var upstreamInvocationNs=0L
+    private var firstBodyDeliveredNs=0L
     private var failure:NetworkRetryBudget.Failure?=null
     private var bodyOrigin:String? = null
     private var remainingBodyBytes = C.LENGTH_UNSET.toLong()
@@ -133,7 +136,8 @@ internal class OriginRecoveryDataSource(
     internal fun finishSelectionRead(read: A4SwitchTiming.Read, bytes: Int?) {
         read.finish(bytes, requestId, elapsed(admittedAt), elapsed(upstreamAt),
             elapsed(headersAt), elapsed(firstBodyAt), elapsed(closeStartedAt),
-            (upstream as? PlanRMediaTransport.Source)?.headerWaitNs(requestId))
+            (upstream as? PlanRMediaTransport.Source)?.headerWaitNs(requestId),
+            requestOpenNs, upstreamInvocationNs, firstBodyDeliveredNs)
     }
 
     private fun emit(event:String){
@@ -220,6 +224,7 @@ internal class OriginRecoveryDataSource(
         reachable = false;terminal=null;upstreamClosed=true
         requestId=0L;trace=false;failure=null;competingAtOpen=0
         admittedAt=-1L;upstreamAt=-1L;headersAt=-1L;firstBodyAt=-1L;closeStartedAt=-1L
+        requestOpenNs=0L;upstreamInvocationNs=0L;firstBodyDeliveredNs=0L
         val key=origin(dataSpec)
         bodyOrigin=key?.takeIf { dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET }
         remainingBodyBytes=C.LENGTH_UNSET.toLong()
@@ -228,6 +233,7 @@ internal class OriginRecoveryDataSource(
         // use opaque local IDs, never URLs, headers, or credentials.
         if(key!=null && DiagnosticLogs.recording){
             requestId=requestIds.incrementAndGet()
+            requestOpenNs=System.nanoTime()
             requestedAt=now()
             trace=true
         }
@@ -261,9 +267,10 @@ internal class OriginRecoveryDataSource(
                 }
             }
             upstreamClosed=false
-            if(trace)upstreamAt=now()
+            if (trace) upstreamAt=now()
             val length = MediaRequestRole.withRole(if (speculative) PlanVRequestRole.SPECULATIVE else PlanVRequestRole.MANDATORY,
                 if (speculative) optionalReceipt else null, requestId.takeIf{trace}) {
+                if (trace) upstreamInvocationNs=System.nanoTime()
                 upstream.open(dataSpec)
             }
             if(trace)headersAt=now()
@@ -286,7 +293,10 @@ internal class OriginRecoveryDataSource(
                 throw OriginTruncatedBodyException(checkNotNull(bodyOrigin))
             if (count > 0 && remainingBodyBytes >= 0L)
                 remainingBodyBytes = (remainingBodyBytes-count).coerceAtLeast(0L)
-            if(trace && count>0 && firstBodyAt<0L)firstBodyAt=now()
+            if (trace && count > 0 && firstBodyAt < 0L) {
+                firstBodyDeliveredNs=System.nanoTime()
+                firstBodyAt=now()
+            }
             if (count > 0 || count == C.RESULT_END_OF_INPUT) reachable = true
             if (count > 0 && permit?.probe == true) permit = permit?.let { owned ->
                 val next = gate.progressed(owned, observation())
