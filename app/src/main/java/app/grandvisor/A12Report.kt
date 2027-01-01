@@ -29,6 +29,17 @@ internal object A12Report {
         }
     }
 
+    private fun JSONObject.windowIds(key: String): JSONArray? {
+        val values = optJSONArray(key) ?: return null
+        if (values.length() !in 1..10) return null
+        val ids = mutableSetOf<Int>()
+        for (index in 0 until values.length()) {
+            val id = values.opt(index) as? Int ?: return null
+            if (id < 0 || !ids.add(id)) return null
+        }
+        return JSONArray(ids.toList())
+    }
+
     internal fun matchedAtlas(raw: JSONObject?): JSONObject? {
         val rects = raw?.optJSONArray("sampledRects") ?: return null
         if (rects.length() !in 1..24) return null
@@ -156,7 +167,12 @@ internal object A12Report {
         val same = id > 0 && report.optLong("intent",-1) == id && report.optLong("id",-1) == id &&
             timing.optLong("intent",-1) == id && a7.optLong("intent",-1) == id
         val evidence = report.select("intent clock outcome tapMonotonicNs firstMovingNs confirmedMovingNs firstMovingCodecEpoch firstMovingAtlasGeneration firstMovingCodecPtsUs confirmedMovingCodecPtsUs frameEvidenceScope")
-            .put("removal",report.optJSONObject("removal")?.select("intent before removed visible firstNs secondNs atlasGeneration"))
+            .put("removal",report.optJSONObject("removal")?.let { receipt ->
+                receipt.select("intent firstNs secondNs atlasGeneration")
+                    .put("before", receipt.windowIds("before"))
+                    .put("removed", receipt.windowIds("removed"))
+                    .put("visible", receipt.windowIds("visible"))
+            })
             .put("a7",a7.select("intent category coldCamera bodyHistory missingAtApply freshMetadataAtApply continuityObserved senderOnly decoderCountAtStart decoderCountAtEnd videoDecoderEvents audioTrackEvents audioUnderruns audioErrors choiceToReadMs choiceToNetworkMs choiceToFirstByteMs firstByteToMotionMs transportReadId transportTimingScope"))
             .put("dropped",timing.optInt("dropped") + (trace?.optInt("dropped") ?: 0))
             .put("evicted",trace?.optBoolean("evicted") == true)
@@ -556,6 +572,7 @@ internal object A12Report {
                     logs.put(name)
                     write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
                         row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
+                            .put("expectedRemovedIds", row.windowIds("expectedRemovedIds"))
                             .put("report",row.optJSONObject("report")).put("run",serial).toString()
                     })
                 }

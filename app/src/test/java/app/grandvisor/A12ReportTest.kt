@@ -468,6 +468,33 @@ class A12ReportTest {
         } finally { folder.deleteRecursively() }
     }
 
+    @Test fun contractionExportCarriesSanitizedExpectedAndObservedWindowIds() {
+        for (route in listOf("PHONE", "TV")) for (secure in listOf(false, true)) for (live in listOf(false, true)) {
+            val id = java.util.UUID.randomUUID().toString()
+            val row = attempt().put("operation", "REMOVE").put("expectedRemovedIds", JSONArray(listOf(2)))
+            val signal = receipt(100_000_000L).put("removal", JSONObject()
+                .put("before", JSONArray(listOf(1, 2))).put("removed", JSONArray(listOf(2)))
+                .put("visible", JSONArray(listOf(1))).put("privateData", "https://private.example"))
+            A12Report.observe(row, signal)
+            val run = JSONObject().put("id", id).put("route", route)
+                .put("surface", if (route == "PHONE") "MOBILE" else "TV")
+                .put("secure", secure).put("live", live).put("remote", false).put("ownerMode", "LOCAL")
+                .put("attempts", JSONArray().put(row))
+            val out = java.io.ByteArrayOutputStream()
+            A12Report.writeArchive(out, run, sequenceOf(run))
+            java.util.zip.ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+                generateSequence { zip.nextEntry }.first { it.name.endsWith("/events-0.jsonl") }
+                val result = JSONObject(zip.readBytes().decodeToString())
+                assertEquals("[2]", result.getJSONArray("expectedRemovedIds").toString())
+                val removal = result.getJSONObject("report").getJSONObject("removal")
+                assertEquals("[1,2]", removal.getJSONArray("before").toString())
+                assertEquals("[2]", removal.getJSONArray("removed").toString())
+                assertEquals("[1]", removal.getJSONArray("visible").toString())
+                assertTrue(!removal.has("privateData"))
+            }
+        }
+    }
+
     @Test fun exportedManifestCarriesTheSourceCommitForTheMeasuredRoute() {
         val id = java.util.UUID.randomUUID().toString()
         val sha = "a".repeat(40)
