@@ -4928,6 +4928,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("require(!continuityRequired) {", receiver)
         self.assertIn("if (continuityRequired) {", receiver)
         self.assertIn("encodedSlots = model.sources", receiver)
+        ready = receiver.split("fun continuingProgrammeReady()", 1)[1].split("return replayOrigin", 1)[0]
+        self.assertIn("if (!continuityRequired) return true", ready)
+        self.assertIn("continuation.resized || qualityRecovery || addingReservedCamera", receiver)
+        self.assertIn("require(!continuityRequired || canQueue)", receiver)
+        self.assertIn("continuingProgrammeReady() &&\n                            queueReplayCut", receiver)
 
     def test_a12_protected_replay_qualification_owns_a_cancelled_candidate_through_refill(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")

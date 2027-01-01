@@ -1441,8 +1441,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     return receiverAlignedCut(incumbent, continuationId, timeline.manifest, candidateOriginUs ?: return null,
                         timeline.startUs, positionMs, automaticCamera, wholeProgramme)
                 }
-                fun automaticProgrammeReady(): Boolean {
-                    if (!automaticCamera) return true
+                fun continuingProgrammeReady(): Boolean {
+                    if (!continuityRequired) return true
                     val incumbent = priorPlayer ?: return false
                     if (receiverProgrammeTrace?.recovery?.active(SystemClock.elapsedRealtime()) == true) return false
                     val old = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return false
@@ -1455,13 +1455,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                             incumbent.playbackParameters.speed != 1f || candidate.explicitlySought ||
                             !sameQueuedProgramme(candidateMetadata, incumbent,
                                 NativeAudioControl.initialIndex(candidateMetadata) ?: return false))) return false
-                    return replayOrigin != null && incumbent === player && incumbent.playWhenReady &&
+                    return replayOrigin != null && incumbent === player && playbackId() == continuationId &&
+                        decoderCount == 1 && incumbent.playWhenReady &&
                         incumbent.playbackState == Player.STATE_READY && incumbent.playerError == null &&
                         incumbent.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
                         confirmedNativeAudio != null && confirmedNativeAudio == NativeAudioControl.initialIndex(old) &&
                         currentProgramme > 0 && currentProgramme == candidateMetadata.optInt("pitwallProgrammeChannel", -1)
                 }
-                require(automaticProgrammeReady()) { "The current TV programme cannot stage an automatic camera" }
+                require(continuingProgrammeReady()) { "The current TV programme cannot stage an automatic camera" }
                 val activeGrant = widevine
                 val reusableAccount = request?.takeIf { replayOrigin != null }?.let { activeGrant?.continuationAccount(it.contentId) }
                     ?.takeIf { it.matchesCurrent(this@PitwallReceiverActivity) }
@@ -1719,8 +1720,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     continuation?.resized == candidateMetadata.optBoolean("pitwallQualityResize")) {
                     "The quality update needs a different decoder configuration"
                 }
-                require(!automaticCamera || continuation != null && automaticProgrammeReady()) {
-                    "The automatic camera cannot continue on the current TV player"
+                require(!continuityRequired || continuation != null && continuingProgrammeReady()) {
+                    "The camera cannot continue on the current TV player"
                 }
                 val finalGrant = retainedGrant ?: owned
                 val reusableTimeline = workingTimeline?.takeIf { continuation != null && it.grant === finalGrant }
@@ -1744,7 +1745,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         cache?.planCut(reusableTimeline.manifest, candidateOriginUs, firstCut, programme) else null
                     if (firstCut != null && firstPlan != null && cache != null && continuation != null && !authorizationStarted &&
                         finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
-                        automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme)) {
+                        continuingProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme)) {
                         val leadMs = receiverSchedulingLeadMs(priorPlayer)
                         var queuedCut = firstCut
                         var queuedPlan = firstPlan
@@ -1776,7 +1777,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             reusableTimeline === initialTimeline && !candidate.explicitlySought &&
                             requested.playing && requested.speed == 1f && priorPlayer.isPlaying &&
                             finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
-                            automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme) &&
+                            continuingProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme) &&
                             (automaticCamera || ReceiverReplayWindow.manualMotionReady(true, true, priorPlayer.totalBufferedDuration,
                                 refreshed.programmePositionMs - requested.positionMs, leadMs))) {
                             val spentMs = android.os.SystemClock.elapsedRealtime() - waitStartedMs
@@ -1818,7 +1819,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 if (!ownsCandidate()) return@launch
                             }
                         }
-                        val canQueue = if (continuation.resized || qualityRecovery) {
+                        val canQueue = if (continuation.resized || qualityRecovery || addingReservedCamera) {
                             // Only use the same authorized, adaptive hardware codec.
                             // Recheck after the LAN reads, before clipping the incumbent.
                             val fresh = replayContinuation(priorPlayer, candidateMetadata, continuation.expectedVideo,
@@ -1827,7 +1828,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             fresh != null && fresh.resized == continuation.resized &&
                                 fresh.atlas.generation == continuation.atlas.generation
                         } else true
-                        require(!automaticCamera || canQueue) { "The receiver codec changed during camera preparation" }
+                        require(!continuityRequired || canQueue) { "The receiver codec changed during camera preparation" }
                         requested = requestedPosition()
                         if (canQueue && !candidate.explicitlySought && requested.playing && requested.speed == 1f && priorPlayer.isPlaying &&
                             finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
@@ -1835,7 +1836,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             queuedCut.programmePositionMs - requested.positionMs >= leadMs &&
                             alignedCut(reusableTimeline, requested.positionMs, programme) == queuedCut &&
                             cache.coversCut(queuedPlan) &&
-                            automaticProgrammeReady() &&
+                            continuingProgrammeReady() &&
                             queueReplayCut(candidate, nextBody, continuation, reusableTimeline, queuedCut, programme,
                                 cache, queuedPlan, leadMs * 1_000L)) {
                             startup = null
@@ -1891,7 +1892,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 if (!ownsCandidate()) return@launch
-                require(!automaticCamera || automaticProgrammeReady()) { "The TV programme lost its replacement buffer reserve" }
+                require(!automaticCamera || continuingProgrammeReady()) { "The TV programme lost its replacement buffer reserve" }
                 retainedGrant?.let {
                     require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
                         sameGrantProgramme(continuationManifest)) {
