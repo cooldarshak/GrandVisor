@@ -1628,6 +1628,7 @@ class AppState(
     internal val castTimingEpoch get() = if (localChosen) castCoordinator.clockEpoch else googleTimingEpoch
     private val localLoadId get() = castCoordinator.playbackId
     private fun beginLocalCastLoad(id: String, holdAudio: Boolean = false) {
+        pairedMotionReceipt.cancel()
         cancelExternalArchiveHandback()
         castTimingClockProbe.invalidate()
         googleTimingClockProbe.invalidate()
@@ -1695,6 +1696,11 @@ class AppState(
     private var localReceiverDecoderReceipt: Pair<app.grandvisor.cast.local.ReceiverDecoderReceipt,Long>? = null
     private var googleHasPlayed by mutableStateOf(false)
     private var googleLoadId = ""
+        set(value) {
+            if (value == field) return
+            googleMotionReceipt.cancel()
+            field = value
+        }
     private var googleSceneAdoptedLoad: String? = null
     private var googleBakedClockLoadId: String? = null
     private var googleRenderingAckId: String? = null
@@ -3716,7 +3722,7 @@ class AppState(
                     else null
                     if (previousClockEpoch != castTimingEpoch) {
                         castTimingClockProbe.invalidate()
-                        if (bakedCastSession != null) pairedMotionReceipt.cancel()
+                        pairedMotionReceipt.cancel()
                     }
                     val nativeDrawPeer = pairedNativeDrawReceiver()?.takeIf {
                         packetId == localLoadId && state == 1 && !body.optBoolean("buffering",true)
@@ -6074,6 +6080,8 @@ class AppState(
                                  preserveDirectHandoff: Boolean = false, preparedExternalFeed: FeedPlayer? = null,
                                  preparedRollingVideo: FeedPlayer? = null,
                                  keepBaked: app.grandvisor.cast.BakedCastLiveSession? = null) {
+        pairedMotionReceipt.cancel()
+        googleMotionReceipt.cancel()
         cancelExternalArchiveHandback()
         pairedToGoogleTransfer?.job?.cancel()
         pairedDestinationTransfer?.job?.cancel()
@@ -8591,6 +8599,8 @@ class AppState(
     }
     private fun advanceHudClockEpoch(){
         retireCameraInputs()
+        pairedMotionReceipt.cancel()
+        googleMotionReceipt.cancel()
         cameraBinding = null
         pairedCameraReplacement = null
         localRevisionObserver?.cancel()

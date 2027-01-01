@@ -575,6 +575,12 @@ custom({senderId:'different-controller',data:{type:'scene',playbackId:'supersede
 drawnFrame(12.40);drawnFrame(12.44);
 assert.equal(layoutReceipts().length,beforeLoadMotion+2);
 assert.equal(layoutReceipts().at(-1).layoutRevision,24);
+const failedLoad=keyedLoad('renderer-failed',25,'different-controller');
+assert.equal(load(failedLoad),failedLoad);
+mediaInfo=failedLoad.media;
+channel.failed('Renderer failed before its first frame');
+drawnFrame(12.48);drawnFrame(12.52);
+assert.equal(layoutReceipts().length,beforeLoadMotion+2);
 // Qualify a silent 540p onboard by actual encoded source index. The main
 // picture stays at 720p even when it is not source zero.
 {

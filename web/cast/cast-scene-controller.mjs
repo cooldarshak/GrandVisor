@@ -512,6 +512,6 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         return true;
       }catch{return false;}
     },
-    failed:message=>{invalidateMedia();report(message);},
+    failed:message=>{loadMotion=null;invalidateMedia();report(message);},
   };
 }

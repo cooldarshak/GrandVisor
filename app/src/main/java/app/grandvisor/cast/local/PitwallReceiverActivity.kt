@@ -326,6 +326,7 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     private fun detachStandard(current: ExoPlayer, view: PlayerView) {
         if (player !== current || standardOwner?.owns(view) != true) return
+        bakedSurfaceProbe?.cancel()
         standardView = null
         try {
             try { standardLifecycle.close() } finally {
@@ -350,6 +351,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 // Rebind the same secure/clear target on the same player. No
                 // seek, second codec, new DRM session, or quality change.
                 try {
+                    bakedSurfaceProbe?.cancel()
                     standardLifecycle.rebindStarted()
                     owner.detach(view)
                     owner.attach(view)
