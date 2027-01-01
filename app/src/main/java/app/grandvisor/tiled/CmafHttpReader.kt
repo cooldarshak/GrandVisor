@@ -335,7 +335,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                         firstUnitObservedAtBodyBytes?.let { observed -> observed < bytes.size } == true
                     })
                     .also {
-                        if (verifyEnd && copied == 0L && exact) {
+                        if ((verifyEnd || validateContainerFraming) && copied == 0L && exact) {
                             it.observedRequest = (source as? app.grandvisor.OriginRecoveryDataSource)?.observedMediaRequest()
                             if (it.observedRequest != null && historyNetwork == app.grandvisor.DefaultNetworkEpoch.snapshot() &&
                                 traceEpoch == HevcArchiveTrace.captureEpoch()) it.observedBodyHistory = bodyHistory

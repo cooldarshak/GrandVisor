@@ -208,7 +208,8 @@ internal class F1DashFeedCapture(
     internal data class SourceRead(val lane: Int, val requestId: Long, val bytes: Int,
                                    val beginNs: Long, val endNs: Long,
                                    val manifest: PrerequisiteRead? = null, val initialization: PrerequisiteRead? = null,
-                                   val bodyHistory: ObservedMediaBodyHistory.Result? = null)
+                                   val bodyHistory: ObservedMediaBodyHistory.Result? = null,
+                                   val protocol: ManifestProtocol = ManifestProtocol.DASH)
 
     private fun CmafHttpReader.Response.prerequisiteRead(beginNs: Long): PrerequisiteRead? =
         observedRequest?.takeIf { beginNs > 0L }?.let { PrerequisiteRead(it,bytes.size,beginNs,System.nanoTime()) }

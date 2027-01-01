@@ -2445,6 +2445,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             stage = "cmaf-init"
             val media = MutableList(selected.size) { ByteArray(0) }
+            val observedReads = if (app.grandvisor.DiagnosticLogs.recording)
+                arrayOfNulls<F1DashFeedCapture.SourceRead>(selected.size) else null
+            val previousVersion = if (observedReads != null)
+                ProtectedHevcLiveComposition.latestOutputVersion(group) ?: 0L else 0L
+            fun keepRead(lane: Int, beginNs: Long, response: CmafHttpReader.Response) {
+                if (observedReads != null) response.observedRequest?.let { id ->
+                    observedReads[lane] = F1DashFeedCapture.SourceRead(lane,id,response.bytes.size,beginNs,
+                        System.nanoTime(),bodyHistory = response.observedBodyHistory,protocol = ManifestProtocol.HLS)
+                }
+            }
             val discoveries = arrayOfNulls<Hev1InbandParameterSetRecovery.PrefixDiscovery>(selected.size)
             val forecast = SpeculativeMemoryAdmission.process.beginForeground(
                 SpeculativeMemoryAdmission.sourceForecast(selected.size, MAX_MEDIA_BYTES))
@@ -2465,8 +2475,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     runInterruptible {
                         val request = androidx.media3.datasource.DataSpec.Builder().setUri(uri)
                             .setPosition(segment.byteRangeOffset).setLength(segment.byteRangeLength).build()
-                        media[index] = reader.read(request, MAX_MEDIA_BYTES,
-                            verifyEnd = true, validateContainerFraming = true).bytes
+                        val beginNs = if (observedReads != null) System.nanoTime() else 0L
+                        val response = reader.read(request, MAX_MEDIA_BYTES,
+                            verifyEnd = true, validateContainerFraming = true)
+                        media[index] = response.bytes
+                        keepRead(index,beginNs,response)
                     }
                 } else null
                 val inits = mapArchiveFeedsBounded(selected.indices.toList(), priority = metadataPriority) { index ->
@@ -2570,6 +2583,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             reusedSources[index] = true
                             media[index] = reused.bytes
                         } else {
+                            val beginNs = if (observedReads != null) System.nanoTime() else 0L
                             val response = reader.read(
                             UriUtil.resolveToUri(playlists[index].baseUri, segment.url),
                             MAX_MEDIA_BYTES, segment.byteRangeOffset, segment.byteRangeLength,
@@ -2591,6 +2605,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             }else null
                             )
                             media[index] = response.bytes
+                            keepRead(index,beginNs,response)
                             if (key != null && response.uri == key.media &&
                                 response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
                                 handoffBodies[index] = RollingSourceHistory.Body(response.bytes,
@@ -2851,6 +2866,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         }
                     }
                     coroutineContext.ensureActive()
+                    protectedReads = if (!clear && observedReads != null)
+                        ProtectedHevcLiveComposition.latestOutputVersion(group)?.takeIf { it > previousVersion }
+                            ?.let { PublishedReads(group,it,observedReads.filterNotNull()) }
+                    else null
                     rollingSources?.publishVerified(sourceKeys.mapIndexedNotNull { index, key ->
                         if (key == null) null else handoffBodies[index]?.let { key to it }
                     }, handoffNetwork)
@@ -2926,6 +2945,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         "${route.actual}:${route.reason}"
     } else ProtectedHevcLiveComposition.stitchingRoute(group)
 
+    private data class PublishedReads(val group: String, val version: Long, val reads: List<F1DashFeedCapture.SourceRead>)
+    @Volatile private var protectedReads: PublishedReads? = null
+
+    internal fun protectedSourceRead(group: String, version: Long, lane: Int): F1DashFeedCapture.SourceRead? =
+        protectedReads?.takeIf { it.group == group && it.version == version }?.reads?.singleOrNull { it.lane == lane }
+
     fun latestOutputVersion(group: String): Long? =
         if (clearOutput == true) clearComposition.latestOutputVersion()
         else ProtectedHevcLiveComposition.latestOutputVersion(group)
@@ -2937,6 +2962,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     fun widevinePssh(): ByteArray? = pssh?.copyOf()
 
     fun reset() {
+        protectedReads = null
         synchronized(qualityLock) {
             qualityClosed = true
             qualityOwner = null

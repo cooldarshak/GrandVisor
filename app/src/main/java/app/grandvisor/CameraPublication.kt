@@ -16,11 +16,11 @@ internal class CameraPublication(
     private var directorMotion: org.json.JSONObject? = null
     private var protectedRead: Pair<Long, app.grandvisor.tiled.F1DashFeedCapture.SourceRead>? = null
 
-    fun bindProtectedDashRead(version: Long, read: app.grandvisor.tiled.F1DashFeedCapture.SourceRead) {
+    fun bindProtectedSourceRead(version: Long, read: app.grandvisor.tiled.F1DashFeedCapture.SourceRead) {
         if (read.beginNs >= request.signal && read.endNs >= read.beginNs) protectedRead = version to read
     }
 
-    fun protectedDashRead(): org.json.JSONObject? = protectedRead?.let { (version, read) ->
+    fun protectedSourceRead(): org.json.JSONObject? = protectedRead?.let { (version, read) ->
         fun prerequisite(source: app.grandvisor.tiled.F1DashFeedCapture.PrerequisiteRead?) =
             source?.takeIf { it.beginNs >= request.signal }?.let {
                 org.json.JSONObject().put("requestId",it.requestId).put("bytes",it.bytes)
@@ -29,7 +29,7 @@ internal class CameraPublication(
         org.json.JSONObject().put("outputVersion",version).put("lane",read.lane).put("requestId",read.requestId)
             .put("bytes",read.bytes).put("beginNs",read.beginNs).put("endNs",read.endNs)
             .put("manifest",prerequisite(read.manifest)).put("initialization",prerequisite(read.initialization))
-            .put("bodyHistory",read.bodyHistory?.name)
+            .put("bodyHistory",read.bodyHistory?.name).put("protocol",read.protocol.name)
     }
 
     fun takeNaturalDirectorMotion(): org.json.JSONObject? = directorMotion.also { directorMotion = null }

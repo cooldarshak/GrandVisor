@@ -293,10 +293,14 @@ def protected_rolling_submission(row, report, same, secure, remote):
     source = receipt.get("sourceRead")
     if isinstance(source, dict) and exceeds(receipt, "outputVersion"):
         lane, began, finished = (source.get(k) for k in ("lane", "beginNs", "endNs"))
-        if (exact(source.get("outputVersion"), receipt["outputVersion"]) and ns(lane) and 0 < lane < 10
+        protocol = source.get("protocol", "DASH")
+        if (protocol in ("DASH", "HLS") and exact(source.get("outputVersion"), receipt["outputVersion"])
+                and ns(lane) and 0 < lane < 10
                 and exceeds(source, "requestId") and exceeds(source, "bytes")
                 and ns(began) and ns(finished) and tap <= began <= finished <= first):
             evidence = {key: source[key] for key in ("outputVersion", "lane", "requestId", "bytes", "beginNs", "endNs")}
+            if "protocol" in source:
+                evidence["protocol"] = protocol
             result["sourceRead"] = evidence
             history = source.get("bodyHistory")
             result["bodyHistory"] = history if history in (
