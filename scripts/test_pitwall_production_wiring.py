@@ -4609,6 +4609,10 @@ class ProductionWiringTests(unittest.TestCase):
 
         self.assertLess(wait.index("val revision = rollingTimelineRevision.value"), wait.index("val timeline = player.currentTimeline"))
         self.assertIn("rollingTimelineRevision.first { it != revision }", wait)
+        actual = wait.split("val actual = timeline.getWindow", 1)[1]
+        self.assertLess(actual.index("planPosition(target, actual.positionInFirstPeriodMs, actual.durationMs)"),
+                        actual.index("player.seekTo(exact)"))
+        self.assertLess(actual.index("player.seekTo(exact)"), actual.index("onInstalled()"))
         self.assertNotIn("delay(20L)", wait)
         for callback in ("onTimelineChanged", "onPositionDiscontinuity", "onPlayerError"):
             self.assertIn("rollingTimelineRevision.value++", player.split("override fun " + callback + "(",1)[1].split("override fun ",1)[0])

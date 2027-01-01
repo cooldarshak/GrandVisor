@@ -64,9 +64,11 @@ class CameraDecisionTest {
             assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 2, PROTECTED_ATLAS))
             val edit = requireNotNull(decision.current(77, 8))
             assertNull(edit.planRollingCut(8, 1_300, 1_000, 300))
-            val old = requireNotNull(edit.planRollingCut(8, 1_101, 1_000, 300))
-            val current = requireNotNull(edit.planRollingCut(8, 1_109, 1_000, 300))
-            assertEquals(109L, current.windowPositionMs)
+            val old = requireNotNull(edit.planRollingCut(8, 1_109, 1_000, 300))
+            assertEquals(109L, old.windowPositionMs)
+            assertNull(edit.planRollingCut(8, 1_109, 1_110, 300))
+            val current = requireNotNull(edit.planRollingCut(8, 1_109, 1_020, 280))
+            assertEquals(89L, current.windowPositionMs)
             assertFalse(edit.ownsRollingCut(null, 8))
             assertFalse(edit.ownsRollingCut(old, 8))
             assertFalse(edit.ownsRollingCut(current, 9))
@@ -77,7 +79,7 @@ class CameraDecisionTest {
             assertTrue(edit.stageRollingRevision(10, current, 8))
             assertFalse(edit.ownsRollingCut(current, 8))
             if (native) {
-                assertEquals(listOf(8L, 1_109L, 1_000L, 300L), events[2])
+                assertEquals(listOf(8L, 1_109L, 1_020L, 280L), events[3])
                 assertEquals(listOf(8L, 2L), events.last())
             }
             assertTrue(edit.finishRevision(10, remote = false, observedNs = System.nanoTime()))

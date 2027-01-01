@@ -3727,10 +3727,11 @@ class FeedPlayer(
                             if (index in 0 until timeline.windowCount) {
                                 val actual = timeline.getWindow(index,Timeline.Window())
                                 if (!actual.isPlaceholder && actual.mediaItem.mediaId == installed.codecFormatId) {
-                                    val exact = requireNotNull(app.grandvisor.tiled.RollingAtlasClock.windowPosition(
-                                        target,actual.positionInFirstPeriodMs,actual.durationMs)) {
-                                        "Replacement atlas timeline lost the committed playback position"
-                                    }
+                                    val exact = requireNotNull(
+                                        if (planPosition != null) planPosition(target, actual.positionInFirstPeriodMs, actual.durationMs)
+                                        else app.grandvisor.tiled.RollingAtlasClock.windowPosition(
+                                            target, actual.positionInFirstPeriodMs, actual.durationMs)
+                                    ) { "Replacement atlas timeline lost the reserved playback position" }
                                     if (player.currentPosition != exact) player.seekTo(exact)
                                     player.playWhenReady = prior.playWhenReady && !remotePlaybackSuspended
                                     break
