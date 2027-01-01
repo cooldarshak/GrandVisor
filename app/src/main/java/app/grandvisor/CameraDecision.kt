@@ -166,6 +166,11 @@ internal class CameraDecision(
                 }.also { rollingCut = it }
             }
 
+        fun ownsRollingCut(cut: RollingCut?, version: Long): Boolean = synchronized(this@CameraDecision) {
+            current() && !revisionPending && cut != null && rollingCut === cut &&
+                cut.publicationVersion == version
+        }
+
         fun stageRevision(revision:Long, remote:Boolean, stagedAt:Long = System.nanoTime()):Boolean =
             stageRevision(revision, remote, stagedAt, null, null)
 

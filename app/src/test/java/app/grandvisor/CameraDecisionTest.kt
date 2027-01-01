@@ -67,10 +67,15 @@ class CameraDecisionTest {
             val old = requireNotNull(edit.planRollingCut(8, 1_101, 1_000, 300))
             val current = requireNotNull(edit.planRollingCut(8, 1_109, 1_000, 300))
             assertEquals(109L, current.windowPositionMs)
+            assertFalse(edit.ownsRollingCut(null, 8))
+            assertFalse(edit.ownsRollingCut(old, 8))
+            assertFalse(edit.ownsRollingCut(current, 9))
+            assertTrue(edit.ownsRollingCut(current, 8))
             assertFalse(edit.stageRollingRevision(10, old, 8))
             assertFalse(edit.stageRollingRevision(10, current, 9))
             assertFalse(edit.stageRevision(10, remote = false))
             assertTrue(edit.stageRollingRevision(10, current, 8))
+            assertFalse(edit.ownsRollingCut(current, 8))
             if (native) {
                 assertEquals(listOf(8L, 1_109L, 1_000L, 300L), events[2])
                 assertEquals(listOf(8L, 2L), events.last())
@@ -79,6 +84,19 @@ class CameraDecisionTest {
             assertNull(edit.planRollingCut(8, 1_109, 1_000, 300))
             assertFalse(edit.stageRollingRevision(11, current, 8))
         }
+    }
+
+    @Test fun supersedingProtectedRequestRevokesItsReservedCutBeforeInstall() {
+        val decision = CameraDecision { _, _ -> -1 }
+        assertTrue(decision.begin(77, 8, System.nanoTime(), 2, 2, PROTECTED_ATLAS))
+        val director = requireNotNull(decision.current(77, 8))
+        val previousCut = requireNotNull(director.planRollingCut(8, 1_109, 1_000, 300))
+        assertTrue(decision.begin(77, 8, System.nanoTime(), 3, 2, PROTECTED_ATLAS))
+        val manual = requireNotNull(decision.current(77, 8))
+        val manualCut = requireNotNull(manual.planRollingCut(8, 1_109, 1_000, 300))
+        assertFalse(director.ownsRollingCut(previousCut, 8))
+        assertFalse(manual.ownsRollingCut(previousCut, 8))
+        assertTrue(manual.ownsRollingCut(manualCut, 8))
     }
 
     @Test fun supersedingAnAutomaticProtectedReadRetiresOnlyItsPendingCapture() = kotlinx.coroutines.runBlocking<Unit> {

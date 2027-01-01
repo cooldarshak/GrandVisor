@@ -19017,6 +19017,12 @@ class AppState(
                                 startPosition, until.positionInFirstPeriodMs, until.durationMs)
                             requireNotNull(position) { "Protected Director candidate no longer covers the programme" }
                         }
+                        fun validateReplayInstallCut() {
+                            validateSelection()
+                            if (protectedEditRequest?.ownsRollingCut(rollingCut, outputVersion) == false)
+                                throw kotlinx.coroutines.CancellationException("Protected replay cut superseded")
+                        }
+                        validateReplayInstallCut()
                         if (movingProgramme == null && audioMaster.feed.playerOrNull?.playWhenReady == true)
                             activeTrace()?.rollingPause("INSTALL_HOLD")
                         selectedTiles.forEach {
@@ -19041,9 +19047,11 @@ class AppState(
                         validateSelection()
                         val planRInstalledAt=android.os.SystemClock.elapsedRealtime()
                         if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
-                        retainedInstallAttempted = retainUntilInstall
                         host.feed.installPreparedProtectedPlayback(requireNotNull(preparedProtected),
-                            startPositionMs=preparedPosition,playWhenReady=false,validatePrepared=::validateSelection)
+                            startPositionMs=preparedPosition,playWhenReady=false,validatePrepared = {
+                                validateReplayInstallCut()
+                                retainedInstallAttempted = retainUntilInstall
+                            })
                         // Same playback looper, no suspension between installation
                         // and retirement. A rejected install can still roll back.
                         if (retainUntilInstall) {
@@ -20122,6 +20130,8 @@ class AppState(
                             host.feed.replaceRollingAtlas(outputWindow, pssh, false,
                                 onInstallStarting = {
                                     requireDirectorProgramme()
+                                    if (request?.ownsRollingCut(rollingCut, outputVersion) == false)
+                                        throw kotlinx.coroutines.CancellationException("Protected live cut superseded")
                                 }, onInstalled = {
                                     // No suspension between installation and retirement.
                                     // A rejected candidate leaves the old refresh restorable.
