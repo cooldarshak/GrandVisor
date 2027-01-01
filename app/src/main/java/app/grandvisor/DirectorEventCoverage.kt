@@ -9,7 +9,10 @@ internal data class CameraOutput(val route: Route, val protected: Boolean, val l
  * cannot manufacture coverage. Events are scoped to an output and epoch. */
 internal class DirectorEventCoverage {
     enum class Evidence { LOCAL_SUBMISSION, RECEIVER_DRAW, RECEIVER_SURFACE_SUBMISSION, OBSERVE_ONLY }
-    data class ReceiverOwner(val connection: Any, val playbackId: String)
+    data class ReceiverOwner(val connection: Any, val playbackId: String) {
+        fun matches(other: ReceiverOwner?): Boolean =
+            other != null && connection === other.connection && playbackId == other.playbackId
+    }
     data class Key(val view: DirectorView, val utc: Long, val drivers: List<String>)
     data class Result(val key: Key, val detected: Long, val ended: Long, val first: Long?,
                       val togetherMs: Long, val unobservedMs: Long, val reason: String,
@@ -36,12 +39,18 @@ internal class DirectorEventCoverage {
 
     // Wall time and replay time have different rates. Use only a matched
     // active event and include the wait for all requested participants.
-    fun signalNs(clock: Long, route: CameraOutput, key: Key, naturalOnly: Boolean = false): Long? =
-        if (epoch == clock && route == output && !(naturalOnly && injected)) active[key]?.receiptNs else null
+    private fun ownsSignal(clock: Long, route: CameraOutput, currentReceiver: ReceiverOwner?,
+                           naturalOnly: Boolean): Boolean =
+        epoch == clock && route == output && !(naturalOnly && injected) &&
+            (receiver?.matches(currentReceiver) ?: (currentReceiver == null && !route.remote))
+
+    fun signalNs(clock: Long, route: CameraOutput, key: Key, naturalOnly: Boolean = false,
+                 currentReceiver: ReceiverOwner? = null): Long? =
+        if (ownsSignal(clock, route, currentReceiver, naturalOnly)) active[key]?.receiptNs else null
 
     fun signalNs(clock: Long, route: CameraOutput, view: String, drivers: Set<String>,
-                 naturalOnly: Boolean = false): Long? {
-        if (epoch != clock || route != output || drivers.isEmpty() || naturalOnly && injected) return null
+                 naturalOnly: Boolean = false, currentReceiver: ReceiverOwner? = null): Long? {
+        if (drivers.isEmpty() || !ownsSignal(clock, route, currentReceiver, naturalOnly)) return null
         return drivers.minOf { driver ->
             // Do not allocate a filtered map on every driver admission.
             // Two matching events have ambiguous ownership.
@@ -50,8 +59,9 @@ internal class DirectorEventCoverage {
         }
     }
 
-    fun waitMillis(clock: Long, route: CameraOutput, view: String, drivers: Set<String>, nowNs: Long): Double? =
-        signalNs(clock,route,view,drivers)?.let { nowNs-it }?.takeIf { it >= 0L }?.div(1e6)
+    fun waitMillis(clock: Long, route: CameraOutput, view: String, drivers: Set<String>, nowNs: Long,
+                   currentReceiver: ReceiverOwner? = null): Double? =
+        signalNs(clock,route,view,drivers,currentReceiver = currentReceiver)?.let { nowNs-it }?.takeIf { it >= 0L }?.div(1e6)
 
     // Snapshot without resetting the live event or its first detection time.
     fun cutoff(report: (Result) -> Unit) {
@@ -66,7 +76,7 @@ internal class DirectorEventCoverage {
 
     fun sampleOwned(clock: Long, route: CameraOutput, utc: Long, keys: Set<Key>, submitted: Set<String>,
                     evidence: Evidence, receiver: ReceiverOwner?, injected: Boolean = false, report: (Result) -> Unit) {
-        val reset = epoch != clock || output != route || this.receiver != receiver ||
+        val reset = epoch != clock || output != route || (this.receiver?.matches(receiver) ?: (receiver == null)).not() ||
             scope != evidence || this.injected != injected || active.values.any { utc < it.last }
         epoch = clock
         output = route

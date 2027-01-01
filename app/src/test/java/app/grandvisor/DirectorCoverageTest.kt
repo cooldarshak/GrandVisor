@@ -53,12 +53,30 @@ class DirectorCoverageTest {
         fun sample(utc: Long, keys: Set<DirectorEventCoverage.Key>) = coverage.sampleOwned(2,route,utc,keys,
             emptySet(),DirectorEventCoverage.Evidence.RECEIVER_DRAW,receiver) {}
         sample(1_000L,setOf(first))
-        val original = requireNotNull(coverage.signalNs(2,route,first))
+        val original = requireNotNull(coverage.signalNs(2,route,first,currentReceiver = receiver))
+        assertNull(coverage.signalNs(2,route,first))
+        assertNull(coverage.signalNs(2,route,first,currentReceiver = receiver.copy(playbackId = "new-load")))
+        assertNull(coverage.signalNs(2,route,first,currentReceiver = receiver.copy(connection = Any())))
         sample(1_100L,setOf(first,later))
-        assertNull(coverage.signalNs(2,route,DirectorView.PREDICTOR.name,setOf("4")))
-        assertEquals(original,coverage.signalNs(2,route,first))
-        assertTrue(coverage.signalNs(2,route,later) != null)
-        assertNull(coverage.signalNs(3,route,first))
+        assertNull(coverage.signalNs(2,route,DirectorView.PREDICTOR.name,setOf("4"),currentReceiver = receiver))
+        assertEquals(original,coverage.signalNs(2,route,first,currentReceiver = receiver))
+        assertTrue(coverage.signalNs(2,route,later,currentReceiver = receiver) != null)
+        assertNull(coverage.signalNs(3,route,first,currentReceiver = receiver))
+    }
+
+    @Test fun receiverSignalRequiresCurrentLoadAndConnectionOnBothCastRoutes() {
+        val key = DirectorEventCoverage.Key(DirectorView.PIT_STOPS, 1_000L, listOf("4"))
+        for (kind in listOf(CameraOutput.Route.GRANDVISOR, CameraOutput.Route.GOOGLE)) {
+            val coverage = DirectorEventCoverage()
+            val route = CameraOutput(kind, false, false, true)
+            val owner = DirectorEventCoverage.ReceiverOwner(Any(), "load")
+            coverage.sampleOwned(2, route, 1_000L, setOf(key), emptySet(),
+                DirectorEventCoverage.Evidence.OBSERVE_ONLY, owner) {}
+            assertNotNull(coverage.signalNs(2, route, key, currentReceiver = owner))
+            assertNull(coverage.signalNs(2, route, key, currentReceiver = owner.copy(playbackId = "next")))
+            assertNull(coverage.waitMillis(2, route, key.view.name, setOf("4"), System.nanoTime(),
+                owner.copy(connection = Any())))
+        }
     }
 
     @Test fun pairedDwellStartsOnlyWithMatchingMotionAndSurvivesSetupTimeout() {

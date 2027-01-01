@@ -9884,6 +9884,14 @@ class AppState(
             isLive, castPlaybackHandedOff)
     }
 
+    private fun currentDirectorReceiver(): DirectorEventCoverage.ReceiverOwner? {
+        if (!castingActive && !castPlaybackHandedOff && bakedCastSession == null) return null
+        val loadId = if (localChosen) localLoadId else googleLoadId
+        return receiverIdentity()?.takeIf { loadId.isNotBlank() }?.let {
+            DirectorEventCoverage.ReceiverOwner(it, loadId)
+        }
+    }
+
     private fun pickerOwner(content: Long): FeedPlayer? {
         if ((castingActive || externalDisplayActive) && !confirmedClearCameraOutput(content)) return null
         return runningClearProgramme(content, allowDirectorOutput = true)
@@ -14408,7 +14416,7 @@ class AppState(
         val wait = if (automatic) directorEventCoverage.waitMillis(hudClockEpoch,cameraOutput(),
             if (origin=="DIRECTOR_PIT_OPEN") "PIT_STOPS" else origin.removePrefix("DIRECTOR_VIEW_"),
             channels.filter { c -> tiles.none { it.channel==c && it.contentId==contentId } }
-                .mapNotNullTo(mutableSetOf()) { it.racingNumber?.toString() },signal) else null
+                .mapNotNullTo(mutableSetOf()) { it.racingNumber?.toString() },signal,currentDirectorReceiver()) else null
         val start = wait?.takeIf { it.isFinite() && it>=0 }?.let { signal-Math.round(it*1e6) }
             ?.takeIf { it in 1..signal } ?: signal
         val required=channels.take(10).foldIndexed(0L) { index,mask,c ->
@@ -14492,11 +14500,11 @@ class AppState(
             val incoming = channels.filter { channel -> tiles.none { it.channel == channel && it.contentId == contentId } }
             val view = if (origin == "DIRECTOR_PIT_OPEN") "PIT_STOPS" else origin.removePrefix("DIRECTOR_VIEW_")
             val incomingDrivers = incoming.mapNotNullTo(linkedSetOf()) { it.racingNumber?.toString() }
-            val signalNs = directorEventCoverage.signalNs(hudClockEpoch,cameraOutput(),view,incomingDrivers)
+            val signalNs = directorEventCoverage.signalNs(hudClockEpoch,cameraOutput(),view,incomingDrivers,currentReceiver = currentDirectorReceiver())
                 ?.takeIf { it in 1..trace.startNs }
             trace.directorWaitMs = signalNs?.let { (trace.startNs - it) / 1e6 }
             if (signalNs != null && !a12Replay && directorEventCoverage.signalNs(hudClockEpoch,cameraOutput(),view,
-                    incomingDrivers,naturalOnly = true) == signalNs) trace.naturalDirectorSignal = JSONObject()
+                    incomingDrivers,naturalOnly = true,currentReceiver = currentDirectorReceiver()) == signalNs) trace.naturalDirectorSignal = JSONObject()
                 .put("intent",trace.id).put("detectedNs",signalNs).put("drivers",incomingDrivers.joinToString(","))
             if (incoming.size == 1 && trace.route == "LOCAL_ATLAS" && !isLive) {
                 val draft = FeedPicker(contentId,"Director evidence").apply { selected.addAll(incoming) }
@@ -24740,7 +24748,7 @@ class AppState(
     private fun naturalReceiverDirectorDrivers(epoch: Long, view: DirectorView, drivers: Set<String>,
                                                signalNs: Long): Set<String> =
         drivers.takeIf { !a12Replay &&
-            directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,it,naturalOnly = true) == signalNs
+            directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,it,naturalOnly = true,currentReceiver = currentDirectorReceiver()) == signalNs
         }.orEmpty()
 
     private fun sendRetainedDirectorLayout(directed: NativeDirectorScene,
@@ -24751,7 +24759,8 @@ class AppState(
         val publication = directed.publication ?: run {
             if (directed.scene.windows.size !in 1..10) return false
             val drivers = directed.shot?.drivers?.filterTo(mutableSetOf()) { it in directed.sources } ?: directed.sources.keys
-            val start = directorEventCoverage.signalNs(directed.epoch,cameraOutput(),directed.view.name,drivers)
+            val start = directorEventCoverage.signalNs(directed.epoch,cameraOutput(),directed.view.name,drivers,
+                currentReceiver = currentDirectorReceiver())
                 ?.takeIf { it in 1..directed.selectedNs } ?: directed.selectedNs
             val required = directed.scene.windows.foldIndexed(0L) { index,mask,window ->
                 if (window.source in directed.sources.values) mask or (1L shl index) else mask
@@ -24818,7 +24827,7 @@ class AppState(
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < retentionPressureUntilMs || now < nativeDirectorRetryAtMs || !ProtectedHevcLiveComposition.hasSpareSession()) return false
         val eventDrivers = shot?.drivers?.filterTo(mutableSetOf()) { it in wanted } ?: wanted.toSet()
-        val signal = directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,eventDrivers)
+        val signal = directorEventCoverage.signalNs(epoch,cameraOutput(),view.name,eventDrivers,currentReceiver = currentDirectorReceiver())
             ?.takeIf { it in 1..selectedNs } ?: selectedNs
         val required = ((1L shl offers.size) - 1L) shl selection.size
         val publication = beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner,
@@ -25561,8 +25570,10 @@ class AppState(
         }
         val selectedNs = System.nanoTime()
         val output = cameraOutput()
+        val receiver = DirectorEventCoverage.ReceiverOwner(sender, googleLoadId)
         val signal = shownEvents.mapNotNull { shot ->
-            directorEventCoverage.signalNs(epoch,output,DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers))
+            directorEventCoverage.signalNs(epoch,output,DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers),
+                currentReceiver = receiver)
         }.minOrNull() ?: previous?.publication?.request?.signal ?: return null
         if (signal !in 1..selectedNs) return null
         if (!cameraDecisions.begin(content,epoch,signal,2,required,CameraPlaybackOwner.GOOGLE_CAST)) return null
@@ -25570,7 +25581,7 @@ class AppState(
         val natural = !a12Replay && shownEvents.isNotEmpty() &&
             shownEvents.map { shot ->
                 directorEventCoverage.signalNs(epoch,output,DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers),
-                    naturalOnly = true)
+                    naturalOnly = true,currentReceiver = receiver)
             }.let { signals -> signals.all { it != null } && signals.filterNotNull().minOrNull() == signal }
         val publication = CameraPublication(request,tiles.map { it.channel },sender,
             naturalDirectorDrivers=if (natural) cameras.keys else emptySet())
@@ -25756,7 +25767,8 @@ class AppState(
         if (wakeReceiver) castSceneWake.value++
         directorCoverageRequests.observe(epoch,route,now,keys,submitted)
         // First detection anchors production deadlines even without a diagnostic recording.
-        directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,receiver,injected = a12Replay) { r ->
+        directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,
+            receiver ?: currentDirectorReceiver(),injected = a12Replay) { r ->
             if (!DiagnosticLogs.recording) return@sampleOwned
             android.util.Log.i("GrandVisorDirector","DIRECTOR_EVENT_COVERAGE view=${r.key.view} " +
                 "drivers=${r.key.drivers.joinToString(",")} eventUtc=${r.key.utc} detectedUtc=${r.detected} " +
