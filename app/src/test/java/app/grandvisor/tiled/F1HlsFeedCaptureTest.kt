@@ -1155,6 +1155,11 @@ class F1HlsFeedCaptureTest {
             assertEquals(setOf(ManifestProtocol.HLS), snapshot.actualManifests.values.toSet())
             assertTrue(capture.clearOutput)
             val output = capture.outputWindow("native-hls-$count")!!
+            val version = requireNotNull(output.publicationVersion)
+            assertTrue(version > 0)
+            assertEquals(version, capture.latestOutputVersion("native-hls-$count"))
+            // The fixture data source supplies bytes without a verified origin identity.
+            assertNull(capture.protectedSourceRead("native-hls-$count", version, 1))
             assertEquals(1, output.fragments.size)
             assertEquals(fixtureSourceSizes(network, count), output.fragments.single().sourceSizes)
             assertEquals(960 * count, output.fragments.single().width)

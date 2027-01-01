@@ -336,7 +336,13 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
                     })
                     .also {
                         if (traceArchive && copied == 0L && exact) {
-                            it.observedRequest = (source as? app.grandvisor.OriginRecoveryDataSource)?.observedMediaRequest()
+                            it.observedRequest = when (source) {
+                                is app.grandvisor.OriginRecoveryDataSource -> source.observedMediaRequest()
+                                is app.grandvisor.PlanRMediaTransport.Source -> if (verifyEnd && traceEpoch != null &&
+                                    traceEpoch == HevcArchiveTrace.captureEpoch() && source.completedDirectMediaRead())
+                                    app.grandvisor.OriginRecoveryDataSource.nextObservedRequestId() else null
+                                else -> null
+                            }
                             if (it.observedRequest != null && historyNetwork == app.grandvisor.DefaultNetworkEpoch.snapshot() &&
                                 traceEpoch == HevcArchiveTrace.captureEpoch()) it.observedBodyHistory = bodyHistory
                         }

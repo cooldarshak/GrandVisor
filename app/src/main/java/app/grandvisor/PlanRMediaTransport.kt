@@ -105,6 +105,7 @@ internal object PlanRMediaTransport {
         @Volatile var requestHeadersSent=false
         @Volatile var okHttpEventsObserved=false
         @Volatile var connectionEventsObserved=false
+        @Volatile var directNetworkBody = false
         @Volatile var responseHeadersSeen=false
         @Volatile var dnsStartNs = 0L
         @Volatile var dnsEndNs = 0L
@@ -284,6 +285,7 @@ internal object PlanRMediaTransport {
             val response=chain.proceed(next)
             next.tag(Marker::class.java)?.let { marker ->
                 marker.protocol = response.protocol.toString()
+                marker.directNetworkBody = next.method == "GET" && (response.code == 200 || response.code == 206)
                 marker.boundArchiveSelectors = if (marker.attestArchiveSelectors && response.isSuccessful &&
                     response.header("Vary") != null && next.headers.values("Accept-Encoding") == listOf("identity")) {
                     app.grandvisor.tiled.ArchiveResponseFreshness.attestNativeSelectors(
@@ -445,6 +447,13 @@ internal object PlanRMediaTransport {
         }
 
         private var marker=Marker()
+
+        // Used only by the framed CMAF reader after a complete verified body.
+        // A transport request, cached response or 304 alone cannot attest it.
+        internal fun completedDirectMediaRead(): Boolean =
+            marker.provider == "OKHTTP" && marker.directNetworkBody && !failed && eof &&
+                bytes > 0L && (expected < 0L || bytes == expected)
+
         private var started=0L
         private var first=-1L
         private var expected=-1L

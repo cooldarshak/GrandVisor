@@ -151,7 +151,10 @@ internal class OriginRecoveryDataSource(
         if(!trace)return
         android.util.Log.i("PitwallPlayback","A2_MEDIA_REQUEST id=$requestId role=${if(speculative)"SPECULATIVE" else "MANDATORY"} event=$event failure=${failure?.name ?: "NONE"} wire=${if(upstreamAt<0L||failure==NetworkRetryBudget.Failure.NATIVE_ADMISSION)"NOT_OPENED" else "PROVIDER_EVIDENCE_REQUIRED"} startElapsedMs=$requestedAt admissionMs=${elapsed(admittedAt)} upstreamInvokedMs=${elapsed(upstreamAt)} openReturnedMs=${elapsed(headersAt)} firstBodyMs=${elapsed(firstBodyAt)} closeMs=${if(closeStartedAt<0L)-1L else (now()-closeStartedAt).coerceAtLeast(0L)} elapsedMs=${elapsed(now())} priority=$priority programmeAtOpen=$competingAtOpen probe=${permit?.probe}")
     }
-    private companion object { val requestIds=AtomicLong() }
+    companion object {
+        private val requestIds = AtomicLong()
+        internal fun nextObservedRequestId(): Long = requestIds.incrementAndGet()
+    }
 
     private fun origin(spec: DataSpec): String? {
         if (spec.httpMethod != DataSpec.HTTP_METHOD_GET && spec.httpMethod != DataSpec.HTTP_METHOD_HEAD) return null
@@ -239,7 +242,7 @@ internal class OriginRecoveryDataSource(
         // Only authorized HTTP media GET/HEAD is included. All diagnostics
         // use opaque local IDs, never URLs, headers, or credentials.
         if(key!=null && DiagnosticLogs.recording){
-            requestId=requestIds.incrementAndGet()
+            requestId=nextObservedRequestId()
             requestOpenNs=System.nanoTime()
             requestedAt=now()
             trace=true

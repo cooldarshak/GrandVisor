@@ -2448,8 +2448,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val media = MutableList(selected.size) { ByteArray(0) }
             val observedReads = if (app.grandvisor.DiagnosticLogs.recording)
                 arrayOfNulls<F1DashFeedCapture.SourceRead>(selected.size) else null
-            val previousVersion = if (observedReads != null)
-                ProtectedHevcLiveComposition.latestOutputVersion(group) ?: 0L else 0L
+            // Clear and CBCS composition have independent publication counters.
+            val previousVersion = if (observedReads != null) latestOutputVersion(group) ?: 0L else 0L
             fun keepRead(lane: Int, beginNs: Long, response: CmafHttpReader.Response) {
                 if (observedReads != null) response.observedRequest?.let { id ->
                     observedReads[lane] = F1DashFeedCapture.SourceRead(lane,id,response.bytes.size,beginNs,
@@ -2867,8 +2867,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         }
                     }
                     coroutineContext.ensureActive()
-                    protectedReads = if (!clear && observedReads != null)
-                        ProtectedHevcLiveComposition.latestOutputVersion(group)?.takeIf { it > previousVersion }
+                    publishedReads = if (observedReads != null)
+                        latestOutputVersion(group)?.takeIf { it > previousVersion }
                             ?.let { version ->
                                 PublishedReads(group,version,observedReads.filterNotNull().map { read ->
                                     val master = selected[read.lane].master
@@ -2957,10 +2957,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     } else ProtectedHevcLiveComposition.stitchingRoute(group)
 
     private data class PublishedReads(val group: String, val version: Long, val reads: List<F1DashFeedCapture.SourceRead>)
-    @Volatile private var protectedReads: PublishedReads? = null
+    @Volatile private var publishedReads: PublishedReads? = null
 
     internal fun protectedSourceRead(group: String, version: Long, lane: Int): F1DashFeedCapture.SourceRead? =
-        protectedReads?.takeIf { it.group == group && it.version == version }?.reads?.singleOrNull { it.lane == lane }
+        publishedReads?.takeIf { it.group == group && it.version == version }?.reads?.singleOrNull { it.lane == lane }
 
     fun latestOutputVersion(group: String): Long? =
         if (clearOutput == true) clearComposition.latestOutputVersion()
@@ -2973,7 +2973,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     fun widevinePssh(): ByteArray? = pssh?.copyOf()
 
     fun reset() {
-        protectedReads = null
+        publishedReads = null
         synchronized(playlistReadReceipts) { playlistReadReceipts.clear() }
         synchronized(qualityLock) {
             qualityClosed = true
