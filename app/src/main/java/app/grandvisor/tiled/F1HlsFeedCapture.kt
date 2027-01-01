@@ -2444,52 +2444,64 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 throw PermanentCaptureException("HLS AES-128 full-segment encryption is unsupported; no key is requested")
             }
             stage = "cmaf-init"
-            // Init metadata is immutable by rendition; the ConcurrentHashMap cache
-            // prevents repeated CMAF parsing when the sliding window advances.
-            val inits = mapArchiveFeedsBounded(selected.indices.toList(), priority = metadataPriority) { i ->
-                runInterruptible { loadInit(selected[i], playlists[i], segments[i]) }
-            }
-            // In hev1, a valid encrypted HEVC track can carry VPS/SPS/PPS in its
-            // media samples rather than in hvcC. Fetch the real selected fragment
-            // before judging that representation. Bound memory and clear all bytes.
-            // Indexed owned storage ensures cancellation still zeroes successfully
-            // fetched fragments when a different feed fails. Avoid serial I/O.
             val media = MutableList(selected.size) { ByteArray(0) }
-            val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
-            val sourceKeys = if (rollingSources != null && handoffNetwork.known) selected.indices.map { index ->
-                val playlist = playlists[index]
-                val segment = segments[index]
-                val init = inits[index]
-                if (!playlist.hasProgramDateTime || !init.exactResponse) null else RollingSourceHistory.Key(
-                    selected[index].feed.manifestUrl, playlist.baseUri,
-                    UriUtil.resolveToUri(playlist.baseUri, segment.url), segment.byteRangeOffset, segment.byteRangeLength,
-                    init.uri, init.offset, init.length, playlist.startTimeUs + segment.relativeStartTimeUs,
-                    segment.durationUs, discontinuities[index].toLong())
-            } else emptyList()
-            val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(selected.size)
-            val reusedSources = BooleanArray(selected.size)
-            val reports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
-            val inspectedClear = arrayOfNulls<HevcClearCmafGridComposer.InspectedMedia>(selected.size)
-            val resolvedDuringFetch=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
-            val preparedReports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
-            val transactionInits=inits.map{it.verifiedInband?:it.report}
-            val discoveries=arrayOfNulls<Hev1InbandParameterSetRecovery.PrefixDiscovery>(selected.size)
-            val trial=app.grandvisor.PlanRProduction.current
-            fun needsInband(index:Int):Boolean{
-                val video=inits[index].report.tracks.singleOrNull{it.handler=="vide"}?:return false
-                val hevc=video.hevcConfiguration?:return false
-                return video.encrypted&&video.originalFormat=="hev1"&&
-                    (hevc.vps.size!=1||hevc.sps.size!=1||hevc.pps.size!=1)
-            }
-            val early=app.grandvisor.PlanRProduction.earlyInspection
-            val inspectors=Semaphore(2)
-            val fetchStartedMs = android.os.SystemClock.elapsedRealtime()
-            var fetchMs = 0L
-            var composeMs = 0L
+            val discoveries = arrayOfNulls<Hev1InbandParameterSetRecovery.PrefixDiscovery>(selected.size)
             val forecast = SpeculativeMemoryAdmission.process.beginForeground(
                 SpeculativeMemoryAdmission.sourceForecast(selected.size, MAX_MEDIA_BYTES))
             var earlyGroup: ProtectedHevcLiveComposition.AlignedPreparation? = null
-            try {
+            try { coroutineScope {
+                // One exact, bounded incoming lane can transfer while init
+                // resolves. The complete bytes belong to this capture only.
+                val overlapIncoming = retainedReplay != null && previousStartUs == null &&
+                    playlists.all { it.hasEndTag && it.hasProgramDateTime } &&
+                    aligned.all { it.absoluteStartUs == exactStartUs } &&
+                    labels.first() == retainedReplay.programme && selected.first().uri == retainedReplay.rendition &&
+                    masterStartUs == retainedReplay.originUs && discontinuities.first() == retainedReplay.discontinuity &&
+                    segments.last().byteRangeLength in 1L..MAX_MEDIA_BYTES.toLong()
+                val pendingBody = if (overlapIncoming) async {
+                    val index = selected.lastIndex
+                    val segment = segments[index]
+                    val uri = UriUtil.resolveToUri(playlists[index].baseUri, segment.url)
+                    runInterruptible {
+                        val request = androidx.media3.datasource.DataSpec.Builder().setUri(uri)
+                            .setPosition(segment.byteRangeOffset).setLength(segment.byteRangeLength).build()
+                        media[index] = reader.read(request, MAX_MEDIA_BYTES,
+                            verifyEnd = true, validateContainerFraming = true).bytes
+                    }
+                } else null
+                val inits = mapArchiveFeedsBounded(selected.indices.toList(), priority = metadataPriority) { index ->
+                    runInterruptible { loadInit(selected[index], playlists[index], segments[index]) }
+                }
+                val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
+                val sourceKeys = if (rollingSources != null && handoffNetwork.known) selected.indices.map { index ->
+                    val playlist = playlists[index]
+                    val segment = segments[index]
+                    val init = inits[index]
+                    if (!playlist.hasProgramDateTime || !init.exactResponse) null else RollingSourceHistory.Key(
+                        selected[index].feed.manifestUrl, playlist.baseUri,
+                        UriUtil.resolveToUri(playlist.baseUri, segment.url), segment.byteRangeOffset, segment.byteRangeLength,
+                        init.uri, init.offset, init.length, playlist.startTimeUs + segment.relativeStartTimeUs,
+                        segment.durationUs, discontinuities[index].toLong())
+                } else emptyList()
+                val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(selected.size)
+                val reusedSources = BooleanArray(selected.size)
+                val reports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+                val inspectedClear = arrayOfNulls<HevcClearCmafGridComposer.InspectedMedia>(selected.size)
+                val resolvedDuringFetch=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+                val preparedReports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+                val transactionInits=inits.map{it.verifiedInband?:it.report}
+                val trial=app.grandvisor.PlanRProduction.current
+                fun needsInband(index:Int):Boolean{
+                    val video=inits[index].report.tracks.singleOrNull{it.handler=="vide"}?:return false
+                    val hevc=video.hevcConfiguration?:return false
+                    return video.encrypted&&video.originalFormat=="hev1"&&
+                        (hevc.vps.size!=1||hevc.sps.size!=1||hevc.pps.size!=1)
+                }
+                val early=app.grandvisor.PlanRProduction.earlyInspection
+                val inspectors=Semaphore(2)
+                val fetchStartedMs = android.os.SystemClock.elapsedRealtime()
+                var fetchMs = 0L
+                var composeMs = 0L
                 val captureOwner = coroutineContext
                 val overlapProtectedPlanning = prepareProtectedPrefixes()
                 val prefixCandidate = trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE ||
@@ -2549,7 +2561,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             inits[index].report){captureOwner[kotlinx.coroutines.Job]?.isActive!=false}
                             .also{discoveries[index]=it}
                     }else null
-                    runInterruptible {
+                    if (index == selected.lastIndex) pendingBody?.await()
+                    if (media[index].isEmpty()) runInterruptible {
                         val key = sourceKeys.getOrNull(index)
                         val reused = key?.let { rollingSources?.read(it, inits[index].rollingId) }
                         if (reused != null) {
@@ -2879,6 +2892,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     "processAllocBytesDuringSegment=${allocated ?: -1L} processGcDuringSegment=${collections ?: -1L} " +
                     "sourceBytes=$capturedSourceBytes sourceHistoryTransferBytes=${if (clear) capturedSourceBytes else 0L} ioConcurrency=4 compositionWorker=BELOW_UI_PRIORITY")
                 snapshot(group, format, aligned.first().absoluteStartUs, feeds.size)
+            }
             } finally {
                 try { earlyGroup?.close() }
                 finally {

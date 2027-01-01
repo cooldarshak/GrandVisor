@@ -5053,6 +5053,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("queuedWindowMatches(queued, window)", source)
         self.assertIn("if (!candidate.isPlaceholder && !queuedWindowMatches(queued, candidate))", source)
 
+    def test_a125_exact_protected_hls_overlaps_only_the_bounded_camera_body(self):
+        hls = contents("app/src/main/java/app/grandvisor/tiled/F1HlsFeedCapture.kt")
+        capture = hls.split("retainedReplay: FiniteProtectedReplay? = null", 1)[1].split("fun stitchingRoute(", 1)[0]
+        for guard in ("retainedReplay != null && previousStartUs == null",
+                      "aligned.all { it.absoluteStartUs == exactStartUs }",
+                      "segments.last().byteRangeLength in 1L..MAX_MEDIA_BYTES.toLong()",
+                      "verifyEnd = true, validateContainerFraming = true",
+                      "if (index == selected.lastIndex) pendingBody?.await()",
+                      "if (media[index].isEmpty()) runInterruptible",
+                      "media.forEach { it.fill(0) }; forecast.close()"):
+            self.assertIn(guard, capture)
+        self.assertLess(capture.index("val pendingBody = if (overlapIncoming) async"),
+                        capture.index("runInterruptible { loadInit"))
+        self.assertLess(capture.index("pendingBody?.await()"),
+                        capture.index("!retainedReplay.accepts(finiteReplay"))
+
     def test_a125_rolling_video_fallback_keeps_exact_local_programme_play_state(self):
         source = contents("app/src/main/java/app/grandvisor/AppState.kt")
         rolling = source.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
