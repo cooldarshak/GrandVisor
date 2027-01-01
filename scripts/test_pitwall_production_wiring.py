@@ -4713,6 +4713,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("directorEdit != null || removalPublication != null ||", replay)
         self.assertIn("protectedEditRequest.readWhileCurrent", replay)
 
+    def test_protected_source_install_preserves_incumbent_frame_until_source_mutation(self):
+        player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
+        install = player.split("internal fun installPreparedProtectedPlayback(", 1)[1].split(
+            "internal suspend fun startProtectedComposedPlayback(", 1
+        )[0]
+        boundary = install.index("sourceBoundary.install {")
+        self.assertLess(install.index("setSpeed(1f)"), boundary)
+        for clear in ("firstFrameRendered=false", "sceneCodecCorrelation.atlasFence.install(null)"):
+            self.assertLess(boundary, install.index(clear))
+            self.assertLess(install.index(clear), install.index("player.setMediaSource"))
+        rollback = install.split("val restored=rollbackMediaSource(", 1)[1]
+        self.assertLess(rollback.index("if (restored)"), rollback.index("setSpeed(previousSpeed)"))
+        self.assertLess(rollback.index("setSpeed(previousSpeed)"), rollback.index("nextSource.release()"))
+
     def test_protected_manual_live_shrink_reuses_retained_publication(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         remove = sender.split("private fun removeSelected(", 1)[1].split(

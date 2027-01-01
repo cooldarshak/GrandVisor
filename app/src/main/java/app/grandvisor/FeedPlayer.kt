@@ -2827,11 +2827,11 @@ class FeedPlayer(
         val previousParked=parkedForArchive
         val previousVideoSuppressed=videoSuppressedByProtectedComposition
         val previousVideoOn=videoOn
+        val previousSpeed=speed
         val nextSource=prepared.take()
         val sourceBoundary=MediaSourceInstallBoundary()
         var handoffInstalled=false
         try{
-            firstFrameRendered=false;error=null;problem=null
             val mediaSource = prepared.mediaSource
             protectedLiveDashSource=nextSource
             outputCadence.composedSingle=true
@@ -2840,10 +2840,11 @@ class FeedPlayer(
             player.trackSelectionParameters=player.trackSelectionParameters.buildUpon()
                 .setMinVideoSize(0,0).setMaxVideoSize(Int.MAX_VALUE,Int.MAX_VALUE)
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,remotePlaybackSuspended).build()
-            sceneCodecCorrelation.atlasFence.install(null)
             // The prior rolling window may have been catching up to its clock.
             setSpeed(1f)
             sourceBoundary.install {
+                firstFrameRendered=false;error=null;problem=null
+                sceneCodecCorrelation.atlasFence.install(null)
                 if(startPositionMs==null)player.setMediaSource(mediaSource)
                 else player.setMediaSource(mediaSource,startPositionMs)
             }
@@ -2864,6 +2865,10 @@ class FeedPlayer(
                 parkedForArchive=previousParked
                 videoSuppressedByProtectedComposition=previousVideoSuppressed
                 videoOn=restored&&previousVideoOn
+                if (restored) {
+                    try { setSpeed(previousSpeed) }
+                    catch (restore: Throwable) { if (restore !== error) error.addSuppressed(restore) }
+                }
                 try{nextSource.release()}catch(retirement:Throwable){if(retirement!==error)error.addSuppressed(retirement)}
                 outputCadence.composedSingle=restored&&(protectedLiveDashSource!=null||archiveVodSession!=null)
             }
