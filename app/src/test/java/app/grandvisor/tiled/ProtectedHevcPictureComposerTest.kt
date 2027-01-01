@@ -153,6 +153,48 @@ class ProtectedHevcPictureComposerTest {
         }
     }
 
+    @Test fun protectedProgrammeCanOccupyAHiddenSlotUntilTheOnboardIsReady() {
+        val source = fixture()
+        val directory = requireNotNull(System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR"))
+        val nals = HevcBitstream.splitAnnexB(File(directory, "source_tiled_2x2.hevc").readBytes())
+        val columns = requireNotNull(source.pps.tileColumnWidthsInCtbs)
+        val rows = requireNotNull(source.pps.tileRowHeightsInCtbs)
+        val output = HevcOutputParameterSetWriter.generate(
+            nals.single { it.type == 32 }.bytes,
+            nals.single { it.type == 33 }.bytes,
+            nals.single { it.type == 34 }.bytes,
+            HevcOutputParameterSetWriter.Request(
+                source.vps.vpsId, source.sps.spsId, source.pps.ppsId,
+                2 * source.sps.picWidthInCtbs * source.sps.ctbSize,
+                source.sps.picHeightInCtbs * source.sps.ctbSize,
+                columns + columns, rows, requireNotNull(source.pps.loopFilterAcrossTiles), 25),
+        )
+        val sps = HevcParameterSets.parseSps(output.sps)
+        val pps = HevcParameterSets.parsePps(output.pps, sps)
+        val iv = ByteArray(16) { 17 }
+        fun compose(second: Fixture): ProtectedHevcPictureComposer.Result =
+            ProtectedHevcPictureComposer.compose(
+                listOf(feed(source, "programme", 1L, 0, 0, 0, iv, 0L),
+                    feed(second, "onboard-slot", 2L, 0, 0, 0, iv, 0L)),
+                sps, pps, fullPictureColumns = 2,
+            )
+
+        // Both logical slots use the same input byte array until an onboard
+        // is available. The synthetic opaque marker distinguishes the fixture.
+        val initial = compose(source)
+        val onboard = source.copy(sample = source.sample.copyOf().apply { this[lastIndex] = 0x5A })
+        val switched = compose(onboard)
+        assertEquals(initial.contributions, switched.contributions)
+        assertEquals(initial.subsampleRanges, switched.subsampleRanges)
+        assertEquals(initial.decodeTimeTicks, switched.decodeTimeTicks)
+        assertEquals(8, switched.contributions.size)
+        assertEquals(initial.sampleBytes.lastIndex, switched.sampleBytes.lastIndex)
+        assertArrayEquals(initial.sampleBytes.copyOf(initial.sampleBytes.lastIndex),
+            switched.sampleBytes.copyOf(switched.sampleBytes.lastIndex))
+        assertEquals(0xA5.toByte(), initial.sampleBytes.last())
+        assertEquals(0x5A.toByte(), switched.sampleBytes.last())
+    }
+
     @Test fun protectedAtlasAcceptsValidatedCellPlacementWithoutChangingCiphertext() {
         val f = fixture()
         val plan = requireNotNull(HevcMixedArchiveAtlasPlan.choose(
