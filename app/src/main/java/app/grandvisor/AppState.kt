@@ -5147,12 +5147,16 @@ class AppState(
                         else castSenderAddress(originalGoogleSession?.castDevice?.inetAddress)
                         val programme = requestedProgramme ?: session.clockLabel
                         session.awaitProgramme(programme)
+                        if (!ownsPreparation() || !ownsArchiveIncumbent())
+                            throw kotlinx.coroutines.CancellationException("Cast owner changed before audio preparation")
                         kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
                             relay = app.grandvisor.cast.SceneCastRelay(session, app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
                                 peer = if (usingLocalReceiver) originalConnection?.socket?.inetAddress else null,
                                 tls = if (usingLocalReceiver) requireNotNull(originalConnection?.secureSession) else null,
                                 programmeLabel = programme, installedQuality = qualityProof)
                         }
+                        if (!ownsPreparation() || !ownsArchiveIncumbent())
+                            throw kotlinx.coroutines.CancellationException("Cast owner changed before audio validation")
                         requireNotNull(relay).validateAudio()
                         val finishedNs = System.nanoTime()
                         timelineReady.await()
@@ -25821,16 +25825,23 @@ class AppState(
 
     private suspend fun awaitCameraProgrammeReady(audio: FeedPlayer?, video: FeedPlayer?,
                                                   current: () -> Boolean): Boolean {
-        while (current()) {
-            audio?.programmeTrace?.recovery?.awaitReady(android.os.SystemClock::elapsedRealtime)
-            if (!current()) return false
-            if (video !== audio) video?.programmeTrace?.recovery?.awaitReady(android.os.SystemClock::elapsedRealtime)
-            if (!current()) return false
-            MediaOriginRecovery.awaitProgrammeIdle()
-            // A new refill or underrun may have begun on either looper.
-            if (!cameraProgrammeBusy(audio, video)) return current()
+        while (current() && cameraProgrammeBusy(audio, video)) {
+            kotlinx.coroutines.coroutineScope {
+                // Observe each independent recovery source under the caller's
+                // existing budget. Watching never opens a candidate request.
+                val audioReady = audio?.programmeTrace?.recovery?.let { recovery ->
+                    launch { recovery.awaitReady(android.os.SystemClock::elapsedRealtime) }
+                }
+                val videoReady = video?.takeUnless { it === audio }?.programmeTrace?.recovery?.let { recovery ->
+                    launch { recovery.awaitReady(android.os.SystemClock::elapsedRealtime) }
+                }
+                MediaOriginRecovery.awaitProgrammeIdle()
+                audioReady?.join()
+                videoReady?.join()
+            }
+            // Recheck all sources together after a refill or sink recovery.
         }
-        return false
+        return current()
     }
 
     // A refill or sink recovery may finish between timing samples. Re-enter
