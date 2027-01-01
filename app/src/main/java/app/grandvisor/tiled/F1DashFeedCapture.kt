@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.Period
 import androidx.media3.exoplayer.dash.manifest.Representation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -494,7 +495,7 @@ internal class F1DashFeedCapture(
         require(feeds.size == aligned.size)
         val owned = arrayOfNulls<ByteArray>(feeds.size)
         val reports = arrayOfNulls<CmafBoxInspector.Report>(feeds.size)
-        val inspectedBeforeEnd = BooleanArray(feeds.size)
+        val reusedEarlyInspection = BooleanArray(feeds.size)
         val handoffNetwork = app.grandvisor.DefaultNetworkEpoch.snapshot()
         val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(feeds.size)
         val reusedSources = BooleanArray(feeds.size)
@@ -567,7 +568,7 @@ internal class F1DashFeedCapture(
                         val retained = runInterruptible {
                             key?.let { rollingSources?.read(it) }?.also { owned[index] = it.bytes }
                         }
-                        var inspected: Triple<ByteArray, InitState, CmafBoxInspector.Report>? = null
+                        var inspected: Triple<ByteArray, InitState, Deferred<CmafBoxInspector.Report?>>? = null
                         fun freshRead() {
                             inspected = null
                             if (!initializationVerified.get()) mediaReadStartedBeforeInitialization.set(true)
@@ -581,11 +582,22 @@ internal class F1DashFeedCapture(
                                 if (committed == bytes.size && inspected == null && initializationVerified.get()) {
                                     val initState = initializationByLabel[feed.feed.label]
                                     if (initState != null && inspectors.tryAcquire()) {
-                                        try {
-                                            inspected = Triple(bytes, initState, inspectAlignedDashBody(bytes, initState))
-                                        } finally {
-                                            inspectors.release()
+                                        // The body is no longer writable by the HTTP
+                                        // reader. Keep inspection a child of this lane so
+                                        // cancellation cannot wipe it while in use.
+                                        val inspection = async(Dispatchers.Default) {
+                                            try {
+                                                inspectAlignedDashBody(bytes, initState)
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (_: RuntimeException) {
+                                                // A provisional parse failure must not
+                                                // interrupt the authoritative read.
+                                                null
+                                            }
                                         }
+                                        inspection.invokeOnCompletion { inspectors.release() }
+                                        inspected = Triple(bytes, initState, inspection)
                                     }
                                 }
                             }
@@ -621,10 +633,12 @@ internal class F1DashFeedCapture(
                                 requireNotNull(sourceInit.rollingId), fetched.expiresAtMs)
                         }
                         if (early) {
-                            inspected?.let { (bytes, initState, report) ->
+                            inspected?.let { (bytes, initState, inspection) ->
                                 if (bytes === owned[index] && initState === sourceInit) {
-                                    reports[index] = report
-                                    inspectedBeforeEnd[index] = true
+                                    reports[index] = inspection.await()
+                                    reusedEarlyInspection[index] = reports[index] != null
+                                } else {
+                                    inspection.cancel()
                                 }
                             }
                             if (reports[index] == null) inspectors.withPermit {
@@ -681,7 +695,7 @@ internal class F1DashFeedCapture(
                 "archive=$archive ioParallel=true initReadOverlap=${mediaReadStartedBeforeInitialization.get()} " +
                 "compositionWorker=BELOW_UI_PRIORITY " +
                 "fetchMs=$fetchMs composeMs=$composeMs retainedSources=${reusedSources.count { it }} " +
-                "inspectedBeforeEof=${inspectedBeforeEnd.count { it }} " +
+                "reusedEarlyInspection=${reusedEarlyInspection.count { it }} " +
                 "sourceBytes=${owned.sumOf { it?.size?.toLong() ?: 0L }}")
             return labels
         } finally {

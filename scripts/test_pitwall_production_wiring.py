@@ -2520,6 +2520,9 @@ class ProductionWiringTests(unittest.TestCase):
                                 aligned.index("init?.await()"))
                 self.assertIn("committed == bytes.size && inspected == null && initializationVerified.get()", aligned)
                 self.assertIn("bytes === owned[index] && initState === sourceInit", aligned)
+                self.assertIn("val inspection = async(Dispatchers.Default)", aligned)
+                self.assertIn("inspection.invokeOnCompletion { inspectors.release() }", aligned)
+                self.assertIn("reports[index] = inspection.await()", aligned)
                 self.assertLess(aligned.index("init?.await()"),
                                 aligned.index("verified.prepare(ProtectedHevcLiveComposition.AlignedMedia("))
                 self.assertIn("CmafBoxInspector.inspect(bytes, init.report)", aligned)
