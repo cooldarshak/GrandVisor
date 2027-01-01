@@ -163,10 +163,12 @@ internal object HevcPictureSequenceAligner {
     fun align(
         feeds: List<FeedWindow>,
         minimumConsecutivePictures: Int = DEFAULT_MINIMUM_MATCHES,
-        context: String = "HEVC picture sequence alignment"
+        context: String = "HEVC picture sequence alignment",
+        verifySingleProgramme: Boolean = false,
     ): Result {
         val reasons = mutableListOf<String>()
-        if (feeds.size !in MIN_FEEDS..MAX_FEEDS) {
+        val singleProgramme = verifySingleProgramme && feeds.size == 1
+        if (!singleProgramme && feeds.size !in MIN_FEEDS..MAX_FEEDS) {
             reasons += context + ": between two and six feed windows are required"
         }
         if (minimumConsecutivePictures !in MINIMUM_MATCHES..MAX_WINDOW_SAMPLES) {

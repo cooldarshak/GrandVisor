@@ -50,7 +50,12 @@ internal object ProtectedHevcSceneGeometry {
 
     fun fromWindow(window: ProtectedHevcLiveComposition.OutputWindow, feeds: Int,
                    clearOutput: Boolean = false): Layout {
-        require(feeds in 2..8) { "Protected scene requires two to eight feeds" }
+        val reservedProgramme = feeds == 1 && !clearOutput && window.sourceGeometry?.let {
+            (it.atlasColumns == 2 && it.atlasRows == 1) || (it.atlasColumns == 1 && it.atlasRows == 2)
+        } == true
+        require(feeds in 2..8 || reservedProgramme) {
+            "Protected scene requires multiple feeds or an explicit two-slot programme atlas"
+        }
         val report = CmafBoxInspector.inspect(window.initializationSegment)
         require(report.errors.isEmpty() && report.initializationSegmentPresent &&
             report.tracks.size == 1) {
@@ -68,7 +73,8 @@ internal object ProtectedHevcSceneGeometry {
         val height = requireNotNull(track.height)
         require(width > 0 && height > 0) { "Protected atlas dimensions are missing" }
         val source = window.sourceGeometry ?: inferEqualTileGeometry(track, feeds)
-        require(source.atlasColumns in 1..feeds && source.atlasRows > 0 &&
+        val maxColumns = if (reservedProgramme) 2 else feeds
+        require(source.atlasColumns in 1..maxColumns && source.atlasRows > 0 &&
             source.codedWidth > 0 && source.codedHeight > 0 &&
             source.displayWidth in 1..source.codedWidth &&
             source.displayHeight in 1..source.codedHeight &&
@@ -94,6 +100,10 @@ internal object ProtectedHevcSceneGeometry {
             "Protected frame rate is invalid"
         }
         val atlasSps = requireNotNull(track.hevcConfiguration).sps.single()
+        if (reservedProgramme) require(source.codedWidth.toLong() * source.atlasColumns == atlasSps.width.toLong() &&
+            source.codedHeight.toLong() * source.atlasRows == atlasSps.height.toLong()) {
+            "Reserved programme slot does not match the coded atlas"
+        }
         return Layout(width, height, source, fps, atlasSps.width, atlasSps.height)
     }
 

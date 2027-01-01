@@ -221,7 +221,9 @@ internal object ProtectedHevcLiveComposition {
         val castNativeHeader: Boolean,
         val nativeContext: android.content.Context?,
         nativeHeaderRequested: Boolean,
+        val reserveProgrammeSlot: Boolean = false,
     ) {
+        val codedFeedSlots: Int get() = if (reserveProgrammeSlot) 2 else labels.size
         @Volatile var retired=false
         val requireNativeOutput = nativeContext != null
         @Volatile var nativeHeaderRequested = requireNativeOutput || nativeHeaderRequested
@@ -419,6 +421,7 @@ internal object ProtectedHevcLiveComposition {
         sourceTileIndices: List<Int> = List(labels.size) { 0 },
         fullPictures: Boolean = false, localNativeHeader: Boolean = false,
         castNativeHeader: Boolean = false, requireFreeSlot:Boolean = false,
+        reserveProgrammeSlot: Boolean = false,
     ) {
         require(localNativeHeader || castNativeHeader)
         // Admission was sampled before the IO dispatch. Recheck under
@@ -428,7 +431,7 @@ internal object ProtectedHevcLiveComposition {
         }
         selectFeeds(group, labels, sourceTileIndices, fullPictures, localNativeHeader,
             nativeHeaderRequested = true, castNativeHeader = castNativeHeader,
-            nativeContext = nativeContext.applicationContext)
+            nativeContext = nativeContext.applicationContext, reserveProgrammeSlot = reserveProgrammeSlot)
         // Only a non-evicting, newly reserved local group can be a successor.
         sessions.getValue(group).isolatedSequenceAvailable = requireFreeSlot && localNativeHeader && !castNativeHeader
     }
@@ -457,10 +460,14 @@ internal object ProtectedHevcLiveComposition {
         nativeHeaderRequested: Boolean = false,
         castNativeHeader: Boolean = false,
         nativeContext: android.content.Context? = null,
+        reserveProgrammeSlot: Boolean = false,
     ) {
         require(group.isNotBlank()) { "Protected composition group is required" }
         val selected = labels.distinct()
-        require(selected.size in 2..8 && selected.all(String::isNotBlank)) {
+        require(!reserveProgrammeSlot || labels.size == 1 && fullPictures) {
+            "A protected reserved slot requires one complete programme picture"
+        }
+        require((reserveProgrammeSlot || selected.size in 2..8) && selected.all(String::isNotBlank)) {
             "Protected composition supports two to eight distinct feeds"
         }
         require(sourceTileIndices.size == selected.size &&
@@ -470,7 +477,7 @@ internal object ProtectedHevcLiveComposition {
         sessions.remove(group)?.clear()
         val session = Session(group, selected, sourceTileIndices, fullPictures,
             localNativeHeader, castNativeHeader, nativeContext?.applicationContext,
-            (localNativeHeader || castNativeHeader) && nativeHeaderRequested)
+            (localNativeHeader || castNativeHeader) && nativeHeaderRequested, reserveProgrammeSlot)
         sessions[group] = session
         // Media3 may already have fetched the active init before the user selects feeds.
         // Reuse only the bounded, paired init snapshot; media fragments are captured after selection.
@@ -812,7 +819,7 @@ internal object ProtectedHevcLiveComposition {
         require(codingParametersCompatible) {
             "Protected source feeds have incompatible HEVC coding tools; lossless tile stitching is not possible"
         }
-        val atlas = if (session.fullPictures && mixedPlan == null) requireNotNull(HevcArchiveAtlasPlan.choose(session.labels.size,
+        val atlas = if (session.fullPictures && mixedPlan == null) requireNotNull(HevcArchiveAtlasPlan.choose(session.codedFeedSlots,
             spsMetadata.picWidthInCtbs * ctbSize, spsMetadata.picHeightInCtbs * ctbSize, 4096, 2160)) {
             "Complete source pictures exceed the supported TV atlas dimensions; choose a lower HD rendition or fewer feeds"
         } else null
@@ -1136,7 +1143,8 @@ internal object ProtectedHevcLiveComposition {
             fun active()=current()&&acceptsPrefixes&&session.nativeEpoch.get()==g.epoch&&
                 (session.requireNativeOutput||session.nativeVerifiedEpoch==g.epoch)==direct&&
                 session.nativeHeaderRequested&&!session.nativeHeaderRejected
-                val proof=HevcPictureSequenceAligner.align(windows,MIN_ALIGN_PICTURES,"Protected prefix alignment")
+                val proof=HevcPictureSequenceAligner.align(windows,MIN_ALIGN_PICTURES,"Protected prefix alignment",
+                    verifySingleProgramme = session.reserveProgrammeSlot)
                 if(!proof.compatible||!HevcPictureSequenceAligner.isAuthentic(proof))return
                 var attempted=0
                 for(match in proof.matches){
@@ -1162,7 +1170,8 @@ internal object ProtectedHevcLiveComposition {
                         earlySlices=earlyNative,requireNativeOutput=session.requireNativeOutput)
                     val picture=ProtectedHevcPictureComposer.plan(inputs,g.outputSps,g.outputPps,
                         context="Protected progressive aligned picture",alignmentProof=proof,
-                        fullPictureColumns=g.fullColumns,mixedCells=g.mixedCells,nativePlan=native)
+                        fullPictureColumns=g.fullColumns,mixedCells=g.mixedCells,nativePlan=native,
+                        reserveProgrammeSlot = session.reserveProgrammeSlot)
                     var admitted=false
                     try{
                         if(active()&&networkPending()&&!rejected&&native.matchedMaps==1&&
@@ -1929,7 +1938,8 @@ internal object ProtectedHevcLiveComposition {
         val proof = HevcPictureSequenceAligner.align(
             feeds = windows,
             minimumConsecutivePictures = MIN_ALIGN_PICTURES,
-            context = "Live protected F1 feed alignment"
+            context = "Live protected F1 feed alignment",
+            verifySingleProgramme = session.reserveProgrammeSlot,
         )
         val alignmentElapsedMs = (System.nanoTime() - alignmentStartedNs) / 1_000_000L
         if (!proof.compatible || !HevcPictureSequenceAligner.isAuthentic(proof)) {
@@ -2135,6 +2145,7 @@ internal object ProtectedHevcLiveComposition {
                     fullPictureColumns = if (session.fullPictures && mixedPlan == null) gridColumns else null,
                     mixedCells = mixedPlan?.cells,
                     nativePlan = nativePlan,
+                    reserveProgrammeSlot = session.reserveProgrammeSlot,
                 )
                 plannedPictures += composed
                 val masterBuffered = session.feeds.getValue(masterFeedId).picturesByOrdinal[

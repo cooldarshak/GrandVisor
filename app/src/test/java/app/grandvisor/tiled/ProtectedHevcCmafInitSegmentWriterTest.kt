@@ -509,6 +509,21 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             return labels.map { ProtectedHevcLiveComposition.AlignedMedia(it,media.copyOf(),report) }
         }
         fun capture(bytes:ByteArray,seq:Long)=engine.recordAlignedMediaGroup(group,mediaGroup(bytes,seq))
+        val reservedGroup = "reserved-programme"
+        engine.selectFeeds(reservedGroup, listOf(labels.first()), fullPictures = true, reserveProgrammeSlot = true)
+        try {
+            engine.recordCmafResponse(reservedGroup, labels.first(), init, CmafBoxInspector.inspect(init))
+            engine.recordAlignedMediaGroup(reservedGroup, listOf(mediaGroup(init, 1).first()))
+            val window = requireNotNull(engine.outputWindow(reservedGroup)) { engine.status(reservedGroup) }
+            try {
+                val layout = ProtectedHevcSceneGeometry.fromWindow(window, feeds = 1)
+                assertEquals(2, layout.geometry.atlasColumns * layout.geometry.atlasRows)
+                assertEquals(1L, window.publicationVersion)
+                assertEquals(setOf(labels.first()), window.fragments.single().sourceSizes.keys)
+                ProtectedHevcCmafInitSegmentWriter.requireProtectedSignallingPreserved(
+                    init, window.initializationSegment, "reserved programme slot")
+            } finally { window.zero() }
+        } finally { engine.clearSelection(reservedGroup, discardInitialization = true) }
         engine.selectFeeds(group,labels,fullPictures=true)
         try {
             labels.forEach{ install(it,init) }
