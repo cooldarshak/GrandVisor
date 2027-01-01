@@ -6622,9 +6622,14 @@ class AppState(
                 }
                 val sameQualityPolicy = qualityRetry && director == null && continueProgramme && incumbent != null &&
                     incumbent.feeds == captureFeeds && incumbent.audioLabel == next.audioLabel
+                val qualityOnboards = eligiblePassiveOnboards ?: passiveQualityOnboards(selected, allowExplicit = !passive)
+                val explicitOnboardRecovery = qualityRetry && director == null && continueProgramme && incumbent != null &&
+                    incumbent.audioLabel == next.audioLabel && incumbent.feeds != captureFeeds &&
+                    app.grandvisor.cast.NativeCastQualityOwner.upgradeTargets(incumbent.feeds, captureFeeds,
+                        incumbent.audioLabel, qualityOnboards, incumbent.actualSourceDimensions)?.isNotEmpty() == true
                 val qualityCut = qualityRetry && director == null && continueProgramme && incumbent != null &&
-                    incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards, localNativeQualityResizeSupported)
-                if ((passive || sameQualityPolicy) && !qualityCut) {
+                    incumbent.improvesInstalledCrop(next, streams, qualityOnboards, localNativeQualityResizeSupported)
+                if ((passive || sameQualityPolicy || explicitOnboardRecovery) && !qualityCut) {
                     if (!passive) {
                         castStatus = "The TV kept the current quality. No compatible upgrade was ready."
                         message = castStatus
@@ -6741,12 +6746,12 @@ class AppState(
         pairedProgramme.current(localConnection,localLoadId,castTimingEpoch,
             android.os.SystemClock.elapsedRealtime(),requireAudio = true)
 
-    private fun passiveQualityOnboards(selected: List<Tile>): Set<String> =
+    private fun passiveQualityOnboards(selected: List<Tile>, allowExplicit: Boolean = false): Set<String> =
         selected.mapNotNullTo(mutableSetOf()) { tile ->
             val label = tile.feed.sourceStream.profileLabel
             label.takeIf { tile.channel.racingNumber != null && !tile.channel.isDefault &&
                 !tile.channel.hasBroadcastGraphics && !tile.audible && !tile.pinned && !isMainTile(tile) &&
-                !settings.hasQualityOverride(label) }
+                (allowExplicit || !settings.hasQualityOverride(label)) }
         }
 
     private fun startNativeCastPump(session: app.grandvisor.cast.NativeComposedCastSession,

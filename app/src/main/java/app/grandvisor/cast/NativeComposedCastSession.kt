@@ -167,14 +167,12 @@ internal class NativeComposedCastSession(
     fun improvesInstalledCrop(next: NativeComposedCastSession, offers: List<PlayInfo>,
                               eligibleOnboards: Set<String>? = null, allowAtlasResize: Boolean = false): Boolean {
         if (contentId != next.contentId || live != next.live || audioLabel != next.audioLabel ||
-            feeds != next.feeds || !matchesQualityRetry(next, offers) || videoRepresentationId == next.videoRepresentationId ||
+            !matchesQualityRetry(next, offers) || videoRepresentationId == next.videoRepresentationId ||
             (!allowAtlasResize && changesAtlasSize(next)) ||
             (geometry == next.geometry && !changesAtlasSize(next))) return false
         if (!measuredSizes.keys.containsAll(sourceLabels) || !next.measuredSizes.keys.containsAll(sourceLabels)) return false
-        val targets = feeds.mapNotNull { feed ->
-            feed.preferredHeight?.takeIf { feed.label != audioLabel &&
-                (eligibleOnboards == null || feed.label in eligibleOnboards) }?.let { feed.label to it }
-        }.toMap()
+        val targets = NativeCastQualityOwner.upgradeTargets(feeds, next.feeds, audioLabel, eligibleOnboards, measuredSizes)
+            ?: return false
         return CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)
     }
 

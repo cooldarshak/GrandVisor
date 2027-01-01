@@ -1,11 +1,28 @@
 package app.grandvisor.cast
 
 import app.grandvisor.CameraReadPolicy
+import app.grandvisor.tiled.F1DashFeedCapture
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeCastQualityOwnerTest {
+    @Test fun explicitUpgradeKeepsProgrammeAndOtherLanesOutOfTheCut() {
+        val before = listOf(F1DashFeedCapture.Feed("main", "main-url", 1080),
+            F1DashFeedCapture.Feed("one", "one-url", 360), F1DashFeedCapture.Feed("two", "two-url", 540))
+        val measured = mapOf("main" to (1280 to 720), "one" to (640 to 360), "two" to (640 to 360))
+        fun targets(after: List<F1DashFeedCapture.Feed>) =
+            NativeCastQualityOwner.upgradeTargets(before, after, "main", setOf("one", "two"), measured)
+        val upgrade = before.toMutableList().apply { this[1] = this[1].copy(preferredHeight = 540) }
+        assertEquals(mapOf("one" to 540), targets(upgrade))
+        assertNull(targets(upgrade.reversed()))
+        assertNull(targets(upgrade.toMutableList().apply { this[0] = this[0].copy(preferredHeight = 720) }))
+        assertNull(targets(upgrade.toMutableList().apply { this[1] = this[1].copy(manifestUrl = "other-url") }))
+        assertNull(targets(upgrade.toMutableList().apply { this[1] = this[1].copy(preferredHeight = 270) }))
+    }
+
     private data class Offer(val label: String)
     private val offers = listOf(Offer("main"), Offer("1012"))
     private fun owner(language: String = "en", init: String? = "audio", secure: Boolean = true,
