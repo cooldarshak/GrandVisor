@@ -92,7 +92,7 @@ internal class CastMotionReceipt {
         val inFlight = current
         if (inFlight?.owner === owner && inFlight.load == load && inFlight.bakedEpoch == epoch &&
             inFlight.baked?.let { it.clockId == window.clockId && playheadUtcMs < it.endUtcMs + 200L } == true &&
-            nowMs-inFlight.sentMs in 0L..(if (inFlight.revision == last?.revision) 1_250L else 15_000L)) return false
+            acceptsTime(inFlight, nowMs)) return false
         val previous = observedBaked
         request(owner,load,revision,1,nowMs,coverageEpoch = epoch,baked = window,surfaceSubmission = surfaceSubmission)
         if (current?.revision != revision) return false
@@ -104,10 +104,15 @@ internal class CastMotionReceipt {
 
     @Synchronized fun isBakedRefresh(revision: Long): Boolean = bakedRefresh?.revision == revision
 
+    private fun acceptsTime(request: Request, nowMs: Long): Boolean {
+        val limitMs = if (request.revision == bakedRefresh?.revision) 1_250L else 15_000L
+        return nowMs >= request.sentMs && nowMs - request.sentMs <= limitMs
+    }
+
     // An unchanged retransmission must not restart the sender stopwatch or
     // bind a late sample to a newer trial. The original load owns the retry.
     @Synchronized fun retryRevision(owner: Any, load: String, nowMs: Long): Long? =
-        current?.takeIf { it.owner === owner && it.load == load && nowMs - it.sentMs in 0L..15_000L }?.revision
+        current?.takeIf { it.owner === owner && it.load == load && acceptsTime(it, nowMs) }?.revision
 
     @Synchronized fun cancelPending(revision: Long): Boolean {
         if (current?.revision != revision) return false
@@ -125,12 +130,14 @@ internal class CastMotionReceipt {
         }
         val first = number("firstPtsUs")
         val last = number("nextPtsUs")
-        if (nowMs<wanted.sentMs) return null
-        val deadline = if (wanted.revision == bakedRefresh?.revision) 1_250L else 15_000L
-        if (nowMs-wanted.sentMs>deadline) { current=null; return null }
-        if (wanted.lanes!=null && packet.opt("lanes")!=wanted.lanes) return null
         if (owner !== wanted.owner || wanted.load != load || packet.opt("playbackId") != load ||
-            number("layoutRevision") != wanted.revision || number("visibleWindows") != wanted.windows.toLong() ||
+            number("layoutRevision") != wanted.revision || nowMs < wanted.sentMs) return null
+        if (!acceptsTime(wanted, nowMs)) {
+            current = null
+            return null
+        }
+        if (wanted.lanes!=null && packet.opt("lanes")!=wanted.lanes) return null
+        if (number("visibleWindows") != wanted.windows.toLong() ||
             first < 0 || last <= first || last-first > 1_000_000L || wanted.atlas?.matches(packet) == false)
             return null
         wanted.baked?.let { window ->
