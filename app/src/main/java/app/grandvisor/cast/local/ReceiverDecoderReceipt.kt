@@ -2,6 +2,25 @@ package app.grandvisor.cast.local
 
 import org.json.JSONObject
 
+internal data class ReceiverVideoRead(val requestId: Long, val completedMs: Long, val bytes: Long) {
+    fun json() = JSONObject().put("requestId",requestId).put("completedMs",completedMs).put("bytes",bytes)
+
+    companion object {
+        fun decode(packet: JSONObject?, sampleMs: Long): ReceiverVideoRead? {
+            fun number(key: String): Long? = when (val value = packet?.opt(key)) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> null
+            }
+            return ReceiverVideoRead(
+                number("requestId")?.takeIf { it > 0L } ?: return null,
+                number("completedMs")?.takeIf { it in 0L..sampleMs } ?: return null,
+                number("bytes")?.takeIf { it > 0L } ?: return null,
+            )
+        }
+    }
+}
+
 /** Two successive, same-owner LAN observations. Buffer counts alone cannot
  * prove movement of the installed source. Muting does not erase a picture,
  * but it cannot support an audible-programme health decision. */
@@ -9,13 +28,15 @@ internal class ReceiverProgrammeWindow {
     private class Sample(val owner: Any, val receipt: ReceiverDecoderReceipt, val at: Long,
                          val ptsUs: Long, val serial: Long, val breaks: Long,
                          val audible: Boolean, val underruns: Long, val errors: Long, val tracks: Long,
-                         val revision: Long?, val frameGeneration: Long?, val lanes: String?)
+                         val revision: Long?, val frameGeneration: Long?, val lanes: String?,
+                         val videoRead: ReceiverVideoRead?)
     private var last: Sample? = null
     private var advancing = false
     private var healthy = false
     private var audioObserved = false
     private var provenLanes: String? = null
     private var firstDrawAt: Long? = null
+    private var provenVideoRead: ReceiverVideoRead? = null
 
     fun reset() {
         last = null
@@ -24,6 +45,7 @@ internal class ReceiverProgrammeWindow {
         audioObserved = false
         provenLanes = null
         firstDrawAt = null
+        provenVideoRead = null
     }
 
     /** Return the first sender arrival only for a new advancing pair. */
@@ -41,7 +63,8 @@ internal class ReceiverProgrammeWindow {
             packet.opt("audible") == true, counter("dropsAudio") ?: -1L,
             counter("sinkErrors") ?: -1L, counter("trackEvents") ?: -1L,
             counter("sourceRevision")?.takeIf { it > 0 }, counter("frameGeneration"),
-            (packet.opt("lanes") as? String)?.takeIf(::validMotionLanes))
+            (packet.opt("lanes") as? String)?.takeIf(::validMotionLanes),
+            ReceiverVideoRead.decode(packet.optJSONObject("videoRead"),receipt.receiverElapsedMs))
         last = sample
         if (before == null || before.owner !== owner || at-before.at !in 1..1_500L) return null
         val old = before.receipt
@@ -56,6 +79,7 @@ internal class ReceiverProgrammeWindow {
             sample.lanes != null && sample.lanes == before.lanes) {
             provenLanes = sample.lanes
             firstDrawAt = before.at
+            provenVideoRead = sample.videoRead?.takeIf { it == before.videoRead }
         }
         audioObserved = before.audible && sample.audible &&
             minOf(before.underruns, sample.underruns, before.errors, sample.errors, before.tracks, sample.tracks) >= 0
@@ -70,6 +94,9 @@ internal class ReceiverProgrammeWindow {
 
     fun sceneAudioHealthy(owner: Any, load: String, epoch: Long, now: Long, lanes: String): Boolean? =
         healthy.takeIf { audioObserved && sceneStart(owner, load, epoch, now, lanes) != null }
+
+    fun sceneVideoRead(owner: Any, load: String, epoch: Long, now: Long, lanes: String): ReceiverVideoRead? =
+        provenVideoRead?.takeIf { sceneStart(owner,load,epoch,now,lanes) != null }
 
     fun containsLane(window: Int, source: Int): Boolean {
         val lanes = provenLanes ?: return false

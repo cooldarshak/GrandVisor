@@ -138,7 +138,7 @@ class CameraPublicationTest {
         assertNull(replacement.receive(receiver,8,channels,window,106,signal+400,9))
         assertEquals(signal+700_000_000L,request.deadline)
         assertNull(replacement.receive(receiver,7,channels,window,106,signal+400,0))
-        assertEquals(PairedCameraReplacement.Evidence(400L, true),
+        assertEquals(PairedCameraReplacement.Evidence(400L, true, 3L),
             replacement.receive(receiver,7,channels,window,106,signal+400,9))
         assertFalse(request.current())
     }

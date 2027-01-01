@@ -250,6 +250,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var samePlayerDecoderSerial = 0L
     private var samePlayerReplayStartedMs = 0L
     private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
+    private val receiverVideoReads = linkedMapOf<String, ReceiverVideoRead>()
     private var continuationAudioBaseline: JSONObject? = null
     private var videoDecoderSerial = 0L
     private var programmeUnderruns = 0L
@@ -2735,6 +2736,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         val programmeTrace = if (nativeAtlas) ProgrammeSinkTrace() else null
         receiverProgrammeTrace = programmeTrace
+        receiverVideoReads.clear()
         val renderers = ThinningRenderersFactory(this, cadence, programmeTrace).setEnableDecoderFallback(false)
             .setMediaCodecSelector(ReceiverCodecSelector())
         directFit.qualityHeight = 0
@@ -2833,7 +2835,18 @@ class PitwallReceiverActivity : ComponentActivity() {
             override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
-                if (player === next) receiverLoads.finish(loadEventInfo.loadTaskId, loadEventInfo.bytesLoaded)
+                if (player !== next) return
+                receiverLoads.finish(loadEventInfo.loadTaskId, loadEventInfo.bytesLoaded)
+                if (connection?.secureSession != null && mediaLoadData.dataType == C.DATA_TYPE_MEDIA &&
+                    mediaLoadData.trackType == C.TRACK_TYPE_VIDEO && eventTime.mediaPeriodId != null &&
+                    loadEventInfo.loadTaskId > 0L && loadEventInfo.bytesLoaded > 0L) {
+                    val load = playbackOf(eventTime)?.takeIf { it.isNotBlank() } ?: return
+                    if (load !in receiverVideoReads) {
+                        if (receiverVideoReads.size >= 4) receiverVideoReads.remove(receiverVideoReads.keys.first())
+                        receiverVideoReads[load] = ReceiverVideoRead(loadEventInfo.loadTaskId,
+                            loadEventInfo.elapsedRealtimeMs,loadEventInfo.bytesLoaded)
+                    }
+                }
             }
             override fun onLoadCanceled(eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
@@ -3653,6 +3666,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                         put("frameGeneration",epoch)
                                         put("sourceRevision",descriptor.sourceRevision)
                                         put("lanes",draw.second)
+                                        put("videoRead",receiverVideoReads[id]?.json())
                                     }
                                 }
                             })
@@ -3732,6 +3746,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         receiverDecoderName = null
         continuationAudioBaseline = null
         receiverProgrammeTrace = null
+        receiverVideoReads.clear()
         continuationRollback = null
         continuationRecoveryJob?.cancel(); continuationRecoveryJob = null
         continuationPictureWatch?.cancel(); continuationPictureWatch = null

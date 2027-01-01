@@ -342,6 +342,25 @@ class Qualification(unittest.TestCase):
         receipt["intent"] += 1
         self.assertEqual("UNVERIFIED", assess(row, remote=True)["receiverContinuity"]["audioSinkProgress"])
 
+    def test_paired_replacement_keeps_receiver_acquisition_separate_from_cold_timing(self):
+        row = dict(attempt(300_000_000), arm="COLD")
+        tap = row["report"]["tapMonotonicNs"]
+        read = dict(requestId=7, completedMs=22, bytes=2048)
+        receipt = dict(intent=row["intent"], revision=3, senderReceiptNs=tap+100,
+                       audioHealthy=True, videoRead=read)
+        row["report"]["pairedReplacement"] = receipt
+        result = assess(row, remote=True)
+        self.assertEqual(read, result["pairedReplacement"]["videoRead"])
+        self.assertIsNone(result["elapsedNs"])
+        self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
+        for key, invalid in (("requestId", True), ("bytes", 0), ("completedMs", -1)):
+            old = read[key]
+            read[key] = invalid
+            self.assertNotIn("videoRead", assess(row, remote=True)["pairedReplacement"])
+            read[key] = old
+        receipt["intent"] += 1
+        self.assertIsNone(assess(row, remote=True)["pairedReplacement"])
+
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
         self.assertEqual("NETWORK_HISTORY_UNPROVEN", assess(row)["history"])

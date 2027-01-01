@@ -273,6 +273,22 @@ def progressive_delivery(row, report, same, remote, secure=False, live=False):
     return measured if measured == claim else "INVALID_PROGRESSIVE_EVIDENCE"
 
 
+def paired_replacement(row, report, same, remote):
+    receipt = report.get("pairedReplacement")
+    start = row.get("intentNs")
+    if (not same or not remote or not isinstance(receipt, dict) or not ns(start)
+            or not exact(receipt.get("intent"), row["intent"]) or not exceeds(receipt, "revision")
+            or not exceeds(receipt, "senderReceiptNs", start)):
+        return None
+    result = dict(status="RECEIVER_DRAW_PAIR", senderUpperNs=receipt["senderReceiptNs"]-start)
+    if type(receipt.get("audioHealthy")) is bool:
+        result["audioHealthy"] = receipt["audioHealthy"]
+    read = receipt.get("videoRead")
+    if isinstance(read, dict) and exceeds(read, "requestId") and exceeds(read, "bytes") and ns(read.get("completedMs")):
+        result["videoRead"] = {key: read[key] for key in ("requestId", "bytes", "completedMs")}
+    return result
+
+
 def protected_rolling_submission(row, report, same, secure, remote):
     receipt = report.get("protectedRolling")
     if receipt is None:
@@ -519,6 +535,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                                readersTruncated=report.get("progressiveTruncated") is True),
                 progressiveDelivery=progressive_delivery(row, report, same, remote, secure, live),
                 protectedRolling=protected_rolling_submission(row, report, same, secure, remote),
+                pairedReplacement=paired_replacement(row, report, same, remote),
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),

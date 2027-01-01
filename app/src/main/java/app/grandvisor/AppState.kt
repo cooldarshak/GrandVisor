@@ -13761,6 +13761,7 @@ class AppState(
         val evidence = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },draws,atMs,atNs,castTimingEpoch) ?: return
         pairedCameraReplacement = null
         if (cameraBinding === pending.publication) cameraBinding = null
+        if (DiagnosticLogs.recording) selectionTrace?.recordPairedReplacement(pending.publication.request.id,evidence,atNs)
         if (DiagnosticLogs.recording) logCameraSpan("A11_PAIRED_CAMERA_REPLACEMENT " +
             "intent=${pending.publication.request.id} elapsedMs=${evidence.elapsedNs / 1_000_000.0} " +
                 "audioHealthy=${evidence.audioHealthy} scope=DRAW_INTERVAL")

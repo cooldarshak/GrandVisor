@@ -154,6 +154,15 @@ internal class SelectionPresentationTrace(
     }
     var coordinatorIntent: Long? = null
     private var protectedRollingSubmission: JSONObject? = null
+    private var pairedReplacement: JSONObject? = null
+
+    @Synchronized fun recordPairedReplacement(request: Long, receipt: PairedCameraReplacement.Evidence, receivedNs: Long) {
+        if (coordinatorIntent != request || route != "SENDER_ONLY" || receivedNs < startNs ||
+            receipt.revision <= 0L || pairedReplacement != null) return
+        pairedReplacement = JSONObject().put("intent",id).put("revision",receipt.revision)
+            .put("senderReceiptNs",receivedNs).put("audioHealthy",receipt.audioHealthy)
+            .put("videoRead",receipt.videoRead?.json())
+    }
 
     @Synchronized fun recordProtectedRolling(request: Long, revision: Long, epoch: Long,
                                              firstNs: Long, secondNs: Long, firstPtsUs: Long, secondPtsUs: Long,
@@ -572,6 +581,7 @@ internal class SelectionPresentationTrace(
             .put("uiWindow",windowTiming.snapshot())
             .put("cameraQueue",cameraQueue ?: JSONObject.NULL)
             .put("protectedRolling",protectedRollingSubmission)
+            .put("pairedReplacement",pairedReplacement)
             .put("cameraPreparation",org.json.JSONArray((0 until cameraGroups.length()).map { cameraGroups.getJSONObject(it) }))
             .put("warmedMetadataConsumption",warmedMetadataConsumption?:JSONObject.NULL)
             .put("verifiedPickerOutput",pickerOutput?:JSONObject.NULL)
