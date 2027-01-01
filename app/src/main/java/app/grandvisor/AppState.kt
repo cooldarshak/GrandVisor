@@ -4494,7 +4494,11 @@ class AppState(
                         transfer.framePositionMs = event.optLong("positionMs", -1L).takeIf { it in 0L..604_800_000L }
                         if (transfer.framePositionMs != null) googleHandoffRevision.value++
                     }
-                    transfer.timing?.accept(transfer.googleLoadId, event)
+                    transfer.timing?.let { timing ->
+                        val wasDrawn = timing.drawn
+                        timing.accept(transfer.googleLoadId, event)
+                        if (timing.drawn && !wasDrawn) googleHandoffRevision.value++
+                    }
                     return@setMessageReceivedCallbacks
                 }
                 when (event.optString("type")) {
@@ -4529,6 +4533,7 @@ class AppState(
                             googleTimingDrawGate.accept(event,googleLoadId,googleTimingEpoch,mapMode!=MapMode.OFF,towerOpen) &&
                             googleTimingDrawGate.lastDrawDelivered) {
                             googleTimingAckId = googleLoadId
+                            googleHandoffRevision.value++
                             googleRemoteCallback.onStatusUpdated()
                         }
                     }
@@ -5634,87 +5639,91 @@ class AppState(
                 googleHandoffRevision.value++
             }
         }
-        val initialStatus = object : com.google.android.gms.cast.framework.media.RemoteMediaClient.Callback() {
+        suspend fun awaitReceiverUpdate(observed: Long, recheckMs: Long) {
+            val updated = kotlinx.coroutines.withTimeoutOrNull(recheckMs) {
+                googleHandoffRevision.first { it != observed }
+            }
+            if (updated != null) kotlinx.coroutines.yield()
+        }
+        val handoffStatus = object : com.google.android.gms.cast.framework.media.RemoteMediaClient.Callback() {
             override fun onStatusUpdated() { googleHandoffRevision.value++ }
         }
-        client.registerCallback(initialStatus)
+        client.registerCallback(handoffStatus)
         try {
             while (current()) {
                 val observed = googleHandoffRevision.value
                 if (client.isPaused && receiverReady() && (!hasFrameProtocol || framePosition?.invoke() != null)) break
                 requestFreshStandardStatus()
-                val updated = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_POLL_MS) {
-                    googleHandoffRevision.first { it != observed }
+                awaitReceiverUpdate(observed, CAST_EXTERNAL_STATUS_POLL_MS)
+            }
+            if (!current()) return@withTimeoutOrNull false
+            if (!setGoogleHandoffMute(client, true) || !current() || !matches()) return@withTimeoutOrNull false
+            var target = desiredPosition() ?: return@withTimeoutOrNull false
+            var lastSeekStarted = Long.MIN_VALUE
+            var seekCount = 0
+            suspend fun alignSeek(position: Long): Boolean {
+                invalidateFrame?.invoke()
+                target = position
+                lastSeekStarted = android.os.SystemClock.elapsedRealtime()
+                seekCount++
+                val seeked = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                client.seek(target).setResultCallback { result -> seeked.complete(result.status.isSuccess) }
+                return seeked.await() && current() && matches()
+            }
+            if (abs(client.approximateStreamPosition - target) > CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                !alignSeek(target)) return@withTimeoutOrNull false
+            fun canRealign(now: Long): Boolean = seekCount < 3 &&
+                (lastSeekStarted == Long.MIN_VALUE || now - lastSeekStarted >= CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
+            fun hasFreshStatus() = if (hasFrameProtocol) framePosition?.invoke() != null else
+                client.mediaStatus?.streamPosition != null
+            fun seekTargetWhileMoving(desired: Long, drift: Long, elapsedAfterSeek: Long): Long {
+                if (!advancing || drift >= 0L || seekCount == 0) return desired
+                val correction = minOf(-drift, elapsedAfterSeek, CAST_EXTERNAL_HANDOFF_DRIFT_MS)
+                return (desired + correction).takeIf { client.streamDuration > it } ?: desired
+            }
+            var rate = speed.toDouble()
+            if (speed != 1f) client.setPlaybackRate(rate)
+            val positionBeforePlay = client.mediaStatus?.streamPosition
+            if (advancing) client.play()
+            while (current() && matches()) {
+                val observed = googleHandoffRevision.value
+                val remotePosition = client.approximateStreamPosition
+                val desired = desiredPosition()
+                if (desired == null) {
+                    requestFreshStandardStatus()
+                    awaitReceiverUpdate(observed, 40L)
+                    continue
                 }
-                if (updated != null) kotlinx.coroutines.yield()
-            }
-        } finally {
-            client.unregisterCallback(initialStatus)
-        }
-        if (!current()) return@withTimeoutOrNull false
-        if (!setGoogleHandoffMute(client, true) || !current() || !matches()) return@withTimeoutOrNull false
-        var target = desiredPosition() ?: return@withTimeoutOrNull false
-        var lastSeekStarted = Long.MIN_VALUE
-        var seekCount = 0
-        suspend fun alignSeek(position: Long): Boolean {
-            invalidateFrame?.invoke()
-            target = position
-            lastSeekStarted = android.os.SystemClock.elapsedRealtime()
-            seekCount++
-            val seeked = kotlinx.coroutines.CompletableDeferred<Boolean>()
-            client.seek(target).setResultCallback { result -> seeked.complete(result.status.isSuccess) }
-            return seeked.await() && current() && matches()
-        }
-        if (abs(client.approximateStreamPosition - target) > CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
-            !alignSeek(target)) return@withTimeoutOrNull false
-        fun canRealign(now: Long): Boolean = seekCount < 3 &&
-            (lastSeekStarted == Long.MIN_VALUE || now - lastSeekStarted >= CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
-        fun hasFreshStatus() = if (hasFrameProtocol) framePosition?.invoke() != null else
-            client.mediaStatus?.streamPosition != null
-        fun seekTargetWhileMoving(desired: Long, drift: Long, elapsedAfterSeek: Long): Long {
-            if (!advancing || drift >= 0L || seekCount == 0) return desired
-            val correction = minOf(-drift, elapsedAfterSeek, CAST_EXTERNAL_HANDOFF_DRIFT_MS)
-            return (desired + correction).takeIf { client.streamDuration > it } ?: desired
-        }
-        var rate = speed.toDouble()
-        if (speed != 1f) client.setPlaybackRate(rate)
-        val positionBeforePlay = client.mediaStatus?.streamPosition
-        if (advancing) client.play()
-        while (current() && matches()) {
-            val remotePosition = client.approximateStreamPosition
-            val desired = desiredPosition()
-            if (desired == null) {
+                val drift = remotePosition - desired
+                val frame = framePosition?.invoke()
+                val submitted = if (hasFrameProtocol) frame != null &&
+                    frame >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                    frame <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                    timingReady()
+                else client.mediaStatus?.streamPosition?.let { reported ->
+                    reported >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                        reported <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                        (!advancing || positionBeforePlay != null && reported > positionBeforePlay)
+                } == true
+                if (receiverReady() && submitted &&
+                    (if (advancing) client.isPlaying else client.isPaused) &&
+                    abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@withTimeoutOrNull true
+                if (advancing && client.isPlaying) {
+                    val corrected = speed * FeedSyncPolicy.decide(drift, remotePosition, true).speedMultiplier.toDouble()
+                    if (rate != corrected) { rate = corrected; client.setPlaybackRate(rate) }
+                }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (abs(drift) > 2L * CAST_EXTERNAL_HANDOFF_DRIFT_MS && receiverReady() && hasFreshStatus() && canRealign(now)) {
+                    val elapsedAfterSeek = if (lastSeekStarted == Long.MIN_VALUE) 0L else now - lastSeekStarted
+                    if (!alignSeek(seekTargetWhileMoving(desired, drift, elapsedAfterSeek))) return@withTimeoutOrNull false
+                }
                 requestFreshStandardStatus()
-                kotlinx.coroutines.delay(40L)
-                continue
+                awaitReceiverUpdate(observed, 40L)
             }
-            val drift = remotePosition - desired
-            val frame = framePosition?.invoke()
-            val submitted = if (hasFrameProtocol) frame != null &&
-                frame >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
-                frame <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
-                timingReady()
-            else client.mediaStatus?.streamPosition?.let { reported ->
-                reported >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
-                    reported <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
-                    (!advancing || positionBeforePlay != null && reported > positionBeforePlay)
-            } == true
-            if (receiverReady() && submitted &&
-                (if (advancing) client.isPlaying else client.isPaused) &&
-                abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@withTimeoutOrNull true
-            if (advancing && client.isPlaying) {
-                val corrected = speed * FeedSyncPolicy.decide(drift, remotePosition, true).speedMultiplier.toDouble()
-                if (rate != corrected) { rate = corrected; client.setPlaybackRate(rate) }
-            }
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (abs(drift) > 2L * CAST_EXTERNAL_HANDOFF_DRIFT_MS && receiverReady() && hasFreshStatus() && canRealign(now)) {
-                val elapsedAfterSeek = if (lastSeekStarted == Long.MIN_VALUE) 0L else now - lastSeekStarted
-                if (!alignSeek(seekTargetWhileMoving(desired, drift, elapsedAfterSeek))) return@withTimeoutOrNull false
-            }
-            requestFreshStandardStatus()
-            kotlinx.coroutines.delay(40L)
+            false
+        } finally {
+            client.unregisterCallback(handoffStatus)
         }
-        false
     } == true
 
     private suspend fun setGoogleHandoffMute(client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
