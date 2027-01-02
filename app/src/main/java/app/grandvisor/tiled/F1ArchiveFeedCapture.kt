@@ -78,6 +78,9 @@ internal class F1ArchiveFeedCapture(
             app.grandvisor.OriginRecoveryPriority.PREPARATION)
     }
 
+    internal fun a13Coverage(token: Any, positionMs: Long) =
+        rollingSources?.a13Coverage(token, positionMs).orEmpty()
+
     internal fun stopProtectedA13(token: Any) { rollingSources?.stopA13(token) }
     internal fun protectedA13Bytes(token: Any): Long = rollingSources?.a13Bytes(token) ?: 0L
 

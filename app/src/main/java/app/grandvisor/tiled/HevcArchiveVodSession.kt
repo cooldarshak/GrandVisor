@@ -976,7 +976,7 @@ internal class HevcArchiveVodSession(
         }
     }
 
-    // Use an authorized 540p initialization to describe the empty slot.
+    // Use an authorized compatible initialization to describe the empty slot.
     // Its track or camera ID conveys no rights to the subsequent selection.
     internal fun observeSpareFormat(bytes: ByteArray, report: CmafBoxInspector.Report,
                                     rate: Float, averageBitrate: Int?) {
@@ -990,8 +990,17 @@ internal class HevcArchiveVodSession(
         if (track.encrypted || scale <= 0L || scale % 50L != 0L ||
             validatedInitializations.any { it.tracks.single().timescale != scale }) return
         val tile = OnboardPreview.source(report)?.copy(advertisedAverageBitrate=averageBitrate) ?: return
-        spareFormat = SpareFormat(bytes.copyOf(), tile, reducePositiveHevcFrameRate(scale, scale / 50),
-            network, ticket, android.os.SystemClock.elapsedRealtime())
+        val now = android.os.SystemClock.elapsedRealtime()
+        // Repeated windows for the same authorized initialization must not
+        // invalidate an in-progress draft, whose identity includes this donor.
+        synchronized(prebuildSession) {
+            val prior = spareFormat
+            if (prior != null && prior.ticket == ticket && prior.network == network &&
+                now - prior.observedMs in 0L..15_000L && prior.tile.advertisedAverageBitrate == averageBitrate &&
+                prior.bytes.contentEquals(bytes)) return
+            spareFormat = SpareFormat(bytes.copyOf(), tile, reducePositiveHevcFrameRate(scale, scale / 50),
+                network, ticket, now)
+        }
     }
 
     /** Try the existing queued cut using cache-only inputs and a spare tile.
@@ -1048,14 +1057,14 @@ internal class HevcArchiveVodSession(
             } ?: partial ?: return@submit stageBlock(blocked)
             fun fresh() = spareFormat?.takeIf { it.ticket==target.scope && it.network==target.network &&
                 android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..15_000L }
-            // A successor graph can reuse an installed 540p camera's validated
+            // A successor graph can reuse an installed camera's validated
             // initialization. Do not depend on a second idle roster sweep.
             if (fresh()==null && !closed && current() && frameRate==50.0) {
                 try {
                     sourceInitialization.read { bytes ->
                         for ((lane, input) in sourceInputs.withIndex()) {
-                            if (input.label == clockLabel || input.format?.height != 540 &&
-                                actualSourceDimensions[input.label]?.second != 540) continue
+                            val height = actualSourceDimensions[input.label]?.second ?: input.format?.height
+                            if (input.label == clockLabel || height != 270 && height != 360 && height != 540) continue
                             observeSpareFormat(bytes[lane],validatedInitializations[lane],50f,
                                 input.format?.averageBitrate?.takeIf { it>0 })
                             if (fresh() != null) break
@@ -2116,7 +2125,7 @@ internal class HevcArchiveVodSession(
                     progressiveMovingParentEligible(currentClock, group.startUs, group.startUs + group.durationUs)
                 // This candidate may keep a current probe. All existing
                 // admission, reference, renderer and final arm checks remain.
-                val entry = actionTrace!=null && CameraCoordinator.enabled(actionTrace,Candidate.ENTRY) &&
+                val entry = CameraCoordinator.permitted(actionTrace,Candidate.ENTRY) &&
                     CameraExperimentPolicy.tryCurrent(currentClock,observedEarlierCut,available,reserve,
                         sourceInputs.size-(hits ?: 0),programmeReads,recoveryThermalRoom)
                 forecastGroup=spec.group
@@ -3401,7 +3410,7 @@ internal class HevcArchiveVodSession(
             nextSplice(next, at, retainedSlots, speed, minimumGroup,
                 startupCuts = evidence.cuts, startupParents = evidence.parents)
         val position = positionMs()
-        if (next.actionTrace!=null && CameraCoordinator.enabled(next.actionTrace,Candidate.REUSE) &&
+        if (CameraCoordinator.permitted(next.actionTrace,Candidate.REUSE) &&
             committedSeek.get()==null && next.committedSeek.get()==null && !closed && !next.closed) {
             // Prefer an already composed and indexed parent to another
             // cache lookup. Never assume that a cached fragment is pinned.
@@ -5497,7 +5506,7 @@ $segments
 
     internal fun inspectPrevious(epoch: Long, part: ArchiveGop, lease: ArchiveFragmentLease,
                                  fragment: ByteArray, request: app.grandvisor.CatchUpRequest): Pair<ByteArray,HevcCatchUpProof.Proof> {
-        val enabled = actionTrace != null && CameraCoordinator.enabled(actionTrace,Candidate.REUSE)
+        val enabled = CameraCoordinator.permitted(actionTrace,Candidate.REUSE)
         val body = lease.storageIdentity
         val initIdentity: Any
         val delivery: Long

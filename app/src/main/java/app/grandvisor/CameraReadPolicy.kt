@@ -5,6 +5,14 @@ internal object CameraReadPolicy {
     fun a13InitialHeight(heights: List<Int>): Int? =
         if (270 in heights) 270 else heights.filter { it in 1..1080 }.minOrNull()
 
+    // A warm fallback cannot raise a viewer's cap. After motion the normal
+    // per-camera request, including an explicit 1080p, owns the selection.
+    fun initialOnboardQuality(normal: VideoQuality, warmHeight: Int?): VideoQuality {
+        val height = warmHeight?.takeIf { it in 1..1080 } ?: 270
+        val initial = VideoQuality.entries.first { it.targetHeight >= height }
+        return if (initial.maxHeight <= normal.maxHeight) initial else normal
+    }
+
     fun externalFloor(enabled:Boolean,quality:VideoQuality):Int =
         if (enabled && quality.maxHeight>=720) 720 else 0
 

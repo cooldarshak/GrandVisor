@@ -102,6 +102,20 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
         }
     }
 
+    // Once publication and selection have both settled, a requested lane
+    // with no draft, installed tile or active read has been abandoned.
+    // Reopen only its first attempt. Repeated failures retain normal backoff.
+    fun retryAbandoned(current: Long, output: CameraOutput, assigned: Set<String>, now: Long) {
+        if (current != epoch || output != owner || now < last) return
+        for ((key, state) in active) {
+            if (state.attempt != 1 || state.sent == null || state.submitted || key.driver in assigned ||
+                state.transfer != null && now - state.transferStart in 0L until PickerWarmSelectionPolicy.PICKER_BUDGET_MS)
+                continue
+            state.sent = null
+            emit(key, state, now, "RETRY_IDLE")
+        }
+    }
+
     private fun lane(shot: DirectorShot, driver: String) =
         Lane(DirectorEventCoverage.Key(shot.view,shot.utc,shot.drivers),driver)
     fun pending(shot: DirectorShot, driver: String) = active[lane(shot,driver)]?.sent != null

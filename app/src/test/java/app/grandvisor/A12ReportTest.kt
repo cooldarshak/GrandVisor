@@ -10,6 +10,20 @@ import org.junit.Test
 private val journalIds = java.util.concurrent.atomic.AtomicLong(998877L)
 
 class A12ReportTest {
+    @Test fun rollingExportIsBoundedAndCarriesOnlyApprovedSampleFields() {
+        val samples = JSONArray()
+        repeat(62) { samples.put(JSONObject().put("ready",it).put("confirmed",true).put("url","private")) }
+        val row = JSONObject().put("soak",samples).put("promotions",samples)
+        val soak = requireNotNull(A12Report.rollingSamples(row,"soak"))
+        assertEquals(60,soak.length())
+        assertEquals(59,soak.getJSONObject(59).getInt("ready"))
+        assertEquals(1,soak.getJSONObject(0).length())
+        val upgrades = requireNotNull(A12Report.rollingSamples(row,"promotions"))
+        assertEquals(10,upgrades.length())
+        assertTrue(upgrades.getJSONObject(0).getBoolean("confirmed"))
+        assertEquals(1,upgrades.getJSONObject(0).length())
+    }
+
     @Test fun progressiveQualificationUsesTheSubmittedReaderAcrossSameParentRetries() {
         fun reader(id: String, status: String) = JSONObject().put("reader", id).put("intent", 9)
             .put("group", 4).put("epoch", 3).put("status", status)

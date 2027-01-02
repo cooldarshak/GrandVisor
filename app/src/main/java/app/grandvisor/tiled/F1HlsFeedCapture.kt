@@ -1657,7 +1657,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val estimate = app.grandvisor.PickerWarmSelectionPolicy.earlyBytes(
             segment.byteRangeLength, lane.offer.format.bitrate, segment.durationUs, limit)
         val binding = pending ?: ArchiveCameraInit<CameraMap>().apply { resolve(known) }
-        val reservation = reuse.reserveCameraBody(resource, ticket, network, estimate, known?.let { resource.key(it.digest) })
+        val reservation = reuse.reserveCameraBody(resource, ticket, network, estimate, known?.let { resource.key(it.digest) }, a13Owner)
             ?: return
         try {
             if (!current() || (programme && !flights.vacantForTrial(resource)) || !binding.attach { init ->
@@ -3519,7 +3519,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     if (admitted() && response.uri == key.media &&
                         response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
                         history.publishA13(token, key, RollingSourceHistory.Body(response.bytes,
-                            init.rollingId, response.metadataExpiresAtMs), network, init.bytes)
+                            init.rollingId, response.metadataExpiresAtMs), network, init.bytes, feed.label, segment.relativeStartTimeUs, height)
                     }
                 } finally { response.bytes.fill(0) }
             }

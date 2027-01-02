@@ -36,6 +36,19 @@ internal object A12Report {
         }
     }
 
+    internal fun rollingSamples(row: JSONObject, key: String): JSONArray? {
+        val input = row.optJSONArray(key) ?: return null
+        val (limit, fields) = when (key) {
+            "promotions" -> 10 to "driver initial target confirmed elapsedMs status"
+            "soak" -> 60 to "position ready decoders heap rx"
+            else -> return null
+        }
+        return JSONArray().apply {
+            for (i in 0 until minOf(input.length(),limit))
+                input.optJSONObject(i)?.let { put(it.select(fields)) }
+        }
+    }
+
     private fun JSONObject.windowIds(key: String): JSONArray? {
         val values = optJSONArray(key) ?: return null
         if (values.length() !in 1..10) return null
@@ -636,7 +649,9 @@ internal object A12Report {
                     val name = "events-$index.jsonl"
                     logs.put(name)
                     write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                        row.select("cacheTarget readyBefore motionReceipt promotions soak soakMs experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason cameraFailure missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
+                        row.select("cacheTarget readyBefore exactReady exactNext labelsResolved coverageWaitMs motionReceipt soakMs experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason cameraFailure missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
+                            .put("promotions", rollingSamples(row,"promotions"))
+                            .put("soak", rollingSamples(row,"soak"))
                             .put("liveClock", row.optJSONObject("liveClock")
                                 ?.select("scope baseMs samplePositionMs sampleAgeMs programmeUtcMs"))
                             .put("receiverPhaseSample", row.optJSONObject("receiverPhaseSample")?.let { sample ->

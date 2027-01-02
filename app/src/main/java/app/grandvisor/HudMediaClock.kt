@@ -151,10 +151,12 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
     val localPaused=!app.playing&&player!=null&&runCatching{!player.playWhenReady}.getOrDefault(false)&&
         !app.castingActive&&!app.castPlaybackHandedOff
     val motionInterval = localMapMotionIntervalNs(app)
+    val pacePhoneMap = motionRequired && !app.isTv && app.towerOpen && !app.castingActive &&
+        !app.castPlaybackHandedOff && app.bakedCastSession == null && !app.externalDisplayActive
     val tvPacing = app.tvHudPacing.takeIf { app.isTv && !app.castingActive && !app.castPlaybackHandedOff &&
         app.bakedCastSession == null && !app.externalDisplayActive && LocalPlanJScene.current?.vector == null }
     LaunchedEffect(owner,app.playing,app.playbackSpeed,app.mapOffsetMs,motionRequired,app.hudClockEpoch,
-        motionInterval,tvPacing,player,localPaused,timing.takeIf{localPaused}) {
+        motionInterval,tvPacing,pacePhoneMap,player,localPaused,timing.takeIf{localPaused}) {
         clock.setPlaybackPaused(!app.playing)
         clock.signalDemand()
         var previous=Long.MIN_VALUE
@@ -187,7 +189,11 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
             val tickNs = if (tvPacing != null && !eventDriven) System.nanoTime() else frame
             if (tvPacing != null && !eventDriven && app.hudVideoPressure(tickNs)) tvPacing.videoLate(tickNs)
             tvPacing?.observe(frame, tickNs)
-            val effectiveInterval = tvPacing?.markerNs(motionInterval, tickNs) ?: motionInterval
+            // Under codec pressure leave alternate frames for the programme.
+            // Tower metadata and seek epochs retain their own deadlines.
+            val effectiveInterval = if (pacePhoneMap && !eventDriven && app.hudVideoPressure(frame))
+                maxOf(motionInterval, 32_000_000L)
+            else tvPacing?.markerNs(motionInterval, tickNs) ?: motionInterval
             if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch,effectiveInterval)){
                 val sampled=probe.wantsSample()
                 val started=if(sampled)System.nanoTime()else 0L

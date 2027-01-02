@@ -1340,7 +1340,7 @@ internal class FiniteArchiveMetadataReuse(
             reserveCameraBody(key.body(), ticket, network, estimate, key)
 
         fun reserveCameraBody(body: CameraBody, ticket: Long, network: Any, estimate: Long,
-                              exact: FragmentKey? = null): AutoCloseable? =
+                              exact: FragmentKey? = null, a13Owner: Any? = null): AutoCloseable? =
             synchronized(owner) {
                 with(owner) {
                     if (epoch != generation || ticket != mediaEpoch || !mediaAllowed || estimate <= 0 ||
@@ -1349,15 +1349,19 @@ internal class FiniteArchiveMetadataReuse(
                     if (exact != null) {
                         if (exact.body() != body || exact in fragments) return null
                     } else if (fragments.keys.any { it.body() == body }) return null
-                    val cap = lastDemandBudget.coerceIn(0L, MAX_FRAGMENT_BYTES)
+                    if (a13Owner != null && a13Owner !== rollingOwner) return null
+                    val base = lastDemandBudget.coerceIn(0L, MAX_FRAGMENT_BYTES)
+                    val cap = if (a13Owner != null) maxOf(base, rollingBudget) else base
                     if (estimate > cap) return null
                     val now = nowMs()
                     val at = retentionCursor(now)
                     var free = cap - fragmentBytes - pendingCameraBytes.values.sum()
-                    var slots = entryLimit(cap) - fragments.size - pendingCameraBytes.size
+                    val limit = if (a13Owner != null && rollingBudget > 0 && cap >= BASE_FRAGMENT_BYTES)
+                        96 else entryLimit(cap)
+                    var slots = limit - fragments.size - pendingCameraBytes.size
                     for ((old, entry) in fragments) {
                         if (free >= estimate && slots > 0) break
-                        if (!cameraVictim(old, entry, body, network, now, at)) continue
+                        if (a13Owner != null || !cameraVictim(old, entry, body, network, now, at)) continue
                         free += entry.bytes.size
                         slots++
                     }

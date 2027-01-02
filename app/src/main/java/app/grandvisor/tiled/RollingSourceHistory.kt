@@ -49,6 +49,9 @@ internal class RollingSourceHistory(
         val bytes: Long,
         private val reservation: Reservation,
         val a13: Any? = null,
+        val camera: String? = null,
+        val relativeUs: Long = 0,
+        val height: Int = 0,
     ) : AutoCloseable {
         private var owners = 1
         @Synchronized fun retain(): Window {
@@ -66,7 +69,7 @@ internal class RollingSourceHistory(
                 Entry(entry.lease.retain(), entry.initId, entry.expiresAtMs)
             }
             return Window(network, subset.values.maxOf { it.expiresAtMs }, subset,
-                subset.values.sumOf { it.lease.size.toLong() }, reservation.retain(), a13)
+                subset.values.sumOf { it.lease.size.toLong() }, reservation.retain(), a13, camera, relativeUs, height)
         }
 
         override fun close() {
@@ -156,6 +159,20 @@ internal class RollingSourceHistory(
     @Synchronized fun a13Bytes(token: Any): Long =
         windows.keys.filter { it.a13 === token && it.network == network() && it.expiresAtMs > now() }.sumOf { it.bytes }
 
+    @Synchronized fun a13Coverage(token: Any, positionMs: Long): Map<String, Pair<Int, Boolean>> {
+        val at = now()
+        val epoch = network()
+        val result = mutableMapOf<String, Pair<Int, Boolean>>()
+        windows.keys.filter { it.a13 === token && it.network == epoch && it.expiresAtMs > at }
+            .groupBy { it.camera to it.height }.forEach { (camera, values) ->
+                val label = camera.first ?: return@forEach
+                val times = values.associate { it.relativeUs to it.entries.keys.single().durationUs }
+                val (here, next) = app.grandvisor.A13WarmPolicy.coverage(positionMs, times)
+                if (here) result[label] = camera.second to next
+            }
+        return result
+    }
+
     fun stopA13(token: Any) = retireA13(token) { true }
 
     // Use the three indexed starts, including short final segments and
@@ -174,7 +191,8 @@ internal class RollingSourceHistory(
 
     // Exact encrypted responses only. A successor must still verify the init
     // identity, protection metadata and every sample through normal capture.
-    fun publishA13(token: Any, key: Key, body: Body, epoch: DefaultNetworkEpochReducer.Snapshot, init: ByteArray) {
+    fun publishA13(token: Any, key: Key, body: Body, epoch: DefaultNetworkEpochReducer.Snapshot, init: ByteArray,
+                   label: String, relativeUs: Long, height: Int) {
         if (!epoch.known || epoch != network() || key.durationUs <= 0 || body.initId.isEmpty() ||
             body.bytes.isEmpty() || body.bytes.size > MAX_BYTES || body.expiresAtMs <= now()) return
         if (initializationId(init) != body.initId) return
@@ -187,7 +205,7 @@ internal class RollingSourceHistory(
         val lease = try { HeapFragmentLease.take(body.bytes.copyOf()) }
             catch (t: Throwable) { reservation.close(); throw t }
         val window = Window(epoch, expiry, mapOf(key to Entry(lease, body.initId, expiry)),
-            size, Reservation(reservation), token)
+            size, Reservation(reservation), token, label, relativeUs, height)
         if (!install(window)) window.close()
     }
 
@@ -207,8 +225,7 @@ internal class RollingSourceHistory(
             } else {
                 while (survivors.count { it.a13 == null } >= 2 ||
                     survivors.filter { it.a13 == null }.sumOf { it.bytes } + next.bytes > MAX_BYTES) {
-                    val victim = if (survivors.count { it.a13 == null } >= 2)
-                        survivors.first { it.a13 == null } else survivors.firstOrNull { it.a13 != null } ?: survivors.first()
+                    val victim = survivors.first { it.a13 == null }
                     replacements.add(victim)
                     survivors.remove(victim)
                 }

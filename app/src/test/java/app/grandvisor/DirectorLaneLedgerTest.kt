@@ -10,6 +10,27 @@ class DirectorLaneLedgerTest {
     private val local = CameraOutput(CameraOutput.Route.PHONE,false,false,false)
     private val events = setOf(pit,prediction)
 
+    @Test fun idleEditorReopensOnlyAnAbandonedCurrentLaneOnce() {
+        val ledger = DirectorLaneLedger(1500, { false }) {}
+        val shot = DirectorShot(DirectorView.PREDICTOR, listOf("51"), prediction.utc)
+        ledger.observe(1, local, 0, events, emptySet())
+        ledger.request(shot, "51", 1)
+        ledger.retryAbandoned(2, local, emptySet(), 2)
+        ledger.retryAbandoned(1, local, setOf("51"), 3)
+        assertTrue(ledger.pending(shot, "51"))
+        ledger.transfer(1, "51", "offer", "WAITING", 4)
+        ledger.retryAbandoned(1, local, emptySet(), 5)
+        assertTrue(ledger.pending(shot, "51"))
+        ledger.transfer(1, "51", "offer", "RETURNED", 6)
+        ledger.retryAbandoned(1, local, emptySet(), 7)
+        assertFalse(ledger.pending(shot, "51"))
+        ledger.request(shot, "51", 8)
+        ledger.retryAbandoned(1, local, emptySet(), 9)
+        assertTrue(ledger.pending(shot, "51"))
+        ledger.observe(1, local, 10, emptySet(), emptySet())
+        assertFalse(ledger.pending(shot, "51"))
+    }
+
     @Test fun onlyTheFirstFailedCurrentReadCanReopenARequestedLaneEarly() {
         val ledger = DirectorLaneLedger(1500, { false }) {}
         val shot = DirectorShot(DirectorView.PREDICTOR, listOf("51"), 1796564143194L)

@@ -524,7 +524,7 @@ internal class F1DashFeedCapture(
                             if (admitted() && part.uri == key.media &&
                                 part.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
                                 history.publishA13(token, key, RollingSourceHistory.Body(part.bytes, id, part.metadataExpiresAtMs),
-                                    epoch, response.bytes)
+                                    epoch, response.bytes, feed.label, segment.absoluteStartUs, height)
                             }
                         } finally { part.bytes.fill(0) }
                     }

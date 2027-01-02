@@ -45,12 +45,30 @@ internal object CameraCoordinator {
         fun owns(token:Long)=selected?.generation==token
     }
     private val gate=Gate()
-    fun select(candidate:Candidate,owner:Long,valid:()->Boolean)=gate.select(candidate,owner,valid)
-    fun rollback(token:Long)=gate.rollback(token)
+    // The arm lasts for the entire trial, including baseline and successive
+    // edits after the first trace has finished. Only the runner releases it.
+    @Volatile private var isolatedTrial = 0L
+    @Synchronized fun select(candidate:Candidate,owner:Long,production:Boolean=false,valid:()->Boolean):Long {
+        val token = gate.select(candidate,owner,valid)
+        isolatedTrial = if (production) 0L else token
+        return token
+    }
+    @Synchronized fun rollback(token:Long) {
+        gate.rollback(token)
+        if (isolatedTrial == token) isolatedTrial = 0L
+    }
+    internal fun productionCandidate(candidate:Candidate) = when (candidate) {
+        Candidate.ACQUISITION, Candidate.REUSE, Candidate.ENTRY, Candidate.QUEUE -> true
+        else -> false
+    }
+    // This only permits an optimization. The session still checks its own
+    // generation, authenticated media, decoder frontier and audio reserve.
+    fun permitted(trace:SelectionPresentationTrace?,candidate:Candidate):Boolean =
+        if (isolatedTrial == 0L) productionCandidate(candidate) else enabled(trace,candidate)
     // Called from the selection handler on Main before a trace exists.
     @androidx.annotation.MainThread
     fun acquisition(content:Long):Boolean =
-        DiagnosticLogs.recording && gate.resolve(content,true)?.second==Candidate.ACQUISITION
+        isolatedTrial == 0L || DiagnosticLogs.recording && gate.resolve(content,true)?.second==Candidate.ACQUISITION
     @Synchronized fun enabled(trace:SelectionPresentationTrace?,candidate:Candidate):Boolean {
         val active=current ?: return false
         return active.trace===trace && !active.dropped && active.candidate==candidate &&

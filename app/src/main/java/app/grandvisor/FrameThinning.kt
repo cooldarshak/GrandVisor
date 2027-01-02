@@ -12,6 +12,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
@@ -377,7 +379,7 @@ internal class ThinningRenderersFactory(
     private val ownerContext = context.applicationContext
 
     // The video renderer supplies its own adapter above. The default audio
-    // renderer uses this factory and retains its usual sink and Media3 policy.
+    // renderer uses this factory and retains its usual codec policy.
     override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
         val fallback = super.getCodecAdapterFactory()
         return if (archive == null) fallback else OwnedCodecAdapterFactory(ownerContext, fallback, audio = true)
@@ -385,8 +387,18 @@ internal class ThinningRenderersFactory(
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParameters: Boolean): androidx.media3.exoplayer.audio.AudioSink? {
-        val sink = super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParameters) ?: return null
-        return programmeTrace?.let { ObservedProgrammeSink(sink, it) } ?: sink
+        val trace = programmeTrace ?: return super.buildAudioSink(context, enableFloatOutput,
+            enableAudioOutputPlaybackParameters)
+        // Media3 1.11.1 targets 500 ms. Give PCM another 90 ms of capacity
+        // across composition bursts without changing passthrough or offload.
+        val buffers = DefaultAudioTrackBufferSizeProvider.Builder()
+            .setTargetPcmBufferDurationUs(590_000).build()
+        val sink = DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParameters)
+            .setAudioTrackBufferSizeProvider(buffers)
+            .build()
+        return ObservedProgrammeSink(sink, trace)
     }
 
     override fun buildVideoRenderers(

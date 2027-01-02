@@ -12,6 +12,17 @@ class CameraReadPolicyTest {
         assertNull(CameraReadPolicy.a13InitialHeight(listOf(0, -1, 2160)))
     }
 
+    @Test fun explicit1080IsRestoredAfterTheInitialOnboardRequest() {
+        val explicit = CameraReadPolicy.quality(VideoQuality.P1080, driver = true, explicit = true)
+        val inherited = CameraReadPolicy.quality(VideoQuality.P1080, driver = true, explicit = false)
+        assertEquals(VideoQuality.P270, CameraReadPolicy.initialOnboardQuality(explicit, 270))
+        assertEquals(VideoQuality.P1080, explicit)
+        assertEquals(VideoQuality.P540, inherited)
+        assertEquals(VideoQuality.P540, CameraReadPolicy.initialOnboardQuality(inherited, 720))
+        assertEquals(VideoQuality.P360, CameraReadPolicy.initialOnboardQuality(VideoQuality.P360, 540))
+        assertEquals(VideoQuality.P270, CameraReadPolicy.initialOnboardQuality(explicit, null))
+    }
+
     @Test fun driverQualityDoesNotChangeProgrammeOrOverrides() {
         for (q in VideoQuality.entries) {
             assertEquals(q,CameraReadPolicy.quality(q,false,false))

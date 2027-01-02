@@ -190,6 +190,8 @@ internal class NativeComposedCastSession(
         }
     }
 
+    fun a13Coverage(token: Any, positionMs: Long) = capture.a13Coverage(token, positionMs)
+
     fun stopReplayWarm(token: Any) = capture.stopProtectedA13(token)
     fun replayWarmBytes(token: Any) = capture.protectedA13Bytes(token)
 
