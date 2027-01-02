@@ -89,6 +89,18 @@ class TileFitTest {
             sizes + ("main" to (1280 to 720)), choices))
     }
 
+    @Test fun changedCapsKeepTheSameVerifiedFallbackOnlyForExplicitUpgrades() {
+        val labels = listOf("main", "1012")
+        val old = listOf(VideoQuality.AUTO, VideoQuality.P360)
+        val next = listOf(VideoQuality.AUTO, VideoQuality.P540)
+        val installed = mapOf("main" to (1920 to 1080), "1012" to (640 to 360))
+        assertEquals(true, unchangedExplicitUpgrade(labels, old, next, installed, installed))
+        assertEquals(false, unchangedExplicitUpgrade(labels, next, old, installed, installed))
+        assertEquals(false, unchangedExplicitUpgrade(labels, old, listOf(VideoQuality.AUTO, VideoQuality.AUTO), installed, installed))
+        assertEquals(false, unchangedExplicitUpgrade(labels, old, next, installed, installed + ("1012" to (960 to 540))))
+        assertEquals(false, unchangedExplicitUpgrade(labels, old, next, installed, installed - "1012"))
+    }
+
     @Test fun retryFor1012CannotBuy540pByReducingProgrammeOrAnotherOnboard() {
         val labels = listOf("main","1012","other")
         val choices = listOf(VideoQuality.AUTO, VideoQuality.P540, VideoQuality.P540)

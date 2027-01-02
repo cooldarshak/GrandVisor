@@ -214,6 +214,22 @@ internal fun sameExplicitFallback(labels:List<String>,choices:List<VideoQuality>
 }
 
 
+/** A newly raised explicit cap can still resolve to the installed bytes' dimensions.
+ * A policy switch or lower cap must follow the normal installation path. */
+internal fun unchangedExplicitUpgrade(labels: List<String>, before: List<VideoQuality>,
+                                      after: List<VideoQuality>, installed: Map<String, Pair<Int, Int>>,
+                                      proposed: Map<String, Pair<Int, Int>>): Boolean {
+    if (before.size != labels.size || after.size != labels.size || before == after || installed != proposed) return false
+    for ((index, label) in labels.withIndex()) {
+        if (before[index] == after[index]) continue
+        val current = installed[label]?.second ?: return false
+        val cap = after[index]
+        if (cap == VideoQuality.AUTO || cap.targetHeight <= current ||
+            before[index] != VideoQuality.AUTO && cap.targetHeight <= before[index].targetHeight) return false
+    }
+    return sameExplicitFallback(labels, after, installed, proposed, after)
+}
+
 /** A quality retry cannot authorize reuse across another programme, offer or ordering.
  * The sender checks the receiver and load separately before discarding a draft. */
 internal class CastQualitySnapshot(
@@ -275,5 +291,6 @@ internal class CastQualitySnapshot(
 
     fun retainInstalled(next: CastQualitySnapshot, current: Map<String,Pair<Int,Int>>,
                   candidate: Map<String,Pair<Int,Int>>): Boolean =
-        sameAuthority(next) && sameExplicitFallback(labels,next.choices,current,candidate,choices, preserveOtherLanes = true)
+        samePlayback(next) && (sameExplicitFallback(labels,next.choices,current,candidate,choices, preserveOtherLanes = true) ||
+            unchangedExplicitUpgrade(labels, choices, next.choices, current, candidate))
 }

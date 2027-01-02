@@ -6638,18 +6638,25 @@ class AppState(
                     throw IOException("Prepared Cast media no longer covers the receiver clock; existing playback retained")
                 if (qualityRetry && director == null && continueProgramme && incumbent != null &&
                     incumbent.contentId == contentId && incumbent.live == live && incumbent.audioLabel == next.audioLabel &&
-                    incumbent.feeds == captureFeeds && streams.all(incumbent::ownsInstalledOffer) &&
-                    incumbent.matchesQualityRetry(next, streams) &&
-                    sameExplicitFallback(incumbent.sourceLabels, selectedQualities, incumbent.actualSourceDimensions,
-                        next.actualSourceDimensions, incumbent.feeds.map { feed ->
-                            VideoQuality.entries.singleOrNull { it.targetHeight == (feed.preferredHeight ?: 0) }
-                                ?: return@map VideoQuality.AUTO
-                        }, preserveOtherLanes = true)) {
-                    if (!passive) {
-                        castStatus = "The TV source quality is unchanged. Playback continues."
-                        message = castStatus
+                    incumbent.feeds.size == captureFeeds.size &&
+                    incumbent.feeds.zip(captureFeeds).all { (old, request) ->
+                        old.label == request.label && old.manifestUrl == request.manifestUrl
+                    } && streams.all(incumbent::ownsInstalledOffer) && incumbent.matchesQualityRetry(next, streams)) {
+                    val installedPolicy = incumbent.feeds.map { feed ->
+                        VideoQuality.entries.singleOrNull { it.targetHeight == (feed.preferredHeight ?: 0) }
+                            ?: VideoQuality.AUTO
                     }
-                    return@launch
+                    val sameFallback = sameExplicitFallback(incumbent.sourceLabels, selectedQualities,
+                        incumbent.actualSourceDimensions, next.actualSourceDimensions, installedPolicy,
+                        preserveOtherLanes = true)
+                    if (sameFallback || unchangedExplicitUpgrade(incumbent.sourceLabels, installedPolicy, selectedQualities,
+                            incumbent.actualSourceDimensions, next.actualSourceDimensions)) {
+                        if (!passive) {
+                            castStatus = "The TV source quality is unchanged. Playback continues."
+                            message = castStatus
+                        }
+                        return@launch
+                    }
                 }
                 val sameQualityPolicy = qualityRetry && director == null && continueProgramme && incumbent != null &&
                     incumbent.feeds == captureFeeds && incumbent.audioLabel == next.audioLabel
@@ -31814,9 +31821,11 @@ class AppState(
                                         candidate: ProtectedHevcLiveComposition.OutputWindow) {
         val sizes = candidate.fragments.lastOrNull()?.sourceSizes ?: return
         val installed = protectedRollingScene ?: return
-        if (installed.sourceLabels != labels ||
-            !sameExplicitFallback(labels, choices, protectedActualRenditions, sizes, installed.installedQualities,
-                preserveOtherLanes = true)) return
+        if (installed.sourceLabels != labels) return
+        val sameFallback = sameExplicitFallback(labels, choices, protectedActualRenditions, sizes,
+            installed.installedQualities, preserveOtherLanes = true)
+        if (!sameFallback && !unchangedExplicitUpgrade(labels, installed.installedQualities, choices,
+                protectedActualRenditions, sizes)) return
         message = "Quality saved. Keeping the current video quality."
         // Existing cancellation handlers wipe the draft and restore the producer.
         throw kotlinx.coroutines.CancellationException("Identical rolling quality fallback")
