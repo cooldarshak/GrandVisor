@@ -13050,6 +13050,12 @@ class AppState(
             val started=System.nanoTime()
             val matched=kotlinx.coroutines.withTimeoutOrNull(8000L) {
                 while (valid()) {
+                    val correlation = benchmarkPlaybackOwner?.sceneCodecCorrelation
+                    val atlas = correlation?.atlasFence?.installedDescriptor()
+                    val epoch = atlas?.let { correlation.activeEpochFor(it) }
+                    // Take the cursor before inspecting the position so a swap
+                    // delivered during inspection still wakes this iteration.
+                    val cursor = correlation?.latestSubmittedFrame()?.latchNs ?: 0L
                     val position=a12Position()
                     val entry=a12Entry(position)
                     if (entry!=null) {
@@ -13067,7 +13073,15 @@ class AppState(
                         // arm when the route has stopped supplying an index.
                         break
                     }
-                    kotlinx.coroutines.delay(if (entry==null) 25L else 5L)
+                    if (correlation != null && epoch != null) {
+                        kotlinx.coroutines.withTimeoutOrNull(100L) {
+                            correlation.awaitSubmissionAfter(cursor, epoch)
+                        }
+                    } else {
+                        // An owner without a scene callback cannot wake us. Sample
+                        // readiness at low frequency until the owner appears.
+                        kotlinx.coroutines.delay(100L)
+                    }
                 }
                 false
             }==true
