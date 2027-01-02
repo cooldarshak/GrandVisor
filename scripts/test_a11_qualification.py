@@ -45,6 +45,17 @@ class RouteEvidence(unittest.TestCase):
             path.write_text(self.session(include_clock=False))
             self.assertFalse(any(r["allObservedColdUnder700"] for r in summarize([path])["cells"]))
 
+    def test_numeric_protection_or_live_flags_do_not_enter_a_physical_cell(self):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "sample"
+            suite, experiment, continuity = self.session().splitlines()
+            for field in ("secure", "live"):
+                record = json.loads(experiment.split(" ", 1)[1])
+                record[field] = 0
+                path.write_text("\n".join((suite, "A7_EXPERIMENT " + json.dumps(record), continuity)))
+                picker = next(row for row in summarize([path])["cells"] if row["controller"] == "PICKER")
+                self.assertEqual(0, picker["cold"]["moving"])
+
     def test_timing_requires_the_clock_for_the_controller(self):
         with TemporaryDirectory() as work:
             path = Path(work) / "sample"

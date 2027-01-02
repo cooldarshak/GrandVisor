@@ -32,6 +32,8 @@ def evaluate(source):
             run = json.loads(line[14:])
             if run["mode"] != "OBSERVE" or run.get("ownerProbe") is not None or type(run["run"]) is not int:
                 continue
+            if any(type(run[field]) is not bool for field in ("secure", "live", "remote")):
+                continue
             key = (run["run"], run["route"], run["secure"], run["live"], run["remote"])
             rows = run["picks"]
             if not isinstance(rows, list) or len(rows) > 30 or not all(isinstance(r, dict) for r in rows):
