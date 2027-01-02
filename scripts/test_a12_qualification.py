@@ -1044,6 +1044,19 @@ class PairedResourceTest(unittest.TestCase):
             self.assertEqual("INCOMPLETE", a["status"])
             self.assertFalse(a["sessionMedians"])
 
+    def test_malformed_ui_counters_block_resource_comparison(self):
+        from a12_pairs import matched
+        for field, value in (("frames", "10"), ("frames", True), ("frames", -1),
+                             ("overDeadline", False), ("overDeadline", 0.0),
+                             ("lostReports", False)):
+            with self.subTest(field=field, value=value):
+                arms = self.strata()
+                arms[1]["attempts"][0]["uiWindow"][field] = value
+                result, = matched(arms)
+                self.assertEqual("INCOMPLETE", result["status"])
+                self.assertEqual({"MISSING_RESOURCES": 1}, result["blocked"])
+                self.assertFalse(result["sessionMedians"])
+
     def test_equal_build_numbers_cannot_match_arms_from_different_source_commits(self):
         from a12_pairs import matched
         arms = self.strata()

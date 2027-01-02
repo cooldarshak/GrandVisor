@@ -123,11 +123,14 @@ def measure(r, remote=False):
     out[timing] = latency
     if any(type(x) is not int or x < 0 for x in out.values()):
         return None
-    if (not out[timing] or not out["wallNs"] or not out["beforePssKb"] or
-            out["frameP95Ms"] > 500 or ui.get("lostReports") != 0 or not ui.get("frames") or
-            ui.get("overDeadline", -1) not in range(ui["frames"]+1) or out["stalls"] > ui["frames"]):
+    frames, missed, lost = (ui.get(field) for field in ("frames", "overDeadline", "lostReports"))
+    if any(type(value) is not int for value in (frames, missed, lost)):
         return None
-    out["missedPpm"] = ui["overDeadline"]*1000000//ui["frames"]
+    if (not out[timing] or not out["wallNs"] or not out["beforePssKb"] or
+            out["frameP95Ms"] > 500 or lost != 0 or frames <= 0 or
+            not 0 <= missed <= frames or out["stalls"] > frames):
+        return None
+    out["missedPpm"] = missed * 1_000_000 // frames
     return out
 
 
