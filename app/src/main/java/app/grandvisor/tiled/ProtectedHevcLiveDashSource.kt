@@ -654,7 +654,8 @@ internal class ProtectedDashResourceStore(
         return ProtectedHevcComposedDashPackageBuilder.build(
             combined, widevinePssh, clock.presentationOffsetTicks, clock.availabilityStartMs,
             clearOutput, takeOwnership = !validationOnly, validationOnly = validationOnly,
-            representationId = codecFormatId, retainedPrefix = prefix.size)
+            representationId = codecFormatId, retainedPrefix = prefix.size,
+            collectPhaseWindows = !validationOnly && app.grandvisor.DiagnosticLogs.recording)
     }
 
     @Synchronized fun replace(next: ProtectedHevcComposedDashPackageBuilder.Package,
@@ -810,6 +811,12 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             publishedMetadata.lastOrNull()?.sequenceNumber == highestAdvertised) highestAdvertised + 1L else null
     private var effectiveProtection: String? = null
     private var publishedMetadata = emptyList<ProtectedHevcLiveComposition.OutputFragment>()
+    private var phaseWindows = emptyList<ArchivePhaseWindow>()
+
+    @Synchronized fun indexedWindow(formatId: String?, positionUs: Long, submittedUs: Long): ArchivePhaseWindow? {
+        if (!matchesRepresentation(formatId) || positionUs !in 0L..604_800_000_000L) return null
+        return phaseWindows.singleOrNull { it.submittedPhase(positionUs, positionUs+999L, submittedUs) != null }
+    }
     private var reservedProgrammeLabel: String? = null
     private var filledProgrammeLabels: Set<String>? = null
 
@@ -879,6 +886,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                 clearOutput = clearOutput,
                 takeOwnership = true,
                 representationId = codecFormatId,
+                collectPhaseWindows = app.grandvisor.DiagnosticLogs.recording,
             )
             pending = next
             // No multi-MB copies between validated window and Media3 package.
@@ -888,6 +896,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
             resources.replace(next, prefix.mapTo(mutableSetOf()) { it.sequenceNumber })
             transferred = true
             publishedMetadata = descriptors
+            phaseWindows = next.phaseWindows.values.toList()
             reservedProgrammeLabel = reserved
             highestAdvertised = maxOf(highestAdvertised, last.sequenceNumber)
             effectiveProtection = next.effectiveProtection
@@ -988,6 +997,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                 require(current()) { "Rolling boundary owner changed before publication" }
                 resources.replace(next, publishedMetadata.mapTo(mutableSetOf()) { it.sequenceNumber })
                 transferred = true
+                phaseWindows = next.phaseWindows.values.toList()
                 descriptors
             } finally {
                 if (!transferred) {
@@ -1014,6 +1024,7 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
         released = true
         effectiveProtection = null
         publishedMetadata = emptyList()
+        phaseWindows = emptyList()
         resources.close()
     }
 

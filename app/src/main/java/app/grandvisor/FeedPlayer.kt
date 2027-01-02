@@ -544,6 +544,24 @@ class FeedPlayer(
         )
     internal fun nextRollingSequence(id: String?): Long? = protectedLiveDashSource?.nextSequenceForCrop(id)
 
+    internal fun rollingIndexedWindow(positionMs: Long): Triple<Long, Long, Int>? {
+        val source = protectedLiveDashSource ?: return null
+        val player = playerOrNull?.takeIf { it.isPlaying && it.currentPosition == positionMs } ?: return null
+        val timeline = player.currentTimeline
+        if (timeline.periodCount != 1 || timeline.windowCount != 1 || player.currentPeriodIndex != 0 ||
+            player.currentMediaItemIndex != 0 || positionMs !in 0L..604_800_000L) return null
+        val window = timeline.getWindow(0, Timeline.Window())
+        val offset = window.positionInFirstPeriodUs
+        if (window.isPlaceholder || offset !in 0L..604_800_000_000L) return null
+        val atlas = sceneCodecCorrelation.atlasFence.installedDescriptor()?.takeIf {
+            it.owner === this && it.codecFormatId == source.codecFormatId && it.codecFormatId == player.videoFormat?.id
+        } ?: return null
+        val submitted = sceneCodecCorrelation.atlasFence.installedSubmissionUs(atlas) ?: return null
+        val entry = source.indexedWindow(atlas.codecFormatId, offset+positionMs*1_000L, submitted) ?: return null
+        if (source !== protectedLiveDashSource || player !== playerOrNull || entry.startUs < offset) return null
+        return Triple(entry.startUs-offset, entry.endUs-offset, entry.frames)
+    }
+
     internal fun rollingAtlasRepresentationId(): String = checkNotNull(protectedLiveDashSource).codecFormatId
     internal fun ownsRollingAtlasSource(formatId: String?): Boolean =
         formatId != null && protectedLiveDashSource?.codecFormatId == formatId

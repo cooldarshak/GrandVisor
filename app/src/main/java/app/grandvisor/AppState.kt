@@ -11938,7 +11938,9 @@ class AppState(
         if (castPlaybackHandedOff || positionMs !in 0L..Long.MAX_VALUE/1000L) return null
         // After a splice the original graph still owns audio. Only the
         // published scene can establish the current video entry interval.
-        val graph = benchmarkPlaybackOwner?.archiveSceneSession ?: return null
+        val owner = benchmarkPlaybackOwner ?: return null
+        if (protectedRollingScene?.descriptor?.owner === owner) return owner.rollingIndexedWindow(positionMs)
+        val graph = owner.archiveSceneSession ?: return null
         val rate = graph.frameRate.takeIf { it.isFinite() && it in 1.0..240.0 } ?: return null
         val (start,end) = graph.inspectedWindow(positionMs*1000L) ?: return null
         val frames = (end-start)*rate/1_000_000.0
@@ -12901,6 +12903,14 @@ class AppState(
                     !A12Campaign.recordReceiverPhase(row, a12ReceiverPhaseSample(), c.phase, run.optInt("frames"))) {
                     row.put("initiated", false).remove("intentNs")
                     return "INDEX_OR_PHASE_CHANGED_BEFORE_APPLY"
+                }
+                if (c.experiment == "E6" && !output.remote && protectedRollingScene != null) {
+                    val position = a12Position()
+                    if (!A12Campaign.recordEntryAtIntent(row, position, a12Entry(position), c.phase, run.optInt("frames"))) {
+                        row.put("initiated", false).remove("intentNs")
+                        return "INDEX_OR_PHASE_CHANGED_BEFORE_APPLY"
+                    }
+                    row.put("positionMs", position).put("liveClock", a12LiveClock(position))
                 }
                 if (c.arm == "MATCHED" && output.remote && !recordMatchedReceiverIntent(row)) {
                     row.put("initiated", false).remove("intentNs")
