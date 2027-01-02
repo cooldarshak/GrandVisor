@@ -63,9 +63,9 @@ class ProductionWiringTests(unittest.TestCase):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         readiness = app.split("private suspend fun awaitCameraProgrammeReady(", 1)[1].split(
             "private fun waitForDirectorRead(", 1)[0]
-        self.assertIn("recovery?.awaitReady(android.os.SystemClock::elapsedRealtime)", readiness)
+        self.assertIn("recovery.awaitReady(android.os.SystemClock::elapsedRealtime)", readiness)
         self.assertLess(readiness.index("MediaOriginRecovery.awaitProgrammeIdle()"),
-                        readiness.index("if (!cameraProgrammeBusy(audio, video)) return current()"))
+                        readiness.index("return current()"))
         director = app.split("private fun waitForDirectorRead(", 1)[1].split(
             "private fun prepareDirectorDemand(", 1)[0]
         self.assertIn("programme.feed===audio && protectedCompositionHost?.feed===video", director)
@@ -394,12 +394,12 @@ class ProductionWiringTests(unittest.TestCase):
         invalidate=state.split("private fun invalidateCatalogue(",1)[1].split("private fun catalogueCurrent",1)[0]
         self.assertLess(invalidate.index("cataloguePageLoads.clear()"),invalidate.index("catalogueFlights.invalidate()"))
         self.assertLess(invalidate.index("catalogueFlights.invalidate()"),invalidate.index("retiredHome?.cancel()"))
-        self.assertEqual(1,state.count("val captureTicket=playbackWork.prepareCapture(capture)"))
-        self.assertEqual(2,len(re.findall(r"val captureTicket=playbackWork.prepareCapture\(capture,\s*refreshInstalled\s*=\s*overlap\)",state)))
+        self.assertEqual(1, state.count("else playbackWork.prepareCapture(capture)"))
+        self.assertEqual(2, state.count("else playbackWork.prepareCapture(capture, afterDrain = releaseGroup)"))
         self.assertEqual(3, len(re.findall(r"if\s*\(!playbackWork\.ownsCapture\(captureTicket\)\)", state)))
         clear = state.split("if (!playbackWork.ownsCapture(captureTicket))", 1)[1].split("if (retirement", 1)[0]
         self.assertLess(clear.index("pickerArchive?.close()"), clear.index("return"))
-        self.assertEqual(3,state.count("playbackWork.launchCapture(scope,captureTicket"))
+        self.assertEqual(4, len(re.findall(r"playbackWork.launchCapture\(scope,\s*captureTicket", state)))
         publisher=contents("app/src/main/java/app/grandvisor/cast/CastTimingPublisher.kt")
         self.assertGreaterEqual(publisher.count("currentTimingOverlayKey(app.timingOverlayOwner,app.timing)"),3)
 
@@ -1043,7 +1043,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('check(playerReleaseConfirmed){"Previous player release was not confirmed"}',player)
         self.assertIn("RELEASE_MEDIA_OBSERVER_FAILED",player)
         self.assertIn("try{retireMediaObserver?.invoke()}catch(error:Exception)",player)
-        self.assertLess(player.index("player.release()\n                playerReleased = true"),player.index("playerReleaseConfirmed=true"))
+        self.assertLess(player.index("player.releaseWithCodecConfirmation()\n                playerReleased = true"),player.index("playerReleaseConfirmed=true"))
         self.assertIn("nativeSourceRendition =", player)
         self.assertIn("observedLoads.size >= 128", player)
         self.assertIn("processGcCount=", contents(prefix + "WindowFrameDiagnostics.kt"))
@@ -1273,7 +1273,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("previous.values.forEach(::retire)", source)
         self.assertIn("retired.remove(resource)", source)
         self.assertIn("PROTECTED_DASH_RESOURCE_BYTES", source)
-        self.assertIn("resources.replace(next)", source)
+        self.assertIn("resources.replace(next, publishedMetadata.mapTo(mutableSetOf()) { it.sequenceNumber })", source)
         host = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
         audio = host.split("internal fun selectArchiveAudio(", 1)[1].split("internal fun releaseArchiveOwnership", 1)[0]
         self.assertLess(audio.index("archiveProgrammeLabel == label"), audio.index("startArchiveVodPlayback("))
@@ -1543,7 +1543,7 @@ class ProductionWiringTests(unittest.TestCase):
                         cast.index("loadNativeComposedCast(next"))
         self.assertLess(cast.index("next.selectAudio(latestAudio.feed.sourceStream.profileLabel)"), cast.index("loadNativeComposedCast(next"))
         rebase = cast.split("// Keep pacing a capture that has produced no usable", 1)[1]
-        self.assertIn("if (!next.ready) kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)", rebase)
+        self.assertIn("if (!next.ready && incumbentClockReady()) kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)", rebase)
         self.assertIn("pairedClockRevision.first { it != observedClock }", rebase)
         self.assertIn("(nativeComposedCast ?: preparingNativeCast)?.let", state)
         self.assertIn("nativeComposedCast != null || preparingNativeCast != null", state)
@@ -1992,7 +1992,7 @@ class ProductionWiringTests(unittest.TestCase):
         state=contents("app/src/main/java/app/grandvisor/AppState.kt")
         policy=state.split("private fun canRetainLiveHost(",1)[1].split("private fun startTvLiveCompositionIfEligible(",1)[0]
         self.assertIn("labels.containsAll(installed.filterNot(retiring::contains).map",policy)
-        self.assertIn("host in installed && audio in installed",policy)
+        self.assertIn("(host in installed || host === detachedProtectedVideoHost()) && audio in installed",policy)
         self.assertIn("audio.feed.player.isCurrentMediaItemLive",policy)
         self.assertIn("observedActiveVideoDecoders==1",policy)
         live=state.split("private fun startRealF1DashCapture(",1)[1].split("private fun showProtectedCompositionPresentation(",1)[0]
@@ -2181,7 +2181,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val retainUntilInstall = directorEdit != null || qualityRefresh",rolling)
         self.assertIn("if (!retainUntilInstall) playbackWork.drainRollingRefresh(captureTicket)",release)
         self.assertIn("if (retainUntilInstall) {\n                            val clock = preflightClock()", release)
-        self.assertRegex(release, r'if \(retainUntilInstall\)\s+throw IOException\("Rolling candidate lost its moving programme window"\)')
+        self.assertRegex(release, r'if \(retainUntilInstall \|\| reserveProgramme && clock.isPlaying\)\s+throw IOException\("Rolling candidate lost its moving programme window"\)')
         self.assertIn("if (retainUntilInstall && !keepingVideoRole)", release)
         self.assertIn("if (draining.await()) playbackWork.allowRollingRefresh(captureTicket)",rolling)
         self.assertIn("if(!intactDraft && !retainRollingFallback()",rolling)
@@ -2669,7 +2669,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("installedAudio.playWhenReady = true", state[release:poll])
         self.assertIn("startupWake?.close()", state[poll:])
         live=state.split("private fun startTvLiveCompositionIfEligible(",1)[1].split("private suspend fun acquireLocalCompositionWindow(",1)[0]
-        start_live = "startRealF1DashCapture(contentId, labels, retainedOutput = output)"
+        start_live = "startRealF1DashCapture(contentId, labels, retainedOutput = output, reserveProgramme = reserveProgramme)"
         self.assertLess(live.index("sessionTiles.map { it.feed.sourceStream.profileLabel } != labels"),
                         live.index(start_live))
         self.assertLess(live.index("!protectedFeedsShareLicense("),live.index(start_live))
@@ -3046,7 +3046,7 @@ class ProductionWiringTests(unittest.TestCase):
         # Codec/DRM producer must be released before wiping the CMAF source it
         # might still be reading; no DRM bypass or per-tile extra player.
         release = player.split("    fun release() {", 1)[1].split("    private fun explain(", 1)[0]
-        self.assertLess(release.index("player.release()"), release.index("archive?.close()"))
+        self.assertLess(release.index("player.releaseWithCodecConfirmation()"), release.index("archive?.close()"))
         archive = contents("app/src/main/java/app/grandvisor/tiled/HevcArchiveVodSession.kt")
         self.assertIn("private val uniformAtlasPlan:", archive)
         self.assertIn("private val uniformCells:", archive)
@@ -3078,8 +3078,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("player.prepare()",ordinary)
         release = player.split("    fun release() {", 1)[1].split(
             "    private fun explain(", 1)[0]
-        self.assertLess(release.index("player.release()"), release.index("archive?.close()"))
-        self.assertLess(release.index("player.release()"), release.index("protectedSource?.release()"))
+        self.assertLess(release.index("player.releaseWithCodecConfirmation()"), release.index("archive?.close()"))
+        self.assertLess(release.index("player.releaseWithCodecConfirmation()"), release.index("protectedSource?.release()"))
 
     def test_batch12_hardening_decoder_follows_real_scene_display_not_default_display(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
@@ -4019,7 +4019,7 @@ class ProductionWiringTests(unittest.TestCase):
         for guard in ("!tile.channel.hasBroadcastGraphics", "!tile.audible", "!tile.pinned", "!isMainTile(tile)",
                       "!settings.hasQualityOverride(label)"):
             self.assertIn(guard, selector)
-        self.assertIn("incumbent.improvesInstalledCrop(next, streams, eligiblePassiveOnboards, localNativeQualityResizeSupported)", state)
+        self.assertIn("incumbent.improvesInstalledCrop(next, streams, qualityOnboards, localNativeQualityResizeSupported)", state)
         self.assertGreaterEqual(state.count("passiveQualityOnboards(selected) != eligiblePassiveOnboards"), 2)
         self.assertIn("CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)", session)
         self.assertIn("CameraReadPolicy.hasMeasuredUpgrade(current,target", session)
@@ -4222,7 +4222,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("observeReceiverRevision", baked)
         receipt = sender.split('"layoutMoving" ->', 1)[1].split('"bakedClockReply" ->', 1)[0]
         self.assertIn("if (bakedCastSession == null)", receipt)
-        self.assertIn("scope=COMPOSITE_DRAW", receipt)
+        self.assertIn('recordBakedCompositeInterval(baked, event, it, "GOOGLE", "COMPOSITE_DRAW", null)', receipt)
 
     def test_a11_baked_attribution_is_bound_to_the_clear_atlas_and_published_samples(self):
         base = "app/src/main/java/app/grandvisor/"
@@ -4273,7 +4273,7 @@ class ProductionWiringTests(unittest.TestCase):
                       "current.currentMediaItem?.mediaId == load", "!currentSurface()"):
             self.assertIn(fence, probe)
         self.assertIn('put("action","bakedSurfaceMoving")', probe)
-        self.assertIn("scope=SURFACE_SUBMISSION", sender)
+        self.assertIn('recordBakedCompositeInterval(baked, body, it, "PAIRED", "SURFACE_SUBMISSION",', sender)
         self.assertIn("surfaceSubmission = true", sender)
         self.assertIn("Evidence.RECEIVER_SURFACE_SUBMISSION", sender)
         self.assertIn("firstUtc = zero + first", receipt)
@@ -4320,7 +4320,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("keys.isNotEmpty() && playing && !castRemoteBuffering", coverage)
         self.assertIn("sendPairedBakedSurfaceProbe(baked,window,baked.absoluteOriginMs + position)", coverage)
         self.assertIn("sendGoogleBakedProbe(sender,window,baked.absoluteOriginMs + position)", coverage)
-        self.assertIn("scope=COMPOSITE_DRAW", sender)
+        self.assertIn('recordBakedCompositeInterval(baked, event, it, "GOOGLE", "COMPOSITE_DRAW", null)', sender)
         self.assertIn('isBakedRefresh(event.optLong("layoutRevision"))', sender)
 
     def test_consolidated_memory_ownership_and_regression_paths(self):
@@ -4463,7 +4463,7 @@ class ProductionWiringTests(unittest.TestCase):
         intent = sender.split("private fun prepareColdNativeDirector(", 1)[1].split("private fun adoptPreparedDirectorLayout(", 1)[0]
         self.assertLess(intent.index("directorEventCoverage.signalNs("), intent.index("beginPairedDirectorPublication("))
         self.assertLess(intent.index("beginPairedDirectorPublication("), intent.index("prepareNativeComposedCast("))
-        self.assertIn("beginPairedDirectorPublication(programme.contentId,epoch,signal,required,owner) ?: return false", intent)
+        self.assertRegex(intent, r"beginPairedDirectorPublication\(programme\.contentId,epoch,signal,required,owner,\s+naturalReceiverDirectorDrivers\(epoch,view,eventDrivers,signal\)\) \?: return false")
         load = sender.split("private fun loadNativeComposedCast(", 1)[1].split("private fun sendLocalCastScene(", 1)[0]
         self.assertLess(load.index("publication.dispatchTo(nextLoadId,"), load.index("if (!sent) throw"))
         self.assertLess(load.index("if (!sent) throw"), load.index("retainedLocalLoad = retained"))
@@ -4472,7 +4472,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("preparedDirector.replacementLoadId == renderedId", sender)
         self.assertIn("preparedDirector.ownsIntent()", sender)
         proof = sender.split("val nativeDrawPeer = pairedNativeDrawReceiver()?.takeIf", 1)[1].split("if (sampleWallBase != null)", 1)[0]
-        self.assertLess(proof.index("pairedNativeDraws.sceneStart("), proof.index("recordPairedDirectorMotion(directed,null,at)"))
+        self.assertLess(proof.index("pairedNativeDraws.sceneStart("), proof.index("recordPairedDirectorMotion(directed, null, at, acquisition)"))
         self.assertIn("directed.exposure.motion(at,null,firstDraw,receivedNs=receivedNs)", proof)
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         sample = receiver.split("private fun sampleCameraStart(", 1)[1].split("private fun reportContinuationAudio(", 1)[0]
@@ -4561,7 +4561,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val window = windowIds[index] ?: tile.id", coverage)
         self.assertIn("if (index >= 0 && sources[window] == index)", coverage)
         self.assertIn("DirectorEventCoverage.ReceiverOwner(owner, googleLoadId)", coverage)
-        self.assertIn("directorEventCoverage.sampleOwned(epoch,route,utc,keys,submitted,evidence,receiver)", coverage)
+        self.assertRegex(coverage, r"directorEventCoverage\.sampleOwned\(epoch,route,utc,keys,submitted,evidence,\s+receiver \?: currentDirectorReceiver\(\),injected = a12Replay\)")
         self.assertIn("r.firstByDriver[driver]?.minus(r.detected)", coverage)
 
     def test_a11_google_director_receipt_pulse_has_current_event_and_load_owners(self):
@@ -4790,7 +4790,7 @@ class ProductionWiringTests(unittest.TestCase):
         )[0]
         self.assertIn("protectedEditRequest != null && (it === host || it === audioMaster)", replay)
         qualified = replay.index("installQualifiedRollingReplacement(")
-        self.assertLess(qualified, replay.index("protectedEditRequest.planRollingCut", qualified))
+        self.assertLess(qualified, replay.index("request.planRollingCut", qualified))
         clock = replay.split("programmePositionAtQualification = {", 1)[1].split("onQualified =", 1)[0]
         self.assertIn("movingProgramme?.isPlaying == true", clock)
         self.assertIn("clockPosition(audioMaster.feed.player) - nextArchiveOrigin", clock)
@@ -4806,7 +4806,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("!composedPlaybackStarted && !ownsProtectedPlaybackOutput(editOutput)", live)
         self.assertIn("externalProgrammeFrameReady(requireNotNull(audioTile))", live)
         self.assertLess(live.index("requireDirectorProgramme()", live.index("onInstallStarting = {")),
-                        live.index("claimCameraHandoff(captureTicket)"))
+                        live.index("claimCameraHandoff(captureTicket)", live.index("onInstallStarting = {")))
         self.assertLess(live.index("host.feed.replaceRollingAtlas"), live.index("tiles.removeAll(retiring)"))
         self.assertLess(live.index("tiles.removeAll(retiring)"), live.index("publishInstalledRollingScene"))
         self.assertIn("retireLiveDirectorDraft()", live)
@@ -4871,7 +4871,7 @@ class ProductionWiringTests(unittest.TestCase):
         handoff = capture.split("if (firstReservedEdit) {", 1)[1].split(
             "host.feed.replaceRollingAtlas(outputWindow", 1)[0]
         self.assertIn("host.feed.tryRollingCrop(", handoff)
-        self.assertIn("while (correlation.atlasFence.submittedDescriptor() !== replacement)", handoff)
+        self.assertIn("fence.submittedDescriptor() !== replacement", handoff)
         self.assertNotIn("installPreparedProtectedPlayback(", handoff)
         self.assertIn("submittedAtlas = submittedAtlas", capture)
 
@@ -4931,7 +4931,7 @@ class ProductionWiringTests(unittest.TestCase):
         replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1]
         self.assertLess(replay.index("localPublication !== removalPublication"),
                         replay.index("playbackWork.prepareCapture("))
-        self.assertLess(replay.index("removalPublication != null && !overlapsInstalled"),
+        self.assertLess(replay.index("(removalPublication != null || retainedRolling && localPublication != null) && !overlapsInstalled"),
                         replay.index("playbackWork.prepareCapture("))
         self.assertIn("directorEdit != null || removalPublication != null ||", replay)
         self.assertIn("protectedEditRequest.readWhileCurrent", replay)
@@ -5248,7 +5248,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(cut.index("request.planRollingCut(version"), cut.index("oldVideo.tryRollingCrop("))
         self.assertIn("requestIsCurrent = { request.ownsRollingCut(rollingCut, version) }", cut)
         self.assertIn("if (drewCamera && request.ownsRollingCut(rollingCut, version))", cut)
-        self.assertIn("localPublication, version, rollingCut, submittedAtlas = replacement", cut)
+        self.assertIn("localPublication, version, rollingCut,\n                                    submittedAtlas = replacement", cut)
         self.assertLess(cut.index("fence.suppressPublishedReservedCamera(replacement)"),
                         cut.index("promoteSuppressedReservedCamera(replacement)"))
         self.assertLess(cut.index("reveal.complete(Unit)"),
@@ -5305,7 +5305,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("capture.capturePublishedSuccessor(group, feeds, reservedStartUs / 1_000L,", live)
         self.assertIn("reservedStartUs, reservedLiveOrigin, probes, localPrerequisites, opened)", live)
 
-        cut = live.split("if (firstReservedEdit) {", 2)[-1].split("} else {", 1)[0]
+        cut = live.split("if (firstReservedEdit) {", 2)[-1].split("host.feed.replaceRollingAtlas(outputWindow", 1)[0]
         self.assertLess(cut.index("host.feed.tryRollingCrop("), cut.index("submittedDescriptor() !== replacement"))
         callback = cut.split("onPublished = {", 1)[1].split("validateLiveSelection()", 1)[0]
         self.assertLess(callback.index("published = true"), callback.index("liveInstallAttempted = true"))
@@ -5317,7 +5317,7 @@ class ProductionWiringTests(unittest.TestCase):
                         crop.index("fun publish(): Boolean = source.publishAtBoundary"))
         self.assertLess(crop.index("fun publish(): Boolean = source.publishAtBoundary"),
                         crop.index("if (published) onPublished()"))
-        self.assertIn("requestIsCurrent = handoffRequest::current", cut)
+        self.assertIn("requestIsCurrent = { handoffRequest.ownsRollingCut(rollingCut, outputVersion) }", cut)
         self.assertIn("caller?.isActive != false && requestIsCurrent()", crop)
         self.assertIn("playbackWork.prepareRetainedCameraCapture(it, capture, releaseGroup)", live)
         replay = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
@@ -5327,7 +5327,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(cut.index("submittedDescriptor() !== replacement"),
                         cut.index("playbackWork.beginRollingRefreshRetirement(captureTicket)"))
         self.assertIn("correlation.awaitTimedSubmissionAfter(latch, generation)", cut)
-        self.assertIn("protectedCompositionHost !== host", cut)
+        self.assertIn("!ownsRetainedLive()", cut)
         self.assertIn("submittedAtlas = replacement", cut)
         self.assertNotIn("replaceRollingAtlas(", cut)
 
@@ -5357,7 +5357,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("ProtectedHevcComposedDashPackageBuilder.build(", replay)
         self.assertEqual(1, replay.count("host.feed.prepareProtectedComposedPlayback("))
         preflight = replay.split("releaseSources =", 1)[0]
-        self.assertEqual(1, preflight.count("ProtectedHevcSceneGeometry.fromWindow("))
+        self.assertEqual(2, preflight.count("ProtectedHevcSceneGeometry.fromWindow("))
         self.assertIn("replaceHost = { (window, scene) ->", replay)
         prepared = replay.split("beforeRelease={ (window) ->", 1)[1]
         self.assertLess(prepared.index("prepareProtectedComposedPlayback("), prepared.index("preflightPassed = true"))
