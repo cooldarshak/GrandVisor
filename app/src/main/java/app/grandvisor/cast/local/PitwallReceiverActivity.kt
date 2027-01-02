@@ -822,6 +822,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                                     !loadingRequested && pendingReplayPositionMs == null && current.playbackState == Player.STATE_READY) {
                                     receiverClockProbeGate.reply(transport, body, playbackId(), timingState.clockEpoch,
                                         controllerPosition(), current.isPlaying, current.playbackParameters.speed)?.let {
+                                        if (body.opt("captureSubmission") == true && transport.secureSession != null &&
+                                            current.isPlaying && current.currentMediaItem?.mediaId == playbackId()) {
+                                            val correlation = sceneCodecCorrelation
+                                            val atlas = correlation?.atlasFence?.installedDescriptor()
+                                            if (correlation != null && atlas != null && atlas.owner === current && current.videoFormat?.id == atlas.codecFormatId) {
+                                                val epoch = correlation.activeEpochFor(atlas)
+                                                val pts = correlation.atlasFence.installedSubmissionUs(atlas)
+                                                if (epoch != null && pts != null) it.put("frameEpoch", epoch).put("submissionUs", pts)
+                                            }
+                                        }
                                         transport.sendOptionalClock(it)
                                     }
                                 }

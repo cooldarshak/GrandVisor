@@ -10,9 +10,10 @@ import kotlin.math.abs
  * Old peers ignore the optional message and fall back to the existing clock.
  */
 internal class CastTimingClockProbe(private val nowMs: () -> Long) {
-    private data class Request(val load: String, val epoch: Long, val sequence: Long, val sent: Long)
+    private data class Request(val load: String, val epoch: Long, val sequence: Long, val sent: Long, val captureSubmission: Boolean)
     private data class Sample(val load: String, val epoch: Long, val position: Long,
-        val received: Long, val rtt: Long, val running: Boolean, val speed: Float)
+        val received: Long, val rtt: Long, val running: Boolean, val speed: Float,
+        val submissionUs: Long?, val frameEpoch: Long?)
     private var pending: Request? = null
     private var sample: Sample? = null
     private var lastSent = Long.MIN_VALUE
@@ -28,7 +29,7 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
         lastSent = Long.MIN_VALUE
     }
 
-    fun request(load: String, epoch: Long): JSONObject? {
+    fun request(load: String, epoch: Long, captureSubmission: Boolean = false): JSONObject? {
         if (load.isEmpty() || epoch < 0L) return null
         val now = nowMs()
         if (now < 0L) { invalidate(); return null }
@@ -42,11 +43,12 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
         val old = pending
         if (old != null && now - old.sent in 0L..1_000L) return null
         if (lastSent != Long.MIN_VALUE && now - lastSent in 0L until 500L) return null
-        val request = Request(load, epoch, ++sequence, now)
+        val request = Request(load, epoch, ++sequence, now, captureSubmission)
         pending = request
         lastSent = now
         return JSONObject().put("kind", "clockProbe").put("playbackId", load)
             .put("clockEpoch", epoch).put("probeSequence", request.sequence)
+            .apply { if (captureSubmission) put("captureSubmission", true) }
     }
 
     fun accept(body: JSONObject, load: String, epoch: Long): Boolean {
@@ -65,7 +67,9 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
             sample = null
             return false
         }
-        sample = Sample(load, epoch, position, now, rtt, body.optBoolean("running"), speed)
+        sample = Sample(load, epoch, position, now, rtt, body.optBoolean("running"), speed,
+            if (request.captureSubmission) exactLong(body, "submissionUs") else null,
+            if (request.captureSubmission) exactLong(body, "frameEpoch") else null)
         return true
     }
 
@@ -85,6 +89,23 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
         // the reported duration describes a rolling window. Never clamp a
         // valid authoritative sample back into an unrelated duration.
         return projected.coerceIn(0L, duration.takeIf { it >= value.position && it > 0L } ?: Long.MAX_VALUE)
+    }
+
+    /** The receiver sampled after the request left and before the reply arrived.
+     * This brackets controller position at unit speed. The submitted codec PTS
+     * is a separate observation and is never advanced using the sender clock. */
+    fun submissionSample(load: String, epoch: Long): JSONObject? {
+        val value = sample?.takeIf { it.load == load && it.epoch == epoch && it.running && it.speed == 1f }
+            ?: return null
+        val age = nowMs() - value.received
+        if (age !in 0L..250L || value.rtt > 250L) return null
+        val pts = value.submissionUs ?: return null
+        val frameEpoch = value.frameEpoch ?: return null
+        return JSONObject().put("scope", "PAIRED_SUBMISSION_PROBE")
+            .put("samplePositionMs", value.position).put("sampleAgeMs", age).put("roundTripMs", value.rtt)
+            .put("lowerPositionMs", (value.position+age-1L).coerceAtLeast(0))
+            .put("upperPositionMs", value.position+age+value.rtt+1L)
+            .put("submissionUs", pts).put("frameEpoch", frameEpoch)
     }
 
     companion object {

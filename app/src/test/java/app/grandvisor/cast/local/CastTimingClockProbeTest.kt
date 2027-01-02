@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastTimingClockProbeTest {
+    @Test fun diagnosticSubmissionUsesFullRoundTripAndCannotCrossOwners() {
+        var now = 1000L
+        val clock = CastTimingClockProbe { now }
+        val request = requireNotNull(clock.request("load", 3, captureSubmission = true))
+        now += 20
+        val reply = requireNotNull(CastTimingClockProbe.reply(request, "load", 3, 20_000, true, 1f))
+            .put("submissionUs", 19_980_000).put("frameEpoch", 2)
+        assertTrue(clock.accept(reply, "load", 3))
+        now += 5
+        val sample = requireNotNull(clock.submissionSample("load", 3))
+        assertEquals(20_004L, sample.getLong("lowerPositionMs"))
+        assertEquals(20_026L, sample.getLong("upperPositionMs"))
+        assertEquals(19_980_000L, sample.getLong("submissionUs"))
+        assertNull(clock.submissionSample("other", 3))
+        assertNull(clock.submissionSample("load", 4))
+        now += 246
+        assertNull(clock.submissionSample("load", 3))
+    }
+
     @Test fun actualReceiverPositionCorrectsA10SecondStaleSenderClock() {
         var now = 1000L
         val clock = CastTimingClockProbe { now }

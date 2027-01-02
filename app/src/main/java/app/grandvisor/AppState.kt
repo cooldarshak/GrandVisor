@@ -7042,8 +7042,9 @@ class AppState(
             localTimingSupported && castSceneConfirmed && leaderTile()?.contentId == contentId
         if (!current()) return
         runCatching {
-            if (castPlaybackHandedOff && bakedCastSession == null && (mapMode != MapMode.OFF || towerOpen)) {
-                castTimingClockProbe.request(id, castTimingEpoch)?.let { request ->
+            val captureSubmission = a12Running && DiagnosticLogs.recording && connection.secureSession != null
+            if (castPlaybackHandedOff && bakedCastSession == null && (mapMode != MapMode.OFF || towerOpen || captureSubmission)) {
+                castTimingClockProbe.request(id, castTimingEpoch, captureSubmission)?.let { request ->
                     connection.sendOptionalClock(request)
                 }
             }
@@ -12601,6 +12602,10 @@ class AppState(
                 .put("thermal",thermal).put("decoders",observedActiveVideoDecoders)
                 .put("map",mapMode.name).put("tower",towerOpen)
                 .put("initiated",true).put("intentNs",System.nanoTime())
+            if (output.route == CameraOutput.Route.GRANDVISOR && output.remote && localConnection?.secureSession != null &&
+                playing && !castRemoteBuffering && !castReplacementPending && playbackSpeed == 1f) {
+                row.put("receiverPhaseSample", castTimingClockProbe.submissionSample(localLoadId, castTimingEpoch))
+            }
             return true
         }
 

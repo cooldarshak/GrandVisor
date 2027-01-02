@@ -847,6 +847,18 @@ class CampaignCoverageTest(unittest.TestCase):
             self.assertEqual(1, stratum["remainingSessions"])
         self.assertEqual(result, campaign_coverage([director, manual], [(build, sha)])[0])
 
+    def test_receiver_probe_rejects_contracted_ranges_and_never_awards_index_credit(self):
+        from a12_qualification import receiver_phase_sample
+        sample = dict(scope="PAIRED_SUBMISSION_PROBE", samplePositionMs=1000, sampleAgeMs=10,
+                      roundTripMs=20, lowerPositionMs=1009, upperPositionMs=1031,
+                      submissionUs=980000, frameEpoch=2)
+        row = dict(attempt(300_000_000), experiment="E6", receiverPhaseSample=sample)
+        self.assertEqual(sample, receiver_phase_sample(row, True))
+        self.assertIsNone(receiver_phase_sample(row, False))
+        self.assertIn("PHASE", assess(row, remote=True)["gaps"])
+        sample["upperPositionMs"] -= 1
+        self.assertIsNone(receiver_phase_sample(row, True))
+
     def test_unavailable_receiver_phase_is_open_without_a_started_attempt(self):
         row = dict(attempt(300_000_000), experiment="E6", state="OPEN", initiated=False,
                    reason="PAIRED_RECEIVER_PHASE_UNAVAILABLE", report={})

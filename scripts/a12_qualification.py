@@ -65,6 +65,21 @@ def exact(value, expected):
     return ns(value) and value == expected
 
 
+def receiver_phase_sample(row, remote):
+    sample = row.get("receiverPhaseSample")
+    if remote is not True or not isinstance(sample, dict) or sample.get("scope") != "PAIRED_SUBMISSION_PROBE":
+        return None
+    fields = ("samplePositionMs", "sampleAgeMs", "roundTripMs", "lowerPositionMs", "upperPositionMs",
+              "submissionUs", "frameEpoch")
+    if not all(ns(sample.get(k)) for k in fields):
+        return None
+    position, age, rtt, lower, upper = (sample[k] for k in fields[:5])
+    if (age > 250 or rtt > 250 or position > 604_800_000 or
+            lower != max(0, position+age-1) or upper != position+age+rtt+1):
+        return None
+    return {"scope": sample["scope"], **{k: sample[k] for k in fields}}
+
+
 def receiver_bound(row, report, same, remote):
     """A receiver interval is not a sender clock. Only compare sender timestamps."""
     receipt = report.get("receiver")
@@ -548,6 +563,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 liveClock=inspect_live_clock(row, live, remote),
+                receiverPhaseSample=receiver_phase_sample(row, remote),
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
                 uiWindow={k: report["uiWindow"][k] for k in (
@@ -836,6 +852,7 @@ def summarize(paths):
                     entry["observations"].update(content=run.get("content"), main=run.get("main"))
                     if cell[1] == "GOOGLE":
                         entry["liveClock"] = None
+                        entry["receiverPhaseSample"] = None
                     session = row.get("session", run.get("session"))
                     if session and exceeds(row, "intent"):
                         identity = scope + (session, row["intent"])
