@@ -12029,10 +12029,12 @@ class AppState(
                 val playback=A12Playback(main,drivers,publication)
                 playback.execute(single,qualification,resume,retry,candidate,
                     includeCameraSuite=includeCameraSuite && single==null && !qualification)
+                playback.resumeNetworkInterrupted()
                 if (!retry) playback.followWithCameraSuite()
                 while (playback.nextRound()) {
                     kotlinx.coroutines.delay(250)
                     playback.continueQualification()
+                    playback.resumeNetworkInterrupted()
                 }
             } catch (cancel:kotlinx.coroutines.CancellationException) {
                 throw cancel
@@ -12070,7 +12072,7 @@ class AppState(
         private val content = main.contentId
         private val surface = if (isTv) "TV" else "MOBILE"
         private val original = main.channel
-        private val network = DefaultNetworkEpoch.snapshot()
+        private var network = DefaultNetworkEpoch.snapshot()
         private val recording = DiagnosticLogs.benchmarkLogEpoch
         private val savedMode = settings.directorMode
         private val savedLayout = layoutMode
@@ -12084,12 +12086,36 @@ class AppState(
         private var ownSeek: Long?=null
         private val originalDirectorViews=settings.directorViews
         private var geometryOperation:String?=null
-        private fun userChangedControls() = settings.configuredDirectorMode!=savedMode ||
-            settings.directorViews!=originalDirectorViews || settings.planA22QualitySignature()!=savedQuality ||
-            settings.videoQuality!=savedDefaultQuality || settings.commentary!=savedCommentary ||
-            settings.subtitles!=savedCaptions.first || settings.captionLanguage!=savedCaptions.second ||
-            mapMode!=expectedMap || towerOpen!=expectedTower || snapMode!=A12Campaign.expectedSnap(savedSnap,geometryOperation) ||
-            layoutMode!=savedLayout || (benchmarkSeekDispatch!=expectedSeek && benchmarkSeekTargetMs!=ownSeek)
+        private fun changedControl(): String? = when {
+            settings.configuredDirectorMode!=savedMode -> "DIRECTOR_MODE"
+            settings.directorViews!=originalDirectorViews -> "DIRECTOR_VIEWS"
+            settings.videoQuality!=savedDefaultQuality -> "DEFAULT_QUALITY"
+            settings.planA22QualitySignature()!=savedQuality -> "FEED_QUALITY"
+            settings.commentary!=savedCommentary -> "COMMENTARY"
+            settings.subtitles!=savedCaptions.first -> "SUBTITLES"
+            settings.captionLanguage!=savedCaptions.second -> "CAPTION_LANGUAGE"
+            mapMode!=expectedMap -> "MAP"
+            towerOpen!=expectedTower -> "TOWER"
+            snapMode!=A12Campaign.expectedSnap(savedSnap,geometryOperation) -> "SNAP"
+            layoutMode!=savedLayout -> "LAYOUT"
+            benchmarkSeekDispatch!=expectedSeek && benchmarkSeekTargetMs!=ownSeek -> "SEEK"
+            else -> null
+        }
+
+        private fun playbackControl(): String? = when {
+            !playing -> "PAUSED"
+            mutedAll -> "MUTED"
+            inPip -> "PICTURE_IN_PICTURE"
+            playbackSpeed!=1f -> "PLAYBACK_SPEED"
+            picker!=null -> "PICKER_OPEN"
+            else -> changedControl()
+        }
+
+        private fun stopForControl(control: String) {
+            run.put("stopControl",control)
+            logCameraSpan("A12_STOP run=${run.getString("id")} reason=USER_CONTROL control=$control")
+            reason="USER_CONTROL"
+        }
         private val savedFocus = focusTileId
         private val savedCommentary = settings.commentary
         private val savedCaptions = settings.subtitles to settings.captionLanguage
@@ -12143,12 +12169,56 @@ class AppState(
                 !sameOwner() -> "OUTPUT_CHANGED"
                 DiagnosticLogs.benchmarkLogEpoch!=recording || !DiagnosticLogs.recording -> "LOG_CHANGED"
                 DefaultNetworkEpoch.snapshot()!=network -> "NETWORK_CHANGED"
-                !playing || mutedAll || inPip || playbackSpeed!=1f || picker!=null || userChangedControls() -> "USER_CONTROL"
                 !output.remote && observedActiveVideoDecoders>1 -> "EXTRA_DECODER"
                 PlanJBenchmarkRequest.running || PlanRBenchmarkRequest.running -> "OTHER_TEST"
                 else -> ""
             }
+            if (reason.isEmpty()) playbackControl()?.let(::stopForControl)
             return reason.isEmpty()
+        }
+
+        suspend fun resumeNetworkInterrupted() {
+            while (::run.isInitialized && reason=="NETWORK_CHANGED" && run.optString("state")=="INTERRUPTED") {
+                a12Status="A12 checkpoint saved · Waiting for a stable network"
+                cameraSuiteStatus=a12Status
+                val stability=A12NetworkResume()
+                val next=kotlinx.coroutines.withTimeoutOrNull(30000L) {
+                    while (sameOwner() && DiagnosticLogs.recording &&
+                        DiagnosticLogs.benchmarkLogEpoch==recording && !PlanJBenchmarkRequest.running &&
+                        !PlanRBenchmarkRequest.running) {
+                        val control=playbackControl()
+                        if (control!=null) {
+                            stopForControl(control)
+                            run.put("stopReason",reason).put("restored",false)
+                            persist()
+                            return@withTimeoutOrNull null
+                        }
+                        val current=DefaultNetworkEpoch.snapshot()
+                        if (stability.ready(current, android.os.SystemClock.elapsedRealtime(),
+                                tiles.singleOrNull()===main && settled() && !programmeRecovering() &&
+                                    (output.remote || observedActiveVideoDecoders==1))) return@withTimeoutOrNull current
+                        kotlinx.coroutines.delay(100L)
+                    }
+                    null
+                }
+                if (next==null) {
+                    a12Status=if (reason=="USER_CONTROL") "A12 stopped · ${run.optString("stopControl")}"
+                        else "A12 checkpoint saved · Resume when the original playback and network are ready"
+                    return
+                }
+                val prior=network
+                network=next
+                reason=""
+                previousIndexMiss=false
+                run.put("networkResumes",run.optInt("networkResumes")+1)
+                persist()
+                logCameraSpan("A12_NETWORK_RESUME run=${run.getString("id")} previous=${prior.generation} next=${next.generation}")
+                // Load the same checkpoint and take a new sampled baseline.
+                // The interrupted case remains pending and cannot carry timing
+                // or cache readiness from the previous network.
+                execute(null,run.optBoolean("qualification"),resume=true,retry=retryOnly,
+                    candidate=CameraCoordinator.Candidate.valueOf(run.getString("candidate")))
+            }
         }
         private val alarm get() = cameraEvidence.interruptionsObserved!=baselineFaults
         private fun valid() = safe() && !alarm
@@ -12452,6 +12522,7 @@ class AppState(
             retryOnly=retry
             run.put("state","RUNNING").put("restored",false)
             run.remove("stopReason")
+            run.remove("stopControl")
             if (!safe()) {
                 run.put("state","INTERRUPTED").put("stopReason",reason)
                 persist()
@@ -12535,7 +12606,10 @@ class AppState(
                     }
                     row.put("attemptCpuMs",android.os.Process.getElapsedCpuTime()-cpuStart)
                         .put("attemptWallNs",System.nanoTime()-started)
-                    val continuity=alarm || row.optString("continuity")=="Fail"
+                    if (reason.isEmpty()) safe()
+                    val networkInterrupted=reason=="NETWORK_CHANGED"
+                    val continuity=!networkInterrupted && (alarm || row.optString("continuity")=="Fail")
+                    if (networkInterrupted) A12Campaign.interruptForNetwork(row)
                     if (continuity) A12StableWindow.fail(row)
                     row.put("setupNs",(row.optLong("intentNs",System.nanoTime())-started).coerceAtLeast(0L))
                     if (row.optString("state")=="RUNNING") row.put("state",when {
@@ -12549,6 +12623,7 @@ class AppState(
                     if (row.optBoolean("initiated")) run.put("initiatedCount",run.optInt("initiatedCount")+1)
                     DiagnosticLogs.appendMediaEvidence(recording,"A12_ATTEMPT "+row.put("run",run.getString("id")))
                     persist()
+                    if (networkInterrupted) break
                     if (continuity || programmeRecovering() || row.has("cameraFailure")) {
                         if (!recoverControl()) break
                         // A failure during setup remains visible. Retry the
@@ -12568,12 +12643,13 @@ class AppState(
                         cameraObservation?.let(::publishTrial)
                         suiteTrial=null
                         cameraObservation=null
-                        if (userChangedControls() && reason.isEmpty()) {
-                            reason="USER_CONTROL"
+                        if (reason.isEmpty()) changedControl()?.let { control ->
+                            stopForControl(control)
                             finished=false
                         }
                         val cleared=clean()
-                        if (cleared && changedPosition && !output.live && savedClock>=0 && reason!="USER_CONTROL") {
+                        if (cleared && changedPosition && !output.live && savedClock>=0 &&
+                            reason!="USER_CONTROL" && reason!="NETWORK_CHANGED") {
                             expectedSeek=benchmarkSeekDispatch
                             ownSeek=savedClock
                             seekTo(savedClock)
@@ -12588,7 +12664,7 @@ class AppState(
                             // player volume as external input, never overwrite it.
                             if (savedVolume!=null && main.feed.playerOrNull?.volume!=savedVolume) {
                                 finished=false
-                                reason="USER_CONTROL"
+                                stopForControl("PLAYER_VOLUME")
                             }
                             layoutRequest++
                         }
@@ -13382,6 +13458,7 @@ class AppState(
                 }
                 completedSelection(id)
             } ?: return "MOTION_TIMEOUT"
+            if (!safe()) return reason
             if (naturalObservationStart != null) {
                 val signal = report.optJSONObject("a6")?.optJSONObject("naturalSignal")
                 val detected = signal?.optLong("detectedNs", -1L) ?: -1L

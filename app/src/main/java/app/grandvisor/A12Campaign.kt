@@ -315,6 +315,13 @@ internal object A12Campaign {
         return ordered
     }
 
+    fun interruptForNetwork(row: JSONObject) {
+        // Never combine a receipt or failure from across two network epochs.
+        for (key in listOf("report", "elapsedNs", "submissionNs", "partialSubmissionNs",
+            "timing", "continuity", "evidence", "missed", "progressiveDelivery")) row.remove(key)
+        row.put("state","INTERRUPTED").put("reason","NETWORK_CHANGED")
+    }
+
     // A receipt can reach disk before the final state transition. Keep an
     // already recorded failure binding across recovery and journal rotation.
     fun failure(row: JSONObject): String? = when {
@@ -349,6 +356,24 @@ internal object A12Campaign {
         }
         if (run.optString("state")=="RUNNING")
             run.put("state","INTERRUPTED").put("restored",false).put("stopReason","PROCESS_INTERRUPTED")
+    }
+}
+
+/** A default-network flap must restart the entire quiet interval. */
+internal class A12NetworkResume {
+    private var last: DefaultNetworkEpochReducer.Snapshot? = null
+    private var sinceMs = 0L
+
+    fun ready(snapshot: DefaultNetworkEpochReducer.Snapshot, nowMs: Long, playbackReady: Boolean): Boolean {
+        if (!snapshot.known || !playbackReady) {
+            last=null
+            return false
+        }
+        if (last!=snapshot) {
+            last=snapshot
+            sinceMs=nowMs
+        }
+        return nowMs-sinceMs>=500L
     }
 }
 

@@ -277,6 +277,30 @@ class A12CampaignTest {
         assertEquals("SUPERSEDED",rows.getJSONObject(0).getString("reason"))
     }
 
+    @Test fun networkResumeRequiresOneKnownEpochAndReadyPlayback() {
+        fun epoch(n: Long, known: Boolean = true) = DefaultNetworkEpochReducer.Snapshot(n,known,n.takeIf { known })
+        val gate=A12NetworkResume()
+        assertFalse(gate.ready(epoch(1),0,true))
+        assertFalse(gate.ready(epoch(2,false),490,true))
+        assertFalse(gate.ready(epoch(3),500,true))
+        assertFalse(gate.ready(epoch(3),999,true))
+        assertFalse(gate.ready(epoch(3),1000,false))
+        assertFalse(gate.ready(epoch(3),1001,true))
+        assertTrue(gate.ready(epoch(3),1501,true))
+    }
+
+    @Test fun networkInterruptedTrialDoesNotQualifyAndRemainsPending() {
+        val row=JSONObject().put("index",0).put("state","FAIL").put("timing","Fail")
+            .put("continuity","Fail").put("missed",true).put("elapsedNs",500_000_000L)
+        val run=JSONObject().put("attempts",JSONArray().put(row)).put("plan",JSONArray().put(JSONObject()))
+        A12Campaign.interruptForNetwork(row)
+        A12Campaign.recover(run)
+        assertEquals("INTERRUPTED",row.getString("state"))
+        assertEquals("NETWORK_CHANGED",row.getString("reason"))
+        assertFalse(row.has("elapsedNs"))
+        assertEquals(listOf(0),A12Campaign.pending(run,false))
+    }
+
     @Test fun startupBreakAtThirdSampleCannotContaminateNextCamera() {
         val baseline=A12StableWindow(0L)
         assertFalse(baseline.sample(1,0,100,110,0,false))

@@ -22,8 +22,10 @@ internal object A12Report {
         val array = optJSONArray(key) ?: return emptyList()
         return (0 until array.length()).mapNotNull(array::optJSONObject)
     }
-    private fun JSONObject.stopReason(): String? =
-        (opt("stopReason") as? String)?.takeIf {
+    private fun JSONObject.stopReason() = stopCode("stopReason")
+
+    private fun JSONObject.stopCode(key: String): String? =
+        (opt(key) as? String)?.takeIf {
             it.length in 1..64 && it.all { c -> c in 'A'..'Z' || c in '0'..'9' || c=='_' }
         }
 
@@ -423,6 +425,8 @@ internal object A12Report {
         val times = rows.mapNotNull { (it.opt("elapsedNs") as? Number)?.toLong() }
         appendLine("A12 ${run.optString("id")} · ${run.cell()}")
         run.stopReason()?.let { appendLine("A12 stop · $it") }
+        run.stopCode("stopControl")?.let { appendLine("Playback control · $it") }
+        if (run.optInt("networkResumes")>0) appendLine("Network resumes · ${run.optInt("networkResumes")}")
         run.optJSONObject("a11")?.let { follow ->
             val separate = cameraManifest(follow)
             appendLine("A–F · ${separate.optString("state")} · ${separate.optString("coverage","No coverage")} · restored ${separate.optString("restored","unknown")}")
@@ -612,6 +616,8 @@ internal object A12Report {
                     .put("progressiveEnd","LAST_SOURCE_BYTE_ALL_LANES")
                     .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
                 checkpoint.stopReason()?.let { manifest.put("stopReason",it) }
+                checkpoint.stopCode("stopControl")?.let { manifest.put("stopControl",it) }
+                (checkpoint.opt("networkResumes") as? Int)?.let { manifest.put("networkResumes",it) }
                 (checkpoint.opt("includeCameraSuite") as? Boolean)?.let { manifest.put("includeCameraSuite",it) }
                 manifest.put("traceLoss",JSONArray(checkpoint.rows("traceLoss").map {
                     it.select("scope process terminal evictedIntents evictedTerminal evictedEvents evictedThrough lateAfterEviction lateFinalizations droppedEvents droppedReaders")
