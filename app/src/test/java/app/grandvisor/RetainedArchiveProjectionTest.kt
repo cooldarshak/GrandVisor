@@ -46,6 +46,18 @@ class RetainedArchiveProjectionTest {
         assertFalse(accepts(next.copy(url="file:///wrong")))
     }
 
+    @Test fun directorCanRetireAtCriticalThermalWithoutParkingMoreWork() {
+        fun retire(visible: Int = 2, outgoing: Int = 1, enabled: Boolean = true, speed: Float = 1f) =
+            RetainedArchiveProjection.adaptiveRetention(
+                100L, null, 30_483L, speed, 4, 3, visible, emptyList(), emptyList(),
+                outgoingCount = outgoing, retireWithoutUndo = enabled)
+        assertEquals(100L, retire()?.retireAtMs)
+        assertNull(retire(enabled = false))
+        assertNull(retire(visible = 1))
+        assertNull(retire(outgoing = 0))
+        assertNull(retire(speed = Float.NaN))
+    }
+
     @Test fun lowReserveRemovalProjectsNowWithoutExtendingUndo() {
         fun remove(thermal:Int, speed:Float=1f) = RetainedArchiveProjection.adaptiveRetention(
             100L,null,3737L,speed,thermal,8,4,emptyList(),emptyList())

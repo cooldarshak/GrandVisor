@@ -72,6 +72,7 @@ internal object RetainedArchiveProjection {
         nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float, thermal: Int,
         sources: Int, visibleAfter: Int, hiddenIds: List<Int>, restoredIds: List<Int>,
         verifiedPartialReveal: Boolean = false, outgoingCount: Int = 0,
+        retireWithoutUndo: Boolean = false,
     ): Retention? {
         if (sources !in 2..app.grandvisor.tiled.HevcMixedArchiveAtlasPlan.MAX_CLEAR_FEEDS ||
             visibleAfter !in 1..sources || hiddenIds.size >= sources ||
@@ -83,6 +84,11 @@ internal object RetainedArchiveProjection {
             if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
             return Retention(null)
         }
+        // An automatic close reduces work and has no viewer undo window.
+        // Admit only a pure, fully checked removal. The existing retirement
+        // transaction still owns the next safe decoder cut.
+        if (retireWithoutUndo && outgoingCount > 0 && restoredIds.isEmpty() &&
+            nowMs >= 0 && bufferedMs >= 0 && speed in 0.25f..2f) return Retention(nowMs)
         // A ten-camera layout may hide any tile immediately. Only park a
         // small number of hidden lanes, and retire promptly during refill.
         if (sources > 8 && (sources - visibleAfter > 2 || bufferedMs < 12_000L) &&

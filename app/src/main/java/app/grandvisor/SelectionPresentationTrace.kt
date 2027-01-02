@@ -21,6 +21,7 @@ internal class SelectionPresentationTrace(
     outgoingTextureSwapNs:Long? = null,
     private val windowsBefore: Map<Int,String> = emptyMap(),
 ) {
+    var cameraFailure: String? = null
     var submittedStageId:Long? = null
     var submittedCutUs: Long? = null
     var submittedProgressiveEpoch: Long? = null

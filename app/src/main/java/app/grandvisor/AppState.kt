@@ -12164,7 +12164,7 @@ class AppState(
                 while (safe()) {
                     val now=android.os.SystemClock.elapsedRealtime()
                     val aligned=seek==null || (benchmarkSeekDispatch>expectedSeek && planRSeekClockMatches(seek))
-                    val ready=aligned && settled()
+                    val ready=aligned && settled() && !programmeRecovering()
                     val sample=cameraEvidence.lastSample
                     val localSample=!output.remote && (protectedRollingScenePlayer!=null || singleDecoderScenePlayer!=null)
                     if (localSample && sample!=null) {
@@ -12285,6 +12285,13 @@ class AppState(
                 return false
             }
             return stabilize("RECOVERY")
+        }
+
+        private fun programmeRecovering(): Boolean {
+            if (output.remote) return castRemoteBuffering
+            val video = protectedRollingScenePlayer ?: singleDecoderScenePlayer ?: main.feed
+            return video.buffering || video.recoveringProgramme ||
+                main.feed.buffering || main.feed.recoveringProgramme
         }
 
         private fun settled() = planA22SelectionSettled && !archiveCompositionStarting && cameraPublication==null &&
@@ -12462,6 +12469,7 @@ class AppState(
                 val retried=mutableSetOf<Int>()
                 while (todo.isNotEmpty()) {
                     if (!safe()) break
+                    if (programmeRecovering() && !recoverControl()) break
                     val index=todo.removeFirst()
                     var trial=A12Case.from(plan.getJSONObject(index))
                     a12ColdControl=A12Campaign.isolateCold(trial)
@@ -12541,7 +12549,7 @@ class AppState(
                     if (row.optBoolean("initiated")) run.put("initiatedCount",run.optInt("initiatedCount")+1)
                     DiagnosticLogs.appendMediaEvidence(recording,"A12_ATTEMPT "+row.put("run",run.getString("id")))
                     persist()
-                    if (continuity) {
+                    if (continuity || programmeRecovering() || row.has("cameraFailure")) {
                         if (!recoverControl()) break
                         // A failure during setup remains visible. Retry the
                         // undispatched action only once on a fresh baseline.
@@ -12927,6 +12935,7 @@ class AppState(
                 if (!ready) return "PREPARATION_UNAVAILABLE"
             }
             if (!valid() || !settled()) return "SETUP_CHANGED"
+            if (programmeRecovering()) return "PROGRAMME_RECOVERING"
             used.addAll(additions)
             if (c.arm=="MATCHED" && !output.live && !output.remote && !run.has("matchedPosition"))
                 run.put("matchedPosition",a12Position())
@@ -13255,6 +13264,7 @@ class AppState(
                 }
                 val found=kotlinx.coroutines.withTimeoutOrNull(if (injected) 15000L else 45000L) {
                     while (valid() && latestSelectionId==before) {
+                        if (programmeRecovering()) return@withTimeoutOrNull false
                         if (injected) {
                             val time=mapTimeMs() ?: return@withTimeoutOrNull false
                             val session=timing ?: return@withTimeoutOrNull false
@@ -13286,6 +13296,7 @@ class AppState(
                     latestSelectionId==before+1
                 }==true
                 if (!found) return when {
+                    programmeRecovering() -> "PROGRAMME_RECOVERING"
                     row.optBoolean("initiated") -> "NO_DIRECTOR_EDIT"
                     staleSuppressed -> "STALE_SUPPRESSED"
                     injected && replay==null -> "NO_TIMING_CLOCK"
@@ -13396,6 +13407,8 @@ class AppState(
                     if (detected>0) row.put("initiated",true).put("intentNs",if (start>0) minOf(start,detected) else detected)
                 }
             }
+            val cameraFailure = report.optString("cameraFailure")
+            if (cameraFailure.isNotEmpty()) row.put("cameraFailure",cameraFailure)
             A12Report.observeWhilePlaying(row,report)
             if (alarm) A12StableWindow.fail(row)
             if (row.optString("state")=="FAIL" && row.optString("reason")=="DEADLINE") row.put("missed",true)
@@ -14623,6 +14636,7 @@ class AppState(
         val remote = receiverObservation?.takeIf { it.trace === trace }
         receiverObservation = null
         trace.report(reason).also {
+            trace.cameraFailure?.let { failure -> it.put("cameraFailure",failure) }
             remote?.receipt?.let { receipt -> it.put("receiver",receipt) }
             trace.submittedCutUs?.let { cut ->
                 it.put("submittedCutUs", cut)
@@ -15325,6 +15339,7 @@ class AppState(
         revealControls: Boolean = true,
         allowDirectorOutput: Boolean = false,
         directorPromotion: Boolean = false,
+        retireWithoutUndo: Boolean = false,
         onDeclined: (String) -> Unit = {},
     ): List<Tile>? {
         fun decline(reason: String): List<Tile>? {
@@ -15407,7 +15422,7 @@ class AppState(
                 verifiedPartialReveal = priorProjection != null &&
                     stableClearScene?.first === binding.atlas && host.feed.hasRenderedFirstFrame &&
                     host.feed.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1,
-                outgoingCount = freed.size)
+                outgoingCount = freed.size, retireWithoutUndo = retireWithoutUndo && additions.isEmpty())
             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "CAMERA_UNDO_WINDOW sources=${atlasLabels.size} bufferedMs=$buffered thermal=$archiveWorkThermalStatus " +
                     "speed=$speed remainingMs=${RetainedArchiveProjection.retirementDeadline(now,retention?.retireAtMs,finalOffers.size)?.minus(now)} " +
@@ -18769,6 +18784,15 @@ class AppState(
                 val unpublished = clearHandoff.canDiscardDraft(incumbentIntact, transferred, startup.hostReplaced)
                 if ((unpublished || retainingPreviousScene && !clearHandoff.requiresRecovery &&
                     !startup.sourceDecodersTouched && !transferred) && discardUnpublishedSelection?.invoke() == true) {
+                    val originFailure = generateSequence<Throwable>(error) { cause ->
+                        cause.cause?.takeUnless { it === cause }
+                    }.take(8).filterIsInstance<OriginAdmissionException>().firstOrNull()
+                    actionTrace?.cameraFailure = when {
+                        error is app.grandvisor.tiled.ArchiveCameraChange.ProgrammePreflightStalled -> "PROGRAMME_REBUFFERING"
+                        originFailure != null -> "ORIGIN_" + originFailure.reason.name
+                        error is java.io.InterruptedIOException -> "MEDIA_READ_INTERRUPTED"
+                        else -> "CAMERA_PREFLIGHT_FAILED"
+                    }
                     recordPlaybackActionError(failedAt, failure.orEmpty())
                     finishSelectionTrace("ARCHIVE_FAILED_$failedAt", actionTrace)
                     android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_DRAFT_RETIRED stage=$failedAt reason=$failure")
@@ -23215,7 +23239,7 @@ class AppState(
                                 if (retired && directorPit != null && staged.size > 1) {
                                     directorSplitUntilMs = android.os.SystemClock.elapsedRealtime() + SmartDirector.COOLDOWN_MS
                                 }
-                                if (retired && directorPit == null) message = if (startupProgramme != null)
+                                if (retired && directorPit == null && !a12Running) message = if (startupProgramme != null)
                                     "The programme is playing. The saved cameras could not be restored at a safe cut."
                                 else "The programme is playing. The requested cameras could not be added."
                             }
@@ -24756,7 +24780,7 @@ class AppState(
         }
         var reason: String? = null
         val projection = projectFiniteArchiveSelection(programme.contentId, expired, revealControls = false,
-            allowDirectorOutput = true, onDeclined = { reason = it })
+            allowDirectorOutput = true, retireWithoutUndo = true, onDeclined = { reason = it })
         if (projection != null) return expired.none { it in tiles }
         if (reason != "QUALITY_OR_GEOMETRY") return false
         // The same retained-host retirement used by a manual close can
