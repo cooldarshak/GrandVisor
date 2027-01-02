@@ -847,13 +847,21 @@ def campaign_coverage(strata, builds):
                 displays = sum(r["elapsedNs"] is not None for r in intact) if not remote else 0
                 submissions = sum(r["submissionNs"] is not None for r in diagnostic) if not remote else 0
                 receiver = sum(r["upperBoundNs"] is not None for r in diagnostic) if remote else 0
+                paired = [r for r in started if route == "GRANDVISOR" and r["restored"] and
+                          r["state"] in ("OPEN", "OBSERVED")]
+                indexed_submissions = sum(
+                    (r.get("receiverPhaseSample") or {}).get("index", {}).get("scope") ==
+                    "INDEXED_RECEIVER_SUBMISSION_INTERVAL" for r in paired)
+                origin_reads = sum(
+                    (r.get("pairedReplacement") or {}).get("originRead") is not None for r in paired)
                 gaps = Counter(reason for r in rows for reason in r["gaps"])
                 gaps.update("RESTORATION" for r in started if not r["restored"])
                 status = ("MISSING" if not rows else "PHYSICAL_REQUIRED"
                           if displays or submissions or receiver else "UNVERIFIED")
                 cells.append(dict(zip(dimensions, cell), status=status, initiated=len(started),
                                   sessions=len(sessions), displayTimings=displays, submissions=submissions,
-                                  receiverUpperBounds=receiver,
+                                  receiverUpperBounds=receiver, receiverIndexedSubmissions=indexed_submissions,
+                                  pairedOriginReads=origin_reads,
                                   liveClockSamples=sum(r.get("liveClock") is not None for r in diagnostic) if live else 0,
                                   gaps=dict(gaps),
                                   failures=dict(Counter(reason for r in rows for reason in r["failures"])),

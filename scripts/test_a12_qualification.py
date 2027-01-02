@@ -815,6 +815,24 @@ class CampaignCoverageTest(unittest.TestCase):
         self.assertNotIn("remainingAttempts", cell)
         self.assertEqual(119, sum(c["status"] == "MISSING" for c in result["cells"]))
 
+    def test_paired_diagnostics_keep_open_rows_visible_without_physical_credit(self):
+        from a12_qualification import campaign_coverage
+        source = "a" * 40
+        row = dict(initiated=True, restored=True, state="OPEN", gaps=["RECEIVER_PROOF"], failures=[],
+                   elapsedNs=None, submissionNs=None, upperBoundNs=None, session="one",
+                   receiverPhaseSample={"index": {"scope": "INDEXED_RECEIVER_SUBMISSION_INTERVAL"}},
+                   pairedReplacement={"status": "RECEIVER_DRAW_PAIR", "originRead": {"bytes": 1024}})
+        paired = dict(surface="TV", route="GRANDVISOR", secure=True, live=True, experiment="E6",
+                      build=220, sourceSha=source, attempts=[row, dict(row, restored=False)])
+        google = dict(paired, route="GOOGLE")
+        result, = campaign_coverage([paired, google], [(220, source)])
+        for route, expected in (("GRANDVISOR", 1), ("GOOGLE", 0)):
+            cell = next(c for c in result["cells"] if all(c[k] == paired[k]
+                        for k in ("surface", "secure", "live", "experiment")) and c["route"] == route)
+            self.assertEqual(expected, cell["receiverIndexedSubmissions"])
+            self.assertEqual(expected, cell["pairedOriginReads"])
+            self.assertEqual(0, cell["displayTimings"])
+
     def test_live_anchor_rejects_wrong_owner_stale_and_misaligned_samples(self):
         from a12_qualification import inspect_live_clock
         base = 1_745_000_000_000
