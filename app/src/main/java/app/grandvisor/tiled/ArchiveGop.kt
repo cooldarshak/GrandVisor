@@ -3,6 +3,11 @@ package app.grandvisor.tiled
 import java.nio.ByteBuffer
 
 internal data class ArchivePhaseWindow(val startUs: Long, val endUs: Long, val frames: Int) {
+    fun submittedPhase(lowerUs: Long, upperUs: Long, submittedUs: Long): Int? {
+        val controller = phaseFor(lowerUs, upperUs) ?: return null
+        return controller.takeIf { phaseFor(submittedUs, submittedUs) == it }
+    }
+
     fun phaseFor(lowerUs: Long, upperUs: Long): Int? {
         val duration = endUs-startUs
         if (startUs < 0 || duration !in 1L..512_000_000L || frames !in 2..512 ||

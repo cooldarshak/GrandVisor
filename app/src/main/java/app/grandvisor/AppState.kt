@@ -12608,7 +12608,7 @@ class AppState(
                 val resource = sample?.remove("indexedResourceId") as? String
                 if (resource != null && sample != null && !output.live && !output.protected && castSceneConfirmed) {
                     sample.put("index", castRelay?.indexedPhase(resource, sample.getLong("lowerPositionMs"),
-                        sample.getLong("upperPositionMs")))
+                        sample.getLong("upperPositionMs"), sample.getLong("submissionUs")))
                 }
                 row.put("receiverPhaseSample", sample)
             }

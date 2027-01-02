@@ -36,13 +36,13 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              private val installedQuality: app.grandvisor.CastQualitySnapshot? = null,
                              private val metadataScope: () -> Any? = PlanRMediaTransport::metadataCacheScope) : AutoCloseable {
     private val phaseIndex = linkedMapOf<String, List<app.grandvisor.tiled.ArchivePhaseWindow>>()
-    internal fun indexedPhase(resource: String, lowerMs: Long, upperMs: Long): org.json.JSONObject? {
+    internal fun indexedPhase(resource: String, lowerMs: Long, upperMs: Long, submittedUs: Long): org.json.JSONObject? {
         if (lowerMs !in 0L..604_801_000L || upperMs !in lowerMs..604_801_000L) return null
         val windows = synchronized(phaseIndex) { phaseIndex[resource] } ?: return null
-        return windows.singleOrNull { it.phaseFor(lowerMs*1_000, upperMs*1_000) != null }?.let {
-            org.json.JSONObject().put("scope", "INDEXED_RECEIVER_CONTROLLER_INTERVAL")
+        return windows.singleOrNull { it.submittedPhase(lowerMs*1_000, upperMs*1_000, submittedUs) != null }?.let {
+            org.json.JSONObject().put("scope", "INDEXED_RECEIVER_SUBMISSION_INTERVAL")
                 .put("entryUs", it.startUs).put("entryEndUs", it.endUs).put("entryFrames", it.frames)
-                .put("phase", it.phaseFor(lowerMs*1_000, upperMs*1_000))
+                .put("phase", it.submittedPhase(lowerMs*1_000, upperMs*1_000, submittedUs))
         }
     }
 

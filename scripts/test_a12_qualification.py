@@ -859,6 +859,12 @@ class CampaignCoverageTest(unittest.TestCase):
         sample["index"] = dict(scope="INDEXED_RECEIVER_CONTROLLER_INTERVAL",
                                entryUs=1_000_000, entryEndUs=2_000_000, entryFrames=25, phase=0)
         self.assertEqual(0, receiver_phase_sample(row, True)["index"]["phase"])
+        sample["index"]["scope"] = "INDEXED_RECEIVER_SUBMISSION_INTERVAL"
+        self.assertNotIn("index", receiver_phase_sample(row, True))
+        sample["submissionUs"] = 1_040_000
+        self.assertNotIn("index", receiver_phase_sample(row, True))
+        sample["submissionUs"] = 1_020_000
+        self.assertEqual(0, receiver_phase_sample(row, True)["index"]["phase"])
         sample["index"]["entryFrames"] = 50
         self.assertNotIn("index", receiver_phase_sample(row, True))
         sample["upperPositionMs"] -= 1

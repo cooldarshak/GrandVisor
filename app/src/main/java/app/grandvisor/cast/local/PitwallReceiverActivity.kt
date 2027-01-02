@@ -251,7 +251,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var samePlayerReplayStartedMs = 0L
     private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
     private val receiverVideoReads = linkedMapOf<String, ReceiverVideoRead>()
-    private data class IndexedVideoRead(val load: String, val startMs: Long, val endMs: Long, val resource: String)
+    private data class IndexedVideoRead(val load: String, val period: Any, val startMs: Long,
+                                        val endMs: Long, val resource: String)
     private val indexedVideoReads = ArrayDeque<IndexedVideoRead>()
 
     private var continuationAudioBaseline: JSONObject? = null
@@ -838,10 +839,19 @@ class PitwallReceiverActivity : ComponentActivity() {
                                                     if (playData?.optJSONObject("metadata")?.optJSONObject("custom")
                                                             ?.has("pitwallClearArchive") == true &&
                                                         kotlin.math.abs(current.currentPosition-position) <= 1L) {
-                                                        indexedVideoReads.filter { read ->
-                                                            read.load == playbackId() && position in read.startMs until read.endMs
-                                                        }.map { read -> read.resource }.distinct().singleOrNull()?.let { resource ->
-                                                            it.put("indexedResourceId", resource)
+                                                        val timeline = current.currentTimeline
+                                                        if (timeline.periodCount == 1 && timeline.windowCount == 1 &&
+                                                            current.currentPeriodIndex == 0 && current.currentMediaItemIndex == 0 &&
+                                                            timeline.getWindow(0, androidx.media3.common.Timeline.Window())
+                                                                .positionInFirstPeriodUs == 0L) {
+                                                            val period = timeline.getUidOfPeriod(0)
+                                                            indexedVideoReads.filter { read ->
+                                                                read.load == playbackId() && read.period == period &&
+                                                                    position in read.startMs until read.endMs &&
+                                                                    pts / 1000L in read.startMs until read.endMs
+                                                            }.map { read -> read.resource }.distinct().singleOrNull()?.let { resource ->
+                                                                it.put("indexedResourceId", resource)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2872,7 +2882,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val end = mediaLoadData.mediaEndTimeMs
                     if (resource != null && start >= 0 && end > start) {
                         if (indexedVideoReads.size >= 64) indexedVideoReads.removeFirst()
-                        indexedVideoReads.addLast(IndexedVideoRead(load, start, end, resource))
+                        val period = eventTime.mediaPeriodId?.periodUid
+                        if (period != null) indexedVideoReads.addLast(IndexedVideoRead(load, period, start, end, resource))
                     }
                     if (load !in receiverVideoReads) {
                         if (receiverVideoReads.size >= 4) receiverVideoReads.remove(receiverVideoReads.keys.first())

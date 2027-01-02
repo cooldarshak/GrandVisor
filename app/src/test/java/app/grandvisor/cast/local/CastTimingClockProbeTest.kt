@@ -10,6 +10,9 @@ class CastTimingClockProbeTest {
         assertNull(window.phaseFor(1_009_000, 1_040_000))
         assertNull(window.phaseFor(1_999_000, 2_000_000))
         assertNull(window.phaseFor(999_000, 1_002_000))
+        assertEquals(0, window.submittedPhase(1_009_000, 1_031_000, 1_020_000))
+        assertNull(window.submittedPhase(1_009_000, 1_031_000, 1_040_000))
+        assertNull(window.submittedPhase(1_009_000, 1_031_000, 980_000))
     }
 
     @Test fun diagnosticSubmissionUsesFullRoundTripAndCannotCrossOwners() {
