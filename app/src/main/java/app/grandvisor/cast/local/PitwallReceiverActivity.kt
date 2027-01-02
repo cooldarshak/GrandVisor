@@ -840,20 +840,23 @@ class PitwallReceiverActivity : ComponentActivity() {
                                                     val stream = metadata?.optJSONObject("pitwallStream")
                                                     val origin = when {
                                                         metadata?.has("pitwallClearArchive") == true -> 0L
-                                                        stream?.opt("live") == false -> stream.optLong("originMs", -1L)
+                                                        stream?.opt("live") is Boolean -> stream.optLong("originMs", -1L)
                                                         else -> -1L
                                                     }
                                                     val periodPosition = position-origin
-                                                    if (origin >= 0 && periodPosition >= 0 &&
-                                                        kotlin.math.abs(current.currentPosition-periodPosition) <= 1L) {
+                                                    if (origin >= 0 && periodPosition >= 0) {
                                                         val timeline = current.currentTimeline
                                                         if (timeline.periodCount == 1 && timeline.windowCount == 1 &&
-                                                            current.currentPeriodIndex == 0 && current.currentMediaItemIndex == 0 &&
-                                                            timeline.getWindow(0, androidx.media3.common.Timeline.Window())
-                                                                .positionInFirstPeriodUs == 0L) {
+                                                            current.currentPeriodIndex == 0 && current.currentMediaItemIndex == 0) {
+                                                            val window = timeline.getWindow(0, androidx.media3.common.Timeline.Window())
+                                                            val windowStartUs = window.positionInFirstPeriodUs
+                                                            val rolling = stream?.opt("live") == true
+                                                            val samePosition = windowStartUs in 0L..604_800_000_000L &&
+                                                                (rolling || windowStartUs == 0L) && windowStartUs % 1000L == 0L &&
+                                                                kotlin.math.abs(current.currentPosition + windowStartUs/1000L-periodPosition) <= 1L
                                                             val period = timeline.getUidOfPeriod(0)
                                                             indexedVideoReads.filter { read ->
-                                                                read.load == playbackId() && read.period == period &&
+                                                                samePosition && read.load == playbackId() && read.period == period &&
                                                                     periodPosition in read.startMs until read.endMs &&
                                                                     pts / 1000L in read.startMs until read.endMs
                                                             }.map { read -> read.resource }.distinct().singleOrNull()?.let { resource ->

@@ -875,6 +875,14 @@ class CampaignCoverageTest(unittest.TestCase):
         row.update(phase=0, actualPhase=0, phaseIndexed=True, phaseReady=True)
         self.assertNotIn("PHASE", assess(row, remote=True)["gaps"])
         self.assertIn("PHASE", assess(row, remote=True, secure=True)["gaps"])
+        base = 1_745_000_000_000
+        row["liveClock"] = dict(scope="PAIRED_PROGRAMME_SAMPLE", baseMs=base,
+                                samplePositionMs=1000, sampleAgeMs=10, programmeUtcMs=base+1000)
+        self.assertIn("PHASE", assess(row, remote=True, live=True)["gaps"])
+        sample["index"].update(programmeBaseMs=base, controllerOriginMs=0)
+        self.assertNotIn("PHASE", assess(row, remote=True, live=True, secure=True)["gaps"])
+        sample["index"].pop("programmeBaseMs")
+        sample["index"].pop("controllerOriginMs")
         sample["index"]["entryFrames"] = 50
         self.assertNotIn("index", receiver_phase_sample(row, True))
         sample["upperPositionMs"] -= 1

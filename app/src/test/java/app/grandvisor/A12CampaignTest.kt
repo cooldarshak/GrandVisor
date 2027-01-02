@@ -22,6 +22,8 @@ class A12CampaignTest {
         assertNull(A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.GRANDVISOR, true, clearArchiveIndex = true))
         assertNotNull(A12Campaign.indexedOwnerGap(comparison, CameraOutput.Route.GRANDVISOR, true, clearArchiveIndex = true))
         assertNull(A12Campaign.indexedOwnerGap(comparison, CameraOutput.Route.GRANDVISOR, true, nativeReplayIndex = true))
+        assertNull(A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.GRANDVISOR, true, nativeLiveIndex = true))
+        assertNotNull(A12Campaign.indexedOwnerGap(comparison, CameraOutput.Route.GRANDVISOR, true, nativeLiveIndex = true))
         val native = JSONObject().put("index", JSONObject().put("scope", "INDEXED_RECEIVER_SUBMISSION_INTERVAL")
             .put("controllerOriginMs", 1000).put("entryUs", 2000).put("entryEndUs", 1_002_000)
             .put("entryFrames", 25).put("phase", 2))

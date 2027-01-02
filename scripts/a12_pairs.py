@@ -69,12 +69,14 @@ def workload_key(row, conditions):
         actual[CONDITIONS.index("positionMs")] = (clock["scope"], clock["programmeUtcMs"], clock["sampleAgeMs"])
     phase = row["actualPhase"]
     if conditions.get("experiment") in ("E1", "E2", "E4", "E6"):
-        if remote and not live and conditions.get("route") == "GRANDVISOR":
+        if remote and conditions.get("route") == "GRANDVISOR":
             index = (row.get("receiverPhaseSample") or {}).get("index", {})
             if index.get("scope") != "INDEXED_RECEIVER_SUBMISSION_INTERVAL" or index.get("phase") != phase:
                 return None
             origin = index.get("controllerOriginMs", 0)*1000
-            if conditions.get("secure") is True and "controllerOriginMs" not in index:
+            if (conditions.get("secure") is True or live) and "controllerOriginMs" not in index:
+                return None
+            if live and index.get("programmeBaseMs") != clock["baseMs"]:
                 return None
             entry = origin+index["entryUs"], origin+index["entryEndUs"], index["entryFrames"], index["phase"]
         else:
@@ -82,9 +84,6 @@ def workload_key(row, conditions):
         if entry is None:
             return None
         if live:
-            if remote:
-                # A receiver playhead sample cannot attest the indexed local dispatch phase.
-                return None
             base = clock["baseMs"] * 1_000
             actual[CONDITIONS.index("positionMs")] += (base+entry[0], base+entry[1], *entry[2:])
         else:

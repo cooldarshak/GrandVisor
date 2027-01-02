@@ -11905,6 +11905,8 @@ class AppState(
     private fun a12PairedNativeReplayIndexAvailable(): Boolean =
         !isLive && canDirectPairedAtlas() && nativeComposedCast?.live == false
 
+    private fun a12PairedNativeLiveIndexAvailable(): Boolean = isLive && canDirectPairedAtlas(requireLive = true)
+
     private fun a12ReceiverPhaseSample(): JSONObject? {
         if (!localChosen || !castPlaybackHandedOff || localConnection?.secureSession == null ||
             !playing || castRemoteBuffering || castReplacementPending || playbackSpeed != 1f) return null
@@ -11915,14 +11917,20 @@ class AppState(
             val upper = sample.getLong("upperPositionMs")
             val submitted = sample.getLong("submissionUs")
             val index = if (a12PairedArchiveIndexAvailable()) castRelay?.indexedPhase(resource, lower, upper, submitted)
-                else nativeComposedCast?.takeUnless { it.live }?.indexedPhase(resource, lower, upper, submitted)
+                else nativeComposedCast?.let { native ->
+                    val indexed = native.indexedPhase(resource, lower, upper, submitted)
+                    if (!native.live) indexed else {
+                        val clock = a12LiveClock(a12Position()) ?: return@let null
+                        indexed?.put("programmeBaseMs", clock.getLong("baseMs"))
+                    }
+                }
             sample.put("index", index)
         }
         return sample
     }
 
     private fun a12IndexedFrames(): Int? =
-        if (a12PairedArchiveIndexAvailable() || a12PairedNativeReplayIndexAvailable())
+        if (a12PairedArchiveIndexAvailable() || a12PairedNativeReplayIndexAvailable() || a12PairedNativeLiveIndexAvailable())
             a12ReceiverPhaseSample()?.optJSONObject("index")?.optInt("entryFrames")
         else a12Entry()?.third
 
@@ -12414,7 +12422,8 @@ class AppState(
                     // Startup may be the first time an index becomes available.
                     // Expand the previously declared E6 placeholder before use.
                     if (trial.experiment=="E6" && trial.phase<0 && index==plan.length()-1) {
-                        val verified=a12IndexedFrames() ?: if (a12PairedArchiveIndexAvailable() || a12PairedNativeReplayIndexAvailable()) {
+                        val verified=a12IndexedFrames() ?: if (a12PairedArchiveIndexAvailable() ||
+                            a12PairedNativeReplayIndexAvailable() || a12PairedNativeLiveIndexAvailable()) {
                             kotlinx.coroutines.withTimeoutOrNull(2_000L) {
                                 a12ProbeRevision.first { a12IndexedFrames() != null }
                                 a12IndexedFrames()
@@ -12448,7 +12457,8 @@ class AppState(
                     val started=System.nanoTime()
                     val cpuStart = android.os.Process.getElapsedCpuTime()
                     val unsupported=A12Campaign.indexedOwnerGap(trial, output.route, output.remote,
-                        a12PairedArchiveIndexAvailable(), a12PairedNativeReplayIndexAvailable()) ?: when(path) {
+                        a12PairedArchiveIndexAvailable(), a12PairedNativeReplayIndexAvailable(),
+                        a12PairedNativeLiveIndexAvailable()) ?: when(path) {
                         CameraCoordinator.Candidate.BASELINE -> null
                         CameraCoordinator.Candidate.ACQUISITION ->
                             if (owner=="LOCAL" || nativeComposedCast!=null || bakedCastSession!=null) null

@@ -96,6 +96,9 @@ def receiver_phase_sample(row, remote):
                     result["index"] = {"scope": index["scope"], **{k: index[k] for k in indexed_fields}}
                     if "controllerOriginMs" in index:
                         result["index"]["controllerOriginMs"] = origin
+                    programme = index.get("programmeBaseMs")
+                    if ns(programme) and 946684800000 <= programme <= 4102444800000:
+                        result["index"]["programmeBaseMs"] = programme
     return result
 
 
@@ -559,11 +562,16 @@ def assess(row, remote=False, *, secure=False, live=False):
                 or not all(1 <= len(driver) <= 3 and driver.isascii() and driver.isdecimal()
                            for driver in drivers.split(","))):
             gaps.append("NATURAL_EVENT_UNVERIFIED")
-    phase_sample = receiver_phase_sample(row, remote) if not live else None
+    live_clock = inspect_live_clock(row, live, remote)
+    phase_sample = receiver_phase_sample(row, remote)
+    phase_index = (phase_sample or {}).get("index", {})
+    if live and (live_clock is None or phase_index.get("programmeBaseMs") != live_clock["baseMs"]):
+        if phase_sample is not None:
+            phase_sample.pop("index", None)
+        phase_index = {}
     if row.get("experiment") == "E6":
         actual = row.get("actualPhase")
-        phase_index = (phase_sample or {}).get("index", {})
-        valid_phase = ((not secure or "controllerOriginMs" in phase_index) and
+        valid_phase = ((not (secure or live) or "controllerOriginMs" in phase_index) and
                        phase_index.get("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" and
                        exact(phase_index.get("phase"), actual) and ns(actual) and
                        row.get("phaseReady") is True and row.get("phaseIndexed") is True) if remote else (
@@ -589,7 +597,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 pairedReplacement=paired_replacement(row, report, same, remote),
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
-                liveClock=inspect_live_clock(row, live, remote),
+                liveClock=live_clock,
                 receiverPhaseSample=phase_sample,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),

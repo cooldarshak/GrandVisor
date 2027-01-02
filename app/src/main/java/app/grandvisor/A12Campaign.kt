@@ -28,12 +28,13 @@ internal object A12Campaign {
     }
 
     fun indexedOwnerGap(case: A12Case, route: CameraOutput.Route, receiverOwned: Boolean,
-                        clearArchiveIndex: Boolean = false, nativeReplayIndex: Boolean = false): String? {
+                        clearArchiveIndex: Boolean = false, nativeReplayIndex: Boolean = false,
+                        nativeLiveIndex: Boolean = false): String? {
         if (case.experiment != "E6" && case.arm != "MATCHED") return null
         return when (route) {
             CameraOutput.Route.GRANDVISOR -> when {
                 !receiverOwned -> "RECEIVER_OWNERSHIP_UNVERIFIED"
-                (clearArchiveIndex || nativeReplayIndex) && case.experiment == "E6" -> null
+                (clearArchiveIndex || nativeReplayIndex || nativeLiveIndex) && case.experiment == "E6" -> null
                 nativeReplayIndex && case.experiment == "E4" && case.arm == "MATCHED" -> null
                 else -> "PAIRED_RECEIVER_PHASE_UNAVAILABLE"
             }

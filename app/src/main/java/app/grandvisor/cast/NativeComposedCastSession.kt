@@ -229,7 +229,7 @@ internal class NativeComposedCastSession(
     internal fun cameraOriginReads() = cameraOriginReads
     @Volatile private var indexedVideo = emptyMap<String, app.grandvisor.tiled.ArchivePhaseWindow>()
     internal fun indexedPhase(resource: String, lowerMs: Long, upperMs: Long, submittedUs: Long): org.json.JSONObject? {
-        if (live || lowerMs !in originMs..604_801_000L || upperMs !in lowerMs..604_801_000L) return null
+        if (lowerMs !in originMs..604_801_000L || upperMs !in lowerMs..604_801_000L) return null
         val window = indexedVideo[resource] ?: return null
         val phase = window.submittedPhase((lowerMs-originMs)*1_000, (upperMs-originMs)*1_000, submittedUs) ?: return null
         return org.json.JSONObject().put("scope", "INDEXED_RECEIVER_SUBMISSION_INTERVAL")
@@ -371,7 +371,7 @@ internal class NativeComposedCastSession(
                 val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
                     clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId,
                     describeConstantFrameRate = true,
-                    collectPhaseWindows = !live && app.grandvisor.DiagnosticLogs.recording)
+                    collectPhaseWindows = app.grandvisor.DiagnosticLogs.recording)
                 packaged = video
                 windowTransferred = true
                 // The detached window's tokens can end once the package retains its own leases.
