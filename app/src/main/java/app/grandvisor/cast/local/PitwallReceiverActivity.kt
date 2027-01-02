@@ -836,9 +836,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                                                 if (epoch != null && pts != null) {
                                                     it.put("frameEpoch", epoch).put("submissionUs", pts)
                                                     val position = it.getLong("positionMs")
-                                                    if (playData?.optJSONObject("metadata")?.optJSONObject("custom")
-                                                            ?.has("pitwallClearArchive") == true &&
-                                                        kotlin.math.abs(current.currentPosition-position) <= 1L) {
+                                                    val metadata = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                                                    val stream = metadata?.optJSONObject("pitwallStream")
+                                                    val origin = when {
+                                                        metadata?.has("pitwallClearArchive") == true -> 0L
+                                                        stream?.opt("live") == false -> stream.optLong("originMs", -1L)
+                                                        else -> -1L
+                                                    }
+                                                    val periodPosition = position-origin
+                                                    if (origin >= 0 && periodPosition >= 0 &&
+                                                        kotlin.math.abs(current.currentPosition-periodPosition) <= 1L) {
                                                         val timeline = current.currentTimeline
                                                         if (timeline.periodCount == 1 && timeline.windowCount == 1 &&
                                                             current.currentPeriodIndex == 0 && current.currentMediaItemIndex == 0 &&
@@ -847,7 +854,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                                             val period = timeline.getUidOfPeriod(0)
                                                             indexedVideoReads.filter { read ->
                                                                 read.load == playbackId() && read.period == period &&
-                                                                    position in read.startMs until read.endMs &&
+                                                                    periodPosition in read.startMs until read.endMs &&
                                                                     pts / 1000L in read.startMs until read.endMs
                                                             }.map { read -> read.resource }.distinct().singleOrNull()?.let { resource ->
                                                                 it.put("indexedResourceId", resource)

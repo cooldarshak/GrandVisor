@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastTimingClockProbeTest {
+    @Test fun nativeDashIndexUsesVerifiedPresentationCadenceAndOffset() {
+        val samples = (0..2).map { i ->
+            app.grandvisor.tiled.CmafBoxInspector.SampleTiming(9000L+i*3600, 9000L+i*3600, 3600L, 0L)
+        }
+        val builder = app.grandvisor.tiled.ProtectedHevcComposedDashPackageBuilder
+        assertEquals(app.grandvisor.tiled.ArchivePhaseWindow(40_000,160_000,3),
+            builder.indexedDashPhaseWindow(samples,90_000,5400))
+        assertNull(builder.indexedDashPhaseWindow(samples.mapIndexed { i, sample ->
+            if (i == 1) sample.copy(presentationTimeTicks = 12_601) else sample
+        },90_000,5400))
+        assertNull(builder.indexedDashPhaseWindow(samples,90_000,9001))
+    }
+
     @Test fun indexedControllerRangeMustFitOneFrame() {
         val window = app.grandvisor.tiled.ArchivePhaseWindow(1_000_000, 2_000_000, 25)
         assertEquals(0, window.phaseFor(1_009_000, 1_031_000))

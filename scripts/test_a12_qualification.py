@@ -865,6 +865,13 @@ class CampaignCoverageTest(unittest.TestCase):
         self.assertNotIn("index", receiver_phase_sample(row, True))
         sample["submissionUs"] = 1_020_000
         self.assertEqual(0, receiver_phase_sample(row, True)["index"]["phase"])
+        native = dict(sample, index=dict(sample["index"], controllerOriginMs=500))
+        for field in ("samplePositionMs", "lowerPositionMs", "upperPositionMs"):
+            native[field] += 500
+        self.assertEqual(500, receiver_phase_sample(dict(row, receiverPhaseSample=native), True)
+                         ["index"]["controllerOriginMs"])
+        native["index"]["controllerOriginMs"] = 4999
+        self.assertNotIn("index", receiver_phase_sample(dict(row, receiverPhaseSample=native), True))
         row.update(phase=0, actualPhase=0, phaseIndexed=True, phaseReady=True)
         self.assertNotIn("PHASE", assess(row, remote=True)["gaps"])
         self.assertIn("PHASE", assess(row, remote=True, secure=True)["gaps"])

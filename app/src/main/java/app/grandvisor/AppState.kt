@@ -11907,9 +11907,14 @@ class AppState(
             !playing || castRemoteBuffering || castReplacementPending || playbackSpeed != 1f) return null
         val sample = castTimingClockProbe.submissionSample(localLoadId, castTimingEpoch) ?: return null
         val resource = sample.remove("indexedResourceId") as? String
-        if (resource != null && a12PairedArchiveIndexAvailable() && castSceneConfirmed)
-            sample.put("index", castRelay?.indexedPhase(resource, sample.getLong("lowerPositionMs"),
-                sample.getLong("upperPositionMs"), sample.getLong("submissionUs")))
+        if (resource != null && castSceneConfirmed) {
+            val lower = sample.getLong("lowerPositionMs")
+            val upper = sample.getLong("upperPositionMs")
+            val submitted = sample.getLong("submissionUs")
+            val index = if (a12PairedArchiveIndexAvailable()) castRelay?.indexedPhase(resource, lower, upper, submitted)
+                else nativeComposedCast?.takeUnless { it.live }?.indexedPhase(resource, lower, upper, submitted)
+            sample.put("index", index)
+        }
         return sample
     }
 

@@ -626,7 +626,7 @@ internal object A12Report {
                             .put("receiverPhaseSample", row.optJSONObject("receiverPhaseSample")?.let { sample ->
                                 sample.select("scope samplePositionMs sampleAgeMs roundTripMs lowerPositionMs upperPositionMs submissionUs frameEpoch")
                                     .put("index", sample.optJSONObject("index")
-                                        ?.select("scope entryUs entryEndUs entryFrames phase"))
+                                        ?.select("scope entryUs entryEndUs entryFrames phase controllerOriginMs"))
                             })
                             .put("naturalSignal", row.optJSONObject("naturalSignal")?.select("intent detectedNs drivers"))
                             .put("expectedRemovedIds", row.windowIds("expectedRemovedIds"))

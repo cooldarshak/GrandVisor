@@ -85,13 +85,17 @@ def receiver_phase_sample(row, remote):
         if all(ns(index.get(k)) for k in indexed_fields):
             start, end, frames, phase = (index[k] for k in indexed_fields)
             duration = end-start
-            if (2 <= frames <= 512 and 0 < duration <= 512_000_000 and
-                    start <= lower*1000 <= upper*1000 < end and
-                    (lower*1000-start)*frames//duration == phase == (upper*1000-start)*frames//duration):
+            origin = index.get("controllerOriginMs", 0)
+            if (ns(origin) and origin <= lower and 2 <= frames <= 512 and 0 < duration <= 512_000_000 and
+                    start <= (lower-origin)*1000 <= (upper-origin)*1000 < end and
+                    ((lower-origin)*1000-start)*frames//duration == phase ==
+                    ((upper-origin)*1000-start)*frames//duration):
                 submitted = sample["submissionUs"]
                 if index["scope"] == scopes[0] or (start <= submitted < end and
                         (submitted-start)*frames//duration == phase):
                     result["index"] = {"scope": index["scope"], **{k: index[k] for k in indexed_fields}}
+                    if "controllerOriginMs" in index:
+                        result["index"]["controllerOriginMs"] = origin
     return result
 
 
@@ -555,11 +559,11 @@ def assess(row, remote=False, *, secure=False, live=False):
                 or not all(1 <= len(driver) <= 3 and driver.isascii() and driver.isdecimal()
                            for driver in drivers.split(","))):
             gaps.append("NATURAL_EVENT_UNVERIFIED")
-    phase_sample = receiver_phase_sample(row, remote) if not secure and not live else None
+    phase_sample = receiver_phase_sample(row, remote) if not live else None
     if row.get("experiment") == "E6":
         actual = row.get("actualPhase")
         phase_index = (phase_sample or {}).get("index", {})
-        valid_phase = (phase_index.get("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" and
+        valid_phase = (not secure and phase_index.get("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" and
                        exact(phase_index.get("phase"), actual) and ns(actual) and
                        row.get("phaseReady") is True and row.get("phaseIndexed") is True) if remote else (
                            verified_phase(row, actual) is not None)

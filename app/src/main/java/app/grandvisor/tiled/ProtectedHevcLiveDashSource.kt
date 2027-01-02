@@ -43,6 +43,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val codedHeight: Int = height,
         internal val effectiveProtection: String = "",
         internal val firstNewPresentationTicks: Long? = null,
+        internal val phaseWindows: Map<Long, ArchivePhaseWindow> = emptyMap(),
     ) {
         fun zero() {
             resources.values.forEach { it.fill(0) }
@@ -67,6 +68,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         // Only the active publisher can supply a prefix. Its existing store
         // already owns those bytes. Revalidate them but never transfer twice.
         retainedPrefix: Int = 0,
+        collectPhaseWindows: Boolean = false,
     ): Package {
         require(representationId.matches(Regex("[a-zA-Z0-9_-]+")))
         require(!takeOwnership || !validationOnly) {
@@ -134,6 +136,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val timeline = StringBuilder()
         val urls = StringBuilder()
         val resources = linkedMapOf<String, ByteArray>()
+        val phaseWindows = if (collectPhaseWindows) linkedMapOf<Long, ArchivePhaseWindow>() else null
         val pendingNative = linkedMapOf<String, NativeFragmentLease>()
         val pendingHeap = linkedMapOf<String, HeapFragmentLease>()
         var uniformSampleDuration: Long? = null
@@ -227,6 +230,11 @@ internal object ProtectedHevcComposedDashPackageBuilder {
                 rateKnown = duration != null && duration in 1L..Int.MAX_VALUE.toLong() && parsed.timingComplete &&
                     parsed.sampleTimings.size == parsed.sampleCount && parsed.sampleTimings.all { it.durationTicks == duration }
                 if (rateKnown) uniformSampleDuration = duration
+            }
+            if (phaseWindows != null && startsWithSap && parsed.sampleCount in 2..512) {
+                indexedDashPhaseWindow(parsed.sampleTimings, timescale, presentationTimeOffsetTicks)?.let {
+                    phaseWindows[fragment.sequenceNumber] = it
+                }
             }
             if (clearOutput) {
                 require(!parsed.sampleEncryptionBoxPresent && !parsed.sampleAuxiliarySizesPresent &&
@@ -339,7 +347,27 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             codedHeight = track.hevcConfiguration?.sps?.singleOrNull()?.height ?: height,
             effectiveProtection = protectionXml,
             firstNewPresentationTicks = firstNewPresentationTicks,
+            phaseWindows = phaseWindows.orEmpty(),
         )
+    }
+
+    internal fun indexedDashPhaseWindow(samples: List<CmafBoxInspector.SampleTiming>, timescale: Long,
+                                        presentationOffset: Long): ArchivePhaseWindow? {
+        if (timescale <= 0 || presentationOffset < 0 || samples.size !in 2..512) return null
+        val duration = samples.first().durationTicks?.takeIf { it > 0 } ?: return null
+        val first = samples.first().presentationTimeTicks?.takeIf { it >= presentationOffset } ?: return null
+        if (duration > (Long.MAX_VALUE-first)/samples.size) return null
+        if (samples.sortedBy { it.presentationTimeTicks }.withIndex().any { (index, sample) ->
+                sample.durationTicks != duration || sample.presentationTimeTicks != first+index*duration
+            }) return null
+        // Frame bins on the microsecond timeline must be exact.
+        if (duration > Long.MAX_VALUE/1_000_000L || (duration*1_000_000L) % timescale != 0L) return null
+        val relative = first-presentationOffset
+        if (relative > Long.MAX_VALUE/1_000_000L || (relative*1_000_000L) % timescale != 0L) return null
+        val start = relative*1_000_000L/timescale
+        val length = duration*1_000_000L/timescale
+        if (length > (Long.MAX_VALUE-start)/samples.size) return null
+        return ArchivePhaseWindow(start, start+length*samples.size,samples.size)
     }
 
     // Both GrandVisor output writers start with moof / mfhd v0. Never

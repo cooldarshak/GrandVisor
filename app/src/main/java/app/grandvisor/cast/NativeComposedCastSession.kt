@@ -227,6 +227,15 @@ internal class NativeComposedCastSession(
     private var captured = false
     @Volatile private var cameraOriginReads = emptyList<PairedCameraOrigin>()
     internal fun cameraOriginReads() = cameraOriginReads
+    @Volatile private var indexedVideo = emptyMap<String, app.grandvisor.tiled.ArchivePhaseWindow>()
+    internal fun indexedPhase(resource: String, lowerMs: Long, upperMs: Long, submittedUs: Long): org.json.JSONObject? {
+        if (live || lowerMs !in originMs..604_801_000L || upperMs !in lowerMs..604_801_000L) return null
+        val window = indexedVideo[resource] ?: return null
+        val phase = window.submittedPhase((lowerMs-originMs)*1_000, (upperMs-originMs)*1_000, submittedUs) ?: return null
+        return org.json.JSONObject().put("scope", "INDEXED_RECEIVER_SUBMISSION_INTERVAL")
+            .put("entryUs", window.startUs).put("entryEndUs", window.endUs).put("entryFrames", window.frames)
+            .put("phase", phase).put("controllerOriginMs", originMs)
+    }
 
     private val videoPublication = app.grandvisor.tiled.RollingPublicationVersion()
     private val gate = Mutex()
@@ -361,7 +370,8 @@ internal class NativeComposedCastSession(
             fun prepareVideo(): ProtectedHevcComposedDashPackageBuilder.Package {
                 val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
                     clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId,
-                    describeConstantFrameRate = true)
+                    describeConstantFrameRate = true,
+                    collectPhaseWindows = !live && app.grandvisor.DiagnosticLogs.recording)
                 packaged = video
                 windowTransferred = true
                 // The detached window's tokens can end once the package retains its own leases.
@@ -463,6 +473,9 @@ internal class NativeComposedCastSession(
             textTracks.values.forEach { it.appendTo(publication) }
             check(!closed); coroutineContext.ensureActive()
             publication.publish(relay); packaged = null
+            indexedVideo = video.phaseWindows.mapNotNull { (sequence, window) ->
+                relay.videoResourceId(sequence)?.let { it to window }
+            }.toMap()
             val version = requireNotNull(outputVersion)
             videoPublication.published(version)
             if (app.grandvisor.DiagnosticLogs.recording && preparation && window.publicationVersion == version) {
