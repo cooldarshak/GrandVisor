@@ -165,6 +165,10 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     private var epochStartedNs = Long.MIN_VALUE
 
     fun underPressure(nowNs: Long) = active && pipelineHealth.underPressure(nowNs)
+    fun underCameraEditPressure(nowNs: Long): Boolean =
+        active && pipelineHealth.underCameraEditPressure(nowNs,
+            advancingOutput = recentSwap(nowNs) && !recentGap(nowNs))
+
     fun sustained(nowNs: Long, visible: Int) = active && pipelineHealth.sustained(nowNs, visible)
 
     fun allowsAcceleratedOutput(nowNs: Long): Boolean = active && pipelineHealth.allows(nowNs)
@@ -183,15 +187,16 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
                                             expectedFps: Float, metrics: SceneFramePacing.Snapshot,
                                             revision: Long, visible: Int = 1, latchContentionDraws: Long = 0L) {
         if (owner == null || surfaceOwner !== owner || !active || revision != pipelineRevision) return
-        val completeCodecWindow = latchContentionDraws == 2L && metrics.latched > 0 &&
-            codecCount == metrics.latched && codecCount == matched &&
+        val correlatedLatches = latchContentionDraws == 2L && metrics.latched > 0 &&
+            matched == metrics.latched && codecCount - matched in 0L..1L &&
             unmatched == 0L && ambiguous == 0L && duplicate == 0L &&
             backwardsPts == 0L && reorderedMatches == 0L &&
             metrics.surfaceTimestampRegressions == 0L && metrics.crossEpochBacksteps == 0L
+        val completeCodecWindow = correlatedLatches && codecCount == matched
         pipelineHealth.observe(nowNs, durationNs, expectedFps, metrics.latched,
             metrics.presented, metrics.callbackGaps, metrics.displayGaps, metrics.slowSwaps,
             metrics.slowDraws, metrics.slowLatches, metrics.unavailableDraws, visible, latchContentionDraws,
-            completeCodecWindow)
+            completeCodecWindow, correlatedLatches)
     }
 
     // The Media3 application looper installs the actual decoder output surface.

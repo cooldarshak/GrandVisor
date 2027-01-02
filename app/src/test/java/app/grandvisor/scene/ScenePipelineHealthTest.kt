@@ -61,6 +61,36 @@ class ScenePipelineHealthTest {
         assertTrue(gate.underPressure(55*s))
     }
 
+    @Test fun build222CorrelatedLatchRetriesRequireCurrentOutputBeforeAnEarlyCut() {
+        val now = 10_000_000_000L
+        fun sample(gate: ScenePipelineHealth, correlated: Boolean = true,
+                   submitted: Long = 247L, gaps: Long = 0L) {
+            gate.observe(now, 5_000_539_738L, 50f, 249L, submitted, 0L, gaps, 0L, 0L, 0L,
+                2L, 2, latchContentionDraws = 2L, correlatedLatches = correlated)
+        }
+        val gate = ScenePipelineHealth()
+        sample(gate)
+        assertTrue(gate.underPressure(now))
+        assertFalse(gate.allows(now))
+        assertTrue(gate.underCameraEditPressure(now, advancingOutput = false))
+        assertFalse(gate.underCameraEditPressure(now, advancingOutput = true))
+
+        for (degraded in listOf<(ScenePipelineHealth) -> Unit>(
+            { sample(it, correlated = false) },
+            { sample(it, submitted = 246L) },
+            { sample(it, gaps = 1L) }
+        )) {
+            val unhealthy = ScenePipelineHealth()
+            degraded(unhealthy)
+            assertTrue(unhealthy.underCameraEditPressure(now, advancingOutput = true))
+        }
+        val recovering = ScenePipelineHealth()
+        recovering.observe(now - 5_000_000_000L, 5_000_000_000L, 50f, 180L, 175L,
+            0L, 3L, 0L, 0L, 0L, 0L, 2)
+        sample(recovering)
+        assertTrue(recovering.underCameraEditPressure(now, advancingOutput = true))
+    }
+
     @Test fun requiresTwoHealthyWindowsAndRevokesOnOverloadOrReset() {
         val gate = ScenePipelineHealth()
         fun sample(now: Long, frames: Long = 250) =

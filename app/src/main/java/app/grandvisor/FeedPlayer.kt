@@ -733,10 +733,12 @@ class FeedPlayer(
                 sceneCodecCorrelation.sustained(System.nanoTime(), previousCount)) -> "LARGE_PAIR_LOAD"
             else -> null
         }
+        val nowNs = System.nanoTime()
+        val presentationPressure = sceneCodecCorrelation.underCameraEditPressure(nowNs)
         val edit = if (blocked == null) {
             recoveryEdit(comparison, director, incumbent.adaptiveVideoEligible && !remotePlaybackSuspended,
                 player.isPlaying && !buffering, activeVideoDecoderCount, player.totalBufferedDuration,
-                recoveringProgramme || CameraPacing.comparing || sceneCodecCorrelation.underPressure(System.nanoTime()),
+                recoveringProgramme || CameraPacing.comparing || presentationPressure,
                 player.playbackParameters.speed)
         } else null
         val graphEpoch = incumbent.playbackDemandEpoch()
@@ -748,7 +750,8 @@ class FeedPlayer(
                     (!largePair || sceneCodecCorrelation.sustained(System.nanoTime(), previousCount)) &&
                     !remotePlaybackSuspended && scene.recoveryThermalRoom && spec.source.recoveryThermalRoom &&
                     (kind != RecoveryEdit.COMPARISON || previousKeyframeTrial && DiagnosticLogs.recording) &&
-                    !recoveringProgramme && !sceneCodecCorrelation.underPressure(System.nanoTime()) &&
+                    !recoveringProgramme && !CameraPacing.comparing &&
+                    !sceneCodecCorrelation.underCameraEditPressure(System.nanoTime()) &&
                     fence.authorizeCatchUp(spec.source,spec.startUs,reveal) {
                         incumbent.localVideoSplice.allowCatchUp(spec.source,spec.startUs,reveal)
                     }
@@ -758,7 +761,9 @@ class FeedPlayer(
             val reason = blocked ?: when {
                 activeVideoDecoderCount != 1 -> "DECODER_COUNT"
                 !player.isPlaying || buffering || player.playbackParameters.speed != 1f -> "PLAYBACK"
-                recoveringProgramme || CameraPacing.comparing || sceneCodecCorrelation.underPressure(System.nanoTime()) -> "PRESSURE"
+                recoveringProgramme -> "PROGRAMME_RECOVERY"
+                CameraPacing.comparing -> "PACING_COMPARISON"
+                presentationPressure -> "OUTPUT_PRESSURE"
                 else -> "BUFFER"
             }
             android.util.Log.i("PitwallPlanT", "A7_CATCH_UP stage=INELIGIBLE group=${spec.group} cutUs=${spec.startUs} " +
@@ -767,7 +772,8 @@ class FeedPlayer(
                 "feeds=${scene?.sourceLabels?.size}/${spec.source.sourceLabels.size} rate=${scene?.frameRate}/${spec.source.frameRate} " +
                 "heatRoom=${scene?.recoveryThermalRoom}/${spec.source.recoveryThermalRoom} " +
                 "advancing=${player.isPlaying && !buffering} reserveMs=${player.totalBufferedDuration} " +
-                "pressure=${sceneCodecCorrelation.underPressure(System.nanoTime())} recovery=$recoveringProgramme")
+                "pressure=$presentationPressure windowPressure=${sceneCodecCorrelation.underPressure(nowNs)} " +
+                "recovery=$recoveringProgramme")
         }
         incumbent.catchUpRequest = request
         spec.source.finishUnclaimedRecoveryParent(request)

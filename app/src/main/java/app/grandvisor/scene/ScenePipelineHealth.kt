@@ -7,11 +7,17 @@ internal class ScenePipelineHealth {
         const val FRESH_NS = 7_000_000_000L
     }
     @Volatile private var pressureAtNs = Long.MIN_VALUE
+    @Volatile private var retryOnlyPressureAtNs = Long.MIN_VALUE
     @Volatile private var visibleWindows = 0
     fun underPressure(nowNs: Long): Boolean {
         val sample = pressureAtNs
         return sample != Long.MIN_VALUE && nowNs - sample in 0L..FRESH_NS
     }
+    @Synchronized fun underCameraEditPressure(nowNs: Long, advancingOutput: Boolean): Boolean {
+        if (!underPressure(nowNs)) return false
+        return !advancingOutput || pressureAtNs != retryOnlyPressureAtNs
+    }
+
     fun sustained(nowNs: Long, visible: Int) = visible > 0 && visible == visibleWindows && allows(nowNs)
 
     private var goodWindows = 0
@@ -22,7 +28,8 @@ internal class ScenePipelineHealth {
                               latched: Long, submitted: Long, callbackGaps: Long,
                               displayGaps: Long, slowSwaps: Long, slowDraws: Long,
                               slowLatches: Long, unavailable: Long, visible: Int = 1,
-                              latchContentionDraws: Long = 0L, completeCodecWindow: Boolean = false) {
+                              latchContentionDraws: Long = 0L, completeCodecWindow: Boolean = false,
+                              correlatedLatches: Boolean = false) {
         if (visible <= 0) { reset(); return }
         if (visible != visibleWindows) {
             reset()
@@ -51,10 +58,23 @@ internal class ScenePipelineHealth {
             slowSwaps <= submitted * 0.02 && slowDraws <= submitted * 0.02 &&
             slowLatches <= latched * 0.02 && unavailable == 0L
         if (!healthy) {
+            val previousHardPressure = underCameraEditPressure(nowNs, advancingOutput = true)
+            // A bounded latch retry can suppress a couple of draw submissions
+            // even while all actual latches correlate and the cadence holds.
+            // Keep pressure for acceleration. The edit path must separately
+            // confirm fresh swaps and still validate the exact cut.
+            val retryOnly = !previousHardPressure && correlatedLatches &&
+                unavailable == 2L && latchContentionDraws == unavailable &&
+                latched - submitted in 0L..unavailable &&
+                latched >= expected * 0.98 && submitted >= expected * 0.98 &&
+                callbackGaps == 0L && displayGaps == 0L && slowSwaps == 0L &&
+                slowDraws == 0L && slowLatches == 0L
             reset()
             visibleWindows = visible
-            if (durationNs in 4_000_000_000L..6_500_000_000L && expectedFps >= 20f)
+            if (durationNs in 4_000_000_000L..6_500_000_000L && expectedFps.isFinite() && expectedFps >= 20f) {
                 pressureAtNs = nowNs
+                if (retryOnly) retryOnlyPressureAtNs = nowNs
+            }
             return
         }
         if (lastSampleNs != Long.MIN_VALUE && nowNs - lastSampleNs !in 1L..FRESH_NS) goodWindows = 0
@@ -69,7 +89,7 @@ internal class ScenePipelineHealth {
     }
 
     @Synchronized fun reset() {
-        pressureAtNs = Long.MIN_VALUE; visibleWindows = 0
+        pressureAtNs = Long.MIN_VALUE; retryOnlyPressureAtNs = Long.MIN_VALUE; visibleWindows = 0
         goodWindows = 0; lastSampleNs = Long.MIN_VALUE; healthyAtNs = Long.MIN_VALUE
     }
 }
