@@ -1453,6 +1453,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         // The cold successor's video proof observes validated audio immediately.
                         // Handoff still waits for the complete set of primary track offers.
                         preparedSession.installPreparedTracks(verified, emptyMap())
+                        preparedSession.onStartupAudioPrepared()
                         verified to readyMs
                     }
                     val requiredTracks = async {

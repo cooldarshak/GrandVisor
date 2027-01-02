@@ -623,11 +623,20 @@ internal class HevcArchiveVodSession(
         }
     }
 
+    private data class ColdAheadProof(val number: Int, val epoch: Long, val inputBytes: Long)
+    private val pendingColdAhead = java.util.concurrent.atomic.AtomicReference<ColdAheadProof?>()
+
+    internal fun onStartupAudioPrepared() {
+        if (audioUri !in stableAudioUris) return
+        val proof = pendingColdAhead.getAndSet(null) ?: return
+        startAheadDuringProof(proof.number, proof.epoch, proof.inputBytes)
+    }
+
     /** Once the first group's input bytes are complete, use the observed
      * transfer cost and advancing source clock to start at most one useful
      * next-group download while initial Rust/JVM proof runs. Full composition
      * still starts only when that exact group is actually requested. */
-    private fun startAheadDuringProof(number:Int,epoch:Long,fetched:List<FetchedFeed>){
+    private fun startAheadDuringProof(number: Int, epoch: Long, inputBytes: Long) {
         val (clock,observedNs)=startupSourceClock?:return
         val cold = clock.coldLocalStart && !clock.advancing && !clock.upcomingCameraChange
         fun declined(reason: String) {
@@ -635,13 +644,20 @@ internal class HevcArchiveVodSession(
                 android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_COLD_AHEAD_DECLINED group=$number epoch=$epoch reason=$reason")
         }
         if (!app.grandvisor.PlanRProduction.prefetch) return declined("PREFETCH_DISABLED")
+        if (epoch != productionEpoch) return declined("EPOCH_CHANGED")
         if (programmeRecovering()) return declined("AUDIO_RECOVERY")
         if((!clock.advancing && !cold)||!clock.speed.isFinite()||clock.speed<=0||closed||warmLimit<=0||
             Thread.currentThread().name=="GrandVisorVodWarm"||ahead.hasWork())return declined("NOT_IDLE_OR_ADMITTED")
         if(segmentAt(ArchiveTimelineSearch.msToUs(clock.positionMs))!=number)return declined("CLOCK_GROUP_CHANGED")
         val elapsed=(System.nanoTime()-observedNs)/1_000_000L
-        if(elapsed<=0)return declined("CLOCK_UNAVAILABLE")
+        if(!cold && elapsed<=0)return declined("CLOCK_UNAVAILABLE")
         if (committedSeek.get() != null) return declined("SEEK_PENDING")
+        if (cold && audioUri !in stableAudioUris) {
+            val proof = ColdAheadProof(number, epoch, inputBytes)
+            pendingColdAhead.set(proof)
+            // Audio can become ready between the initial check and registration.
+            if (audioUri !in stableAudioUris || !pendingColdAhead.compareAndSet(proof, null)) return
+        }
         val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads.get()
         val mode = if (cold && programmeReads == 0 && audioUri in stableAudioUris) ArchiveCameraChange.ProofOverlap.FETCH
             else if (cold) ArchiveCameraChange.ProofOverlap.REUSE_ONLY
@@ -660,9 +676,8 @@ internal class HevcArchiveVodSession(
         if (candidate == null) return declined("NO_NEAR_BOUNDARY")
         if(candidate<=number||candidate-number>ArchiveBufferPolicy.RETAINED_SEGMENTS-1)return declined("LOOKAHEAD_WINDOW")
         val context=nativeBudgetContext?:return declined("NO_MEMORY_OBSERVATION")
-        val input=fetched.sumOf{it.bytes.size.toLong()}
-        val output=maxOf(nativeBudgetObservation.sizes().output,input*2L)
-        val charge=SpeculativeMemoryAdmission.charge(input,output)?:return declined("UNKNOWN_MEMORY_CHARGE")
+        val output=maxOf(nativeBudgetObservation.sizes().output,inputBytes*2L)
+        val charge=SpeculativeMemoryAdmission.charge(inputBytes,output)?:return declined("UNKNOWN_MEMORY_CHARGE")
         val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return declined("NO_MEMORY_OBSERVATION")
         if(headroom.lowRam||NativeStitchingDeviceBudget.observePressure(headroom)||
             !cache.canSpeculate(candidate,output))return declined("MEMORY_PRESSURE")
@@ -4194,7 +4209,7 @@ internal class HevcArchiveVodSession(
             if (videoPrefetchRetired && sourceInputs.size>1 && receipt!=null && !receipt.isPromoted() &&
                 warmPromoted?.let { it.first==number && it.second==epoch }!=true)
                 throw ArchiveWarmupCancelledException()
-            if (!cacheOnly) startAheadDuringProof(number,epoch,fetched)
+            if (!cacheOnly) startAheadDuringProof(number, epoch, fetched.sumOf { it.bytes.size.toLong() })
             // Each finished feed is inspected while slower feeds are still
             // downloading. Whole-fragment validation remains mandatory.
             val inspectedMedia = fetched.map { it.inspected }
