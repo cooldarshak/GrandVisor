@@ -1665,7 +1665,7 @@ private fun BottomChrome(
             .fillMaxWidth()
             .background(Brush.verticalGradient(0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.8f), 1f to Color.Black.copy(alpha = 0.94f)))
             .clear(cutout, 8.dp)
-            .padding(top = 8.dp, bottom = 6.dp)
+            .padding(top = 8.dp, bottom = if (app.isTv) 6.dp else 2.dp)
     ) {
         PlaybackTimeline(app) {
             // Keep the visual pill slim while each button gets a full remote and touch target.
