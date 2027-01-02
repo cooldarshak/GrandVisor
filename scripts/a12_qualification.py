@@ -563,7 +563,8 @@ def assess(row, remote=False, *, secure=False, live=False):
     if row.get("experiment") == "E6":
         actual = row.get("actualPhase")
         phase_index = (phase_sample or {}).get("index", {})
-        valid_phase = (not secure and phase_index.get("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" and
+        valid_phase = ((not secure or "controllerOriginMs" in phase_index) and
+                       phase_index.get("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" and
                        exact(phase_index.get("phase"), actual) and ns(actual) and
                        row.get("phaseReady") is True and row.get("phaseIndexed") is True) if remote else (
                            verified_phase(row, actual) is not None)

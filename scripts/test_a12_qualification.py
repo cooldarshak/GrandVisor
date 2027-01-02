@@ -956,9 +956,11 @@ class PairedResourceTest(unittest.TestCase):
         for arm in arms:
             arm.update(live=True, route="GRANDVISOR", receiverOwned=True, experiment="E5")
             for row in arm["attempts"]:
+                row["observations"]["decoders"] = 0
                 row.update(liveClock=dict(scope="PAIRED_PROGRAMME_SAMPLE", baseMs=base,
                     samplePositionMs=1000, sampleAgeMs=30, programmeUtcMs=base+1000),
                     upperBoundNs=row["elapsedNs"], elapsedNs=None, inclusiveNs=None,
+                    state="OPEN", gaps=["RECEIVER_PROOF", "RECEIVER_UPPER_BOUND_ONLY", "CONTINUITY"],
                     receiverContinuity=dict(decoder="OBSERVED", audioSinkProgress="ADVANCING"))
         result, = matched(arms)
         self.assertEqual("DESCRIPTIVE_ONLY", result["status"])

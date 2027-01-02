@@ -48,17 +48,20 @@ def verified_phase(obs, phase):
 
 def workload_key(row, conditions):
     obs = row["observations"]
+    remote = conditions.get("receiverOwned") is True
     actual = [obs.get(k) for k in CONDITIONS]
+    if remote:
+        # Decoder proof belongs to the receiver. The sender may own zero video decoders.
+        actual[CONDITIONS.index("decoders")] = "RECEIVER"
     if any(x is None or x == "" for x in (row["run"], row["session"], *actual)):
         return None
     integer_fields = ("positionMs", "content", "main", "networkEpoch", "thermal", "programmeHeight",
-                      "speedMilli", "decoders", "requestedHeight", "actualHeight", "round")
+                      "speedMilli", "requestedHeight", "actualHeight", "round")
     if (any(type(obs[k]) is not int or obs[k] < 0 for k in integer_fields) or
-            type(obs["tower"]) is not bool or obs["process"] != "WARM" or obs["decoders"] != 1 or
+            type(obs["tower"]) is not bool or obs["process"] != "WARM" or (not remote and (type(obs.get("decoders")) is not int or obs["decoders"] != 1)) or
             obs["speedMilli"] != 1000 or obs["programmeHeight"] <= 0 or obs["actualHeight"] <= 0):
         return None
     live = conditions.get("live") is True
-    remote = conditions.get("receiverOwned") is True
     clock = inspect_live_clock({"liveClock": row.get("liveClock"), "positionMs": obs["positionMs"]}, live, remote)
     if live and clock is None:
         return None
@@ -66,11 +69,14 @@ def workload_key(row, conditions):
         actual[CONDITIONS.index("positionMs")] = (clock["scope"], clock["programmeUtcMs"], clock["sampleAgeMs"])
     phase = row["actualPhase"]
     if conditions.get("experiment") in ("E1", "E2", "E4", "E6"):
-        if remote and not live and conditions.get("route") == "GRANDVISOR" and conditions.get("secure") is False:
+        if remote and not live and conditions.get("route") == "GRANDVISOR":
             index = (row.get("receiverPhaseSample") or {}).get("index", {})
             if index.get("scope") != "INDEXED_RECEIVER_SUBMISSION_INTERVAL" or index.get("phase") != phase:
                 return None
-            entry = tuple(index[k] for k in ("entryUs", "entryEndUs", "entryFrames", "phase"))
+            origin = index.get("controllerOriginMs", 0)*1000
+            if conditions.get("secure") is True and "controllerOriginMs" not in index:
+                return None
+            entry = origin+index["entryUs"], origin+index["entryEndUs"], index["entryFrames"], index["phase"]
         else:
             entry = verified_phase(obs, phase)
         if entry is None:
@@ -156,9 +162,11 @@ def matched(strata):
                     blocked["UNMATCHED_OR_AMBIGUOUS"] += 1
                     continue
                 a, b = pair["BASELINE"][0], pair[name][0]
-                if any(r["gaps"] or r["failures"] or not r["restored"] or not r["initiated"]
-                       or r["state"] != "OBSERVED" or (not remote and r["observations"].get("continuity") != "Observed")
-                       for r in (a,b)):
+                allowed_gaps = {"RECEIVER_PROOF", "RECEIVER_UPPER_BOUND_ONLY", "CONTINUITY"} if remote else set()
+                allowed_states = ("OBSERVED", "OPEN") if remote else ("OBSERVED",)
+                if any(set(r["gaps"])-allowed_gaps or r["failures"] or not r["restored"] or not r["initiated"]
+                       or r["state"] not in allowed_states or
+                       (not remote and r["observations"].get("continuity") != "Observed") for r in (a,b)):
                     blocked["INVALID_OR_FAILED"] += 1
                     continue
                 if remote and any((r.get("receiverContinuity") or {}).get("decoder") != "OBSERVED" or

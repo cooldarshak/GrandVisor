@@ -28,18 +28,32 @@ internal object A12Campaign {
     }
 
     fun indexedOwnerGap(case: A12Case, route: CameraOutput.Route, receiverOwned: Boolean,
-                        clearArchiveIndex: Boolean = false): String? {
+                        clearArchiveIndex: Boolean = false, nativeReplayIndex: Boolean = false): String? {
         if (case.experiment != "E6" && case.arm != "MATCHED") return null
         return when (route) {
             CameraOutput.Route.GRANDVISOR -> when {
                 !receiverOwned -> "RECEIVER_OWNERSHIP_UNVERIFIED"
-                clearArchiveIndex && case.experiment == "E6" -> null
+                (clearArchiveIndex || nativeReplayIndex) && case.experiment == "E6" -> null
+                nativeReplayIndex && case.experiment == "E4" && case.arm == "MATCHED" -> null
                 else -> "PAIRED_RECEIVER_PHASE_UNAVAILABLE"
             }
             CameraOutput.Route.GOOGLE -> if (receiverOwned) "GOOGLE_RECEIVER_PHASE_UNAVAILABLE"
                 else "RECEIVER_OWNERSHIP_UNVERIFIED"
             else -> if (receiverOwned) "RECEIVER_OWNERSHIP_UNVERIFIED" else null
         }
+    }
+
+    fun receiverReplayAnchor(sample: JSONObject?): List<Long>? {
+        val index = sample?.optJSONObject("index") ?: return null
+        if (index.optString("scope") != "INDEXED_RECEIVER_SUBMISSION_INTERVAL") return null
+        val origin = index.optLong("controllerOriginMs", -1)
+        val start = index.optLong("entryUs", -1)
+        val end = index.optLong("entryEndUs", -1)
+        val frames = index.optLong("entryFrames", -1)
+        val phase = index.optLong("phase", -1)
+        if (origin !in 0L..604_800_000L || start !in 0L..604_800_000_000L || end <= start ||
+            end-start > 512_000_000L || frames !in 2L..512L || phase !in 0L until frames) return null
+        return listOf(origin*1000L+start, origin*1000L+end, frames, phase)
     }
 
     fun recordReceiverPhase(row: JSONObject, sample: JSONObject?, phase: Int, frames: Int): Boolean {

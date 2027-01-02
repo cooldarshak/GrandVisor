@@ -11902,6 +11902,9 @@ class AppState(
             castRelay != null && nativeComposedCast == null && bakedCastSession == null && !isLive &&
             !cameraOutput().protected
 
+    private fun a12PairedNativeReplayIndexAvailable(): Boolean =
+        !isLive && canDirectPairedAtlas() && nativeComposedCast?.live == false
+
     private fun a12ReceiverPhaseSample(): JSONObject? {
         if (!localChosen || !castPlaybackHandedOff || localConnection?.secureSession == null ||
             !playing || castRemoteBuffering || castReplacementPending || playbackSpeed != 1f) return null
@@ -11919,7 +11922,8 @@ class AppState(
     }
 
     private fun a12IndexedFrames(): Int? =
-        if (a12PairedArchiveIndexAvailable()) a12ReceiverPhaseSample()?.optJSONObject("index")?.optInt("entryFrames")
+        if (a12PairedArchiveIndexAvailable() || a12PairedNativeReplayIndexAvailable())
+            a12ReceiverPhaseSample()?.optJSONObject("index")?.optInt("entryFrames")
         else a12Entry()?.third
 
     private fun a12Entry(positionMs:Long=a12Position()): Triple<Long,Long,Int>? {
@@ -12410,7 +12414,7 @@ class AppState(
                     // Startup may be the first time an index becomes available.
                     // Expand the previously declared E6 placeholder before use.
                     if (trial.experiment=="E6" && trial.phase<0 && index==plan.length()-1) {
-                        val verified=a12IndexedFrames() ?: if (a12PairedArchiveIndexAvailable()) {
+                        val verified=a12IndexedFrames() ?: if (a12PairedArchiveIndexAvailable() || a12PairedNativeReplayIndexAvailable()) {
                             kotlinx.coroutines.withTimeoutOrNull(2_000L) {
                                 a12ProbeRevision.first { a12IndexedFrames() != null }
                                 a12IndexedFrames()
@@ -12444,7 +12448,7 @@ class AppState(
                     val started=System.nanoTime()
                     val cpuStart = android.os.Process.getElapsedCpuTime()
                     val unsupported=A12Campaign.indexedOwnerGap(trial, output.route, output.remote,
-                        a12PairedArchiveIndexAvailable()) ?: when(path) {
+                        a12PairedArchiveIndexAvailable(), a12PairedNativeReplayIndexAvailable()) ?: when(path) {
                         CameraCoordinator.Candidate.BASELINE -> null
                         CameraCoordinator.Candidate.ACQUISITION ->
                             if (owner=="LOCAL" || nativeComposedCast!=null || bakedCastSession!=null) null
@@ -12623,7 +12627,7 @@ class AppState(
 
         private fun markCameraIntent(row: JSONObject, c: A12Case? = null, recordEntry: Boolean = false): Boolean {
             val position = a12Position()
-            val receiverPhase = c?.experiment == "E6" && output.remote
+            val receiverPhase = output.remote && (c?.experiment == "E6" || c?.arm == "MATCHED")
             if (!receiverPhase && (recordEntry || c?.experiment=="E6" || c?.arm=="MATCHED")) {
                 val expected = c?.takeIf { it.experiment=="E6" && it.phase>=0 }?.phase
                 if (!A12Campaign.recordEntryAtIntent(row,position,a12Entry(position),expected,
@@ -12640,6 +12644,27 @@ class AppState(
                 row.put("receiverPhaseSample", a12ReceiverPhaseSample())
             return true
         }
+
+        private fun recordMatchedReceiverIntent(row: JSONObject): Boolean {
+            val sample = a12ReceiverPhaseSample()
+            val anchor = A12Campaign.receiverReplayAnchor(sample) ?: return false
+            val previous = run.optJSONArray("nativeMatchedAnchor")
+            if (previous != null && ((0 until previous.length()).map { previous.optLong(it, -1) } != anchor))
+                return false
+            if (previous == null) run.put("nativeMatchedAnchor", org.json.JSONArray(anchor))
+            val index = requireNotNull(sample?.optJSONObject("index"))
+            return A12Campaign.recordReceiverPhase(row, sample, index.getInt("phase"), index.getInt("entryFrames"))
+        }
+
+        private suspend fun awaitMatchedReceiverIntent(): Boolean = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+            val previous = run.optJSONArray("nativeMatchedAnchor")
+            val expected = previous?.let { (0 until it.length()).map { index -> it.optLong(index, -1) } }
+            a12ProbeRevision.first {
+                val anchor = A12Campaign.receiverReplayAnchor(a12ReceiverPhaseSample())
+                !valid() || (settled() && anchor != null && (expected == null || expected == anchor))
+            }
+            valid()
+        } == true
 
         private suspend fun attempt(c:A12Case, row:JSONObject, title:String): String {
             if (!waitFor { settled() }) return "SETUP_TIMEOUT"
@@ -12693,6 +12718,11 @@ class AppState(
                     playbackWork.capture === installed.second && installed.first.replayCut?.protocol == ManifestProtocol.DASH
                 row.put("reservedReplayOwnerAtAdd", retainsStart)
                 if (!retainsStart) return "RESERVED_REPLAY_OWNER_CHANGED"
+            }
+            if (c.arm=="MATCHED" && output.remote) {
+                val anchor = run.optJSONArray("nativeMatchedAnchor")
+                if (anchor != null &&
+                    !setupSeek((anchor.getLong(0)/1000L-3000L).coerceAtLeast(0L))) return "UNPAIRED_POSITION"
             }
             if (c.arm=="MATCHED" && !output.live && !output.remote) {
                 // Stabilize before the event. Seeking to the event itself
@@ -12843,6 +12873,7 @@ class AppState(
             used.addAll(additions)
             if (c.arm=="MATCHED" && !output.live && !output.remote && !run.has("matchedPosition"))
                 run.put("matchedPosition",a12Position())
+            if (c.arm == "MATCHED" && output.remote && !awaitMatchedReceiverIntent()) return "UNPAIRED_RECEIVER_PHASE"
             if (c.director) return director(c,row,additions,title)
             val before=latestSelectionId
             val draft=FeedPicker(content,"Camera timing",output.live)
@@ -12860,6 +12891,10 @@ class AppState(
                     !A12Campaign.recordReceiverPhase(row, a12ReceiverPhaseSample(), c.phase, run.optInt("frames"))) {
                     row.put("initiated", false).remove("intentNs")
                     return "INDEX_OR_PHASE_CHANGED_BEFORE_APPLY"
+                }
+                if (c.arm == "MATCHED" && output.remote && !recordMatchedReceiverIntent(row)) {
+                    row.put("initiated", false).remove("intentNs")
+                    return "UNPAIRED_RECEIVER_PHASE"
                 }
                 watchPicked(scripted=true)
             } finally { if (picker===draft) closePicker() }
@@ -13154,7 +13189,13 @@ class AppState(
                                 staleSuppressed=op=="DIRECTOR_STALE"
                                 return@withTimeoutOrNull false
                             }
-                            if (!row.optBoolean("initiated")) markCameraIntent(row,c)
+                            if (!row.optBoolean("initiated")) {
+                                if (!markCameraIntent(row,c)) return@withTimeoutOrNull false
+                                if (c.arm == "MATCHED" && output.remote && !recordMatchedReceiverIntent(row)) {
+                                    row.put("initiated", false).remove("intentNs")
+                                    return@withTimeoutOrNull false
+                                }
+                            }
                             val epoch=hudClockEpoch
                             applyDirectorCoverageTick(epoch,time,shots,false,pits)
                             if (pits!=null) applyDirectorPitTick(epoch,pits)
