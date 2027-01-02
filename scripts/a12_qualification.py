@@ -77,7 +77,18 @@ def receiver_phase_sample(row, remote):
     if (age > 250 or rtt > 250 or position > 604_800_000 or
             lower != max(0, position+age-1) or upper != position+age+rtt+1):
         return None
-    return {"scope": sample["scope"], **{k: sample[k] for k in fields}}
+    result = {"scope": sample["scope"], **{k: sample[k] for k in fields}}
+    index = sample.get("index")
+    if isinstance(index, dict) and index.get("scope") == "INDEXED_RECEIVER_CONTROLLER_INTERVAL":
+        indexed_fields = ("entryUs", "entryEndUs", "entryFrames", "phase")
+        if all(ns(index.get(k)) for k in indexed_fields):
+            start, end, frames, phase = (index[k] for k in indexed_fields)
+            duration = end-start
+            if (2 <= frames <= 512 and 0 < duration <= 512_000_000 and
+                    start <= lower*1000 <= upper*1000 < end and
+                    (lower*1000-start)*frames//duration == phase == (upper*1000-start)*frames//duration):
+                result["index"] = {"scope": index["scope"], **{k: index[k] for k in indexed_fields}}
+    return result
 
 
 def receiver_bound(row, report, same, remote):

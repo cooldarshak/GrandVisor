@@ -623,8 +623,11 @@ internal object A12Report {
                         row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
                             .put("liveClock", row.optJSONObject("liveClock")
                                 ?.select("scope baseMs samplePositionMs sampleAgeMs programmeUtcMs"))
-                            .put("receiverPhaseSample", row.optJSONObject("receiverPhaseSample")
-                                ?.select("scope samplePositionMs sampleAgeMs roundTripMs lowerPositionMs upperPositionMs submissionUs frameEpoch"))
+                            .put("receiverPhaseSample", row.optJSONObject("receiverPhaseSample")?.let { sample ->
+                                sample.select("scope samplePositionMs sampleAgeMs roundTripMs lowerPositionMs upperPositionMs submissionUs frameEpoch")
+                                    .put("index", sample.optJSONObject("index")
+                                        ?.select("scope entryUs entryEndUs entryFrames phase"))
+                            })
                             .put("naturalSignal", row.optJSONObject("naturalSignal")?.select("intent detectedNs drivers"))
                             .put("expectedRemovedIds", row.windowIds("expectedRemovedIds"))
                             .put("report",row.optJSONObject("report")).put("run",serial).toString()

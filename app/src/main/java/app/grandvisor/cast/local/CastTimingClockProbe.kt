@@ -13,7 +13,7 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
     private data class Request(val load: String, val epoch: Long, val sequence: Long, val sent: Long, val captureSubmission: Boolean)
     private data class Sample(val load: String, val epoch: Long, val position: Long,
         val received: Long, val rtt: Long, val running: Boolean, val speed: Float,
-        val submissionUs: Long?, val frameEpoch: Long?)
+        val submissionUs: Long?, val frameEpoch: Long?, val indexedResource: String?)
     private var pending: Request? = null
     private var sample: Sample? = null
     private var lastSent = Long.MIN_VALUE
@@ -69,7 +69,8 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
         }
         sample = Sample(load, epoch, position, now, rtt, body.optBoolean("running"), speed,
             if (request.captureSubmission) exactLong(body, "submissionUs") else null,
-            if (request.captureSubmission) exactLong(body, "frameEpoch") else null)
+            if (request.captureSubmission) exactLong(body, "frameEpoch") else null,
+            if (request.captureSubmission) body.optString("indexedResourceId").takeIf(resourceId::matches) else null)
         return true
     }
 
@@ -105,10 +106,12 @@ internal class CastTimingClockProbe(private val nowMs: () -> Long) {
             .put("samplePositionMs", value.position).put("sampleAgeMs", age).put("roundTripMs", value.rtt)
             .put("lowerPositionMs", (value.position+age-1L).coerceAtLeast(0))
             .put("upperPositionMs", value.position+age+value.rtt+1L)
-            .put("submissionUs", pts).put("frameEpoch", frameEpoch)
+            .put("submissionUs", pts).put("frameEpoch", frameEpoch).put("indexedResourceId", value.indexedResource)
     }
 
     companion object {
+        private val resourceId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
         /** JSON's optLong coerces fractional values and strings. A wire
          * identity must be an exact integer, not a rounded epoch/sequence. */
         private fun exactLong(body: JSONObject, key: String): Long? {

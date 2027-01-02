@@ -3106,6 +3106,20 @@ internal class HevcArchiveVodSession(
         end
     }
 
+    internal fun relayIndexedPhase(number: Int, lease: ArchiveFragmentLease): Pair<String, List<ArchivePhaseWindow>>? =
+        synchronized(cacheLock) {
+            val entry = gopIndex[number] ?: return@synchronized null
+            if (entry.second.isEmpty() || verifiedParentEndUs(number, lease) == null) return@synchronized null
+            val rate = frameRate.takeIf { it in 1.0..240.0 } ?: return@synchronized null
+            val windows = entry.second.map { cut ->
+                val exactFrames = (cut.endUs-cut.startUs)*rate/1_000_000
+                val frames = Math.round(exactFrames).toInt()
+                if (frames !in 2..512 || kotlin.math.abs(exactFrames-frames) > .01) return@synchronized null
+                ArchivePhaseWindow(cut.startUs, cut.endUs, frames)
+            }
+            entry.resourceId to windows
+        }
+
     internal fun relayOriginReads(number: Int, lease: ArchiveFragmentLease): List<app.grandvisor.PairedCameraOrigin> =
         synchronized(cacheLock) {
             val entry = gopIndex[number] ?: return@synchronized emptyList()

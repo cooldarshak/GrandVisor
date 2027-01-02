@@ -12604,7 +12604,13 @@ class AppState(
                 .put("initiated",true).put("intentNs",System.nanoTime())
             if (output.route == CameraOutput.Route.GRANDVISOR && output.remote && localConnection?.secureSession != null &&
                 playing && !castRemoteBuffering && !castReplacementPending && playbackSpeed == 1f) {
-                row.put("receiverPhaseSample", castTimingClockProbe.submissionSample(localLoadId, castTimingEpoch))
+                val sample = castTimingClockProbe.submissionSample(localLoadId, castTimingEpoch)
+                val resource = sample?.remove("indexedResourceId") as? String
+                if (resource != null && sample != null && !output.live && !output.protected && castSceneConfirmed) {
+                    sample.put("index", castRelay?.indexedPhase(resource, sample.getLong("lowerPositionMs"),
+                        sample.getLong("upperPositionMs")))
+                }
+                row.put("receiverPhaseSample", sample)
             }
             return true
         }

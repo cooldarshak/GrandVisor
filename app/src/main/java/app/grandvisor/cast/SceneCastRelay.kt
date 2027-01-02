@@ -35,6 +35,17 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                              val programmeLabel: String = session.clockLabel,
                              private val installedQuality: app.grandvisor.CastQualitySnapshot? = null,
                              private val metadataScope: () -> Any? = PlanRMediaTransport::metadataCacheScope) : AutoCloseable {
+    private val phaseIndex = linkedMapOf<String, List<app.grandvisor.tiled.ArchivePhaseWindow>>()
+    internal fun indexedPhase(resource: String, lowerMs: Long, upperMs: Long): org.json.JSONObject? {
+        if (lowerMs !in 0L..604_801_000L || upperMs !in lowerMs..604_801_000L) return null
+        val windows = synchronized(phaseIndex) { phaseIndex[resource] } ?: return null
+        return windows.singleOrNull { it.phaseFor(lowerMs*1_000, upperMs*1_000) != null }?.let {
+            org.json.JSONObject().put("scope", "INDEXED_RECEIVER_CONTROLLER_INTERVAL")
+                .put("entryUs", it.startUs).put("entryEndUs", it.endUs).put("entryFrames", it.frames)
+                .put("phase", it.phaseFor(lowerMs*1_000, upperMs*1_000))
+        }
+    }
+
     private val videoOrigins = linkedMapOf<String, List<app.grandvisor.PairedCameraOrigin>>()
     internal fun videoOriginReads(resource: String): List<app.grandvisor.PairedCameraOrigin> =
         synchronized(videoOrigins) { videoOrigins[resource].orEmpty() }
@@ -307,16 +318,22 @@ internal class SceneCastRelay(val session: HevcArchiveVodSession,
                     else "Content-Range: bytes ${selected.start}-${selected.end}/${lease.size}\r\n"
                 val complete = group >= 0 && request[0] == "GET" && selected.length == lease.size
                 val verified = if (complete) owner.verifiedParentEndUs(group, lease) else null
-                val origins = if (verified != null && range == null && scheme == "https" && owner === session &&
-                    app.grandvisor.DiagnosticLogs.recording) owner.relayOriginReads(group, lease) else emptyList()
-                val resource = origins.firstOrNull()?.fragmentId
+                val attest = verified != null && range == null && scheme == "https" && owner === session &&
+                    app.grandvisor.DiagnosticLogs.recording
+                val indexed = if (attest) owner.relayIndexedPhase(group, lease) else null
+                val origins = if (attest) owner.relayOriginReads(group, lease) else emptyList()
+                val resource = indexed?.first ?: origins.firstOrNull()?.fragmentId
                 val receipt = resource?.let { "$RELAY_VIDEO_RECEIPT_HEADER: $it\r\n" }.orEmpty()
                 val output = replyHeaders(if (range == null) 200 else 206, "video/mp4", selected.length, extra + receipt)
                 if (request[0] == "GET") lease.writeTo(output, selected.start, selected.length)
                 output.flush()
                 if (resource != null) synchronized(videoOrigins) {
                     if (resource !in videoOrigins && videoOrigins.size >= 24) videoOrigins.remove(videoOrigins.keys.first())
-                    videoOrigins[resource] = origins
+                    if (origins.isNotEmpty()) videoOrigins[resource] = origins
+                }
+                if (indexed != null) synchronized(phaseIndex) {
+                    if (indexed.first !in phaseIndex && phaseIndex.size >= 64) phaseIndex.remove(phaseIndex.keys.first())
+                    phaseIndex[indexed.first] = indexed.second
                 }
                 if (complete) videoFence.served(group, endUs, verified)
                 if (request[0] == "GET") recordFirst(if (request[1].substringBefore('?').endsWith("init.mp4")) "INIT" else "VIDEO", selected.length, requestStartedNs)

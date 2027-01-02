@@ -2,6 +2,17 @@ package app.grandvisor.tiled
 
 import java.nio.ByteBuffer
 
+internal data class ArchivePhaseWindow(val startUs: Long, val endUs: Long, val frames: Int) {
+    fun phaseFor(lowerUs: Long, upperUs: Long): Int? {
+        val duration = endUs-startUs
+        if (startUs < 0 || duration !in 1L..512_000_000L || frames !in 2..512 ||
+            lowerUs < startUs || upperUs < lowerUs || upperUs >= endUs) return null
+        val first = ((lowerUs-startUs)*frames/duration).toInt()
+        val last = ((upperUs-startUs)*frames/duration).toInt()
+        return first.takeIf { it == last }
+    }
+}
+
 /** A virtual CMAF fragment. Keep only the new moof, never another copy of the video. */
 internal class ArchiveGop private constructor(
     val startUs: Long, val endUs: Long, val last: Boolean,

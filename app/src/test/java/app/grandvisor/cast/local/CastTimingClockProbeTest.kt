@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastTimingClockProbeTest {
+    @Test fun indexedControllerRangeMustFitOneFrame() {
+        val window = app.grandvisor.tiled.ArchivePhaseWindow(1_000_000, 2_000_000, 25)
+        assertEquals(0, window.phaseFor(1_009_000, 1_031_000))
+        assertNull(window.phaseFor(1_009_000, 1_040_000))
+        assertNull(window.phaseFor(1_999_000, 2_000_000))
+        assertNull(window.phaseFor(999_000, 1_002_000))
+    }
+
     @Test fun diagnosticSubmissionUsesFullRoundTripAndCannotCrossOwners() {
         var now = 1000L
         val clock = CastTimingClockProbe { now }

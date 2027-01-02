@@ -251,6 +251,9 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var samePlayerReplayStartedMs = 0L
     private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
     private val receiverVideoReads = linkedMapOf<String, ReceiverVideoRead>()
+    private data class IndexedVideoRead(val load: String, val startMs: Long, val endMs: Long, val resource: String)
+    private val indexedVideoReads = ArrayDeque<IndexedVideoRead>()
+
     private var continuationAudioBaseline: JSONObject? = null
     private var videoDecoderSerial = 0L
     private var programmeUnderruns = 0L
@@ -829,7 +832,19 @@ class PitwallReceiverActivity : ComponentActivity() {
                                             if (correlation != null && atlas != null && atlas.owner === current && current.videoFormat?.id == atlas.codecFormatId) {
                                                 val epoch = correlation.activeEpochFor(atlas)
                                                 val pts = correlation.atlasFence.installedSubmissionUs(atlas)
-                                                if (epoch != null && pts != null) it.put("frameEpoch", epoch).put("submissionUs", pts)
+                                                if (epoch != null && pts != null) {
+                                                    it.put("frameEpoch", epoch).put("submissionUs", pts)
+                                                    val position = it.getLong("positionMs")
+                                                    if (playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                                                            ?.has("pitwallClearArchive") == true &&
+                                                        kotlin.math.abs(current.currentPosition-position) <= 1L) {
+                                                        indexedVideoReads.filter { read ->
+                                                            read.load == playbackId() && position in read.startMs until read.endMs
+                                                        }.map { read -> read.resource }.distinct().singleOrNull()?.let { resource ->
+                                                            it.put("indexedResourceId", resource)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         transport.sendOptionalClock(it)
@@ -2747,6 +2762,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val programmeTrace = if (nativeAtlas) ProgrammeSinkTrace() else null
         receiverProgrammeTrace = programmeTrace
         receiverVideoReads.clear()
+        indexedVideoReads.clear()
         val renderers = ThinningRenderersFactory(this, cadence, programmeTrace).setEnableDecoderFallback(false)
             .setMediaCodecSelector(ReceiverCodecSelector())
         directFit.qualityHeight = 0
@@ -2851,11 +2867,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                     mediaLoadData.trackType == C.TRACK_TYPE_VIDEO && eventTime.mediaPeriodId != null &&
                     loadEventInfo.loadTaskId > 0L && loadEventInfo.bytesLoaded > 0L) {
                     val load = playbackOf(eventTime)?.takeIf { it.isNotBlank() } ?: return
+                    val resource = ReceiverVideoRead.relayResource(loadEventInfo.responseHeaders, loadEventInfo.bytesLoaded)
+                    val start = mediaLoadData.mediaStartTimeMs
+                    val end = mediaLoadData.mediaEndTimeMs
+                    if (resource != null && start >= 0 && end > start) {
+                        if (indexedVideoReads.size >= 64) indexedVideoReads.removeFirst()
+                        indexedVideoReads.addLast(IndexedVideoRead(load, start, end, resource))
+                    }
                     if (load !in receiverVideoReads) {
                         if (receiverVideoReads.size >= 4) receiverVideoReads.remove(receiverVideoReads.keys.first())
                         receiverVideoReads[load] = ReceiverVideoRead(loadEventInfo.loadTaskId,
                             loadEventInfo.elapsedRealtimeMs, loadEventInfo.bytesLoaded,
-                            ReceiverVideoRead.relayResource(loadEventInfo.responseHeaders, loadEventInfo.bytesLoaded))
+                            resource)
                     }
                 }
             }
@@ -3758,6 +3781,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         continuationAudioBaseline = null
         receiverProgrammeTrace = null
         receiverVideoReads.clear()
+        indexedVideoReads.clear()
         continuationRollback = null
         continuationRecoveryJob?.cancel(); continuationRecoveryJob = null
         continuationPictureWatch?.cancel(); continuationPictureWatch = null
