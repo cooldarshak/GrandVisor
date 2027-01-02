@@ -5247,6 +5247,16 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("InstalledClearTileBinding.suppressedReservedProgramme", cut)
         self.assertIn("request.retireUnstagedProtectedEdit()", cut)
 
+    def test_paired_camera_transition_requires_the_exact_two_window_queue(self):
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        transition = receiver.split("override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int)", 1)[1]
+        transition = transition.split("override fun onTimelineChanged", 1)[0]
+        self.assertLess(transition.index("timeline.windowCount != 2"), transition.index("timeline.getWindow"))
+        self.assertIn("next.currentMediaItemIndex != 1", transition)
+        self.assertIn("adoptQueuedReplay(queued, valid = false)", transition)
+        rollback = receiver.split("private fun abortQueuedReplay(", 1)[1]
+        self.assertIn("current.currentMediaItemIndex !in 0 until timeline.windowCount", rollback)
+
     def test_paired_camera_reserves_incumbent_before_sealing_prepared_resources(self):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         cut = receiver.split("private fun queueReplayCut(", 1)[1].split("private fun isProgrammeSelected", 1)[0]

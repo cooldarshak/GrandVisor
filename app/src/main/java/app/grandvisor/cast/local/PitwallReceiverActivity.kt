@@ -2389,7 +2389,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val current = queue.continuation.owner
         if (queuedReplayCut !== queue || player !== current) return
         val timeline = current.currentTimeline
-        val reachedCut = if (timeline.isEmpty) false else {
+        val reachedCut = if (current.currentMediaItemIndex !in 0 until timeline.windowCount) true else {
             val window = timeline.getWindow(current.currentMediaItemIndex, Timeline.Window())
             current.currentPosition * 1_000L >= queue.cut.oldPeriodEndUs - window.positionInFirstPeriodUs
         }
@@ -3029,7 +3029,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                 val queued = queuedReplayCut?.takeIf { it.continuation.owner === next && player === next } ?: return
                 if (mediaItem?.mediaId != queued.request.id) return
                 val timeline = next.currentTimeline
-                val window = timeline.getWindow(next.currentMediaItemIndex, Timeline.Window())
+                if (timeline.windowCount != 2 || next.currentMediaItemIndex != 1) {
+                    adoptQueuedReplay(queued, valid = false)
+                    return
+                }
+                val window = timeline.getWindow(1, Timeline.Window())
                 val outgoing = timeline.getWindow(0, Timeline.Window())
                 val valid = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !window.isPlaceholder &&
                     queued.incumbentCut.installed &&
