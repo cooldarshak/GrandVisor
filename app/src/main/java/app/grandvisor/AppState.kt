@@ -5000,7 +5000,7 @@ class AppState(
                 localConnection?.secureSession != null && settings.decoderMode == DecoderMode.SINGLE &&
                 settings.nativeRustStitching && programme.audible && programme.channel.channelId != null &&
                 programme.contentId in knownArchiveContentIds && programme.feed.sourceStream.licenseUrl != null &&
-                ManifestProtocol.fromUrl(programme.feed.sourceStream.url) == ManifestProtocol.DASH &&
+                ManifestProtocol.fromUrl(programme.feed.sourceStream.url) != ManifestProtocol.UNKNOWN &&
                 liveSelectionSharesOffer(programme.contentId, listOf(programme.feed.sourceStream))) {
                 prepareNativeComposedCast(castTiles, reserveProgramme = true, allowReservedFallback = true)
             } else prepareDirectCast(programme)

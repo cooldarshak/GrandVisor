@@ -4990,6 +4990,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("priority = mediaPriority.ifEmpty { urgentLanes }", capture)
         self.assertIn("prerequisiteLanes = mediaPriority, mediaPriority = mediaPriority", capture)
 
+    def test_paired_reserved_hls_startup_requires_verified_finite_protected_capture(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        cast = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun loadGoogleCastMedia(", 1)[0]
+        self.assertIn("ManifestProtocol.fromUrl(programme.feed.sourceStream.url) != ManifestProtocol.UNKNOWN", cast)
+        native = contents("app/src/main/java/app/grandvisor/cast/NativeComposedCastSession.kt")
+        startup = native.split("if (reserveProgrammeSlot) {")[-1].split("val sizes = castPublishedSourceSizes", 1)[0]
+        self.assertIn("capture.finiteProtectedHlsReplay() != null", startup)
+        self.assertIn("require(!capture.clearOutput)", startup)
+
     def test_paired_protected_startup_qualifies_only_a_fresh_grant_and_retains_on_first_camera_failure(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         cast = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun loadGoogleCastMedia(", 1)[0]

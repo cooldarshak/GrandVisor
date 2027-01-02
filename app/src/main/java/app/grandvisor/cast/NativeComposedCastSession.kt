@@ -335,6 +335,11 @@ internal class NativeComposedCastSession(
                 // Validate the actual initialization, frame geometry and
                 // encrypted track before exposing a reserved Cast atlas.
                 require(!capture.clearOutput) { "A reserved protected programme requires CBCS media" }
+                if (ManifestProtocol.HLS in snapshot.actualManifests.values) {
+                    require(!live && capture.finiteProtectedHlsReplay() != null) {
+                        "A reserved HLS programme requires a verified finite playlist and programme clock"
+                    }
+                }
                 val scene = ProtectedHevcSceneGeometry.fromWindow(window, feeds = 1, clearOutput = false)
                 require(scene.geometry.atlasColumns * scene.geometry.atlasRows == encodedSlotCount)
             }
