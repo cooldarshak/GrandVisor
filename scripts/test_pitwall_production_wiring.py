@@ -4024,8 +4024,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)", session)
         self.assertIn("CameraReadPolicy.hasMeasuredUpgrade(current,target", session)
         preparation = state.split("private fun preparePublishedWindows(", 1)[1]
-        self.assertIn("CameraReadPolicy.quality(settings.videoQualityForFeed(label)", preparation)
-        self.assertIn("incoming.racingNumber != null && !incoming.isDefault,settings.hasQualityOverride(label)", preparation)
+        self.assertIn("effectiveFeedQuality(label, incoming.racingNumber != null && !incoming.isDefault)", preparation)
+        quality = state.split("private fun effectiveFeedQuality(", 1)[1].split("private fun a13Promote(", 1)[0]
+        self.assertIn("CameraReadPolicy.quality(settings.videoQualityForFeed(label), onboard, settings.hasQualityOverride(label))",
+                      " ".join(quality.split()))
+        self.assertIn("a13Limit <= 0 || !onboard", quality)
+        self.assertIn("it.audible && it.feed.sourceStream.profileLabel == label", quality)
 
     def test_a11_paired_quality_resize_requires_negotiated_adaptation_and_programme_continuity(self):
         base = "app/src/main/java/app/grandvisor/"
