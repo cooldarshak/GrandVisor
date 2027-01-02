@@ -14,7 +14,7 @@ class RouteEvidence(unittest.TestCase):
                      steps=[dict(step=phase, status="OBSERVED") for phase in steps])
         picks = [dict(controller="PICKER", coldCamera=True, missing="MASTER", history="UNSEEN_IN_EPOCH",
                       prepMs=0, category="FRESH_NETWORK", verified=True, steady=True, qualification="VERIFIED",
-                      motionMs=699, withPreparationMs=699) for _ in range(10)]
+                      motionMs=699, withPreparationMs=699, motionClock="CHOICE_TO_CONFIRMED_MOTION") for _ in range(10)]
         if bad:
             picks[-1]["motionMs"] = picks[-1]["withPreparationMs"] = 700
         run = dict(**output, run=serial, mode="OBSERVE", picks=picks)
@@ -44,6 +44,18 @@ class RouteEvidence(unittest.TestCase):
             path = Path(work) / "sample"
             path.write_text(self.session(include_clock=False))
             self.assertFalse(any(r["allObservedColdUnder700"] for r in summarize([path])["cells"]))
+
+    def test_timing_requires_the_clock_for_the_controller(self):
+        with TemporaryDirectory() as work:
+            path = Path(work) / "sample"
+            wrong = self.session().replace("CHOICE_TO_CONFIRMED_MOTION", "DETECTION_TO_CONFIRMED_MOTION")
+            path.write_text(wrong)
+            picker = next(row for row in summarize([path])["cells"] if row["controller"] == "PICKER")
+            self.assertEqual(10, picker["cold"]["attempts"])
+            self.assertEqual(0, picker["cold"]["moving"])
+            path.write_text(wrong.replace('"PICKER"', '"DIRECTOR"'))
+            director = next(row for row in summarize([path])["cells"] if row["controller"] == "DIRECTOR")
+            self.assertEqual(10, director["cold"]["moving"])
 
     def test_owner_probes_cannot_count_as_natural_picker(self):
         with TemporaryDirectory() as work:

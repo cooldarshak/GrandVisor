@@ -2279,7 +2279,6 @@ class PitwallReceiverActivity : ComponentActivity() {
         // A matching timestamp alone does not bind the staged resources to
         // this candidate manifest, programme track and exact clock origin.
         if (!cache.matchesCut(plan, ready.manifest, originUs, cut, programme)) return false
-        val bytes = cache.sealCut(plan) ?: return false
         val original = incumbentSource.itemClip(current.getMediaItemAt(0))
         val candidateSource = ReceiverProgrammeWindows.Source(ready.preflight.source, cut.newWindowStartUs, queued = true)
         val source = requireNotNull(receiverSourceAllocations).source(candidateSource,
@@ -2292,6 +2291,10 @@ class PitwallReceiverActivity : ComponentActivity() {
             remainingUs > 0L && DefaultNetworkEpoch.snapshot() == rollback.network &&
                 trace.cutPcmLeadUs(nowNs, remainingUs * 1_000L)?.let { it < remainingUs } == true
         } ?: return false
+        val bytes = cache.sealCut(plan) ?: run {
+            incumbentSource.discardUnpostedEndCut(incumbentCut)
+            return false
+        }
         val queue = QueuedReplayCut(request, body, continuation, original, rollback, candidateSource, incumbentCut, cut,
             Math.addExact(ready.startUs, cut.newWindowStartUs), originUs, expectedAudio,
             videoDecoderSerial, android.os.SystemClock.elapsedRealtime())

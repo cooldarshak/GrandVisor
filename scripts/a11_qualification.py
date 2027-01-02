@@ -60,7 +60,9 @@ def evaluate(source):
                          row.get("verified") is True and row.get("qualification") == "VERIFIED")
             value = row.get("withPreparationMs")
             elapsed = row.get("motionMs")
-            proven = qualified and ms(value) and ms(elapsed) and value >= elapsed
+            clock = ("CHOICE_TO_CONFIRMED_MOTION" if controller == "PICKER"
+                     else "DETECTION_TO_CONFIRMED_MOTION")
+            proven = qualified and row.get("motionClock") == clock and ms(value) and ms(elapsed) and value >= elapsed
             grouped[controller].append((cold, value if proven else None))
     return cell, grouped
 

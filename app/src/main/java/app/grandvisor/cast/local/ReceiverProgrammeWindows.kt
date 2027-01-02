@@ -83,6 +83,11 @@ internal object ReceiverProgrammeWindows {
             return cut.takeIf { proposedCut.compareAndSet(null, it) }
         }
 
+        /** Only for a cut that has never been passed to replaceMediaItem. */
+        fun discardUnpostedEndCut(cut: Cut) {
+            if (proposedCut.compareAndSet(cut, null)) cut.cancel()
+        }
+
         /** replaceMediaItem queues this call on the playback looper. The
          * original period must still own the cut when Media3 applies it. */
         override fun updateMediaItem(mediaItem: MediaItem) {

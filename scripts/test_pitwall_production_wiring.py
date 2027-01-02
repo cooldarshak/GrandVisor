@@ -3332,7 +3332,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("stagedMotion == firstPlan", receiver)
         self.assertIn("cache.coversCut(queuedPlan) &&", receiver)
         self.assertIn("retainedGrant?.coversContinuation(request) == true", receiver)
-        self.assertIn("cache.sealCut(plan) ?: return false", receiver)
+        self.assertIn("cache.sealCut(plan) ?: run {", receiver)
         self.assertIn("programme != null && sameQueuedProgramme(candidateMetadata, continuation.owner, programme)", receiver)
         cache = contents(base + "ReceiverReplayStartup.kt")
         self.assertIn("cut.programmeTimeUs - originUs", cache)
@@ -5237,6 +5237,16 @@ class ProductionWiringTests(unittest.TestCase):
                         cut.index("promoteSuppressedReservedCamera(replacement)"))
         self.assertIn("InstalledClearTileBinding.suppressedReservedProgramme", cut)
         self.assertIn("request.retireUnstagedProtectedEdit()", cut)
+
+    def test_paired_camera_reserves_incumbent_before_sealing_prepared_resources(self):
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        cut = receiver.split("private fun queueReplayCut(", 1)[1].split("private fun isProgrammeSelected", 1)[0]
+        self.assertLess(cut.index("incumbentSource.prepareEndCut"), cut.index("cache.sealCut"))
+        self.assertIn("incumbentSource.discardUnpostedEndCut(incumbentCut)",
+                      cut.split("cache.sealCut", 1)[1].split("val queue", 1)[0])
+        source = contents("app/src/main/java/app/grandvisor/cast/local/ReceiverProgrammeWindows.kt")
+        self.assertIn("if (proposedCut.compareAndSet(cut, null)) cut.cancel()", source)
+        self.assertLess(cut.index("cache.sealCut"), cut.index("current.addMediaSource"))
 
     def test_first_reserved_protected_camera_uses_contiguous_cut_and_waits_for_draw(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
