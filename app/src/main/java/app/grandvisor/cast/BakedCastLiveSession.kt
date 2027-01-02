@@ -58,6 +58,8 @@ internal class BakedCastLiveSession(
     private var publishedVideoStartUs: Long? = null
     private var presentationHandoff: String? = null
     private var captureGeneration = 0L
+    // A relay switch changes the cache owner without restarting the encoder.
+    private val a13Generation = java.util.concurrent.atomic.AtomicLong()
     private var lastPublicationNs = 0L
     @Volatile var receiverRendering = false
     @Volatile private var receiverBuffering = false
@@ -71,6 +73,14 @@ internal class BakedCastLiveSession(
     @Synchronized fun producerPressure(nowMs: Long, userPlaying: Boolean): BakedProducerPressure.State =
         if (stopped) BakedProducerPressure.State.RUN else pressure.update(nowMs, pending.pressureHigh(), pending.pressureLow(), userPlaying)
     fun updateReceiverBuffering(buffering: Boolean) { receiverBuffering = buffering }
+    /** Sender-side replay reads only. Publication cannot establish camera motion on the TV. */
+    @Synchronized internal fun a13CaptureEpoch(): Long? =
+        a13Generation.get().takeIf { acceptingCapture() && presentationHandoff == null && playable && receiverRendering }
+
+    @Synchronized internal fun a13HasReserve(): Boolean =
+        a13CaptureEpoch() != null && BakedCaptureDemand.canWarmReplay(
+            receiverBuffering, pending.pressureLow(), System.nanoTime() - lastPublicationNs)
+
     @Synchronized fun receiverNeedsCapture(): Boolean =
         acceptingCapture() && BakedCaptureDemand.urgent(receiverRendering, receiverBuffering, pending.pressureHigh())
     @Synchronized fun health(): String {
@@ -100,6 +110,7 @@ internal class BakedCastLiveSession(
     @Synchronized fun holdCaptureForPresentation(ticket: String): Boolean {
         if (stopped || captureRetiring || presentationHandoff != null) return false
         captureGeneration++
+        a13Generation.incrementAndGet()
         presentationHandoff = ticket
         return true
     }
@@ -122,7 +133,7 @@ internal class BakedCastLiveSession(
     }
 
     fun adoptReceiver(candidate: ComposedCmafRelay): ComposedCmafRelay? =
-        if (acceptingCapture()) hls.adoptReceiver(candidate) else null
+        if (acceptingCapture()) hls.adoptReceiver(candidate)?.also { a13Generation.incrementAndGet() } else null
 
     fun abandonReceiver(candidate: ComposedCmafRelay) {
         if (hls.abandonReceiver(candidate)) candidate.close()

@@ -71,6 +71,47 @@ internal class F1ArchiveFeedCapture(
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
 
+    private val preparationFactory by lazy {
+        dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
+            app.grandvisor.PlanRMediaTransport.factory(userAgent,
+                mapOf("ascendontoken" to ascendon, "entitlementtoken" to entitlement)),
+            app.grandvisor.OriginRecoveryPriority.PREPARATION)
+    }
+
+    internal fun stopProtectedA13(token: Any) { rollingSources?.stopA13(token) }
+    internal fun protectedA13Bytes(token: Any): Long = rollingSources?.a13Bytes(token) ?: 0L
+
+    // Keep probe state out of the installed producer. Only the authorized
+    // history is shared, never the compositor, license or decoder.
+    internal suspend fun warmProtectedA13(feed: F1DashFeedCapture.Feed, positionMs: Long, token: Any,
+                                           current: () -> Boolean): Int? {
+        val history = rollingSources ?: return null
+        if (positionMs < 0 || protection != "CBCS" || !current() ||
+            !feed.manifestUrl.startsWith("https://", ignoreCase = true)) return null
+        val memory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            nativeContext?.let { NativeStitchingDeviceBudget.sample(it) }?.takeUnless {
+                it.lowRam || it.lowMemory || NativeStitchingDeviceBudget.observePressure(it)
+            }
+        } ?: return null
+        if (!current()) return null
+        val lease = SpeculativeMemoryAdmission.process.tryReserve(6L * 1024 * 1024,
+            SpeculativeMemoryAdmission.limit(memory)) ?: return null
+        return lease.use {
+            when (ManifestProtocol.fromUrl(feed.manifestUrl)) {
+                ManifestProtocol.DASH -> {
+                    val probe = F1DashFeedCapture("", "", "", dataSourceFactory = preparationFactory,
+                        rollingAuthority = rollingAuthority, rollingSources = history)
+                    try { probe.warmProtectedA13(feed, positionMs, token, current) } finally { probe.reset() }
+                }
+                ManifestProtocol.HLS -> {
+                    val probe = F1HlsFeedCapture(preparationFactory, rollingAuthority = rollingAuthority, rollingSources = history)
+                    try { probe.warmProtectedA13(feed, positionMs, token, current) } finally { probe.reset() }
+                }
+                else -> null
+            }
+        }
+    }
+
     fun inheritRollingSources(previous: F1ArchiveFeedCapture, manifests: Set<String>? = null) {
         if (!rollingAuthority.matches(previous.rollingAuthority)) return
         previous.rollingSources?.let { rollingSources?.inherit(it, manifests) }

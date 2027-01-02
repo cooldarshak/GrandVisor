@@ -24,6 +24,14 @@ internal fun A12Controls(app:AppState) {
     var single by rememberSaveable { mutableStateOf<String?>(null) }
     var storage by rememberSaveable { mutableStateOf("") }
     var results by rememberSaveable { mutableStateOf(false) }
+    if (!app.a12Running && !app.a12Busy && !app.cameraSuiteRunning) {
+        PlayerSecondaryButton("Run A13 automatic test at 29:00") {
+            results=false
+            visible=true
+            app.startA12(a13 = true)
+        }
+        Text("The replay jumps to 29:00 on the active device. Leave it playing while the camera cache is tested. Diagnostics are recorded locally.",style=UiType.footnote)
+    }
     PlayerSecondaryButton(if (visible) "Hide camera experiments" else "Camera timing · A12 experiments") {
         visible=!visible
     }

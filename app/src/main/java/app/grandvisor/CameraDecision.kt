@@ -107,6 +107,10 @@ internal class CameraDecision(
     inner class Request(val content:Long, val epoch:Long, val signal:Long, val priority:Int, val id:Long, val deadline:Long,
                         val requiredMask:Long, val route:CameraPlaybackOwner,
                         val nativeActive:Boolean = false, val layoutOnly:Boolean = false) {
+        // A completed watch can also mean retirement. Only a matched pair
+        // of advancing local frames permits a post-motion quality change.
+        @Volatile var matchedLocalFrames = false
+            private set
         @Volatile private var committed=false
         private var observedRevision = -1L
         private var stagedNs = 0L
@@ -121,7 +125,11 @@ internal class CameraDecision(
             if (!current() || !committed || firstNs<signal || secondNs<=firstNs || secondNs>System.nanoTime())
                 return@synchronized false
             val result=transition(6,id,epoch,body=longArrayOf(firstNs,secondNs,requiredMask,0,0))
-            if (result==0) { freeze(this@Request); clearActive(this@Request) }
+            if (result==0) {
+                matchedLocalFrames = true
+                freeze(this@Request)
+                clearActive(this@Request)
+            }
             result==0
         }
 

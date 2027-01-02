@@ -42,6 +42,8 @@ internal enum class OnboardMetric(val label: String, val description: String) {
     SECTORS("Sector colours", "Shows the three sector timing indicators and personal/session best colours."),
 }
 
+internal val AppState.a13CacheEnabled: Boolean get() = settings.a13CacheEnabled
+
 /** Choices that live one level down, in Settings, and survive restarts. */
 enum class AppAppearance(val label: String) {
     DARK("Dark"), LIGHT("Light")
@@ -260,6 +262,12 @@ class Settings(context: Context) {
     internal fun updateCameraLevel(value: CameraLevel) {
         storedCameraLevel = value
         prefs.edit().putString("cameraPreparation",value.name).apply()
+    }
+    internal var a13CacheEnabled by mutableStateOf(prefs.getBoolean("a13CacheEnabled", false))
+        private set
+    internal fun updateA13Cache(value: Boolean) {
+        a13CacheEnabled = value
+        prefs.edit().putBoolean("a13CacheEnabled", value).apply()
     }
     var predictCameras by mutableStateOf(prefs.getBoolean("cameraPrediction",true))
         private set

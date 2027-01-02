@@ -48,6 +48,7 @@ internal class RollingSourceHistory(
         val entries: Map<Key, Entry>,
         val bytes: Long,
         private val reservation: Reservation,
+        val a13: Any? = null,
     ) : AutoCloseable {
         private var owners = 1
         @Synchronized fun retain(): Window {
@@ -65,7 +66,7 @@ internal class RollingSourceHistory(
                 Entry(entry.lease.retain(), entry.initId, entry.expiresAtMs)
             }
             return Window(network, subset.values.maxOf { it.expiresAtMs }, subset,
-                subset.values.sumOf { it.lease.size.toLong() }, reservation.retain())
+                subset.values.sumOf { it.lease.size.toLong() }, reservation.retain(), a13)
         }
 
         override fun close() {
@@ -148,15 +149,69 @@ internal class RollingSourceHistory(
         }
     }
 
+    @Synchronized fun hasA13(token: Any, key: Key, initId: String): Boolean =
+        windows.keys.any { it.a13 === token && it.network == network() &&
+            it.entries[key]?.let { entry -> entry.initId == initId && entry.expiresAtMs > now() } == true }
+
+    @Synchronized fun a13Bytes(token: Any): Long =
+        windows.keys.filter { it.a13 === token && it.network == network() && it.expiresAtMs > now() }.sumOf { it.bytes }
+
+    fun stopA13(token: Any) = retireA13(token) { true }
+
+    // Use the three indexed starts, including short final segments and
+    // variable-duration DASH/HLS parents. Never compare clocks across feeds.
+    fun advanceA13(token: Any, manifest: String, starts: Set<Long>) =
+        retireA13(token) { key -> key.manifest == manifest && key.startUs !in starts }
+
+    private fun retireA13(token: Any, stale: (Key) -> Boolean) {
+        val retired = synchronized(this) {
+            windows.keys.filter { window ->
+                window.a13 === token && (window.network != network() || window.entries.keys.any(stale))
+            }.also { old -> old.forEach { windows.remove(it)?.cancel(false) } }
+        }
+        retired.forEach(Window::close)
+    }
+
+    // Exact encrypted responses only. A successor must still verify the init
+    // identity, protection metadata and every sample through normal capture.
+    fun publishA13(token: Any, key: Key, body: Body, epoch: DefaultNetworkEpochReducer.Snapshot, init: ByteArray) {
+        if (!epoch.known || epoch != network() || key.durationUs <= 0 || body.initId.isEmpty() ||
+            body.bytes.isEmpty() || body.bytes.size > MAX_BYTES || body.expiresAtMs <= now()) return
+        if (initializationId(init) != body.initId) return
+        // This parser validates the actual CBCS sample layout and erases
+        // temporary sample/IV copies. Nothing is decrypted or persisted.
+        ProtectedHevcCmafSampleExtractor.forEachSample(init, body.bytes, setOf(0)) { _, _ -> }
+        val size = body.bytes.size.toLong()
+        val reservation = reserve(size) ?: return
+        val expiry = minOf(body.expiresAtMs, now() + 15_000L)
+        val lease = try { HeapFragmentLease.take(body.bytes.copyOf()) }
+            catch (t: Throwable) { reservation.close(); throw t }
+        val window = Window(epoch, expiry, mapOf(key to Entry(lease, body.initId, expiry)),
+            size, Reservation(reservation), token)
+        if (!install(window)) window.close()
+    }
+
     private fun install(next: Window): Boolean {
         val retired = synchronized(this) {
             if (closed || next in windows || next.network != network() || next.expiresAtMs <= now()) return false
             val replacements = windows.keys.filter {
-                it.network != next.network || it.entries.keys == next.entries.keys
+                it.network != next.network || it.expiresAtMs <= now() ||
+                    it.entries.keys == next.entries.keys && (next.a13 == null || it.a13 != null)
             }.toMutableList()
             val survivors = windows.keys.filterNot(replacements::contains).toMutableList()
-            while (survivors.size >= 2 || survivors.sumOf { it.bytes } + next.bytes > MAX_BYTES) {
-                replacements.add(survivors.removeAt(0))
+            if (next.a13 != null) {
+                // Speculation never displaces a programme group.
+                if (survivors.filter { it.a13 != null }.sumOf { it.bytes } + next.bytes > A13_BYTES ||
+                    survivors.count { it.a13 != null } >= 72 ||
+                    survivors.any { it.entries.keys.any(next.entries::containsKey) }) return false
+            } else {
+                while (survivors.count { it.a13 == null } >= 2 ||
+                    survivors.filter { it.a13 == null }.sumOf { it.bytes } + next.bytes > MAX_BYTES) {
+                    val victim = if (survivors.count { it.a13 == null } >= 2)
+                        survivors.first { it.a13 == null } else survivors.firstOrNull { it.a13 != null } ?: survivors.first()
+                    replacements.add(victim)
+                    survivors.remove(victim)
+                }
             }
             replacements.forEach { windows.remove(it)?.cancel(false) }
             windows[next] = retirement.schedule({
@@ -188,6 +243,7 @@ internal class RollingSourceHistory(
             })
 
         private const val MAX_AGE_MS = 3_200L
+        private const val A13_BYTES = 96L * 1024 * 1024
         private const val MAX_BYTES = 8L * 1024 * 1024
         private val retirement by lazy {
             ScheduledThreadPoolExecutor(1) { task ->

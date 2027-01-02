@@ -365,8 +365,9 @@ class AppState(
                         after = frame.latchNs
                         val pts = prior
                         if (pts != null && frame.ptsUs > pts) {
-                            if (request.finishRevision(revision, remote = false, observedNs = submitted.swapNs) &&
-                                DiagnosticLogs.recording && request.route == CameraPlaybackOwner.PROTECTED_ATLAS &&
+                            val matched = request.finishRevision(revision, remote = false, observedNs = submitted.swapNs)
+                            if (matched) a13ProductionMotion(request)
+                            if (matched && DiagnosticLogs.recording && request.route == CameraPlaybackOwner.PROTECTED_ATLAS &&
                                 request.requiredMask != 0L) {
                                 val before = binding.programmeBefore
                                 val after = protectedCompositionAudioMaster?.feed?.planA31Endpoint()
@@ -411,7 +412,11 @@ class AppState(
             return
         }
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            try { kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) { watch.await() } }
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(localCameraReceiptTimeoutMs) { watch.await() }
+                if (request.matchedLocalFrames && installedAtlasFor(host) === atlas)
+                    a13ProductionMotion(request)
+            }
             finally {
                 correlation.retireCameraWatch(watch)
                 clearBinding()
@@ -6442,7 +6447,7 @@ class AppState(
         val streams = selected.map { it.feed.sourceStream } + extra.map { it.offer }
         fun sourceQualities() = selected.map(::qualityFor) + extra.map {
             val label = it.offer.profileLabel
-            CameraReadPolicy.quality(settings.videoQualityForFeed(label),true,settings.hasQualityOverride(label))
+            effectiveFeedQuality(label, true)
         }
         val selectedQualities = sourceQualities()
         val qualityCommentary = settings.commentary
@@ -10993,6 +10998,183 @@ class AppState(
                 speed, resident, queued, active.recentCameraReadMs(), MediaOriginRecovery.programmeReads.get())) now else later
     }
 
+    private var a13ReadyCount = 0
+    private var a13WarmOwner: Any? = null
+    private var a13Rungs = emptyMap<String, Int>()
+    private fun a13WarmHeight(label: String): Int? = a13Rungs[label]
+
+    // Follow the programme's actual HLS boundaries, including variable-length
+    // parents. Each camera/parent gets one speculative attempt per window so
+    // pressure eviction never triggers an unbounded refill loop.
+    private fun startA13Warm(drivers: List<Channel>, limit: Int): Job = scope.launch {
+        warmA13Clear(drivers, limit, null)
+    }
+
+    private suspend fun warmA13Relay(main: Tile, selected: List<Channel>) {
+        if (castRelay?.programmeLabel != main.feed.sourceStream.profileLabel) return
+        warmA13Clear(selected, selected.size, main)
+    }
+
+    private suspend fun warmA13Clear(drivers: List<Channel>, limit: Int, remote: Tile?) {
+        val requested = drivers.distinct().take(limit.coerceAtLeast(0))
+        while (true) {
+            kotlinx.coroutines.delay(150L)
+            val relay = if (remote == null) null else castRelay ?: return
+            if (remote != null && (remote !in tiles || !remote.audible || !castPlaybackHandedOff ||
+                    relay?.programmeLabel != remote.feed.sourceStream.profileLabel)) return
+            val content = remote?.contentId ?: protectedCompositionHost?.contentId ?: continue
+            val owner = remote?.feed ?: runningClearProgramme(content, allowDirectorOutput = true) ?: continue
+            val graph = (relay?.session ?: owner.archiveVideoGraph)?.takeIf { it.adaptiveVideoEligible } ?: continue
+            val peer = receiverIdentity()
+            val timing = castTimingEpoch
+            val load = if (localChosen) localLoadId else googleLoadId
+            val session = sessions[content] ?: continue
+            val principal = api
+            val token = principal.ascendon ?: continue
+            val entitlement = principal.entitlement ?: continue
+            val agent = userAgent
+            val permission = playOfferEpoch.ticket()
+            val clock = hudClockEpoch
+            val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: continue
+            val transport = PlanRMediaTransport.metadataCacheScope() ?: continue
+            val cache = finiteArchiveMetadataReuse.scope(agent, token, entitlement)
+            if (!cache.snapshotsEnabled()) continue
+            val ticket = cache.fragmentTicket() ?: continue
+            val player = if (relay == null) owner.player else null
+            val output = if (relay == null) owner.preparedArchiveOutputEpoch() ?: continue else null
+            val baked = bakedCastSession.takeIf { castingActive }
+            val captureEpoch = baked?.a13CaptureEpoch()
+            if (relay == null && castingActive && captureEpoch == null) continue
+            val feeds = requested.mapNotNull { driver ->
+                if (driver.racingNumber == null || isPlaying(content, driver)) return@mapNotNull null
+                val stream = runCatching { session.channelStream(driver, content) }.getOrNull() ?: return@mapNotNull null
+                val url = stream.authorizedHlsCandidateUrl ?: stream.url
+                if (stream.licenseUrl != null || stream.profileGroup != owner.sourceStream.profileGroup ||
+                    ManifestProtocol.fromUrl(url) != ManifestProtocol.HLS || Uri.parse(url).scheme != "https")
+                    return@mapNotNull null
+                F1DashFeedCapture.Feed(stream.profileLabel, url, 1080, stream.hlsAlternatives?.forSource(stream,url).orEmpty())
+            }.distinctBy { it.label }
+            val generation = Any()
+            a13WarmOwner = generation
+            val heights = mutableMapOf<String, Int>()
+            val attempted = mutableSetOf<Pair<String, Long>>()
+            fun authorizedRead() = (relay != null || castingActive == (baked != null)) &&
+                (baked == null || bakedCastSession === baked && baked.a13CaptureEpoch() == captureEpoch) &&
+                playOfferEpoch.owns(permission) && network == DefaultNetworkEpoch.snapshot() &&
+                ticket == cache.fragmentTicket() && transport == PlanRMediaTransport.metadataCacheScope() &&
+                principal === api && principal.entitlement == entitlement && principal.ascendon == token &&
+                principal.hasMultiview && auth == AuthState.SIGNED_IN && clock == hudClockEpoch &&
+                !benchmarkSeekPending && sessions[content] === session && playing && !isLive &&
+                (if (relay != null) castPlaybackHandedOff && castRelay === relay && timing == castTimingEpoch &&
+                    peer != null && peer === receiverIdentity() && load == (if (localChosen) localLoadId else googleLoadId)
+                else !castPlaybackHandedOff && !castBusy && protectedCompositionHost?.feed === owner && owner.archiveVideoGraph === graph)
+            fun valid() = authorizedRead() && (relay != null || owner.preparedArchiveOutputEpoch() == output)
+            fun spare() = baked?.a13HasReserve() != false && MediaOriginRecovery.programmeReads.get() == 0 &&
+                (if (relay != null) !castRemoteBuffering && castSceneConfirmed && !castBusy && !graph.programmeRecovering()
+                 else !owner.recoveringProgramme && !owner.buffering) &&
+                archiveWorkThermalStatus in 0..2 && thermal < 4 && !avcRetentionUnderPressure
+            var lastReport = ""
+            try {
+                while (valid()) {
+                    val position = player?.currentPosition ?: castFramePositionMs
+                    val here = graph.catchUpMediaWindow(position) ?: break
+                    val after = graph.catchUpMediaWindow(here.positionMs + (here.durationUs + 999L) / 1000L)
+                    val before = graph.catchUpMediaWindow(here.positionMs - 1L)
+                    val windows = listOfNotNull(here, after, before).distinctBy { it.programmeStartUs }
+                    val starts = windows.mapTo(mutableSetOf()) { it.programmeStartUs }
+                    attempted.removeAll { it.second !in starts }
+                    fun ready(feed: F1DashFeedCapture.Feed, window: app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow): Boolean {
+                        val height = heights[feed.label] ?: return false
+                        return cache.pickerSupply(mapOf(feed.label to (feed.manifestUrl to height)), transport,
+                            System.nanoTime(), window.programmeStartUs, window.durationUs, null)?.singleOrNull() ==
+                            app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply.RESIDENT
+                    }
+                    val (bytes, covered) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        cache.retainA13(generation, starts) to
+                            windows.associateWith { window -> feeds.filter { ready(it, window) } }
+                    }
+                    if (!valid()) break
+                    a13ReadyCount = covered.getValue(here).size
+                    a13Rungs = heights.toMap()
+                    val report = "parentUs=${here.programmeStartUs} requested=${requested.size} eligible=${feeds.size} " +
+                        "ready=$a13ReadyCount previous=${covered[before]?.size ?: 0} next=${covered[after]?.size ?: 0} " +
+                        "speculativeBytes=$bytes capBytes=${cache.pickerBudget()}"
+                    if (report != lastReport && DiagnosticLogs.recording) {
+                        android.util.Log.i("PitwallPlanT", "A13_WINDOW $report")
+                        lastReport = report
+                    }
+                    val lanes = if (player == null) {
+                        if (spare() && playbackSpeed == 1f && (if (localChosen)
+                            pairedAdvancing(android.os.SystemClock.elapsedRealtime()) &&
+                                (pairedPlaybackClock(load)?.bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+                            else googleHasPlayed)) 1 else 0
+                    } else CameraDemand.parallelLimit(player.totalBufferedDuration, MediaOriginRecovery.programmeReads.get(),
+                        MediaOriginRecovery.preparationReads.get(), isTv, !spare()).coerceAtMost(2)
+                    if (lanes == 0 || player != null && (!player.isPlaying || player.playbackParameters.speed != 1f ||
+                        owner.activeVideoDecoderCount != 1 ||
+                        !owner.programmeAudioReady(mutedAll) || observedActiveVideoDecoders != 1) || picker != null ||
+                        pickerAdmission?.isActive == true || qualityRestartPending || pickerLowRam) {
+                        kotlinx.coroutines.delay(250L)
+                        continue
+                    }
+                    val work = windows.asSequence().flatMap { window ->
+                        feeds.asSequence().filter { it !in covered.getValue(window) &&
+                            (it.label to window.programmeStartUs) !in attempted }.map { it to window }
+                    }.take(lanes).toList()
+                    if (work.isEmpty()) {
+                        kotlinx.coroutines.delay(250L)
+                        continue
+                    }
+                    coroutineScope {
+                        for ((feed, window) in work) launch {
+                            attempted += feed.label to window.programmeStartUs
+                            val (warm, receipt) = cache.withWarmReceipt()
+                            val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress().apply { a13Owner = generation }
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        val job = coroutineContext[Job] ?: return@withContext
+                                        val sample = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@withContext
+                                        if (sample.lowRam || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(sample))
+                                            return@withContext
+                                        val lease = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
+                                            2L * PickerWarmSelectionPolicy.videoLimit(1080),
+                                            app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(sample)) ?: return@withContext
+                                        lease.use {
+                                            val factory = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(agent,
+                                                mapOf("ascendontoken" to token, "entitlementtoken" to entitlement)),
+                                                OriginRecoveryPriority.PREPARATION)
+                                            val capture = app.grandvisor.tiled.F1HlsFeedCapture(factory, finiteReuse = warm,
+                                                speculativeMetadata = true)
+                                            try {
+                                                capture.warmMetadata(feed, position, 1080, window, progress, sharedCamera = true) {
+                                                    job.isActive && receipt.isCurrent() && spare() && authorizedRead()
+                                                }
+                                            } finally { capture.reset() }
+                                        }
+                                    }
+                                }
+                                if (valid()) progress.sharedHeight?.let { heights[feed.label] = it }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                    "A13_WARM declined=${error.javaClass.simpleName}")
+                            } finally { receipt.retireReads() }
+                        }
+                    }
+                }
+            } finally {
+                cache.retainA13(generation, emptySet())
+                if (a13WarmOwner === generation) {
+                    a13WarmOwner = null
+                    a13Rungs = emptyMap()
+                    a13ReadyCount = 0
+                }
+            }
+        }
+    }
+
     /** Reuse the current offer only. A press may start the same bounded
      * request the click would have made, never a PLAY call or decoder. */
     private fun warmPickedMetadata(sheet: FeedPicker, allowDiagnosticWarm:Boolean=false, pending: Channel?=null,
@@ -12010,10 +12192,115 @@ class AppState(
         }
     }
 
+    private var a13Limit = 0
+    private var a13Job: kotlinx.coroutines.Job? = null
+    private var a13Owner: Tile? = null
+
+    private fun stopA13() {
+        a13Job?.cancel()
+        a13Job = null
+        a13Owner = null
+        a13ReadyCount = 0
+        a13Rungs = emptyMap()
+        a13Limit = 0
+        a13ResetQuality()
+    }
+
+    private suspend fun warmA13Protected(main: Tile, roster: List<Channel>) {
+        while (a13Owner === main && main in tiles) {
+            kotlinx.coroutines.delay(250)
+            val capture = playbackWork.capture as? F1ArchiveFeedCapture ?: continue
+            val session = sessions[main.contentId] ?: continue
+            val permission = playOfferEpoch.ticket()
+            val network = DefaultNetworkEpoch.snapshot()
+            val epoch = hudClockEpoch
+            val token = Any()
+            val heights = mutableMapOf<String, Int>()
+            fun current() = a13Owner === main && playOfferEpoch.owns(permission) &&
+                auth == AuthState.SIGNED_IN && playbackWork.capture === capture &&
+                epoch == hudClockEpoch && network == DefaultNetworkEpoch.snapshot() &&
+                !benchmarkSeekPending && playing && !castPlaybackHandedOff && !isLive
+            try {
+                while (current()) {
+                    val position = protectedCompositionHost?.feed?.playerOrNull?.currentPosition ?: break
+                    if (position < 0) break
+                    val ready = mutableSetOf<String>()
+                    for (driver in roster) {
+                        if (!current() || archiveCompositionStarting || busy || picker != null ||
+                            MediaOriginRecovery.programmeReads.get() > 0 || protectedCompositionHost?.feed?.recoveringProgramme == true) break
+                        if (isPlaying(main.contentId, driver)) continue
+                        val stream = runCatching { session.channelStream(driver, main.contentId) }.getOrNull() ?: continue
+                        if (Uri.parse(stream.url).scheme != "https") continue
+                        val feed = F1DashFeedCapture.Feed(stream.profileLabel, stream.url, 270)
+                        try {
+                            val height = capture.warmProtectedA13(feed, position, token, ::current) ?: continue
+                            if (!current()) break
+                            heights[feed.label] = height
+                            ready.add(feed.label)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                                "A13_PROTECTED declined=${failure.javaClass.simpleName}")
+                        }
+                    }
+                    if (!current()) break
+                    a13ReadyCount = ready.size
+                    a13Rungs = heights.toMap()
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                        "A13_PROTECTED ready=${ready.size} bytes=${capture.protectedA13Bytes(token)}")
+                    kotlinx.coroutines.delay(1000)
+                }
+            } finally {
+                capture.stopProtectedA13(token)
+            }
+        }
+    }
+
+    private fun armA13(main: Tile, roster: List<Channel>, limit: Int) {
+        stopA13()
+        if (limit == 0) return
+        a13Owner = main
+        a13Limit = limit
+        a13KeepCurrentQuality()
+        a13Job = if (isLive || replayManifestOwner() || castPlaybackHandedOff) {
+            scope.launch {
+                val selected = roster.take(limit)
+                if (!isLive && nativeComposedCast != null && castPlaybackHandedOff)
+                    return@launch warmA13Paired(main, selected)
+                if (!isLive && castPlaybackHandedOff && castRelay != null)
+                    return@launch warmA13Relay(main, selected)
+                if (!isLive && !castPlaybackHandedOff && replayManifestOwner())
+                    return@launch warmA13Protected(main, selected)
+                while (main in tiles && a13Owner === main) {
+                    if (playing && !benchmarkSeekPending) preparePublishedWindows(main, selected, hudClockEpoch)
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
+        } else startA13Warm(roster, limit)
+    }
+
+    private fun updateA13() {
+        if (cameraSuiteRunning || a12Running) return
+        val main = if (a13CacheEnabled && playing && settings.decoderMode == DecoderMode.SINGLE &&
+            api.hasMultiview && !inPip) tiles.firstOrNull { it.channel.hasBroadcastGraphics && it.audible } else null
+        if (main === a13Owner && (main == null || a13Job?.isActive == true)) return
+        if (main == null) {
+            stopA13()
+            return
+        }
+        val roster = channelsFor(main).filter { it.racingNumber != null }.distinctBy { it.racingNumber }
+        armA13(main, roster, roster.size)
+    }
+
     internal fun startA12(single: String?=null, qualification: Boolean=false, resume: Boolean=false, retry: Boolean=false,
                           candidate:CameraCoordinator.Candidate=CameraCoordinator.Candidate.BASELINE,
-                          includeCameraSuite:Boolean=false) {
+                          includeCameraSuite:Boolean=false, a13:Boolean=false) {
         if (a12Busy || cameraSuiteRunning) return
+        if (a13 && (isLive || durationMs in 1L..1_740_000L)) {
+            a12Status = "Choose a replay longer than 29 minutes for A13."
+            return
+        }
         val main = tiles.singleOrNull()?.takeIf { it.audible && it.channel.hasBroadcastGraphics }
         if (main==null || !playing || mutedAll || playbackSpeed!=1f || inPip || !api.hasMultiview ||
             settings.decoderMode!=DecoderMode.SINGLE || layoutMode==LayoutMode.TILE_TEST || picker!=null ||
@@ -12029,7 +12316,8 @@ class AppState(
         a12Running=true
         a12Results=""
         val publication=A12Report.AutoPublication()
-        a12Status="Preparing A12"
+        stopA13()
+        a12Status=if (a13) "Preparing A13" else "Preparing A12"
         cameraSuiteJob=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 if (!DiagnosticLogs.recording) DiagnosticLogs.scopedRecording(context,true)
@@ -12039,7 +12327,7 @@ class AppState(
                 }!=true) { a12Status="Cannot open local diagnostics. Check storage."; return@launch }
                 if (tiles.singleOrNull()!==main) return@launch
                 val playback=A12Playback(main,drivers,publication)
-                playback.execute(single,qualification,resume,retry,candidate,
+                playback.execute(if (a13) "A13" else single,qualification,resume,retry,candidate,
                     includeCameraSuite=includeCameraSuite && single==null && !qualification)
                 playback.resumeNetworkInterrupted()
                 if (!retry) playback.followWithCameraSuite()
@@ -12536,7 +12824,7 @@ class AppState(
                     .put("session",a12Session)
                     .put("qualification",qualification).put("includeCameraSuite",includeCameraSuite)
                     .put("frames",frames).put("attempts",org.json.JSONArray())
-                    .put("plan",org.json.JSONArray(A12Campaign.plan(single,qualification,frames,seed,round,candidate.name).map { it.json() }))
+                    .put("plan",org.json.JSONArray((if (single=="A13") A13Campaign.plan() else A12Campaign.plan(single,qualification,frames,seed,round,candidate.name)).map { it.json() }))
             }
             val variant=CameraCoordinator.Candidate.valueOf(run.getString("candidate"))
             val plan=run.getJSONArray("plan")
@@ -12636,7 +12924,8 @@ class AppState(
                         }
                         try {
                             a12ReadJitterMs=jitter
-                            attempt(trial,row,title)
+                            if (trial.experiment.startsWith("A13.")) rollingTrial(trial,row,title)
+                            else attempt(trial,row,title)
                         } finally {
                             a12ReadJitterMs=0L
                             CameraCoordinator.rollback(cameraGate)
@@ -12685,6 +12974,7 @@ class AppState(
                             stopForControl(control)
                             finished=false
                         }
+                        if (run.optString("single") == "A13") stopA13()
                         val cleared=clean()
                         if (cleared && changedPosition && !output.live && savedClock>=0 &&
                             reason!="USER_CONTROL" && reason!="NETWORK_CHANGED") {
@@ -12845,6 +13135,71 @@ class AppState(
             valid()
         } == true
 
+        private suspend fun rollingTrial(c: A12Case, row: JSONObject, title: String): String {
+            val step = c.experiment.substringAfter('.').toInt()
+            if (!clean()) return "RESET_PENDING"
+            a13ResetQuality()
+            if (step == 11) {
+                stopA13()
+                val destination = if (durationMs > 1_950_000L) 1_920_000L else 1_740_000L
+                if (!setupSeek(destination)) return "SEEK_FAILED"
+            }
+            val limit = A13Campaign.limit(step, drivers.size)
+            if (limit != a13Limit || a13Job?.isActive != true) {
+                armA13(main, drivers, limit)
+                if (limit > 0 && (!output.remote || canDirectBakedOutput() || canDirectPairedAtlas())) {
+                    waitFor(12_000L) { a13ReadyCount >= limit }
+                }
+            }
+            row.put("cacheTarget", limit).put("readyBefore", if (limit > 0) a13ReadyCount else 0)
+            val result = attempt(c, row, title)
+            val canPromote = step != 1 && row.optBoolean("initiated") && valid() &&
+                row.optBoolean("motionReceipt") && !row.has("cameraFailure")
+            if (!canPromote && step != 12) return result
+            if (!waitFor { settled() }) return "PROMOTION_BUSY"
+            val moving = if (canPromote) tiles.filter { it !== main && it.channel in used } else emptyList()
+            val choice = when (step) {
+                7 -> VideoQuality.P540
+                8 -> VideoQuality.P1080
+                else -> null
+            }
+            val upgrades = org.json.JSONArray()
+            row.put("promotions", upgrades)
+            for (tile in moving) {
+                if (!valid() || tile !in tiles) break
+                val label = tile.feed.sourceStream.profileLabel
+                val record = JSONObject().put("driver", tile.channel.racingNumber)
+                    .put("initial", actualSourceRendition(label)?.second)
+                upgrades.put(record)
+                val start = System.nanoTime()
+                if (!a13Promote(tile, choice)) {
+                    record.put("status", "DECLINED")
+                    continue
+                }
+                val target = (choice ?: qualityFor(tile)).targetHeight
+                val confirmed = waitFor(5000L) {
+                    settled() && tile in tiles && actualSourceRendition(label)?.second == target
+                }
+                record.put("target", target).put("confirmed", confirmed)
+                    .put("elapsedMs", (System.nanoTime() - start) / 1_000_000L)
+            }
+            if (step == 12) {
+                val start = System.nanoTime()
+                val samples = org.json.JSONArray()
+                row.put("soak", samples)
+                repeat(60) {
+                    if (!valid() || programmeRecovering()) return "SOAK_INTERRUPTED"
+                    samples.put(JSONObject().put("position", a12Position()).put("ready", a13ReadyCount)
+                        .put("decoders", observedActiveVideoDecoders)
+                        .put("heap", Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())
+                        .put("rx", android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())))
+                    kotlinx.coroutines.delay(1000)
+                }
+                row.put("soakMs", (System.nanoTime() - start) / 1_000_000L)
+            }
+            return result
+        }
+
         private suspend fun attempt(c:A12Case, row:JSONObject, title:String): String {
             if (!waitFor { settled() }) return "SETUP_TIMEOUT"
             val previous=tiles.filter { it!==main }.map { it.channel }
@@ -12925,6 +13280,9 @@ class AppState(
                 if (prior>0 && (current.size!=prior || current.toSet()!=deck.take(prior).toSet()))
                     return "COMPARISON_SETUP_MISSING"
                 deck.filterNot { it in current }
+            } else if (c.arm == "ROLLING") {
+                drivers.take(if (a13Limit > 0) a13Limit else drivers.size)
+                    .filterNot { it in current }.shuffled(kotlin.random.Random(seed + row.getInt("index")))
             } else drivers.filter { it !in current && (c.arm!="COLD" || it !in used) }
                 .shuffled(kotlin.random.Random(seed+row.getInt("index"))).sortedBy { it in used }
             if (c.operation=="RAPID_APPLY") return rapid(row,title,candidates)
@@ -14097,6 +14455,7 @@ class AppState(
         }
         val evidence = pending.receive(peer,hudClockEpoch,tiles.map { it.channel },draws,atMs,atNs,castTimingEpoch) ?: return
         pairedCameraReplacement = null
+        a13ProductionMotion(pending.publication.request)
         if (cameraBinding === pending.publication) cameraBinding = null
         if (DiagnosticLogs.recording) selectionTrace?.recordPairedReplacement(pending.publication.request.id,evidence,atNs)
         if (DiagnosticLogs.recording) logCameraSpan("A11_PAIRED_CAMERA_REPLACEMENT " +
@@ -14158,7 +14517,10 @@ class AppState(
         val revision = packet.optLong("layoutRevision",-1L)
         val binding = matchingReceiverPublication(googleArchiveLoad)
         val boundNs = binding?.receive(packet.optString("playbackId"),revision,receivedNs)
-        if (boundNs != null && cameraBinding === binding) cameraBinding = null
+        if (boundNs != null && binding != null) {
+            a13ProductionMotion(binding.request)
+            if (cameraBinding === binding) cameraBinding = null
+        }
         receiverObservation?.let { pending ->
             if (selectionTrace === pending.trace && pending.revision > 0 && pending.receipt == null &&
                 pending.revision == packet.optLong("layoutRevision",-1L) && receiverMatches(pending)) {
@@ -19379,7 +19741,8 @@ class AppState(
         }
         if (overlapsInstalled && !wirelessPreparation && successorId == null && protectedCompositionAudioMaster === audioMaster)
             (incumbentCapture as? F1ArchiveFeedCapture)?.let { previous ->
-                capture.inheritRollingSources(previous, directorEdit?.retainedManifests)
+                capture.inheritRollingSources(previous, if (a13Limit > 0)
+                    feeds.map { it.manifestUrl }.toSet() else directorEdit?.retainedManifests)
             }
         val releaseGroup = { ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true) }
         val captureTicket = if (overlapsInstalled) {
@@ -22283,6 +22646,87 @@ class AppState(
         return app.grandvisor.cast.CastRecoveryPolicy.directorCanUseBakedProgramme(
             castSceneConfirmed, baked.receiverRendering, externalDisplayActive || externalDisplayRequested,
             baked.programmeLabel, tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel)
+    }
+
+    // Keep the sender's compressed sources with the existing native
+    // producer. The paired TV continues to own playback and the licence.
+    private suspend fun warmA13Paired(main: Tile, roster: List<Channel>) {
+        val owner = nativeComposedCast ?: return
+        val connection = localConnection ?: return
+        val authorization = api
+        val account = authorization.ascendon ?: return
+        val entitlement = authorization.entitlement ?: return
+        val session = sessions[main.contentId] ?: return
+        val permission = playOfferEpoch.ticket()
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val epoch = hudClockEpoch
+        val timing = castTimingEpoch
+        val load = localLoadId
+        if (owner.live || !owner.ownsInstalledOffer(main.feed.sourceStream) ||
+            owner.successorTransport(userAgent, account, entitlement) == null) return
+        val generation = Any()
+        val feeds = roster.mapNotNull { channel ->
+            if (channel.racingNumber == null || channel.isDefault) return@mapNotNull null
+            val offer = runCatching { session.channelStream(channel, main.contentId) }.getOrNull()
+                ?: return@mapNotNull null
+            if (offer.profileLabel in owner.sourceLabels || Uri.parse(offer.url).scheme != "https" ||
+                offer.profileGroup != main.feed.sourceStream.profileGroup) return@mapNotNull null
+            F1DashFeedCapture.Feed(offer.profileLabel, offer.url, 270)
+        }.distinctBy { it.label }
+        if (feeds.isEmpty()) return
+        fun current() = a13Owner === main && a13WarmOwner === generation && nativeComposedCast === owner &&
+            localConnection === connection && localLoadId == load && timing == castTimingEpoch &&
+            hudClockEpoch == epoch && !benchmarkSeekPending && !isLive && castPlaybackHandedOff &&
+            api === authorization && api.ascendon == account && api.entitlement == entitlement &&
+            auth == AuthState.SIGNED_IN && api.hasMultiview && sessions[main.contentId] === session &&
+            playOfferEpoch.owns(permission) && network == DefaultNetworkEpoch.snapshot()
+        fun spare() = playing && !castBusy && !castRemoteBuffering && !avcRetentionUnderPressure &&
+            thermal < 4 && archiveWorkThermalStatus in 0..2 && MediaOriginRecovery.programmeReads.get() == 0
+        a13WarmOwner = generation
+        var cursor = 0
+        try {
+            while (current() && main in tiles && main.audible) {
+                kotlinx.coroutines.delay(1_000)
+                if (!current() || !spare() || !canDirectPairedAtlas() ||
+                    !pairedAdvancing(android.os.SystemClock.elapsedRealtime()) ||
+                    (pairedPlaybackClock(load)?.bufferedMs ?: 0L) < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) continue
+                val position = castFramePositionMs
+                val heights = mutableMapOf<String, Int>()
+                // Rotate after a partial pass so slow origins cannot starve
+                // drivers near the end of the roster.
+                val ordered = feeds.drop(cursor) + feeds.take(cursor)
+                for (batch in ordered.chunked(if (pickerLowRam || isTv) 1 else 2)) {
+                    if (!current() || !spare() || !pairedAdvancing(android.os.SystemClock.elapsedRealtime()) ||
+                        (pairedPlaybackClock(load)?.bufferedMs ?: 0L) < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS ||
+                        abs(castFramePositionMs - position) > 2_000L) break
+                    cursor = (cursor + batch.size) % feeds.size
+                    kotlinx.coroutines.coroutineScope {
+                        batch.map { feed -> async {
+                            try {
+                                owner.warmReplayCamera(feed, position, generation) { current() && spare() }
+                                    ?.let { feed.label to it }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) { null }
+                        } }.awaitAll().filterNotNull().forEach { (label, height) -> heights[label] = height }
+                    }
+                    if (current()) {
+                        a13Rungs = heights.toMap()
+                        a13ReadyCount = heights.size
+                    }
+                }
+                if (current() && DiagnosticLogs.recording) logCameraSpan(
+                    "A13_NATIVE_PAIRED positionMs=$position requested=${feeds.size} ready=${heights.size} " +
+                        "bytes=${owner.replayWarmBytes(generation)} scope=SENDER_SOURCE")
+            }
+        } finally {
+            owner.stopReplayWarm(generation)
+            if (a13WarmOwner === generation) {
+                a13WarmOwner = null
+                a13ReadyCount = 0
+                a13Rungs = emptyMap()
+            }
+        }
     }
 
     internal fun canDirectPairedAtlas(requireLive: Boolean = false): Boolean = nativeComposedCast?.let { session ->
@@ -25302,6 +25746,7 @@ class AppState(
         val publication = directed.publication ?: return
         if (!publication.matches(directed.session.contentId,directed.epoch,tiles.map { it.channel },localConnection)) return
         val elapsed = publication.receive(directed.loadId, publicationRevision, receivedNs, acquisition) ?: return
+        a13ProductionMotion(publication.request)
         publication.takeNaturalDirectorMotion()?.let { logCameraSpan("A12_NATURAL_RECEIVER $it") }
         if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
             "DIRECTOR_PAIRED_COORDINATED kind=${if (directed.retained) "RETAINED" else "REPLACEMENT"} " +
@@ -26030,6 +26475,7 @@ class AppState(
         val base = castVideoScene(relay.session,projection) ?: return
         val directed = currentGoogleDirector(relay,base,sender) ?: return
         val elapsed = directed.publication.receive(googleLoadId,revision,receivedNs) ?: return
+        a13ProductionMotion(directed.publication.request)
         directed.publication.takeNaturalDirectorMotion()?.let { logCameraSpan("A12_NATURAL_RECEIVER $it") }
         directed.presentation.submitted(android.os.SystemClock.elapsedRealtime())
         if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
@@ -27388,8 +27834,7 @@ class AppState(
         fun targetHeight(index:Int, label:String):Int? {
             val incoming = channels.getOrNull(index-owners.size)
             return (if (incoming == null) requestedFeedQuality(label, programme.contentId)
-            else CameraReadPolicy.quality(settings.videoQualityForFeed(label),
-                incoming.racingNumber != null && !incoming.isDefault,settings.hasQualityOverride(label)))
+            else effectiveFeedQuality(label, incoming.racingNumber != null && !incoming.isDefault))
                 .targetHeight.takeIf { it > 0 }
         }
         val feeds = streams.mapIndexed { index,stream -> F1DashFeedCapture.Feed(stream.profileLabel,stream.url,
@@ -32079,7 +32524,7 @@ class AppState(
         val id = label.removePrefix("channel-").toIntOrNull()
         val onboard = id != null && label == "channel-$id" && content != null &&
             channelsByContent[content]?.any { it.channelId == id && it.racingNumber != null && !it.isDefault } == true
-        return CameraReadPolicy.quality(settings.videoQualityForFeed(label),onboard,settings.hasQualityOverride(label))
+        return effectiveFeedQuality(label, onboard)
     }
 
     internal fun qualityFor(tile: Tile): VideoQuality {
@@ -32087,8 +32532,110 @@ class AppState(
         if (main != null)
             return if (tile.channel == main) VideoQuality.P1080 else VideoQuality.P540
         val label = tile.feed.sourceStream.profileLabel
-        return CameraReadPolicy.quality(settings.videoQualityForFeed(label),
-            tile.channel.racingNumber != null && !tile.channel.isDefault, settings.hasQualityOverride(label))
+        return effectiveFeedQuality(label, tile.channel.racingNumber != null && !tile.channel.isDefault)
+    }
+
+    // The opt-in cache changes only new onboards. Keep the programme
+    // and previously visible feeds at their existing quality.
+    private val a13Moving = mutableMapOf<String, FeedPlayer>()
+    private var a13PromotionJob: Job? = null
+    private var a13ExplicitLabel: String? = null
+    private var a13ViewerControl = false
+
+    private fun a13KeepCurrentQuality() {
+        tiles.forEach { a13Moving[it.feed.sourceStream.profileLabel] = it.feed }
+    }
+
+    private fun effectiveFeedQuality(label: String, onboard: Boolean): VideoQuality {
+        val normal = CameraReadPolicy.quality(settings.videoQualityForFeed(label), onboard,
+            settings.hasQualityOverride(label))
+        if (a13Limit <= 0 || !onboard || settings.decoderMode != DecoderMode.SINGLE || directAvcRoute() ||
+            a13ViewerControl || a13Moving[label]?.let { feed -> tiles.any { it.feed === feed } } == true ||
+            tiles.any { it.audible && it.feed.sourceStream.profileLabel == label }) return normal
+        val height = a13WarmHeight(label) ?: 270
+        return VideoQuality.entries.firstOrNull { it.targetHeight >= height } ?: VideoQuality.P270
+    }
+
+    // The runner calls this only after observing motion on the owning output.
+    // Acceptance is not evidence that a new source has reached that output.
+    private fun a13Promote(tile: Tile, choice: VideoQuality? = null): Boolean {
+        if (a13Limit <= 0 || a13ViewerControl || directAvcRoute() || tile !in tiles || tile.audible ||
+            tile.channel.racingNumber == null || tile.channel.isDefault || auth != AuthState.SIGNED_IN ||
+            settings.decoderMode != DecoderMode.SINGLE || !playing || inPip || castBusy ||
+            !planA22SelectionSettled || sourceQualityPreparing || benchmarkSeekPending ||
+            castPlaybackHandedOff && !castSceneConfirmed || choice != null &&
+            (choice !in sourceQualityOptions(tile) || trialQualityLabel != null)) return false
+        val label = tile.feed.sourceStream.profileLabel
+        val before = qualityFor(tile)
+        if (a13Moving[label] === tile.feed) return false
+        a13Moving[label] = tile.feed
+        if (choice != null) {
+            settings.setPlanRQuality(label, choice)
+            a13ExplicitLabel = label
+            trialQualityLabel = label
+        }
+        try {
+            if (before != qualityFor(tile)) applyFeedQualityChange(tile, label, before)
+        } catch (failure: Exception) {
+            a13Moving.remove(label)
+            if (choice != null) a13ClearExplicitQuality()
+            throw failure
+        }
+        return true
+    }
+
+    private fun a13ClearExplicitQuality() {
+        val label = a13ExplicitLabel ?: return
+        if (trialQualityLabel == label) {
+            settings.setPlanRQuality(label, null)
+            trialQualityLabel = null
+        }
+        a13ExplicitLabel = null
+    }
+
+    private fun a13ProductionMotion(request: CameraDecision.Request) {
+        if (a13Limit <= 0 || a12Running || a13ViewerControl || request.epoch != hudClockEpoch ||
+            request.route.remote != castPlaybackHandedOff || externalDisplayActive) return
+        val output = cameraOutput()
+        val receiver = receiverIdentity()
+        val selected = tiles.map { it.feed }
+        a13Moving.values.retainAll(selected.toSet())
+        val pending = tiles.filter { !it.audible && it.channel.racingNumber != null && !it.channel.isDefault &&
+            it.contentId == request.content && a13Moving[it.feed.sourceStream.profileLabel] !== it.feed }
+        a13PromotionJob?.cancel()
+        if (pending.isEmpty()) return
+        a13PromotionJob = scope.launch {
+            // Allow the publishing transaction to release its gate. Recheck
+            // ownership before each coalesced batch or receiver retry.
+            kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                for (tile in pending) {
+                    do {
+                        kotlinx.coroutines.delay(150)
+                        if (a13Limit <= 0 || a12Running || a13ViewerControl || request.epoch != hudClockEpoch ||
+                            output != cameraOutput() || receiver !== receiverIdentity() || benchmarkSeekPending ||
+                            tiles.map { it.feed } != selected || tile !in tiles || tile.audible || inPip ||
+                            externalDisplayActive || !playing) return@withTimeoutOrNull
+                    } while (picker != null || cameraPublication != null || sourceQualityPreparing ||
+                        !planA22SelectionSettled || castBusy)
+                    try {
+                        if (!a13Promote(tile)) return@withTimeoutOrNull
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        logCameraSpan("A13_PROMOTION outcome=REQUEST_FAILED")
+                        return@withTimeoutOrNull
+                    }
+                }
+            }
+        }
+    }
+
+    private fun a13ResetQuality() {
+        a13PromotionJob?.cancel()
+        a13PromotionJob = null
+        a13ClearExplicitQuality()
+        a13Moving.clear()
+        a13ViewerControl = false
     }
 
     private data class AutoCompositionChoice(val contentId: Long, val labels: List<String>, val height: Int)
@@ -32369,6 +32916,7 @@ class AppState(
     private var trialQualityLabel: String? = null
     private fun viewerTakesQualityControl(): Tile? {
         viewerQualityVersion++
+        if (a13Limit > 0) a13ViewerControl = true
         val label = trialQualityLabel ?: return null
         val before = requestedFeedQuality(label)
         settings.setPlanRQuality(label,null)
@@ -33827,6 +34375,7 @@ class AppState(
     private var lastCastSenderDiagnosticMs = 0L
 
     fun syncTick() {
+        updateA13()
         retireIncompatibleCameras()
         updateCameraRecovery()
         singleDecoderScenePlayer?.observeSteadyArchiveFreePool(settings.steadyArchiveFreeTrimTrial &&

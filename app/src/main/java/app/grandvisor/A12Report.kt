@@ -310,10 +310,11 @@ internal object A12Report {
         val submitted = pair && report.optString("frameEvidenceScope")=="TEXTURE_VIEW_SWAP_SUBMISSION"
         // TextureView gives a lower bound only. A late submission proves a miss.
         // A fast submission cannot prove presentation.
+        if (row.optString("arm") == "ROLLING") observation.put("motionReceipt", submitted || moving || receiverMotionValid)
         if (submitted) observation.put("submissionNs",end-start)
         val category = a7.optString("category")
         // Sender-side residency does not establish receiver-side residency.
-        val limit = if (hasReceiver) CEILING else when (category) {
+        val limit = if (hasReceiver || row.optString("arm") == "ROLLING") CEILING else when (category) {
             "MOVING" -> 100_000_000L
             "PREPARED" -> 300_000_000L
             else -> CEILING
@@ -635,7 +636,7 @@ internal object A12Report {
                     val name = "events-$index.jsonl"
                     logs.put(name)
                     write(prefix+name,part.joinToString("\n",postfix="\n") { row ->
-                        row.select("experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason cameraFailure missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
+                        row.select("cacheTarget readyBefore motionReceipt promotions soak soakMs experiment arm operation feedCount round phase jitterMs index ordinal driver controller intentNs intent elapsedNs submissionNs partialIntent partialSubmissionNs prepNs limitNs origin initiated state reason cameraFailure missed requestedHeight actualHeight timing evidence continuity phaseIndexed phaseReady actualPhase offsetUs entryUs entryEndUs entryFrames readyNs startupReadyMs startupOwnerNs startupPictureNs startupAudioReadyNs startupVideoUs startupAudioUs injected process actualDriver positionMs session candidate setupNs attemptCpuMs attemptWallNs pssKb thermal decoders map tower bufferMs upperBoundNs progressiveDelivery networkEpoch programmeHeight speedMilli")
                             .put("liveClock", row.optJSONObject("liveClock")
                                 ?.select("scope baseMs samplePositionMs sampleAgeMs programmeUtcMs"))
                             .put("receiverPhaseSample", row.optJSONObject("receiverPhaseSample")?.let { sample ->

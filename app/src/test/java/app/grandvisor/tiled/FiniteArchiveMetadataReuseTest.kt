@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun a13RollsOnlyItsUnusedInputsAndLeavesAdoptedMediaAlone() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }
+        val scope = cache.scope("ua","token","entitlement")
+        val ticket = requireNotNull(scope.fragmentTicket())
+        val run = Any()
+        fun key(start: Long) = FiniteArchiveMetadataReuse.FragmentKey("a$start",0,2,"init",start,1000L,0)
+        fun put(start: Long, owner: Any) {
+            val early = FiniteArchiveMetadataReuse.EarlyInput(ticket,2,a13Owner=owner,programmeStartUs=start)
+            assertTrue(scope.rememberReplayFragment(key(start),byteArrayOf(1,2),1000,64,ticket,"net",true,early=early))
+        }
+        put(1000, run)
+        put(2000, run)
+        put(3000, run)
+        put(4000, Any())
+        assertEquals(4L,scope.retainA13(run,setOf(2000L,3000L)))
+        assertNull(scope.fragment(key(1000),64,"net"))
+        assertNotNull(scope.fragment(key(2000),64,"net"))
+        assertEquals(0L,scope.retainA13(run,emptySet()))
+        assertNotNull(scope.fragment(key(2000),64,"net"))
+        assertNull(scope.fragment(key(3000),64,"net"))
+        assertNotNull(scope.fragment(key(4000),64,"net"))
+    }
+
     @Test fun prebuildPartialReceiptNeverInventsAMissingLaneOrChangesItsOwner() {
         var now = 100L
         val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }

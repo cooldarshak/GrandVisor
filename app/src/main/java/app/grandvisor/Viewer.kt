@@ -3607,7 +3607,7 @@ private fun LayoutSheet(app: AppState) {
                     Text("Plan R real playback: ${PlanRProductionBenchmark.status}",style=UiType.footnote)
                     if (!PlanRProductionBenchmark.running) {
                         Text("Camera timing", style=UiType.subhead)
-                        PlayerSecondaryButton(if (app.a12Running) "Stop A12" else "Run all A12 experiments") {
+                        PlayerSecondaryButton(if (app.a12Running) "Stop camera experiment" else "Run all A12 experiments") {
                             if (app.a12Running) app.stopCameraSuite() else app.startA12()
                         }
                         PlayerSecondaryButton(if (app.cameraSuiteRunning) "Stop camera tests" else "Run all camera tests") {

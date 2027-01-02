@@ -232,7 +232,8 @@ internal class FiniteArchiveMetadataReuse(
     // share a scalar receipt, never a reference to the video or its session.
     // Foreground tokens are for provenance only. They must never reserve
     // cache space, extend retention or increase early-prefetch counters.
-    class EarlyInput(val ticket: Long, val size: Int, val timingOnly: Boolean = false) {
+    class EarlyInput(val ticket: Long, val size: Int, val timingOnly: Boolean = false,
+                     internal val a13Owner: Any? = null, internal val programmeStartUs: Long? = null) {
         internal var inspected = false
     }
 
@@ -709,6 +710,8 @@ internal class FiniteArchiveMetadataReuse(
             accountFragments()
         }
     }
+    private var rollingOwner: Any? = null
+    private var rollingBudget = 0L
     private var lastDemandBudget=0L
     private var capacityMissMs: Long? = null
     // Media3 may already hold 40 s of samples. Its download cursor is not
@@ -759,6 +762,8 @@ internal class FiniteArchiveMetadataReuse(
     private fun clearFragmentsLocked(){
         prebuiltCameraCut.clear()
         pendingCameraBytes.clear()
+        rollingOwner = null
+        rollingBudget = 0L
         lastDemandBudget=0L
         removalHistory.clear()
         priorBodies.clear()
@@ -911,6 +916,40 @@ internal class FiniteArchiveMetadataReuse(
         /** Exact advertised rung and all prerequisites for a shared compressed
          * camera. A later consumer reconstructs the same key under its own
          * scope. Never retain a URL, signed offer or payload in the result. */
+        // A13 owns only its speculative copies. Demand can adopt an input
+        // at any point, after which normal replay retention takes precedence.
+        internal fun retainA13(token: Any, starts: Set<Long>): Long = synchronized(owner) {
+            if (epoch != owner.generation) return@synchronized 0L
+            if (starts.isNotEmpty()) {
+                owner.rollingOwner = token
+                val heap = Runtime.getRuntime()
+                val free = heap.maxMemory() - heap.totalMemory() + heap.freeMemory()
+                // Leave room for the programme, next atlas, and in-flight bodies.
+                owner.rollingBudget = minOf(96L * 1024 * 1024,
+                    (free + owner.fragmentBytes - 128L * 1024 * 1024).coerceAtLeast(0L) / 2)
+            } else if (owner.rollingOwner === token) {
+                owner.rollingOwner = null
+                owner.rollingBudget = 0L
+            }
+            var bytes = 0L
+            val entries = owner.fragments.entries.iterator()
+            while (entries.hasNext()) {
+                val (key, entry) = entries.next()
+                val early = entry.usage.early ?: continue
+                if (early.a13Owner !== token || !entry.optional || entry.programme || entry.usage.used || entry.copies > 0) continue
+                if (early.programmeStartUs in starts && entry.expires > owner.nowMs()) {
+                    bytes += entry.bytes.size
+                } else {
+                    entries.remove()
+                    owner.removed(key, "A13_WINDOW")
+                    owner.fragmentBytes -= entry.bytes.size
+                    owner.retireFragment(entry)
+                }
+            }
+            owner.accountFragments()
+            bytes
+        }
+
         internal data class CameraSupply(val height: Int, val state: Supply)
         internal fun preparedCamera(label: String, url: String, ceiling: Int, small: Boolean,
                                     network: Any, startUs: Long, durationUs: Long,
@@ -1041,7 +1080,7 @@ internal class FiniteArchiveMetadataReuse(
         // never exposes private picker entries or transfers their ownership.
         internal fun replayForCamera(): Scope? =
             if (pickerSnapshotsEnabled() && warmReceipt?.isCurrent() == true) Scope(owner, epoch) else null
-        fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
+        fun pickerBudget() = synchronized(owner) { maxOf(owner.lastDemandBudget, owner.rollingBudget) }
         /** Retry storage of a paid, exact selected-camera response. The
          * existing replay tiers still account for native/OS and JVM headroom.
          * No reservation or platform sample is acquired under this lock. */
@@ -1826,7 +1865,8 @@ internal class FiniteArchiveMetadataReuse(
             if (expected == null && !optional) lastDemandBudget=cap
             // An optional reader's cap limits its private copy. Only demand can
             // resize the shared foreground cache by selecting a smaller tier.
-            if(!optional && fragmentBytes>cap){
+            val retainedCap = if (cap > 0) maxOf(cap, rollingBudget) else cap
+            if(!optional && fragmentBytes>retainedCap){
                 // Demand often asks for the oldest prefetched group first. Protect
                 // the authorized hit in access order before enforcing a lower cap.
                 val candidate = fragments.entries.firstOrNull { it.key == key }?.value
@@ -1835,8 +1875,8 @@ internal class FiniteArchiveMetadataReuse(
                     (candidate.warmReceipt == null || candidate.warmReceipt === expected)) fragments[key]
                 // Trim background data before foreground and checked-picker
                 // entries when a smaller graph requests a lower cache tier.
-                evictOptional(cap, Int.MAX_VALUE, key)
-                evictDemand(cap, Int.MAX_VALUE, key)
+                evictOptional(retainedCap, Int.MAX_VALUE, key)
+                evictDemand(retainedCap, Int.MAX_VALUE, key)
                 accountFragments()
             }
             val resident = fragments[key]
@@ -2068,11 +2108,13 @@ internal class FiniteArchiveMetadataReuse(
         })
         val expires=minOf(expiresAtMs,receivedAt.coerceAtMost(Long.MAX_VALUE-lifetime)+lifetime)
         if(nowMs()>=expires)return reject("EXPIRED_WAITING")
-        val totalCap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
+        val normalCap = budget.coerceIn(0L, MAX_FRAGMENT_BYTES)
+        val totalCap = if (normalCap > 0 && (early?.a13Owner != null || !optional))
+            maxOf(normalCap, rollingBudget) else normalCap
         if(bytes.size.toLong()>totalCap||bytes.size>8*1024*1024)return reject("OVERSIZE")
         prune()
         val cap=(totalCap-retiringFragmentBytes).coerceAtLeast(0L)
-        val slots=entryLimit(cap)
+        val slots = if (rollingBudget > 0 && cap >= BASE_FRAGMENT_BYTES) 96 else entryLimit(cap)
         if (bytes.size.toLong() > cap) return reject("COPY_RETIRING")
         if (warmReceipt != null || optional) {
             val prior=fragments[key]

@@ -2,6 +2,9 @@ package app.grandvisor
 
 /** Shared camera preferences and private preparation order. */
 internal object CameraReadPolicy {
+    fun a13InitialHeight(heights: List<Int>): Int? =
+        if (270 in heights) 270 else heights.filter { it in 1..1080 }.minOrNull()
+
     fun externalFloor(enabled:Boolean,quality:VideoQuality):Int =
         if (enabled && quality.maxHeight>=720) 720 else 0
 

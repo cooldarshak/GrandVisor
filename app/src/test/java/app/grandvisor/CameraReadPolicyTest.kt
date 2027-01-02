@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraReadPolicyTest {
+    @Test fun a13Prefers270ThenLowestCompatibleOffer() {
+        assertEquals(270, CameraReadPolicy.a13InitialHeight(listOf(180, 540, 270)))
+        assertEquals(360, CameraReadPolicy.a13InitialHeight(listOf(540, -1, 360, 720)))
+        assertEquals(180, CameraReadPolicy.a13InitialHeight(listOf(720, 180, 0)))
+        assertNull(CameraReadPolicy.a13InitialHeight(listOf(0, -1, 2160)))
+    }
+
     @Test fun driverQualityDoesNotChangeProgrammeOrOverrides() {
         for (q in VideoQuality.entries) {
             assertEquals(q,CameraReadPolicy.quality(q,false,false))

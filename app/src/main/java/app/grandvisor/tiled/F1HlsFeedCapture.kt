@@ -458,6 +458,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     class WarmProgress {
+        internal var a13Owner: Any? = null
         var averageBitrate:Int?=null
         var demandLane:Int?=null
         internal var spareVideoRead: () -> Boolean = { false }
@@ -516,13 +517,20 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             masterRead?.promoted != true && variantRead?.promoted != true
         if (!admitted()) return@withContext false
         progress?.demandLane?.let { traceLanes=mapOf(feed.label to it) }
-        val range = if (sharedCamera && smallOnboard) 0..height else height..height
+        val rolling = sharedCamera && progress?.a13Owner != null
+        val range = if (rolling || sharedCamera && smallOnboard) 0..height else height..height
         val candidates = PickerReadCancellation.read {
-            authorizedOffers(feed, range, preferredTarget = minOf(540, height).takeIf { sharedCamera && smallOnboard })
+            authorizedOffers(feed, range, preferredTarget = if (rolling) 270 else minOf(540, height).takeIf { sharedCamera && smallOnboard })
         }
         coroutineContext.ensureActive()
         if (!admitted()) return@withContext false
-        val small = if (sharedCamera && smallOnboard) initialCameraOffer(candidates, 0, height) else null
+        val small = if (rolling) {
+            val rung = app.grandvisor.CameraReadPolicy.a13InitialHeight(candidates.mapNotNull {
+                it.format?.takeIf { f -> f.width > 0 && f.height in 1..height }?.height
+            }) ?: return@withContext false
+            candidates.filter { it.format?.height == rung && it.format.width > 0 }
+                .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
+        } else if (sharedCamera && smallOnboard) initialCameraOffer(candidates, 0, height) else null
         val offer = small ?: candidates.filter { it.format == null || it.format.height == height }
             .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
         if (sharedCamera) progress?.sharedHeight = offer.format?.height
@@ -564,7 +572,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         PickerReadCancellation.read {
                             readEarlyCamera(LoadedVod(offer,playlist,null),upcoming,requestedLane,null,replay,pending,
                                 bodyAdmission=progress?.bodyAdmission, spareRead=progress?.spareVideoRead ?: { false },
-                                selectedRetentionContext=progress?.selectedRetentionContext) {
+                                selectedRetentionContext=progress?.selectedRetentionContext, a13Owner=progress?.a13Owner) {
                                 admitted()
                             }
                         }
@@ -655,7 +663,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 readEarlyCamera(LoadedVod(offer, playlist, init), target, progress?.demandLane ?: -1,
                     ClearCompositionCertificates.digest(init.bytes), replay,
                     bodyAdmission=progress?.bodyAdmission, spareRead=progress?.spareVideoRead ?: { false },
-                    selectedRetentionContext=progress?.selectedRetentionContext) {
+                    selectedRetentionContext=progress?.selectedRetentionContext, a13Owner=progress?.a13Owner) {
                     admitted() && network == metadataScope()
                 }
             }
@@ -1611,6 +1619,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 spareRead: () -> Boolean = { false },
                                 bodyAdmission: (() -> Boolean)? = null,
                                 selectedRetentionContext: android.content.Context? = null,
+                                a13Owner: Any? = null,
                                 admitted: () -> Boolean = { true }) {
         val reuse = replay ?: finiteReuse ?: return
         val playlist = lane.playlist
@@ -1682,7 +1691,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     f.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
                     !current()) return
                 val expiry = if (response.metadataTtlMs > 0L) response.metadataExpiresAtMs else response.clearMediaUntilMs
-                val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, body.size)
+                val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, body.size,
+                    a13Owner = a13Owner, programmeStartUs = target.programmeStartUs.takeIf { a13Owner != null })
                 val stored = publishEarlyCameraBeforeExpiry(expiry, android.os.SystemClock::elapsedRealtime,
                     ::current, store = { remaining ->
                         read?.published(early)
@@ -2511,11 +2521,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val playlist = playlists[index]
                     val segment = segments[index]
                     val init = inits[index]
-                    if (!playlist.hasProgramDateTime || !init.exactResponse) null else RollingSourceHistory.Key(
-                        selected[index].feed.manifestUrl, playlist.baseUri,
-                        UriUtil.resolveToUri(playlist.baseUri, segment.url), segment.byteRangeOffset, segment.byteRangeLength,
-                        init.uri, init.offset, init.length, playlist.startTimeUs + segment.relativeStartTimeUs,
-                        segment.durationUs, discontinuities[index].toLong())
+                    rollingKey(selected[index], playlist, segment, init)
                 } else emptyList()
                 val handoffBodies = arrayOfNulls<RollingSourceHistory.Body>(selected.size)
                 val reusedSources = BooleanArray(selected.size)
@@ -3457,6 +3463,68 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 .thenBy { it.format?.bitrate ?: 0 })
             ?: throw PermanentCaptureException("$label has no available HEVC rendition at or below ${requested}p")
     }
+
+    private fun rollingKey(offer: Offer, playlist: HlsMediaPlaylist,
+                           segment: HlsMediaPlaylist.Segment, init: Init): RollingSourceHistory.Key? =
+        if (!playlist.hasProgramDateTime || !init.exactResponse) null else RollingSourceHistory.Key(
+            offer.feed.manifestUrl, playlist.baseUri,
+            UriUtil.resolveToUri(playlist.baseUri, segment.url), segment.byteRangeOffset, segment.byteRangeLength,
+            init.uri, init.offset, init.length, playlist.startTimeUs + segment.relativeStartTimeUs,
+            segment.durationUs, (playlist.discontinuitySequence + segment.relativeDiscontinuitySequence).toLong())
+
+    // A separate speculative reader holds only origin bytes. The foreground
+    // must re-establish this exact key, init identity and all composition proofs.
+    internal suspend fun warmProtectedA13(feed: F1DashFeedCapture.Feed, positionMs: Long,
+                                           token: Any, current: () -> Boolean): Int? =
+        runInterruptible(Dispatchers.IO) {
+            val history = rollingSources ?: return@runInterruptible null
+            val network = rollingAuthority?.network?.invoke()?.takeIf { it.known } ?: return@runInterruptible null
+            fun admitted() = current() && !Thread.currentThread().isInterrupted &&
+                network == app.grandvisor.DefaultNetworkEpoch.snapshot() &&
+                app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
+            if (!admitted()) return@runInterruptible null
+            val ladder = authorizedOffers(feed, 1..1080, preferredTarget = 270)
+            val height = app.grandvisor.CameraReadPolicy.a13InitialHeight(ladder.mapNotNull {
+                it.format?.takeIf { format -> format.width > 0 }?.height
+            }) ?: return@runInterruptible null
+            val offer = ladder.filter { it.format?.height == height && it.format.width > 0 }
+                .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@runInterruptible null
+            if (!admitted()) return@runInterruptible null
+            val playlist = loadMedia(offer)
+            if (!playlist.hasEndTag || !playlist.hasProgramDateTime || playlist.segments.isEmpty() ||
+                positionMs !in 0 until (playlist.durationUs + 999L) / 1000L) return@runInterruptible null
+            val index = probeSegmentIndexes(listOf(offer), listOf(playlist), positionMs, feed.label).single()
+            val centre = playlist.segments[index]
+            if (!admitted() || centre.hasGapTag || centre.fullSegmentEncryptionKeyUri != null)
+                return@runInterruptible null
+            val init = loadInit(offer, playlist, centre)
+            val here = rollingKey(offer, playlist, centre, init) ?: return@runInterruptible null
+            val indices = listOf(index, index + 1, index - 1)
+            history.advanceA13(token, here.manifest, indices.mapNotNull { i ->
+                playlist.segments.getOrNull(i)?.let { playlist.startTimeUs + it.relativeStartTimeUs }
+            }.toSet())
+            for (i in indices) {
+                if (!admitted()) break
+                val segment = playlist.segments.getOrNull(i) ?: continue
+                if (segment.hasGapTag || segment.fullSegmentEncryptionKeyUri != null ||
+                    segment.relativeDiscontinuitySequence != centre.relativeDiscontinuitySequence ||
+                    segment.initializationSegment !== centre.initializationSegment) continue
+                val key = rollingKey(offer, playlist, segment, init) ?: continue
+                if (history.hasA13(token, key, init.rollingId)) continue
+                val response = reader.read(key.media, minOf(MAX_MEDIA_BYTES, 2 * 1024 * 1024),
+                    key.mediaOffset, key.mediaLength, speculative = true, cacheMetadata = true,
+                    validateContainerFraming = true, recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION,
+                    playbackReadCancelled = { !admitted() })
+                try {
+                    if (admitted() && response.uri == key.media &&
+                        response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
+                        history.publishA13(token, key, RollingSourceHistory.Body(response.bytes,
+                            init.rollingId, response.metadataExpiresAtMs), network, init.bytes)
+                    }
+                } finally { response.bytes.fill(0) }
+            }
+            height.takeIf { admitted() && history.hasA13(token, here, init.rollingId) }
+        }
 
     internal suspend fun preparePublishedFeed(feed: F1DashFeedCapture.Feed, replay:Boolean=false): RollingFeedPreparation? =
         runInterruptible(Dispatchers.IO) {

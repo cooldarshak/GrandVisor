@@ -477,6 +477,64 @@ internal class F1DashFeedCapture(
         }
     }
 
+    internal suspend fun warmProtectedA13(feed: Feed, positionMs: Long, token: Any, current: () -> Boolean): Int? {
+        val history = rollingSources ?: return null
+        val epoch = rollingAuthority.network().takeIf { it.known } ?: return null
+        fun admitted() = current() && epoch == rollingAuthority.network() && !Thread.currentThread().isInterrupted &&
+            app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
+        if (!admitted()) return null
+        val loaded = loadFeed(feed, positionMs)
+        if (loaded.manifest.dynamic || !admitted()) return null
+        val height = app.grandvisor.CameraReadPolicy.a13InitialHeight(loaded.usable.map { it.format.height }) ?: return null
+        val representation = loaded.usable.filter { it.format.height == height }.maxByOrNull { it.format.bitrate } ?: return null
+        val item = selectRepresentation(loaded, representation)
+        val candidates = archiveSegmentsNearPosition(item, positionMs)
+        val at = candidates.indexOfLast { it.absoluteStartUs <= positionMs * 1000L }
+        if (at < 0) return null
+        return runInterruptible(Dispatchers.IO) {
+            val init = item.initializationUri
+            val request = DashUtil.buildDataSpec(representation, item.baseUrl, init, 0, emptyMap())
+            val response = reader.read(request, MAX_INITIALIZATION_BYTES, verifyEnd = true, speculative = true,
+                recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION, playbackReadCancelled = { !admitted() })
+            try {
+                if (!admitted() || response.uri != request.uri) return@runInterruptible null
+                val report = CmafBoxInspector.inspect(response.bytes)
+                val track = report.tracks.singleOrNull { it.handler == "vide" } ?: return@runInterruptible null
+                if (report.errors.isNotEmpty() || !track.encrypted || track.protectionScheme != "cbcs" ||
+                    track.trackEncryption?.defaultIsProtected != true) return@runInterruptible null
+                val id = RollingSourceHistory.initializationId(response.bytes)
+                var ready = false
+                val indices = listOf(at, at + 1, at - 1)
+                history.advanceA13(token, feed.manifestUrl, indices.mapNotNull { candidates.getOrNull(it)?.absoluteStartUs }.toSet())
+                for (i in indices) {
+                    if (!admitted()) break
+                    val segment = candidates.getOrNull(i) ?: continue
+                    val media = item.index.getSegmentUrl(segment.number)
+                    val key = RollingSourceHistory.Key(feed.manifestUrl, representation.format.id.orEmpty(),
+                        media.resolveUri(item.baseUrl), media.start, media.length,
+                        init.resolveUri(item.baseUrl), init.start, init.length, segment.absoluteStartUs,
+                        item.index.getDurationUs(segment.number, item.periodDurationUs), item.period.startMs)
+                    if (!history.hasA13(token, key, id)) {
+                        val spec = DashUtil.buildDataSpec(representation, item.baseUrl, media, 0, emptyMap())
+                        val part = reader.read(spec, 2 * 1024 * 1024, verifyEnd = true, speculative = true,
+                            cacheMetadata = true, validateContainerFraming = true,
+                            recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION,
+                            playbackReadCancelled = { !admitted() })
+                        try {
+                            if (admitted() && part.uri == key.media &&
+                                part.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
+                                history.publishA13(token, key, RollingSourceHistory.Body(part.bytes, id, part.metadataExpiresAtMs),
+                                    epoch, response.bytes)
+                            }
+                        } finally { part.bytes.fill(0) }
+                    }
+                    if (i == at) ready = history.hasA13(token, key, id)
+                }
+                height.takeIf { ready && admitted() }
+            } finally { response.bytes.fill(0) }
+        }
+    }
+
     private fun archiveSegmentsNearPosition(
         feed: LoadedFeed,
         playbackPositionMs: Long

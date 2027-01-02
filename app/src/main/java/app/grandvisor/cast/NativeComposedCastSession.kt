@@ -181,6 +181,18 @@ internal class NativeComposedCastSession(
     fun successorTransport(userAgent: String, token: String, entitlement: String): DataSource.Factory? =
         factory.takeIf { sourceAuthority.matches(app.grandvisor.tiled.RollingFeedAuthority(userAgent, token, entitlement, null)) }
 
+    suspend fun warmReplayCamera(feed: F1DashFeedCapture.Feed, positionMs: Long,
+                                  token: Any, current: () -> Boolean): Int? {
+        if (live || closed || !ready || feed.label in sourceLabels ||
+            preparationNetwork != sourceAuthority.network()) return null
+        return capture.warmProtectedA13(feed, positionMs, token) {
+            !closed && preparationNetwork == sourceAuthority.network() && current()
+        }
+    }
+
+    fun stopReplayWarm(token: Any) = capture.stopProtectedA13(token)
+    fun replayWarmBytes(token: Any) = capture.protectedA13Bytes(token)
+
     fun inheritRollingSources(previous: NativeComposedCastSession, offers: List<PlayInfo>) {
         if (previous.contentId != contentId || previous.live != live || previous.closed ||
             offers.map { it.profileLabel } != sourceLabels) return
@@ -193,6 +205,11 @@ internal class NativeComposedCastSession(
         }
         val delta = CameraLaneRebase.between(before, after) ?: return
         val manifests = delta.retained.mapTo(mutableSetOf()) { previous.feeds[it].manifestUrl }
+        // New lanes may have exact, encrypted speculative responses. The
+        // history also checks the same authorization, transport and network.
+        after.forEachIndexed { index, lane ->
+            if (lane.id in delta.added) manifests.add(feeds[index].manifestUrl)
+        }
         capture.inheritRollingSources(previous.capture, manifests)
     }
     fun prebuildRollingSuccessor() = capture.prebuildRollingSuccessor()

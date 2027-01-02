@@ -861,6 +861,10 @@ fun SettingsScreen(app: AppState) {
                     SettingsDropdown("Maximum preparation", CameraLevel.entries.toList(), s.cameraLevel,
                         { it.title }) { s.updateCameraLevel(it); app.resetCameraWork() }
                     SettingsHint("Playback takes priority. A TV with limited memory can prepare camera information without playing hidden video.")
+                    SwitchRow("Rolling onboard cache (A13)", s.a13CacheEnabled) {
+                        s.updateA13Cache(it); app.resetCameraWork()
+                    }
+                    SettingsHint("Keeps short video segments near the replay position for faster camera changes on supported devices. Uses extra data and memory. You can run the A13 test with this off.")
                     SwitchRow("Anticipate Smart Director cameras", s.predictCameras) {
                         s.updateCameraPrediction(it); app.resetCameraWork()
                     }
