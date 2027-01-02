@@ -3338,6 +3338,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("cut.programmeTimeUs - originUs", cache)
         self.assertIn("index.getTimeUs(number) != periodPositionUs", cache)
 
+    def test_standard_google_archive_load_retires_camera_without_claiming_motion(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        load = app.split("private fun loadGoogleCastMedia(", 1)[1].split("private suspend fun awaitAlignedGoogleArchive(", 1)[0]
+        failure = load.split("fun retireFailedCameraLoad()", 1)[1].split("fun restoreIncumbentAfterFailedLoad()", 1)[0]
+        self.assertIn("else if (castRelay === relay && googleCastRemoteClient === client && googleLoadId == loadId)", failure)
+        self.assertIn("cameraEdit?.retireUnsent()", failure)
+        self.assertIn("if (!usesLayoutCastReceiver) cameraEdit?.retireUnsent()", load)
+        self.assertIn("usesLayoutCastReceiver && castSceneConfirmed && playing", load)
+
     def test_cast_camera_replacement_cooldown_is_scoped_to_the_attempted_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         check = sender.split("private fun canReplaceCastSelection()", 1)[1].split("val castFramePositionMs", 1)[0]

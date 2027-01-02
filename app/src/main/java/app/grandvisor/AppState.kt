@@ -5756,6 +5756,8 @@ class AppState(
         }
         fun retireFailedCameraLoad() {
             if (initialRevision != null) cameraEdit?.expireDispatch(loadId, initialRevision)
+            else if (castRelay === relay && googleCastRemoteClient === client && googleLoadId == loadId)
+                cameraEdit?.retireUnsent()
         }
         fun restoreIncumbentAfterFailedLoad(): Boolean {
             val incumbent = incumbentRelay ?: return false
@@ -5831,6 +5833,9 @@ class AppState(
                 googleLoading = false
                 if (result.status.isSuccess) {
                     rejectedGoogleSelection = null
+                    // A standard LOAD has no per-camera motion receipt. End
+                    // this exact request without reporting a rendered camera.
+                    if (!usesLayoutCastReceiver) cameraEdit?.retireUnsent()
                     startCastSceneUpdates(relay, initialGoogleScene = initialMotionScene.takeIf { initialRevision != null })
                     if (presentationTransfer != null) startGooglePresentationTransfer(presentationTransfer, client, relay, loadId)
                     else googleRemoteCallback.onStatusUpdated()
