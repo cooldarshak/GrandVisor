@@ -1700,6 +1700,7 @@ class AppState(
     // Main-looper pulses wake preparation only. The callback never grants
     // authority to publish. Recheck load identity and coverage on every wake.
     private val googleReserveRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    private val a12ProbeRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val pairedClockRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val castLayoutRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     // Receiver progress can unblock a sender without changing geometry or
@@ -3618,6 +3619,7 @@ class AppState(
                         "clockReply" -> {
                             if (castPlaybackHandedOff && bakedCastSession == null &&
                                 castTimingClockProbe.accept(body, localLoadId, castTimingEpoch)) {
+                                if (a12Running) a12ProbeRevision.value++
                                 android.util.Log.d("PitwallCast", "TIMING_CLOCK_PROBE_ACCEPTED epoch=$castTimingEpoch")
                             }
                         }
@@ -11895,6 +11897,26 @@ class AppState(
         return A12Campaign.liveClock("LOCAL_MEDIA_WINDOW", feed.windowStartMs() ?: return null, positionMs, 0L)
     }
 
+    private fun a12PairedArchiveIndexAvailable(): Boolean =
+        localChosen && castPlaybackHandedOff && localConnection?.secureSession != null &&
+            castRelay != null && nativeComposedCast == null && bakedCastSession == null && !isLive &&
+            !cameraOutput().protected
+
+    private fun a12ReceiverPhaseSample(): JSONObject? {
+        if (!localChosen || !castPlaybackHandedOff || localConnection?.secureSession == null ||
+            !playing || castRemoteBuffering || castReplacementPending || playbackSpeed != 1f) return null
+        val sample = castTimingClockProbe.submissionSample(localLoadId, castTimingEpoch) ?: return null
+        val resource = sample.remove("indexedResourceId") as? String
+        if (resource != null && a12PairedArchiveIndexAvailable() && castSceneConfirmed)
+            sample.put("index", castRelay?.indexedPhase(resource, sample.getLong("lowerPositionMs"),
+                sample.getLong("upperPositionMs"), sample.getLong("submissionUs")))
+        return sample
+    }
+
+    private fun a12IndexedFrames(): Int? =
+        if (a12PairedArchiveIndexAvailable()) a12ReceiverPhaseSample()?.optJSONObject("index")?.optInt("entryFrames")
+        else a12Entry()?.third
+
     private fun a12Entry(positionMs:Long=a12Position()): Triple<Long,Long,Int>? {
         if (castPlaybackHandedOff || positionMs !in 0L..Long.MAX_VALUE/1000L) return null
         // After a splice the original graph still owns audio. Only the
@@ -11908,7 +11930,7 @@ class AppState(
     }
     internal fun a12Estimate(single: String?, qualification: Boolean, candidate: CameraCoordinator.Candidate): String {
         val out = cameraOutput()
-        val frames = a12Entry()?.third ?: 0
+        val frames = a12IndexedFrames() ?: 0
         val count = A12Campaign.plan(single,qualification,frames,0L,selected=candidate.name).size
         val minutes = ((count*8+if(single==null) 60 else 0)+59)/60
         val kbps = benchmarkPlaybackOwner?.playerOrNull?.videoFormat?.bitrate?.takeIf { it>0 }?.div(1000)
@@ -12321,7 +12343,7 @@ class AppState(
                             candidate:CameraCoordinator.Candidate,round:Int=0,series:String?=null,seriesSeed:Long?=null) {
             retryOnly=true
             val seed=seriesSeed ?: System.nanoTime()
-            val frames=a12Entry()?.third ?: 0
+            val frames=a12IndexedFrames() ?: 0
             val build=BuildConfig.VERSION_CODE
             run = if (resume || retry) {
                 val prior=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { a12Journal.load() }
@@ -12383,7 +12405,12 @@ class AppState(
                     // Startup may be the first time an index becomes available.
                     // Expand the previously declared E6 placeholder before use.
                     if (trial.experiment=="E6" && trial.phase<0 && index==plan.length()-1) {
-                        val verified=a12Entry()?.third
+                        val verified=a12IndexedFrames() ?: if (a12PairedArchiveIndexAvailable()) {
+                            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                                a12ProbeRevision.first { a12IndexedFrames() != null }
+                                a12IndexedFrames()
+                            }
+                        } else null
                         if (verified!=null) {
                             run.put("frames",verified)
                             val cases=A12Campaign.plan("E6",run.optBoolean("qualification"),verified,
@@ -12411,7 +12438,8 @@ class AppState(
                     if (!observingCameraChanges) observeCameraChanges()
                     val started=System.nanoTime()
                     val cpuStart = android.os.Process.getElapsedCpuTime()
-                    val unsupported=A12Campaign.indexedOwnerGap(trial, output.route, output.remote) ?: when(path) {
+                    val unsupported=A12Campaign.indexedOwnerGap(trial, output.route, output.remote,
+                        a12PairedArchiveIndexAvailable()) ?: when(path) {
                         CameraCoordinator.Candidate.BASELINE -> null
                         CameraCoordinator.Candidate.ACQUISITION ->
                             if (owner=="LOCAL" || nativeComposedCast!=null || bakedCastSession!=null) null
@@ -12590,7 +12618,8 @@ class AppState(
 
         private fun markCameraIntent(row: JSONObject, c: A12Case? = null, recordEntry: Boolean = false): Boolean {
             val position = a12Position()
-            if (recordEntry || c?.experiment=="E6" || c?.arm=="MATCHED") {
+            val receiverPhase = c?.experiment == "E6" && output.remote
+            if (!receiverPhase && (recordEntry || c?.experiment=="E6" || c?.arm=="MATCHED")) {
                 val expected = c?.takeIf { it.experiment=="E6" && it.phase>=0 }?.phase
                 if (!A12Campaign.recordEntryAtIntent(row,position,a12Entry(position),expected,
                         run.optInt("frames").takeIf { expected != null })) return false
@@ -12602,16 +12631,8 @@ class AppState(
                 .put("thermal",thermal).put("decoders",observedActiveVideoDecoders)
                 .put("map",mapMode.name).put("tower",towerOpen)
                 .put("initiated",true).put("intentNs",System.nanoTime())
-            if (output.route == CameraOutput.Route.GRANDVISOR && output.remote && localConnection?.secureSession != null &&
-                playing && !castRemoteBuffering && !castReplacementPending && playbackSpeed == 1f) {
-                val sample = castTimingClockProbe.submissionSample(localLoadId, castTimingEpoch)
-                val resource = sample?.remove("indexedResourceId") as? String
-                if (resource != null && sample != null && !output.live && !output.protected && castSceneConfirmed) {
-                    sample.put("index", castRelay?.indexedPhase(resource, sample.getLong("lowerPositionMs"),
-                        sample.getLong("upperPositionMs"), sample.getLong("submissionUs")))
-                }
-                row.put("receiverPhaseSample", sample)
-            }
+            if (output.route == CameraOutput.Route.GRANDVISOR && output.remote)
+                row.put("receiverPhaseSample", a12ReceiverPhaseSample())
             return true
         }
 
@@ -12830,6 +12851,11 @@ class AppState(
                 additions.forEach { togglePick(it) }
                 if (draft.selected.toSet()!=additions.toSet() || draft.removing.toSet()!=removals.toSet())
                     return "CHOICE_REJECTED"
+                if (c.experiment == "E6" && output.remote &&
+                    !A12Campaign.recordReceiverPhase(row, a12ReceiverPhaseSample(), c.phase, run.optInt("frames"))) {
+                    row.put("initiated", false).remove("intentNs")
+                    return "INDEX_OR_PHASE_CHANGED_BEFORE_APPLY"
+                }
                 watchPicked(scripted=true)
             } finally { if (picker===draft) closePicker() }
             if (latestSelectionId!=before+1) return "APPLY_UNCONFIRMED"
@@ -12951,7 +12977,14 @@ class AppState(
         private var previousIndexMiss=false
         private suspend fun phase(c:A12Case,row:JSONObject):Boolean {
             val frames=run.getInt("frames")
-            if (c.phase !in 0 until frames || castPlaybackHandedOff) return false
+            if (c.phase !in 0 until frames) return false
+            if (output.remote) return kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                a12ProbeRevision.first {
+                    !valid() || (settled() && A12Campaign.recordReceiverPhase(row, a12ReceiverPhaseSample(), c.phase, frames))
+                }
+                valid() && row.optBoolean("phaseReady")
+            } == true
+            if (castPlaybackHandedOff) return false
             var sawIndex=false
             var sawReady=false
             val started=System.nanoTime()

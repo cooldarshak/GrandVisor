@@ -865,6 +865,9 @@ class CampaignCoverageTest(unittest.TestCase):
         self.assertNotIn("index", receiver_phase_sample(row, True))
         sample["submissionUs"] = 1_020_000
         self.assertEqual(0, receiver_phase_sample(row, True)["index"]["phase"])
+        row.update(phase=0, actualPhase=0, phaseIndexed=True, phaseReady=True)
+        self.assertNotIn("PHASE", assess(row, remote=True)["gaps"])
+        self.assertIn("PHASE", assess(row, remote=True, secure=True)["gaps"])
         sample["index"]["entryFrames"] = 50
         self.assertNotIn("index", receiver_phase_sample(row, True))
         sample["upperPositionMs"] -= 1

@@ -555,9 +555,16 @@ def assess(row, remote=False, *, secure=False, live=False):
                 or not all(1 <= len(driver) <= 3 and driver.isascii() and driver.isdecimal()
                            for driver in drivers.split(","))):
             gaps.append("NATURAL_EVENT_UNVERIFIED")
-    if row.get("experiment") == "E6" and (verified_phase(row, row.get("actualPhase")) is None or
-                                            not exact(row.get("phase"), row["actualPhase"])):
-        gaps.append("PHASE")
+    phase_sample = receiver_phase_sample(row, remote) if not secure and not live else None
+    if row.get("experiment") == "E6":
+        actual = row.get("actualPhase")
+        phase_index = (phase_sample or {}).get("index", {})
+        valid_phase = (phase_index.get("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" and
+                       exact(phase_index.get("phase"), actual) and ns(actual) and
+                       row.get("phaseReady") is True and row.get("phaseIndexed") is True) if remote else (
+                           verified_phase(row, actual) is not None)
+        if not valid_phase or not exact(row.get("phase"), actual):
+            gaps.append("PHASE")
     overrun = max(0, elapsed-limit, (inclusive or 0)-CEILING) if proof else None
     if partial:
         elapsed = inclusive = None
@@ -578,7 +585,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 liveClock=inspect_live_clock(row, live, remote),
-                receiverPhaseSample=receiver_phase_sample(row, remote),
+                receiverPhaseSample=phase_sample,
                 timeline=timeline(start, end, reads) if proof or submitted else [], reads=reads, feeds=report.get("feeds", []),
                 actualPhase=row.get("actualPhase"), events=report.get("events", []),
                 uiWindow={k: report["uiWindow"][k] for k in (
@@ -868,6 +875,8 @@ def summarize(paths):
                     if cell[1] == "GOOGLE":
                         entry["liveClock"] = None
                         entry["receiverPhaseSample"] = None
+                        if row["experiment"] == "E6" and "PHASE" not in entry["gaps"]:
+                            entry["gaps"].append("PHASE")
                     session = row.get("session", run.get("session"))
                     if session and exceeds(row, "intent"):
                         identity = scope + (session, row["intent"])

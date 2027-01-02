@@ -19,6 +19,14 @@ class A12CampaignTest {
         assertEquals("RECEIVER_OWNERSHIP_UNVERIFIED",
             A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.GRANDVISOR, false))
         assertNull(A12Campaign.indexedOwnerGap(A12Case("E5", "NETWORK", "ADD", 2), CameraOutput.Route.GRANDVISOR, true))
+        assertNull(A12Campaign.indexedOwnerGap(phase, CameraOutput.Route.GRANDVISOR, true, clearArchiveIndex = true))
+        assertNotNull(A12Campaign.indexedOwnerGap(comparison, CameraOutput.Route.GRANDVISOR, true, clearArchiveIndex = true))
+        val row = JSONObject()
+        val index = JSONObject().put("scope", "INDEXED_RECEIVER_SUBMISSION_INTERVAL").put("entryFrames", 25).put("phase", 2)
+        assertTrue(A12Campaign.recordReceiverPhase(row, JSONObject().put("index", index), 2, 25))
+        assertEquals(2, row.getInt("actualPhase"))
+        assertFalse(A12Campaign.recordReceiverPhase(row, null, 2, 25))
+        assertFalse(row.has("actualPhase"))
     }
 
     @Test fun programmeClockPreservesTheObservedPositionAndRejectsStaleOrUnownedScopes() {

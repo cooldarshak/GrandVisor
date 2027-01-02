@@ -66,7 +66,13 @@ def workload_key(row, conditions):
         actual[CONDITIONS.index("positionMs")] = (clock["scope"], clock["programmeUtcMs"], clock["sampleAgeMs"])
     phase = row["actualPhase"]
     if conditions.get("experiment") in ("E1", "E2", "E4", "E6"):
-        entry = verified_phase(obs, phase)
+        if remote and not live and conditions.get("route") == "GRANDVISOR" and conditions.get("secure") is False:
+            index = (row.get("receiverPhaseSample") or {}).get("index", {})
+            if index.get("scope") != "INDEXED_RECEIVER_SUBMISSION_INTERVAL" or index.get("phase") != phase:
+                return None
+            entry = tuple(index[k] for k in ("entryUs", "entryEndUs", "entryFrames", "phase"))
+        else:
+            entry = verified_phase(obs, phase)
         if entry is None:
             return None
         if live:

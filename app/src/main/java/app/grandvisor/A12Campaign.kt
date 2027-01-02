@@ -27,15 +27,33 @@ internal object A12Campaign {
         else -> saved
     }
 
-    fun indexedOwnerGap(case: A12Case, route: CameraOutput.Route, receiverOwned: Boolean): String? {
+    fun indexedOwnerGap(case: A12Case, route: CameraOutput.Route, receiverOwned: Boolean,
+                        clearArchiveIndex: Boolean = false): String? {
         if (case.experiment != "E6" && case.arm != "MATCHED") return null
         return when (route) {
-            CameraOutput.Route.GRANDVISOR -> if (receiverOwned) "PAIRED_RECEIVER_PHASE_UNAVAILABLE"
-                else "RECEIVER_OWNERSHIP_UNVERIFIED"
+            CameraOutput.Route.GRANDVISOR -> when {
+                !receiverOwned -> "RECEIVER_OWNERSHIP_UNVERIFIED"
+                clearArchiveIndex && case.experiment == "E6" -> null
+                else -> "PAIRED_RECEIVER_PHASE_UNAVAILABLE"
+            }
             CameraOutput.Route.GOOGLE -> if (receiverOwned) "GOOGLE_RECEIVER_PHASE_UNAVAILABLE"
                 else "RECEIVER_OWNERSHIP_UNVERIFIED"
             else -> if (receiverOwned) "RECEIVER_OWNERSHIP_UNVERIFIED" else null
         }
+    }
+
+    fun recordReceiverPhase(row: JSONObject, sample: JSONObject?, phase: Int, frames: Int): Boolean {
+        val index = sample?.optJSONObject("index")
+        val matched = index?.optString("scope") == "INDEXED_RECEIVER_SUBMISSION_INTERVAL" &&
+            phase in 0 until frames && index.optInt("entryFrames") == frames && index.optInt("phase", -1) == phase
+        row.put("phaseIndexed", index != null).put("phaseReady", matched)
+            .put("receiverPhaseSample", sample)
+        if (!matched) {
+            row.remove("actualPhase")
+            return false
+        }
+        row.put("actualPhase", phase)
+        return true
     }
 
     fun phaseAt(positionUs:Long, entry:Triple<Long,Long,Int>?, frames:Int, settled:Boolean):Int? {
