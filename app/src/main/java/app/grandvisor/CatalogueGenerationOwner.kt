@@ -88,3 +88,16 @@ internal fun catalogueYear(nowMs: Long = System.currentTimeMillis(),
 
 internal fun rolledCalendarSelection(previous:Int, current:Int, selected:Int) =
     if (selected == previous || selected > current) current else selected
+
+
+/** Keep a failing section from cancelling its sibling requests. */
+internal suspend fun <T> catalogueSection(load: suspend () -> T): Result<T> = try {
+    Result.success(load())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: Exception) {
+    Result.failure(failure)
+}
+
+internal fun canKeepHomeAfterCalendarFailure(failure: Throwable, hasCatalogue: Boolean): Boolean =
+    hasCatalogue && failure is F1TvHttpException && failure.endpoint == "catalogue" && failure.status == 404

@@ -20,6 +20,20 @@ class CatalogueGenerationOwnerTest {
         assertEquals(2025, rolledCalendarSelection(2026, 2025, 2026))
     }
 
+    @Test fun missingCalendarDoesNotInvalidateAvailableHomeContent() {
+        val missing = F1TvHttpException(404, "catalogue")
+        assertTrue(canKeepHomeAfterCalendarFailure(missing, true))
+        assertFalse(canKeepHomeAfterCalendarFailure(missing, false))
+        assertFalse(canKeepHomeAfterCalendarFailure(F1TvHttpException(403, "catalogue"), true))
+        assertFalse(canKeepHomeAfterCalendarFailure(F1TvHttpException(404, "USER/LOCATION"), true))
+    }
+
+    @Test fun sectionCancellationStillCancelsItsCaller() = runBlocking {
+        val cancelled = CancellationException("owner changed")
+        val result = runCatching { catalogueSection<Unit> { throw cancelled } }
+        assertSame(cancelled, result.exceptionOrNull())
+    }
+
     @Test fun synchronousCancellationHandlerMayBeginNewGenerationWithoutLosingFlight() {
         val owner = CatalogueGenerationOwner<String, String>(maxFlights = 2)
         val old = owner.begin("home") as CatalogueGenerationOwner.Admission.Leader<String,String>

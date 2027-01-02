@@ -9218,32 +9218,44 @@ class AppState(
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 owner.prepare()
-                launch {
-                    runCatching { owner.home() }.onSuccess {
+                val year = season
+                fun current() = catalogueCurrent(generation,owner) && catalogueFlights.isCurrent(flight.ticket)
+                val featured = async {
+                    catalogueSection { owner.home() }.onSuccess {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        if (catalogueCurrent(generation,owner) && catalogueFlights.isCurrent(flight.ticket)) homePage = it
+                        if (current()) homePage = it
                     }
                 }
-                if (lastYearRaces.isEmpty()) launch {
-                    runCatching { owner.raceReplays(season - 1) }.onSuccess {
+                val replays = if (lastYearRaces.isEmpty()) async {
+                    catalogueSection { owner.raceReplays(year - 1) }.onSuccess {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        if (catalogueCurrent(generation,owner) && catalogueFlights.isCurrent(flight.ticket)) { lastYearRaces.clear(); lastYearRaces.addAll(it) }
+                        if (current()) { lastYearRaces.clear(); lastYearRaces.addAll(it) }
                     }
-                }
-                val (newWeekends, newLive) = coroutineScope {
-                    val live = async {
-                        try { owner.liveNow() }
-                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (_: Exception) { emptyList() }
-                    }
-                    owner.calendar(season) to live.await()
-                }
+                } else null
+                val live = async { catalogueSection { owner.liveNow() } }
+                val schedule = catalogueSection { owner.calendar(year) }
+                val newLive = live.await()
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (!catalogueCurrent(generation,owner) || !catalogueFlights.isCurrent(flight.ticket)) return@launch
-                weekends.clear()
-                weekends.addAll(newWeekends)
-                liveNow.clear()
-                liveNow.addAll(newLive)
+                if (!current()) return@launch
+                schedule.getOrNull()?.let {
+                    weekends.clear()
+                    weekends.addAll(it)
+                }
+                newLive.getOrNull()?.let {
+                    liveNow.clear()
+                    liveNow.addAll(it)
+                }
+                val failure = schedule.exceptionOrNull()
+                if (failure != null) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("PitwallCatalogue",
+                        "HOME_CALENDAR_UNAVAILABLE season=$year status=${(failure as? F1TvHttpException)?.status ?: 0}")
+                    val hasCatalogue = homePage != null || weekends.isNotEmpty() || liveNow.isNotEmpty() ||
+                        lastYearRaces.isNotEmpty() || featured.await().isSuccess ||
+                        replays?.await()?.getOrNull()?.isNotEmpty() == true
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (!current()) return@launch
+                    if (!canKeepHomeAfterCalendarFailure(failure,hasCatalogue)) throw failure
+                }
                 homeError = null
                 latestWeekend()?.let(::loadWeekend)
                 featuredWeekend()?.takeIf { it != latestWeekend() }?.let(::loadWeekend)
