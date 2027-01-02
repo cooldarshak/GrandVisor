@@ -962,6 +962,30 @@ class PairedResourceTest(unittest.TestCase):
         self.assertEqual("INCOMPLETE", result["status"])
         self.assertEqual({"RECEIVER_CONTINUITY_UNVERIFIED": 1}, result["blocked"])
 
+    def test_e4_compares_manual_and_injected_director_for_the_same_candidate(self):
+        from a12_pairs import matched_controllers
+        manual, director = self.strata()
+        for index, arm in enumerate((manual, director)):
+            arm.update(experiment="E4", arm="MATCHED", candidate="ACQUISITION", route="PHONE",
+                       controller=("PICKER","DIRECTOR")[index], operation=("ADD","DIRECTOR_REPLAY")[index],
+                       injected=(None,True)[index])
+            for row in arm["attempts"]:
+                row["actualPhase"] = 1
+                row["observations"].update(phaseIndexed=True, phaseReady=True, entryUs=1_000_000,
+                    entryEndUs=2_920_000, entryFrames=96, positionMs=1020, offsetUs=20_000)
+        result, = matched_controllers([director, manual])
+        self.assertEqual("ACQUISITION", result["candidate"])
+        self.assertEqual("DESCRIPTIVE_ONLY", result["status"])
+        self.assertEqual(6, result["sessionMedians"]["motionNs"]["n"])
+        director["attempts"][0]["gaps"] = ["UNPAIRED_READINESS"]
+        result, = matched_controllers([manual, director])
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertFalse(result["sessionMedians"])
+        director["operation"] = "DIRECTOR_NATURAL"
+        result, = matched_controllers([manual, director])
+        self.assertEqual("INCOMPLETE", result["status"])
+        self.assertEqual({"UNMATCHED_OR_AMBIGUOUS": 6}, result["blocked"])
+
     def test_duplicate_stratum_cannot_hide_an_unrestored_attempt(self):
         from a12_pairs import matched
         baseline, candidate = self.strata()

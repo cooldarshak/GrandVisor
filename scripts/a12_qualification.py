@@ -9,7 +9,7 @@ from statistics import median
 from zipfile import BadZipFile, ZipFile
 
 from a11_qualification import CELLS
-from a12_pairs import DIMENSIONS, inspect_live_clock, matched, verified_phase
+from a12_pairs import DIMENSIONS, inspect_live_clock, matched, matched_controllers, verified_phase
 
 EXPERIMENTS = tuple(f"E{i}" for i in range(1, 7))
 CEILING = 700_000_000
@@ -1002,7 +1002,8 @@ def summarize(paths):
                 for (s, r, p, l, e), status in sorted(grid.items())]
 
     return dict(controls=controls, processTraceLoss=dict(sorted(losses.items())),
-                pairedResources=matched(results), campaignCoverage=campaign_coverage(results, build_matrices),
+                pairedResources=matched(results), pairedControllers=matched_controllers(results),
+                campaignCoverage=campaign_coverage(results, build_matrices),
                 incompleteOrInvalid=sorted(set(invalid)), duplicates=duplicate, physicalReviewRequired=True, strata=results,
                 matrix=cells(matrix), matricesByBuild=[
                     dict(build=build, sourceSha=source, matrix=cells(build_matrices[build, source]))

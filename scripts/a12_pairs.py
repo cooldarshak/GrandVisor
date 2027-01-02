@@ -181,3 +181,30 @@ def matched(strata):
             results.append(dict(conditions, candidate=name, blocked=blocked,
                                 status="DESCRIPTIVE_ONLY" if summary else "INCOMPLETE", sessionMedians=summary))
     return results
+
+
+def matched_controllers(strata):
+    """Compare E4 manual and injected Director within one candidate workload."""
+    groups = defaultdict(list)
+    controller_cases = {("PICKER", "ADD"): "BASELINE", ("DIRECTOR", "DIRECTOR_REPLAY"): "DIRECTOR_REPLAY"}
+    for item in strata:
+        arm = controller_cases.get((item["controller"], item["operation"]))
+        if (item["experiment"] != "E4" or item["arm"] != "MATCHED" or arm is None or
+                (item["injected"] is True) != (arm == "DIRECTOR_REPLAY")):
+            continue
+        name = item["candidate"]
+        if not isinstance(name, str) or not name:
+            continue
+        # Controller and injection status are the treatment in this comparison.
+        # All other workload and evidence dimensions still come from matched().
+        groups[name].append(dict(item, controller="E4_CONTROLLER", operation="ADD",
+                                 injected=None, candidate=arm))
+    results = []
+    for name, arms in sorted(groups.items()):
+        # Represent an absent Director arm so a manual-only cohort is visible.
+        controls = [dict(arm, candidate="DIRECTOR_REPLAY", attempts=[])
+                    for arm in arms if arm["candidate"] == "BASELINE"]
+        results.extend(dict(result, candidate=name, baselineController="PICKER",
+                            candidateController="DIRECTOR_REPLAY")
+                       for result in matched(arms + controls))
+    return results
