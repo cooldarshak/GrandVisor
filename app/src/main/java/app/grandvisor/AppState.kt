@@ -18926,10 +18926,11 @@ class AppState(
                 decoderMode = settings.decoderMode
                 // A rejected edit is action evidence, not a fault on the
                 // retained decoder. A stale failure blocks all later pit exits.
-                singleDecoderFailure = if (failedAt == "PREFLIGHT" && unpublished &&
-                    retainingPreviousScene && !startup.sourceDecodersTouched &&
-                    !clearHandoff.requiresRecovery && host.feed.playerOrNull?.playerError == null &&
-                    host.feed.hasRenderedFirstFrame && observedActiveVideoDecoders == 1) null else failure
+                val previousSceneRetained = failedAt == "PREFLIGHT" && retainingPreviousScene &&
+                    incumbentIntact && !startup.sourceDecodersTouched && !clearHandoff.requiresRecovery &&
+                    host.feed.playerOrNull?.playerError == null && host.feed.hasRenderedFirstFrame &&
+                    observedActiveVideoDecoders == 1
+                singleDecoderFailure = if (previousSceneRetained) null else failure
                 recordPlaybackActionError(failedAt, failure.orEmpty())
                 lastCompositionFailure = "$failedAt · ${selected.size} feeds · $failure"
                 // Preserve the failure evidence before restore cancels this capture's ownership.
@@ -18966,11 +18967,11 @@ class AppState(
                     else { selected.forEach { it.feed.playerOrNull?.playWhenReady = false }; applyVideoBudget() }
                 }
                 diagnostic()
-                message = if (clearHandoff.claimFailed)
+                if (!previousSceneRetained || !a12Running) message = if (clearHandoff.claimFailed)
                     "Playback was interrupted during the camera change. Retry when playback resumes."
                 else if (qualityChange && !clearHandoff.requiresRecovery && singleDecoderSceneActive)
                     "The selected quality could not be applied safely. Playback continues at the current quality."
-                else if (preserveProgramme && !clearHandoff.requiresRecovery && singleDecoderSceneActive)
+                else if (previousSceneRetained || preserveProgramme && !clearHandoff.requiresRecovery && singleDecoderSceneActive)
                     "Camera change could not finish. The existing selection was kept. Use Retry."
                 else "Single decoder could not start. " +
                     (if (singleDecoderFallbackTileId != null && !singleDecoderSceneActive)

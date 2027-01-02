@@ -975,7 +975,8 @@ internal fun ViewerLayers(
             val topClear = cutouts.filter { it.top <= 0 && it.bottom > 0 }.maxOfOrNull { it.bottom } ?: 0
             val safeTop = with(density) { topClear.toDp() } + if (app.chromeVisible) 70.dp else 12.dp
             OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).zIndex(CHROME_Z)
-                .padding(top = safeTop, start = 8.dp, end = 8.dp).fillMaxWidth(), baked = captureOverlay != null)
+                .padding(top = safeTop, start = 8.dp, end = 8.dp).fillMaxWidth(), baked = captureOverlay != null,
+                directorNoticeAtStart = width > height && captureOverlay == null && !app.cameraSuiteRunning)
         }
 
         ViewerChrome(app, controllerOnly, chromeMotionMs, cutouts, width, height)

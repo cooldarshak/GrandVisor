@@ -189,7 +189,8 @@ internal fun directorObservesOnly(live: Boolean, independentLive: Boolean, prote
  * or map/tower invalidation is created. Only active cells animate. */
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
-                             castController: Boolean = false, presentationDirector: Boolean = false) {
+                             castController: Boolean = false, presentationDirector: Boolean = false,
+                             directorNoticeAtStart: Boolean = false) {
     val editableProtectedComposition = app.canEvaluateProtectedDirector()
     val observeOnly = directorObservesOnly(app.isLive, app.isLive && !castController && app.canDirectLiveOutput(),
         app.protectedRollingSceneActive, editableProtectedComposition, castController,
@@ -472,21 +473,27 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             (if (observeOnly || editableProtectedComposition) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
              else app.directorPlaybackReady())
         if (showOvertakes || showDirector) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val directorWidth = maxWidth * 0.46f
+            Column(if (directorNoticeAtStart) Modifier.fillMaxWidth() else Modifier,
+                horizontalAlignment = Alignment.CenterHorizontally) {
                 if (showOvertakes) {
                     if (baked) BakedLiveLayer("overtake-strip")
                     OvertakeStrip(visible, app.timing?.drivers.orEmpty(), effective, false)
                 }
                 if (showDirector) {
                     val spacing = Modifier.padding(top = if (showOvertakes) 4.dp else 0.dp)
+                    val noticePosition = if (directorNoticeAtStart)
+                        Modifier.align(Alignment.Start).padding(start = 32.dp)
+                            .widthIn(max = directorWidth).then(spacing)
+                    else spacing
                     if (observeOnly) {
                         val shot = observedShot
                         if (shot != null) {
                             val drivers = app.timing?.drivers.orEmpty()
-                            DirectorNotice(shot.detail + " · " + shot.drivers.joinToString(" / ") { drivers[it]?.tla ?: it }, spacing)
-                        } else if (observedYellow) DirectorNotice("Sector yellow", spacing)
+                            DirectorNotice(shot.detail + " · " + shot.drivers.joinToString(" / ") { drivers[it]?.tla ?: it }, noticePosition)
+                        } else if (observedYellow) DirectorNotice("Sector yellow", noticePosition)
                     } else {
-                        SmartDirectorCoverageStatus(app, spacing)
+                        SmartDirectorCoverageStatus(app, noticePosition)
                         SmartDirectorPitStatus(app, Modifier.padding(top = 4.dp))
                     }
                 }
