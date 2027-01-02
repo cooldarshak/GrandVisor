@@ -422,7 +422,7 @@ def cold_lane_submitted(row, report, read_history, tap, end):
             and finish <= tap + milestones[0])
 
 
-def assess(row, remote=False, *, secure=False, live=False):
+def assess(row, remote=False, *, secure=False, live=False, route=None):
     report = row.get("report") or {}
     a7 = report.get("a7") or {}
     start, tap = row.get("intentNs"), report.get("tapMonotonicNs")
@@ -594,7 +594,7 @@ def assess(row, remote=False, *, secure=False, live=False):
                                readersTruncated=report.get("progressiveTruncated") is True),
                 progressiveDelivery=progressive_delivery(row, report, same, remote, secure, live),
                 protectedRolling=protected_rolling_submission(row, report, same, secure, remote),
-                pairedReplacement=paired_replacement(row, report, same, remote),
+                pairedReplacement=paired_replacement(row, report, same, remote) if route == "GRANDVISOR" else None,
                 progressiveReaders=report.get("progressiveReaders", []),
                 receiver=receiver, receiverContinuity=continuity, upperBoundNs=upper, limitNs=limit, overrunNs=overrun,
                 liveClock=live_clock,
@@ -883,7 +883,8 @@ def summarize(paths):
                 for row in rows:
                     key = cell + (row["experiment"],)
                     # A relay's sender output is still not its receiving display.
-                    entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"), secure=cell[2], live=cell[3])
+                    entry = assess(row, cell[1] in ("GOOGLE", "GRANDVISOR"),
+                                   secure=cell[2], live=cell[3], route=cell[1])
                     entry["observations"].update(content=run.get("content"), main=run.get("main"))
                     if cell[1] == "GOOGLE":
                         entry["liveClock"] = None

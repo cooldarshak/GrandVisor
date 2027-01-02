@@ -349,24 +349,27 @@ class Qualification(unittest.TestCase):
         receipt = dict(intent=row["intent"], revision=3, senderReceiptNs=tap+100,
                        audioHealthy=True, videoRead=read)
         row["report"]["pairedReplacement"] = receipt
-        result = assess(row, remote=True)
+        result = assess(row, remote=True, route="GRANDVISOR")
         self.assertEqual(read, result["pairedReplacement"]["videoRead"])
+        for route in ("GOOGLE", None):
+            self.assertIsNone(assess(row, remote=True, route=route)["pairedReplacement"])
+        self.assertIsNone(assess(row, route="GRANDVISOR")["pairedReplacement"])
         origin = dict(outputVersion=9, lane=1, requestId=31, bytes=1024,
                       beginNs=tap+10, endNs=tap+55, protocol="DASH")
         receipt["originRead"] = origin
-        self.assertEqual(origin, assess(row, remote=True)["pairedReplacement"]["originRead"])
+        self.assertEqual(origin, assess(row, remote=True, route="GRANDVISOR")["pairedReplacement"]["originRead"])
         origin["endNs"] = tap+101
-        self.assertNotIn("originRead", assess(row, remote=True)["pairedReplacement"])
+        self.assertNotIn("originRead", assess(row, remote=True, route="GRANDVISOR")["pairedReplacement"])
         origin["endNs"] = tap+55
         self.assertIsNone(result["elapsedNs"])
         self.assertIn("COLD_OWNER_CHAIN", result["gaps"])
         for key, invalid in (("requestId", True), ("bytes", 0), ("completedMs", -1)):
             old = read[key]
             read[key] = invalid
-            self.assertNotIn("videoRead", assess(row, remote=True)["pairedReplacement"])
+            self.assertNotIn("videoRead", assess(row, remote=True, route="GRANDVISOR")["pairedReplacement"])
             read[key] = old
         receipt["intent"] += 1
-        self.assertIsNone(assess(row, remote=True)["pairedReplacement"])
+        self.assertIsNone(assess(row, remote=True, route="GRANDVISOR")["pairedReplacement"])
 
     def test_network_history_and_cold_chain_are_different(self):
         row = attempt(320_000_000)
