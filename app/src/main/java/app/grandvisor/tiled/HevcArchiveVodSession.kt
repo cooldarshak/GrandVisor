@@ -2854,10 +2854,22 @@ internal class HevcArchiveVodSession(
         else { lease.close(); false }
     }
 
-    internal fun finishUnclaimedRecoveryParent(request: app.grandvisor.CatchUpRequest?) = synchronized(cacheLock) {
-        if (recoveryPredecessor.holding && (request == null || request.source !== this ||
-                !recoveryPredecessor.claim(request.group, request.cutUs, productionEpoch,
-                    fragmentNetworkScope()))) recoveryPredecessor.clear()
+    internal fun claimRecoveryParent(request: app.grandvisor.CatchUpRequest?) = synchronized(cacheLock) {
+        val epoch = productionEpoch
+        val network = if (request != null && request.source === this &&
+            recoveryPriorEligible(request.group, request.cutUs, epoch)) fragmentNetworkScope() else null
+        if (request == null || network == null) {
+            recoveryPredecessor.clear()
+            return@synchronized
+        }
+        // The exact final cut may have moved after preflight. Borrow only a
+        // complete resident output. Never wait for the origin or compose here.
+        recoveryPredecessor.claimOrPin(request.group, request.cutUs, epoch, network) {
+            val previous = request.group - 1
+            val lease = try { cache.readLease(previous) } catch (_: ArchiveVodMediaException) { null }
+                ?: return@claimOrPin null
+            app.grandvisor.RecoveryPredecessor.Proof(lease, pieces(previous, lease))
+        }
     }
 
     private fun previousRecoveryRead(request: app.grandvisor.CatchUpRequest, epoch: Long,

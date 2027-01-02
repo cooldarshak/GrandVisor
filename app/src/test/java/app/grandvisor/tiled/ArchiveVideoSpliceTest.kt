@@ -373,6 +373,29 @@ class ArchiveVideoSpliceTestGop {
         assertNull(cache.borrowPinned(pinned.storageIdentity))
     }
 
+    @Test fun movingTheFinalCutPinsItsResidentPredecessorBeforeCacheEviction() {
+        val cache = BoundedArchiveFragmentCache(maxEntries = 1, maxReaders = 1)
+        val bytes = parent()
+        val nextCut = 5_760_000L
+        val earlier = nextCut - 1_920_000L
+        val network = Any()
+        var released = 0
+        val holder = app.grandvisor.RecoveryPredecessor { 0L }
+        assertTrue(holder.install(3, earlier, 4, network,
+            ArchiveFragmentLease(bytes.copyOf()) { released++ }, cuts(bytes)))
+        cache.put(3, bytes)
+        assertTrue(holder.claimOrPin(4, nextCut, 4, network) {
+            assertEquals(1, released)
+            app.grandvisor.RecoveryPredecessor.Proof(requireNotNull(cache.readLease(3)), cuts(bytes))
+        })
+        // A second attempt may only reuse the same proof.
+        assertTrue(holder.claimOrPin(4, nextCut, 4, network) { error("duplicate read") })
+        cache.clear()
+        assertNull(holder.take(3, earlier, 4, network))
+        requireNotNull(holder.take(4, nextCut, 4, network)).close()
+        assertEquals(0L, cache.memorySnapshot().retiredPinned)
+    }
+
     @Test fun matchingCommitExtendsTheExactLiveLeaseOnceOnly() {
         val bytes = parent()
         val index = cuts(bytes)

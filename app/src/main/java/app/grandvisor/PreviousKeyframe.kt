@@ -89,6 +89,19 @@ internal class RecoveryPredecessor(private val nowMs: () -> Long) {
         return true
     }
 
+    /** A fresh cut can move after preflight. Rebind only to an exact,
+     * already indexed resident parent, after releasing the stale lease. */
+    fun claimOrPin(successor: Int, cutUs: Long, epoch: Long, network: Any, open: () -> Proof?): Boolean {
+        if (claim(successor, cutUs, epoch, network)) return true
+        clear()
+        val prior = open() ?: return false
+        if (!install(successor, cutUs, epoch, network, prior.lease, prior.index)) {
+            prior.close()
+            return false
+        }
+        return claim(successor, cutUs, epoch, network)
+    }
+
     fun borrow(successor: Int, cutUs: Long, epoch: Long, network: Any?,
                open: (Any) -> ArchiveFragmentLease?): Proof? {
         val current = match(successor, cutUs, epoch, network) ?: return null

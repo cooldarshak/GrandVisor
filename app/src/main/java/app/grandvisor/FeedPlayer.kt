@@ -705,9 +705,6 @@ class FeedPlayer(
                 }
             }
         }
-        // Resume Media3 loading immediately, including a replacement whose
-        // first chunk is already pinned. Never hold an armed queue claim.
-        archiveForwardBuffers.endCameraEdit()
         val comparison = previousKeyframeTrial && DiagnosticLogs.recording
         val scene = archiveSceneSession
         val previousCount = scene?.sourceLabels?.size ?: 0
@@ -776,13 +773,18 @@ class FeedPlayer(
                 "recovery=$recoveringProgramme")
         }
         incumbent.catchUpRequest = request
-        spec.source.finishUnclaimedRecoveryParent(request)
-        if (incumbent.localVideoSplice.arm(spec)) {
-            if (request != null) incumbent.startRecoveryProof(request)
+        spec.source.claimRecoveryParent(request)
+        val armed = incumbent.localVideoSplice.arm(spec)
+        if (armed && request != null) incumbent.startRecoveryProof(request)
+        // Give the existing proof worker its head start before resuming
+        // Media3. There is no join. The normal cut remains ready to claim.
+        archiveForwardBuffers.endCameraEdit()
+        if (armed) {
             if (request != null && DiagnosticLogs.recording)
                 android.util.Log.i("PitwallPlanT", "A7_CATCH_UP stage=ARMED group=${spec.group} cutUs=${spec.startUs} edit=$edit")
             return true
         }
+        spec.source.claimRecoveryParent(null)
         request?.record("ARM_DECLINED")
         incumbent.catchUpRequest=null
         fence.cancelAdaptive()
