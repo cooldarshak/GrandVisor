@@ -183,9 +183,9 @@ internal class NativeComposedCastSession(
 
     suspend fun warmReplayCamera(feed: F1DashFeedCapture.Feed, positionMs: Long,
                                   token: Any, current: () -> Boolean): Int? {
-        if (live || closed || !ready || feed.label in sourceLabels ||
+        if ((live && liveProgrammeClock() == null) || closed || !ready || feed.label in sourceLabels ||
             preparationNetwork != sourceAuthority.network()) return null
-        return capture.warmProtectedA13(feed, positionMs, token) {
+        return capture.warmProtectedA13(feed, positionMs, token, live = live) {
             !closed && preparationNetwork == sourceAuthority.network() && current()
         }
     }

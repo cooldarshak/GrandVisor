@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A13WarmPolicyTest {
+    @Test fun liveSourceClockRejectsUnpublishedTailExpiredTimeAndMissingOrigin() {
+        assertEquals(2_500L, A13WarmPolicy.livePosition(12_500L, 10_000L, 12_000L, 14_000L))
+        assertEquals(2_000L, A13WarmPolicy.livePosition(12_000L, 10_000L, 12_000L, 14_000L))
+        assertNull(A13WarmPolicy.livePosition(14_000L, 10_000L, 12_000L, 14_000L))
+        assertNull(A13WarmPolicy.livePosition(11_999L, 10_000L, 12_000L, 14_000L))
+        assertNull(A13WarmPolicy.livePosition(12_500L, 0L, 12_000L, 14_000L))
+    }
+
+    @Test fun fullRosterFitsAnIndependentProbeWithoutChangingLayoutOrDirectorAdmission() {
+        assertEquals(25, A13WarmPolicy.probeLimit(1, rolling = true, event = false))
+        assertEquals(32, A13WarmPolicy.probeLimit(8, rolling = true, event = false))
+        assertEquals(10, A13WarmPolicy.probeLimit(8, rolling = false, event = false))
+        assertEquals(19, A13WarmPolicy.probeLimit(8, rolling = false, event = true))
+    }
+
     @Test fun retryBacksOffButNeverAbandonsTheCurrentCamera() {
         val policy = A13WarmPolicy()
         policy.attempted("driver1", 100, 0)

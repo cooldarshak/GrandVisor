@@ -813,6 +813,9 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
     private var publishedMetadata = emptyList<ProtectedHevcLiveComposition.OutputFragment>()
     private var phaseWindows = emptyList<ArchivePhaseWindow>()
 
+    @Synchronized fun recoveryEntry(formatId: String?, offsetUs: Long, targetMs: Long): ArchivePhaseWindow? =
+        if (matchesRepresentation(formatId)) rollingRecoveryEntry(phaseWindows, offsetUs, targetMs) else null
+
     @Synchronized fun indexedWindow(formatId: String?, positionUs: Long, submittedUs: Long): ArchivePhaseWindow? {
         if (!matchesRepresentation(formatId) || positionUs !in 0L..604_800_000_000L) return null
         return phaseWindows.singleOrNull { it.submittedPhase(positionUs, positionUs+999L, submittedUs) != null }
@@ -886,7 +889,9 @@ internal class ProtectedHevcLiveDashSource(private val clearOutput: Boolean = fa
                 clearOutput = clearOutput,
                 takeOwnership = true,
                 representationId = codecFormatId,
-                collectPhaseWindows = app.grandvisor.DiagnosticLogs.recording,
+                // Qualification can need an exact decoder restart on the first
+                // installed window. Retain timestamps only, never sample bytes.
+                collectPhaseWindows = publishedMetadata.isEmpty() || app.grandvisor.DiagnosticLogs.recording,
             )
             pending = next
             // No multi-MB copies between validated window and Media3 package.

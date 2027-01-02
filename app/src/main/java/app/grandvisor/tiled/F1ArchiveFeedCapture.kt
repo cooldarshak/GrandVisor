@@ -86,10 +86,18 @@ internal class F1ArchiveFeedCapture(
 
     // Keep probe state out of the installed producer. Only the authorized
     // history is shared, never the compositor, license or decoder.
+    internal fun liveHistoryOf(owner: F1DashFeedCapture): RollingSourceHistory? =
+        owner.a13LiveHistory(rollingAuthority)
+
     internal suspend fun warmProtectedA13(feed: F1DashFeedCapture.Feed, positionMs: Long, token: Any,
+                                           live: Boolean = false, liveOwner: F1DashFeedCapture? = null,
                                            current: () -> Boolean): Int? {
-        val history = rollingSources ?: return null
-        if (positionMs < 0 || protection != "CBCS" || !current() ||
+        val history = if (liveOwner != null) {
+            if (!live || ManifestProtocol.fromUrl(feed.manifestUrl) != ManifestProtocol.DASH) return null
+            liveHistoryOf(liveOwner) ?: return null
+        } else rollingSources ?: return null
+        val clearHls = clearOutput && ManifestProtocol.fromUrl(feed.manifestUrl) == ManifestProtocol.HLS
+        if (positionMs < 0 || (!clearHls && protection != "CBCS") || !current() ||
             !feed.manifestUrl.startsWith("https://", ignoreCase = true)) return null
         val memory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             nativeContext?.let { NativeStitchingDeviceBudget.sample(it) }?.takeUnless {
@@ -104,11 +112,15 @@ internal class F1ArchiveFeedCapture(
                 ManifestProtocol.DASH -> {
                     val probe = F1DashFeedCapture("", "", "", dataSourceFactory = preparationFactory,
                         rollingAuthority = rollingAuthority, rollingSources = history)
-                    try { probe.warmProtectedA13(feed, positionMs, token, current) } finally { probe.reset() }
+                    try { probe.warmProtectedA13(feed, positionMs, token, current, live) } finally { probe.reset() }
                 }
                 ManifestProtocol.HLS -> {
                     val probe = F1HlsFeedCapture(preparationFactory, rollingAuthority = rollingAuthority, rollingSources = history)
-                    try { probe.warmProtectedA13(feed, positionMs, token, current) } finally { probe.reset() }
+                    try {
+                        probe.warmRollingA13(feed, positionMs, token, {
+                            current() && if (clearHls) clearOutput else protection == "CBCS"
+                        }, live, clearHls)
+                    } finally { probe.reset() }
                 }
                 else -> null
             }

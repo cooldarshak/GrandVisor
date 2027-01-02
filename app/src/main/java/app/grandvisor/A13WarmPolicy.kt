@@ -19,6 +19,17 @@ internal class A13WarmPolicy {
     fun retain(starts: Set<Long>) { recent.keys.removeAll { it.second !in starts } }
 
     companion object {
+        // Translate an observed programme UTC only inside a fully published
+        // window. Neither a stale offer nor a low-latency tail is eligible.
+        fun livePosition(utcMs: Long, originMs: Long, firstMs: Long, endMs: Long): Long? =
+            if (originMs > 0L && firstMs >= originMs && utcMs in firstMs until endMs) utcMs - originMs else null
+
+        fun probeLimit(incumbents: Int, rolling: Boolean, event: Boolean): Int = when {
+            rolling -> incumbents + 24
+            event -> 19
+            else -> 10
+        }
+
         fun workers(bufferMs: Long, minimumMs: Long, preparing: Int, tv: Boolean, pressure: Boolean): Int {
             if (pressure || bufferMs < minimumMs || minimumMs <= 0) return 0
             val lanes = when {

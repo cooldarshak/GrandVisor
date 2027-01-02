@@ -4020,7 +4020,7 @@ class ProductionWiringTests(unittest.TestCase):
                       "!settings.hasQualityOverride(label)"):
             self.assertIn(guard, selector)
         self.assertIn("incumbent.improvesInstalledCrop(next, streams, qualityOnboards, localNativeQualityResizeSupported)", state)
-        self.assertGreaterEqual(state.count("passiveQualityOnboards(selected) != eligiblePassiveOnboards"), 2)
+        self.assertGreaterEqual(state.count("passiveQualityOnboards(selected, promoteOnboards) != eligiblePassiveOnboards"), 2)
         self.assertIn("CameraReadPolicy.measuredUpgradesOnly(measuredSizes,next.measuredSizes,targets)", session)
         self.assertIn("CameraReadPolicy.hasMeasuredUpgrade(current,target", session)
         preparation = state.split("private fun preparePublishedWindows(", 1)[1]
@@ -4306,7 +4306,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("!castPlaybackHandedOff", owner)
         probe = sender.split("private fun sendPairedBakedSurfaceProbe", 1)[1].split("private fun loadLocalBakedCast", 1)[0]
         self.assertIn("confirmedBakedReceiver(session)", probe)
-        coverage = sender.split("private fun recordEventCoverage", 1)[1].split("private var priorCameraDemand", 1)[0]
+        coverage = sender.split("private fun sampleCameraMotion", 1)[1].split("private var priorCameraDemand", 1)[0]
         self.assertEqual(2, coverage.count("takeIf(::confirmedBakedReceiver)"))
         self.assertIn("singleDecoderScenePlayer?.installedArchiveAtlas === bakedAtlas", coverage)
 
@@ -4321,7 +4321,8 @@ class ProductionWiringTests(unittest.TestCase):
         coverage = sender.split("private fun sampleGoogleBakedDirector", 1)[1].split("private var priorCameraDemand", 1)[0]
         self.assertIn("clock.position(advancing = true,speed = playbackSpeed)", coverage)
         self.assertIn("pairedBakedPosition(localLoadId,advancing = true,speed = playbackSpeed)", coverage)
-        self.assertIn("keys.isNotEmpty() && playing && !castRemoteBuffering", coverage)
+        self.assertIn("sampleCameraMotion(epoch, keys.isNotEmpty() || a13NeedsMotion())", coverage)
+        self.assertIn("watchMotion && playing && !castRemoteBuffering", coverage)
         self.assertIn("sendPairedBakedSurfaceProbe(baked,window,baked.absoluteOriginMs + position)", coverage)
         self.assertIn("sendGoogleBakedProbe(sender,window,baked.absoluteOriginMs + position)", coverage)
         self.assertIn('recordBakedCompositeInterval(baked, event, it, "GOOGLE", "COMPOSITE_DRAW", null)', sender)
@@ -4557,7 +4558,7 @@ class ProductionWiringTests(unittest.TestCase):
 
     def test_a11_google_director_coverage_requires_the_adopted_receiver_owner(self):
         state = contents("app/src/main/java/app/grandvisor/AppState.kt")
-        coverage = state.split("private fun recordEventCoverage(", 1)[1].split("private var priorCameraDemand", 1)[0]
+        coverage = state.split("private fun sampleCameraMotion(", 1)[1].split("private var priorCameraDemand", 1)[0]
         self.assertIn("usesLayoutCastReceiver && bakedCastSession == null", coverage)
         self.assertIn("val owner = googleArchiveSceneSender(relay)", coverage)
         self.assertIn("googleMotionReceipt.recentSources(owner,googleLoadId,epoch,now)", coverage)
@@ -4614,7 +4615,7 @@ class ProductionWiringTests(unittest.TestCase):
     def test_a11_paired_native_lane_receipts_do_not_authorize_audio_admission(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         receipt = sender.split("val nativeDrawPeer = ", 1)[1].split("if (sampleWallBase", 1)[0]
-        coverage = sender.split("private fun recordEventCoverage(", 1)[1].split("private var priorCameraDemand", 1)[0]
+        coverage = sender.split("private fun sampleCameraMotion(", 1)[1].split("private var priorCameraDemand", 1)[0]
         self.assertIn("val programmePeer = nativeDrawPeer?.takeIf", receipt)
         self.assertIn("(bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", receipt)
         self.assertIn("if (nativeDrawPeer == null || decoded == null) pairedNativeDraws.reset()", receipt)

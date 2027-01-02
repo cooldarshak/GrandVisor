@@ -199,6 +199,29 @@ internal class RollingSourceHistory(
         // This parser validates the actual CBCS sample layout and erases
         // temporary sample/IV copies. Nothing is decrypted or persisted.
         ProtectedHevcCmafSampleExtractor.forEachSample(init, body.bytes, setOf(0)) { _, _ -> }
+        storeA13(token, key, body, epoch, label, relativeUs, height)
+    }
+
+    // Only confirmed clear HLS owners call this path. Verify both init and
+    // the complete fragment before retaining any bytes in the route history.
+    fun publishClearA13(token: Any, key: Key, body: Body, epoch: DefaultNetworkEpochReducer.Snapshot, init: ByteArray,
+                        label: String, relativeUs: Long, height: Int) {
+        if (!epoch.known || epoch != network() || key.durationUs <= 0 || body.bytes.isEmpty() ||
+            body.bytes.size > MAX_BYTES || body.expiresAtMs <= now() || initializationId(init) != body.initId) return
+        val header = CmafBoxInspector.inspect(init)
+        val track = header.tracks.singleOrNull() ?: return
+        if (header.errors.isNotEmpty() || track.encrypted || track.trackEncryption != null ||
+            track.handler != "vide" || track.sampleEntry !in setOf("hev1", "hvc1")) return
+        val proof = HevcClearCmafGridComposer.InspectedMedia.inspect(body.bytes, header).reportFor(body.bytes, header)
+        val fragment = proof.fragments.singleOrNull() ?: return
+        if (proof.errors.isNotEmpty() || !fragment.timingComplete || fragment.sampleEncryptionBoxPresent ||
+            fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleAuxiliarySizesPresent ||
+            fragment.sampleGroupEncryptionPresent) return
+        storeA13(token, key, body, epoch, label, relativeUs, height)
+    }
+
+    private fun storeA13(token: Any, key: Key, body: Body, epoch: DefaultNetworkEpochReducer.Snapshot,
+                         label: String, relativeUs: Long, height: Int) {
         val size = body.bytes.size.toLong()
         val reservation = reserve(size) ?: return
         val expiry = minOf(body.expiresAtMs, now() + 15_000L)

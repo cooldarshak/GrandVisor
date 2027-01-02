@@ -3474,8 +3474,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     // A separate speculative reader holds only origin bytes. The foreground
     // must re-establish this exact key, init identity and all composition proofs.
-    internal suspend fun warmProtectedA13(feed: F1DashFeedCapture.Feed, positionMs: Long,
-                                           token: Any, current: () -> Boolean): Int? =
+    internal suspend fun warmRollingA13(feed: F1DashFeedCapture.Feed, positionMs: Long,
+                                         token: Any, current: () -> Boolean, live: Boolean, clear: Boolean): Int? =
         runInterruptible(Dispatchers.IO) {
             val history = rollingSources ?: return@runInterruptible null
             val network = rollingAuthority?.network?.invoke()?.takeIf { it.known } ?: return@runInterruptible null
@@ -3491,13 +3491,22 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@runInterruptible null
             if (!admitted()) return@runInterruptible null
             val playlist = loadMedia(offer)
-            if (!playlist.hasEndTag || !playlist.hasProgramDateTime || playlist.segments.isEmpty() ||
-                positionMs !in 0 until (playlist.durationUs + 999L) / 1000L) return@runInterruptible null
-            val index = probeSegmentIndexes(listOf(offer), listOf(playlist), positionMs, feed.label).single()
+            if (playlist.hasEndTag == live || !playlist.hasProgramDateTime || playlist.segments.isEmpty())
+                return@runInterruptible null
+            val window = if (live) PublishedMediaWindow.hls(playlist) ?: return@runInterruptible null else null
+            val sourceMs = if (window != null) app.grandvisor.A13WarmPolicy.livePosition(positionMs,
+                playlist.startTimeUs / 1000L, window.firstMs, window.endMs) ?: return@runInterruptible null else positionMs
+            if (sourceMs !in 0 until (playlist.durationUs + 999L) / 1000L) return@runInterruptible null
+            val index = probeSegmentIndexes(listOf(offer), listOf(playlist), sourceMs, feed.label).single()
             val centre = playlist.segments[index]
             if (!admitted() || centre.hasGapTag || centre.fullSegmentEncryptionKeyUri != null)
                 return@runInterruptible null
+            if (clear && (playlist.protectionSchemes != null || centre.drmInitData != null ||
+                    centre.initializationSegment?.drmInitData != null || offer.master?.sessionKeyDrmInitData?.isNotEmpty() == true))
+                return@runInterruptible null
             val init = loadInit(offer, playlist, centre)
+            val track = init.report.tracks.singleOrNull { it.handler == "vide" } ?: return@runInterruptible null
+            if (track.encrypted == clear || init.report.errors.isNotEmpty()) return@runInterruptible null
             val here = rollingKey(offer, playlist, centre, init) ?: return@runInterruptible null
             val indices = listOf(index, index + 1, index - 1)
             history.advanceA13(token, here.manifest, indices.mapNotNull { i ->
@@ -3506,7 +3515,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             for (i in indices) {
                 if (!admitted()) break
                 val segment = playlist.segments.getOrNull(i) ?: continue
-                if (segment.hasGapTag || segment.fullSegmentEncryptionKeyUri != null ||
+                if (segment.hasGapTag || segment.fullSegmentEncryptionKeyUri != null || clear && segment.drmInitData != null ||
                     segment.relativeDiscontinuitySequence != centre.relativeDiscontinuitySequence ||
                     segment.initializationSegment !== centre.initializationSegment) continue
                 val key = rollingKey(offer, playlist, segment, init) ?: continue
@@ -3518,8 +3527,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 try {
                     if (admitted() && response.uri == key.media &&
                         response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
-                        history.publishA13(token, key, RollingSourceHistory.Body(response.bytes,
-                            init.rollingId, response.metadataExpiresAtMs), network, init.bytes, feed.label, segment.relativeStartTimeUs, height)
+                        val body = RollingSourceHistory.Body(response.bytes, init.rollingId, response.metadataExpiresAtMs)
+                        val start = if (live) key.startUs else segment.relativeStartTimeUs
+                        if (clear) history.publishClearA13(token, key, body, network, init.bytes, feed.label, start, height)
+                        else history.publishA13(token, key, body, network, init.bytes, feed.label, start, height)
                     }
                 } finally { response.bytes.fill(0) }
             }

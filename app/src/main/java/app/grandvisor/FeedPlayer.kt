@@ -3850,6 +3850,7 @@ class FeedPlayer(
             // not the source manifest estimate, authorizes the final seek.
             val timelineQualified = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                 var positioned = false
+                var corrected = false
                 while (true) {
                     val revision = rollingTimelineRevision.value
                     validatePrepared()
@@ -3869,6 +3870,23 @@ class FeedPlayer(
                             if (!positioned) {
                                 positioned = true
                                 if (player.currentPosition != exact) player.seekTo(exact)
+                            } else if (!corrected && programmePositionAtQualification != null &&
+                                owner === player && !owner.playWhenReady && owner.playbackState == Player.STATE_READY &&
+                                activeVideoDecoderCount == 1 && exact - owner.currentPosition > 300L &&
+                                exact < owner.bufferedPosition && owner.seekParameters == androidx.media3.exoplayer.SeekParameters.EXACT) {
+                                // Only the paused candidate moves. Let Media3 decode
+                                // from its own SAP and discard the prefix privately.
+                                val entry = installed.recoveryEntry(actual.mediaItem.mediaId,
+                                    actual.positionInFirstPeriodUs, exact)
+                                if (entry != null) {
+                                    corrected = true
+                                    validatePrepared()
+                                    owner.seekTo(exact)
+                                    if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                                        "ROLLING_INDEXED_SEEK sapUs=${entry.startUs} windowTargetMs=$exact")
+                                    kotlinx.coroutines.yield()
+                                    continue
+                                }
                             }
                             val ready = programmePositionAtQualification == null ||
                                 app.grandvisor.tiled.RollingStartupAlignment.readyToCommit(

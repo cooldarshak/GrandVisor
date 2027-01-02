@@ -1147,15 +1147,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         val oldManifest = activeWindow.manifest as? DashManifest ?: return null
         val oldOriginUs = ReceiverReplayWindow.programmeOriginUs(streamMetadata()) ?: return null
         val bufferedMs = incumbent.totalBufferedDuration
-        val windowMs = when {
-            wholeProgramme == null -> REPLACEMENT_NEAR_CUT_MS
-            automatic -> ReceiverReplayWindow.automaticCutWindowMs(bufferedMs)
-            // Manual preparation can search one more near window for an
-            // unread edge. The optional LAN wait retains its original cap.
-            bufferedMs >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS ->
-                minOf(2L * REPLACEMENT_NEAR_CUT_MS, ReceiverReplayWindow.automaticCutWindowMs(bufferedMs))
-            else -> REPLACEMENT_NEAR_CUT_MS
-        }
+        val windowMs = if (wholeProgramme == null) REPLACEMENT_NEAR_CUT_MS
+            else ReceiverReplayWindow.queuedCutWindowMs(bufferedMs, automatic, REPLACEMENT_NEAR_CUT_MS)
         if (windowMs <= 0L) return null
         val consumedUs = if (wholeProgramme == null) 0L else {
             val leadUs = receiverSchedulingLeadMs(incumbent) * 1_000L

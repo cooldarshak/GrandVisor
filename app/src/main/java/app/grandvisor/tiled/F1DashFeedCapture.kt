@@ -477,20 +477,33 @@ internal class F1DashFeedCapture(
         }
     }
 
-    internal suspend fun warmProtectedA13(feed: Feed, positionMs: Long, token: Any, current: () -> Boolean): Int? {
+    internal fun a13LiveHistory(authority: RollingFeedAuthority): RollingSourceHistory? =
+        rollingSources?.takeIf { rollingAuthority.matches(authority) }
+
+    internal suspend fun warmProtectedA13(feed: Feed, positionMs: Long, token: Any, current: () -> Boolean,
+                                           live: Boolean = false): Int? {
         val history = rollingSources ?: return null
         val epoch = rollingAuthority.network().takeIf { it.known } ?: return null
         fun admitted() = current() && epoch == rollingAuthority.network() && !Thread.currentThread().isInterrupted &&
             app.grandvisor.MediaOriginRecovery.programmeReads.get() == 0
         if (!admitted()) return null
-        val loaded = loadFeed(feed, positionMs)
-        if (loaded.manifest.dynamic || !admitted()) return null
+        val loaded = loadFeed(feed, positionMs.takeUnless { live })
+        if (loaded.manifest.dynamic != live || !admitted()) return null
         val height = app.grandvisor.CameraReadPolicy.a13InitialHeight(loaded.usable.map { it.format.height }) ?: return null
         val representation = loaded.usable.filter { it.format.height == height }.maxByOrNull { it.format.bitrate } ?: return null
         val item = selectRepresentation(loaded, representation)
-        val candidates = archiveSegmentsNearPosition(item, positionMs)
-        val at = candidates.indexOfLast { it.absoluteStartUs <= positionMs * 1000L }
-        if (at < 0) return null
+        val origin = if (live) loaded.manifest.availabilityStartTimeMs else 0L
+        val sourceMs = if (live) {
+            if (!sameLiveOrigin(item, origin)) return null
+            val window = PublishedMediaWindow.dash(item.manifest, item.periodIndex, item.index,
+                System.currentTimeMillis()) ?: return null
+            app.grandvisor.A13WarmPolicy.livePosition(positionMs, origin, window.firstMs, window.endMs) ?: return null
+        } else positionMs
+        val near = archiveSegmentsNearPosition(item, sourceMs)
+        val candidates = if (live) publishedCandidates(item, near, requirePublished = true) else near
+        val at = candidates.indexOfLast { it.absoluteStartUs <= sourceMs * 1000L }
+        val centre = candidates.getOrNull(at) ?: return null
+        if (sourceMs * 1000L - centre.absoluteStartUs >= item.index.getDurationUs(centre.number, item.periodDurationUs)) return null
         return runInterruptible(Dispatchers.IO) {
             val init = item.initializationUri
             val request = DashUtil.buildDataSpec(representation, item.baseUrl, init, 0, emptyMap())
@@ -524,7 +537,7 @@ internal class F1DashFeedCapture(
                             if (admitted() && part.uri == key.media &&
                                 part.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH) {
                                 history.publishA13(token, key, RollingSourceHistory.Body(part.bytes, id, part.metadataExpiresAtMs),
-                                    epoch, response.bytes, feed.label, segment.absoluteStartUs, height)
+                                    epoch, response.bytes, feed.label, origin * 1000L + segment.absoluteStartUs, height)
                             }
                         } finally { part.bytes.fill(0) }
                     }

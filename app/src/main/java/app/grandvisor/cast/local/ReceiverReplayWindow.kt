@@ -34,6 +34,13 @@ internal object ReceiverReplayWindow {
         (bufferedMs.coerceAtLeast(0L) - app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
             .coerceIn(0L, 1_920L)
 
+    // Searching the local index does not extend the optional LAN wait.
+    // A written PCM edge can hide the next joint cut beyond two near windows.
+    fun queuedCutWindowMs(bufferedMs: Long, automatic: Boolean, nearMs: Long): Long =
+        if (automatic || bufferedMs >= 2L * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
+            automaticCutWindowMs(bufferedMs)
+        else minOf(nearMs, automaticCutWindowMs(bufferedMs))
+
     /** The renderer and the audible PCM sink can consume an edge while
      * the receiver validates a replacement. Never join an obsolete transfer
      * for a different edge or spend the portion already committed to audio.

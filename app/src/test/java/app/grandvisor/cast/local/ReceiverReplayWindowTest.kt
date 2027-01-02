@@ -701,6 +701,18 @@ class ReceiverReplayWindowTest {
         assertNull(cut(1_920L, consumedUs = 1_600_000L))
     }
 
+    @Test fun manualQueueUsesFirstWritableIndexedEdgeAfterPcmWithoutExtendingNetworkWait() {
+        val relay = burstManifest(audioMs = 1_000)
+        val origin = 10_000_000L
+        val search = ReceiverReplayWindow.queuedCutWindowMs(4_000L, false, 350L)
+        val cut = ReceiverReplayWindow.nextAlignedNativeCut(relay, origin, relay, origin, 13_400L,
+            3_000_000L, 3_000_000L, search, 0, 610_000L)
+        assertEquals(15_000L, cut?.programmePositionMs)
+        assertEquals(350L, ReceiverReplayWindow.stageWaitMs(15_000L, 15_000L, 13_400L, 20L, 590_000L, 350L))
+        assertEquals(100L, ReceiverReplayWindow.queuedCutWindowMs(2_100L, false, 350L))
+        assertEquals(0L, ReceiverReplayWindow.queuedCutWindowMs(2_000L, false, 350L))
+    }
+
     @Test fun aLaterCutRequiresTheSameProgrammeBoundaryInBothManifests() {
         val incoming = burstManifest(audioMs = 500)
         val installed = burstManifest(audioMs = 1_000)

@@ -45,6 +45,15 @@ internal class RollingStartupWake(
     }
 }
 
+/** A rolling seek may decode from an earlier SAP only inside the actual
+ * installed window. Ambiguous or clipped starts cannot qualify. */
+internal fun rollingRecoveryEntry(entries: List<ArchivePhaseWindow>, offsetUs: Long, targetMs: Long): ArchivePhaseWindow? {
+    if (offsetUs !in 0L..604_800_000_000L || targetMs !in 0L..604_800_000L) return null
+    val targetUs = offsetUs + targetMs * 1_000L
+    return entries.singleOrNull { targetUs >= it.startUs && targetUs < it.endUs }
+        ?.takeIf { it.startUs >= offsetUs && it.phaseFor(targetUs, targetUs) != null }
+}
+
 /** One local video correction per installation. Never seek the programme,
  * chase an unbuffered timestamp or extend the installed window's budget. */
 internal class RollingStartupAlignment {

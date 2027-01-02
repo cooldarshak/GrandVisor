@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastTimingClockProbeTest {
+    @Test fun rollingRecoveryUsesTheContainingSapAndRejectsClippedOrOverlappingWindows() {
+        val a = app.grandvisor.tiled.ArchivePhaseWindow(1_000_000, 2_000_000, 50)
+        val b = app.grandvisor.tiled.ArchivePhaseWindow(2_000_000, 3_000_000, 50)
+        fun entry(offset: Long, ms: Long, windows: List<app.grandvisor.tiled.ArchivePhaseWindow> = listOf(a,b)) =
+            app.grandvisor.tiled.rollingRecoveryEntry(windows, offset, ms)
+        assertEquals(a, entry(1_000_000, 999))
+        assertEquals(b, entry(1_000_000, 1_000))
+        assertNull(entry(1_000_001, 100))
+        assertNull(entry(1_000_000, 2_000))
+        assertNull(entry(1_000_000, 100, listOf(a,a)))
+        assertNull(entry(Long.MAX_VALUE, 100))
+    }
+
     @Test fun nativeDashIndexUsesVerifiedPresentationCadenceAndOffset() {
         val samples = (0..2).map { i ->
             app.grandvisor.tiled.CmafBoxInspector.SampleTiming(9000L+i*3600, 9000L+i*3600, 3600L, 0L)
