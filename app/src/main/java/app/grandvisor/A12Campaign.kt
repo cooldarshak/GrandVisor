@@ -347,7 +347,8 @@ internal object A12Campaign {
             if (failed!=null) row.put("state","FAIL").put("reason",failed)
             else if (row.optString("state")=="RUNNING") row.put("state","INTERRUPTED").put("reason","INTERRUPTED")
         }
-        if (run.optString("state")=="RUNNING") run.put("state","INTERRUPTED").put("restored",false)
+        if (run.optString("state")=="RUNNING")
+            run.put("state","INTERRUPTED").put("restored",false).put("stopReason","PROCESS_INTERRUPTED")
     }
 }
 

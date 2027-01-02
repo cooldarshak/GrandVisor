@@ -733,11 +733,11 @@ internal fun directorEventSlots(available: Int, installed: Set<String>, shots: L
 
 /** Pit slots have already been reserved. Keep unrelated cold work behind
  * active pits, while allowing a verified resident camera to use spare room. */
-internal fun directorCandidateWhilePitsPending(shot: DirectorShot, pendingPits: Set<String>,
+internal fun directorCandidateWhilePitsPending(shot: DirectorShot, driver: String?, pendingPits: Set<String>,
                                                prepared: Boolean): Boolean =
     pendingPits.isEmpty() || prepared || shot.view == DirectorView.INCIDENT ||
         shot.view == DirectorView.RESTART || shot.view == DirectorView.PIT_EXIT ||
-        shot.drivers.any(pendingPits::contains)
+        driver in pendingPits
 
 
 /** One paired scene. The transfer deadline expires before submission only.

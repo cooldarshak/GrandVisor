@@ -2135,8 +2135,8 @@ internal class HevcArchiveVodSession(
                 val probe = decision!=null && decision.entryUs>=0 || prefixCandidate || entry || predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
                     available, currentClock.recentReadMs, reserve, clock.speed,
                     observedEarlierCut, frameTimeMs) ||
-                    (hits != null && ArchiveCameraChange.canProbeSingleMissingInput(
-                        available, estimate, reserve, clock.speed, sourceInputs.size - hits,
+                    (hits != null && recoveryThermalRoom && workers > 0 && ArchiveCameraChange.canProbeSingleMissingInput(
+                        available, baselineRead, reserve, clock.speed, sourceInputs.size - hits,
                         programmeReads, observedEarlierCut)) ||
                     ArchiveCameraChange.canProbePartlyCachedCut(available, estimate, reserve, clock.speed,
                         sourceInputs.size, hits ?: 0, workers, programmeReads, observedEarlierCut))

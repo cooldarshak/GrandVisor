@@ -22,6 +22,11 @@ internal object A12Report {
         val array = optJSONArray(key) ?: return emptyList()
         return (0 until array.length()).mapNotNull(array::optJSONObject)
     }
+    private fun JSONObject.stopReason(): String? =
+        (opt("stopReason") as? String)?.takeIf {
+            it.length in 1..64 && it.all { c -> c in 'A'..'Z' || c in '0'..'9' || c=='_' }
+        }
+
     private fun JSONObject.select(keys: String) = JSONObject().also { result ->
         for (key in keys.split(' ')) when (val value = opt(key)) {
             is Number, is Boolean -> result.put(key,value)
@@ -417,6 +422,7 @@ internal object A12Report {
         val rows = all.filter { it.optBoolean("initiated") }
         val times = rows.mapNotNull { (it.opt("elapsedNs") as? Number)?.toLong() }
         appendLine("A12 ${run.optString("id")} · ${run.cell()}")
+        run.stopReason()?.let { appendLine("A12 stop · $it") }
         run.optJSONObject("a11")?.let { follow ->
             val separate = cameraManifest(follow)
             appendLine("A–F · ${separate.optString("state")} · ${separate.optString("coverage","No coverage")} · restored ${separate.optString("restored","unknown")}")
@@ -605,6 +611,8 @@ internal object A12Report {
                     .put("progressiveClock","ELAPSED_REALTIME_MS")
                     .put("progressiveEnd","LAST_SOURCE_BYTE_ALL_LANES")
                     .put("plan",JSONArray(checkpoint.rows("plan").map { it.select("experiment arm operation feedCount round phase candidate") }))
+                checkpoint.stopReason()?.let { manifest.put("stopReason",it) }
+                (checkpoint.opt("includeCameraSuite") as? Boolean)?.let { manifest.put("includeCameraSuite",it) }
                 manifest.put("traceLoss",JSONArray(checkpoint.rows("traceLoss").map {
                     it.select("scope process terminal evictedIntents evictedTerminal evictedEvents evictedThrough lateAfterEviction lateFinalizations droppedEvents droppedReaders")
                 }))

@@ -89,6 +89,18 @@ class ArchiveCameraChangeTest {
         assertFalse(probe(10_379, 0, queued = false))
     }
 
+    @Test fun build219ColdAddDoesNotSkipUnreadCutBasedOnOneForecast() {
+        fun probe(reserveMs: Long = 8_756, busyReads: Int = 0, queued: Boolean = true,
+                  missing: Int = 1) = ArchiveCameraChange.canProbeSingleMissingInput(
+            availableMs = 727, forecastMs = 1_108, reserveMs = reserveMs, speed = 1f,
+            missing = missing, programmeReads = busyReads, hasQueuedCut = queued)
+        assertTrue(probe())
+        assertFalse(probe(reserveMs = 5_834))
+        assertFalse(probe(busyReads = 1))
+        assertFalse(probe(queued = false))
+        assertFalse(probe(missing = 2))
+    }
+
     @Test fun aShortQueuedCutStillGetsOneProbeWithProgrammeReserve() {
         fun probe(remainingMs: Long = 214, forecastMs: Long = 330, programmeReads: Int = 0,
                   reserveMs: Long = 12_000, queued: Boolean = true) =

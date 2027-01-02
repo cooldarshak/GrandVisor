@@ -79,6 +79,14 @@ class A12ReportTest {
         assertTrue(A12Report.summary(run).contains("A–F stop · UNSTABLE_CAMERA_SUITE_HANDOFF"))
     }
 
+    @Test fun combinedResultsRetainFailedA12RecoveryAlongsideTheFollowUp() {
+        val run = JSONObject().put("state", "INTERRUPTED").put("stopReason", "UNSTABLE_RECOVERY")
+            .put("a11", JSONObject().put("state", "FINISHED"))
+        val summary = A12Report.summary(run)
+        assertTrue(summary.contains("A12 stop · UNSTABLE_RECOVERY"))
+        assertTrue(summary.contains("A–F · FINISHED"))
+    }
+
     private val start = 9_010_000_000_000_000L
     private fun attempt() = JSONObject().put("intent",1).put("intentNs",start).put("prepNs",0)
         .put("feedCount",1).put("initiated",true).put("experiment","E3").put("index",0)

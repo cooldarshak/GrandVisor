@@ -12324,8 +12324,14 @@ class AppState(
         suspend fun followWithCameraSuite() {
             if (!::run.isInitialized || !run.optBoolean("includeCameraSuite",run.has("a11")) ||
                 run.optJSONObject("a11")?.optString("state")=="FINISHED") return
+            // A–F has its own baseline. If A12 stopped for an unstable
+            // sample, a successful restoration can qualify a fresh handoff.
+            // Keep the failed A12 result and never retry viewer/owner changes.
+            val freshRecovery = run.optString("state")=="INTERRUPTED" &&
+                reason=="UNSTABLE_RECOVERY" && run.optBoolean("restored")
+            if (freshRecovery) reason=""
             val handoffFailure = when {
-                run.optString("state")!="FINISHED" -> "A12_INTERRUPTED"
+                run.optString("state")!="FINISHED" && !freshRecovery -> "A12_INTERRUPTED"
                 !run.optBoolean("restored") -> "A12_NOT_RESTORED"
                 !safe() -> reason
                 tiles.singleOrNull()!==main -> "PROGRAMME_NOT_ALONE"
@@ -12438,8 +12444,14 @@ class AppState(
             }
             retryOnly=retry
             run.put("state","RUNNING").put("restored",false)
+            run.remove("stopReason")
+            if (!safe()) {
+                run.put("state","INTERRUPTED").put("stopReason",reason)
+                persist()
+                a12Status=reason
+                return
+            }
             persist()
-            if (!safe()) { a12Status=reason; return }
             layoutSheetOpen=false
             mode(DirectorMode.OFF)
             var finished=false
@@ -12590,6 +12602,7 @@ class AppState(
                         if (sameOwner()) resetDirector(settings.directorMode)
                         if (settings.directorMode!=savedMode) run.put("restored",false)
                         run.put("state",if(finished) "FINISHED" else "INTERRUPTED")
+                        if (!finished) run.put("stopReason",reason.ifEmpty { "INTERRUPTED" })
                         A12Campaign.recover(run)
                         a12Status=(if (finished) "Sweep ended" else "Stopped · ${reason.ifEmpty { "interrupted" }}")+
                             (if (run.optBoolean("restored")) "" else " · Check playback restoration")+" · See Results"
@@ -26602,7 +26615,7 @@ class AppState(
             // Keep the shot intact in coverage, but do not let a cold partner
             // ride on a resident camera's admission ahead of the pit queue.
             val admitted = feeds.filter { camera ->
-                directorCandidateWhilePitsPending(shot, pendingPits,
+                directorCandidateWhilePitsPending(shot, camera.first.racingNumber?.toString(), pendingPits,
                     prepared = ready(camera) || camera.first in preparedCameras)
             }
             admitted.takeIf { it.isNotEmpty() }?.let { shot to it }
@@ -26661,7 +26674,8 @@ class AppState(
             logDirectorWait(selected,"PROGRAMME_BUFFER_RESERVE")
             return
         }
-        if (!layoutOnly && directorPitEnabled() && retained.isNotEmpty()) {
+        val residentBatch = offers.keys.all { it in preparedCameras }
+        if (!layoutOnly && !residentBatch && directorPitEnabled() && retained.isNotEmpty()) {
             val readyPits = retained.mapNotNull { hidden ->
                 val driver = hidden.channel.racingNumber?.toString() ?: return@mapNotNull null
                 if (driver in installed || directorPitVisits.none { it.driver == driver }) return@mapNotNull null
@@ -26729,7 +26743,6 @@ class AppState(
         // The ordinary observation interval starts when the shot was first
         // eligible, including time spent behind another publication. Already
         // verified cameras can claim this cut without another timer.
-        val residentBatch = channels.all { it in preparedCameras }
         // These are already corroborated by timing or Race Control.
         // The configurable dwell only debounces a tentative prediction.
         val dwelling = selected.needsObservation(utc, directorDetectedAt[selected.identity()] ?: utc,

@@ -545,7 +545,12 @@ internal object ArchiveCameraChange {
             availableMs < minimumTransferWindowMs)
             return false
         val excess = forecastMs - availableMs
-        return excess in 1..QUEUE_LEAD_MS &&
+        // A whole-body forecast includes variation that is unrelated to the
+        // queue lead. For a single missing lane, try the current cut when
+        // the bounded watch window is at least as long as that variance.
+        // Keep enough reserve to abandon it and pay for a second read.
+        val forecastToleranceMs = availableMs.coerceIn(QUEUE_LEAD_MS, 2 * QUEUE_LEAD_MS)
+        return excess in 1..forecastToleranceMs &&
             reserveMs - availableMs - forecastMs >= 2 * app.grandvisor.PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
     }
 
