@@ -684,7 +684,7 @@ fun ViewerScreen(app: AppState) {
                 }
             }
         }
-        PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopCenter))
+        PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopStart))
         // Sibling of the retained Cast overlay; never recorded into TV output.
         if (controllerOnly) {
             Box(Modifier.fillMaxSize().zIndex(viewerChromeZ(10)).background(Ink.background)
@@ -747,7 +747,7 @@ fun ViewerScreen(app: AppState) {
                 }
                 if (!app.isTv) PlayerRail(app, Modifier.align(Alignment.CenterEnd).zIndex(2e9f))
                 if (!app.arranging && (app.castPlaybackHandedOff || app.bakedCastSession != null)) {
-                    OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).padding(top = 84.dp, start = 8.dp, end = 8.dp),
+                    OvertakeOverlay(app, Modifier.align(Alignment.TopStart).padding(top = 84.dp, start = 8.dp, end = 8.dp),
                         castController = true)
                 }
                 if (!app.arranging) Box(Modifier.align(Alignment.BottomCenter)) {
@@ -974,9 +974,8 @@ internal fun ViewerLayers(
         if (mountHud && !app.arranging && !app.externalDisplayActive && (!controllerOnly || captureOverlay != null)) {
             val topClear = cutouts.filter { it.top <= 0 && it.bottom > 0 }.maxOfOrNull { it.bottom } ?: 0
             val safeTop = with(density) { topClear.toDp() } + if (app.chromeVisible) 70.dp else 12.dp
-            OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).zIndex(CHROME_Z)
-                .padding(top = safeTop, start = 8.dp, end = 8.dp).fillMaxWidth(), baked = captureOverlay != null,
-                directorNoticeAtStart = width > height && captureOverlay == null && !app.cameraSuiteRunning)
+            OvertakeOverlay(app, Modifier.align(Alignment.TopStart).zIndex(CHROME_Z)
+                .padding(top = safeTop, start = 8.dp, end = 8.dp).fillMaxWidth(), baked = captureOverlay != null)
         }
 
         ViewerChrome(app, controllerOnly, chromeMotionMs, cutouts, width, height)
@@ -1015,7 +1014,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerCountdown(app: App
         SessionCountdown(
             app, timing,
             Type.title2.copy(shadow = overlayShadow),
-            Modifier.zIndex(viewerChromeZ(-1)).align(Alignment.TopCenter).padding(top = below),
+            Modifier.zIndex(viewerChromeZ(-1)).align(Alignment.TopStart).padding(top = below),
             bakedRole="session-countdown",
         )
     }
@@ -1668,8 +1667,7 @@ private fun BottomChrome(
             .clear(cutout, 8.dp)
             .padding(top = 8.dp, bottom = 6.dp)
     ) {
-        PlaybackTimeline(app)
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        PlaybackTimeline(app) {
             // Keep the visual pill slim while each button gets a full remote and touch target.
             Box(Modifier.horizontalScroll(rememberScrollState())) {
                 Box(Modifier.matchParentSize().padding(vertical = 5.dp)
@@ -1713,7 +1711,7 @@ private fun BottomChrome(
 // Only the timeline observes the running playback clock. Keep the floating buttons
 // and their focus state outside clock-driven composition.
 @Composable
-private fun PlaybackTimeline(app: AppState) {
+private fun PlaybackTimeline(app: AppState, controls: @Composable () -> Unit) {
     var scrubbing by remember { mutableStateOf<Float?>(null) }
     val duration = app.durationMs
     val remoteFocus = remember { MutableInteractionSource() }
@@ -1771,7 +1769,7 @@ private fun PlaybackTimeline(app: AppState) {
     val progress: @Composable () -> Unit = {
         when {
             app.isLive && (duration <= 0 || behind < LIVE_EDGE_MS) -> LiveMark()
-            app.isLive -> Text("−" + clock(behind) + " behind live",
+            app.isLive -> Text("−" + clock(behind), modifier = Modifier.semantics { contentDescription = clock(behind) + " behind live" },
                 style = Type.footnote.copy(color = Ink.primary))
             else -> Text(clock(shown), style = Type.footnote.copy(color = Ink.primary))
         }
@@ -1789,7 +1787,9 @@ private fun PlaybackTimeline(app: AppState) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         progress()
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+            controls()
+        }
         remaining()
     }
 }

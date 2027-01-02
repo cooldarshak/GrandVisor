@@ -18,7 +18,7 @@ internal fun ReceiverOvertakes(state:CastTimingReceiver,position:()->Long,ready:
     if(!LocalView.current.isHardwareAccelerated)return
     val currentPosition by rememberUpdatedState(position)
     val currentReady by rememberUpdatedState(ready)
-    BoxWithConstraints(modifier,contentAlignment=Alignment.TopCenter){
+    BoxWithConstraints(modifier,contentAlignment=Alignment.TopStart){
         val payload=state.frame?.overtakes
         val fit=overtakeStripFit(maxWidth.value,payload?.size?:100,LocalDensity.current.fontScale)
         val capacity=fit.capacity

@@ -4,7 +4,7 @@ const duration=v=>Number.isInteger(v)&&v>=1000&&v<=3000&&v%100===0?v:1000;
 const driver=v=>typeof v==='string'&&/^[0-9]{1,3}$/.test(v);
 export function overtakePlacement(fit) {
   return {
-    left: fit.left + fit.width / 2,
+    left: fit.left + fit.width * 0.05,
     top: fit.top + Math.max(12, fit.height * 0.03),
     maxWidth: fit.width * 0.9,
   };

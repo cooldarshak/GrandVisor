@@ -28793,7 +28793,7 @@ class AppState(
             // publication checks, before creating another Media3 composition.
             if (requestedMode == DecoderMode.SINGLE && directCandidate == null && failures.isEmpty() &&
                 currentSwitch() && projectFiniteArchiveSelection(tile.contentId, listOf(tile),
-                    mapOf(channel to stream), pendingOffer = true) != null) {
+                    mapOf(channel to stream), pendingOffer = true, revealControls = directorCut == null) != null) {
                 selectionTransitions.accept(transition)
                 return@taskWithJob
             }
@@ -32575,7 +32575,8 @@ class AppState(
             trialQualityLabel = label
         }
         try {
-            if (before != qualityFor(tile)) applyFeedQualityChange(tile, label, before)
+            // A background promotion must not open or prolong the playback controls.
+            if (before != qualityFor(tile)) applyFeedQualityChange(tile, label, before, revealControls = false)
         } catch (failure: Exception) {
             a13Moving.remove(label)
             if (choice != null) a13ClearExplicitQuality()
@@ -32945,19 +32946,20 @@ class AppState(
             applyFeedQualityChange(tile,label,before)
     }
 
-    private fun applyFeedQualityChange(tile:Tile,label:String,previousQuality:VideoQuality){
+    private fun applyFeedQualityChange(tile: Tile, label: String, previousQuality: VideoQuality,
+                                       revealControls: Boolean = true) {
         // Changing inheritance without changing the effective request must not
         // tear down an otherwise healthy composition or its decoder surfaces.
         val target=requestedFeedQuality(label).ordinal
         val failed = singleDecoderFailure != null || canRetryRequestedQuality(tile)
         val decision = controls.dispatch(1,previousQuality.ordinal,target,if(failed)1 else 0,
             fallback={ PlaybackControlEffectPolicy.quality(previousQuality.ordinal,target,failed) }) {
-            applyQualityChoice(tile,label)
+            applyQualityChoice(tile, label, revealControls)
         }
-        if (decision == PlaybackControlEffectPolicy.Decision.NO_CHANGE) showChrome()
+        if (revealControls && decision == PlaybackControlEffectPolicy.Decision.NO_CHANGE) showChrome()
     }
 
-    private fun applyQualityChoice(tile:Tile,label:String) {
+    private fun applyQualityChoice(tile: Tile, label: String, revealControls: Boolean) {
         val selected = tiles.filter { it.contentId == tile.contentId }
         val composed = (selected.size > 1 || hasAdaptiveLocalQuality(tile.contentId)) &&
             playbackDecoderPreference == DecoderMode.SINGLE && !directAvcRoute()
@@ -32970,7 +32972,7 @@ class AppState(
         else if (!restartAvcForQuality(selected.filter { it.feed.sourceStream.profileLabel == label }) &&
             !requestDirectCastQuality(tile) && !requestComposedCastQuality() && composed && !castPlaybackHandedOff)
             scheduleQualityRestart(tile.contentId)
-        showChrome()
+        if (revealControls) showChrome()
     }
 
     fun chooseVideoQuality(value: VideoQuality) {

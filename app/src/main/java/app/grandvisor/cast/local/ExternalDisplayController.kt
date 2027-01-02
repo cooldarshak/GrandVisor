@@ -249,7 +249,7 @@ private fun ExternalCanvas(sourceContext: Context, app: AppState, video: ViewerO
                 }
                 if (!app.arranging) {
                     val belowOvertakes = if (app.settings.activeOvertakeOptions.enabled) 48.dp else 12.dp
-                    OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).padding(
+                    OvertakeOverlay(app, Modifier.align(Alignment.TopStart).padding(
                         top = belowOvertakes, start = 8.dp, end = 8.dp), presentationDirector = true)
                 }
             }

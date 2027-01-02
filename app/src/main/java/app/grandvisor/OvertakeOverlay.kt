@@ -91,12 +91,12 @@ private fun OvertakeAlertOptions(app: AppState) {
     AppleSlider(o.size.toFloat(),{update(o.copy(size=it.toInt()))},valueRange=60f..150f)
     Text("Opacity: "+o.opacity+"%",style=Type.subhead)
     AppleSlider(o.opacity.toFloat(),{update(o.copy(opacity=it.toInt()))},valueRange=30f..100f)
-    Text(OvertakeDuration.label(o.durationMs)+" · Top centre · Backmarker passes always excluded",style=Type.footnote,
+    Text(OvertakeDuration.label(o.durationMs)+" · Top left · Backmarker passes always excluded",style=Type.footnote,
         modifier=Modifier.padding(vertical=8.dp))
     if(o.enabled){
         val example=OvertakeEvent(if(o.predictor)OvertakeKind.PREDICTION else OvertakeKind.CONFIRMED,
             "VER","HAM",0,gap=o.thresholdMs,fromRank=4,toRank=3)
-        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){
+        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.TopStart){
             OvertakeStrip(listOf(OvertakeQueue.Visible(0,example,0,o.durationMs)),emptyMap(),o,true)
         }
         Text("Appearance preview",style=Type.caption)
@@ -189,8 +189,7 @@ internal fun directorObservesOnly(live: Boolean, independentLive: Boolean, prote
  * or map/tower invalidation is created. Only active cells animate. */
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
-                             castController: Boolean = false, presentationDirector: Boolean = false,
-                             directorNoticeAtStart: Boolean = false) {
+                             castController: Boolean = false, presentationDirector: Boolean = false) {
     val editableProtectedComposition = app.canEvaluateProtectedDirector()
     val observeOnly = directorObservesOnly(app.isLive, app.isLive && !castController && app.canDirectLiveOutput(),
         app.protectedRollingSceneActive, editableProtectedComposition, castController,
@@ -204,8 +203,9 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
     val observePitStops = observeOnly && director && DirectorView.PIT_STOPS in views
     val currentViews by rememberUpdatedState(views)
     if((!o.enabled && !pitDirector && !director)||app.inPip||app.timing==null||!LocalView.current.isHardwareAccelerated)return
-    BoxWithConstraints(modifier,contentAlignment=Alignment.TopCenter){
-        val fit=overtakeStripFit(maxWidth.value,o.size,LocalDensity.current.fontScale)
+    BoxWithConstraints(modifier.fillMaxWidth(),contentAlignment=Alignment.TopStart){
+        val inset = if (maxWidth >= 600.dp) 32.dp else 0.dp
+        val fit=overtakeStripFit((maxWidth - inset).value,o.size,LocalDensity.current.fontScale)
         val effective=o.copy(size=fit.size)
         val capacity=fit.capacity
         val clock=rememberMapTimeState(app)
@@ -473,19 +473,15 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
             (if (observeOnly || editableProtectedComposition) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
              else app.directorPlaybackReady())
         if (showOvertakes || showDirector) {
-            val directorWidth = maxWidth * 0.46f
-            Column(if (directorNoticeAtStart) Modifier.fillMaxWidth() else Modifier,
-                horizontalAlignment = Alignment.CenterHorizontally) {
+            val directorWidth = if (maxWidth >= 600.dp) maxWidth * 0.46f else maxWidth
+            Column(Modifier.padding(start = inset), horizontalAlignment = Alignment.Start) {
                 if (showOvertakes) {
                     if (baked) BakedLiveLayer("overtake-strip")
                     OvertakeStrip(visible, app.timing?.drivers.orEmpty(), effective, false)
                 }
                 if (showDirector) {
-                    val spacing = Modifier.padding(top = if (showOvertakes) 4.dp else 0.dp)
-                    val noticePosition = if (directorNoticeAtStart)
-                        Modifier.align(Alignment.Start).padding(start = 32.dp)
-                            .widthIn(max = directorWidth).then(spacing)
-                    else spacing
+                    val noticePosition = Modifier.widthIn(max = directorWidth)
+                        .padding(top = if (showOvertakes) 4.dp else 0.dp)
                     if (observeOnly) {
                         val shot = observedShot
                         if (shot != null) {
@@ -494,7 +490,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         } else if (observedYellow) DirectorNotice("Sector yellow", noticePosition)
                     } else {
                         SmartDirectorCoverageStatus(app, noticePosition)
-                        SmartDirectorPitStatus(app, Modifier.padding(top = 4.dp))
+                        SmartDirectorPitStatus(app, Modifier.widthIn(max = directorWidth).padding(top = 4.dp))
                     }
                 }
             }
