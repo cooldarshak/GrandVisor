@@ -40,6 +40,9 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
             else -> null
         }
 
+        fun <T> firstEligible(waiting: Map<Int, T>, eligible: (T) -> Boolean): Int? =
+            waiting.entries.firstOrNull { eligible(it.value) }?.key
+
         // A batch of N metadata requests is not a device ceiling. Charge
         // every map slot even when some callbacks have already finished.
         // Grant at most one extra selected body, reserving another slot

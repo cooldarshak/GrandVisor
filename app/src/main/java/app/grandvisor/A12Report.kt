@@ -420,6 +420,7 @@ internal object A12Report {
         run.optJSONObject("a11")?.let { follow ->
             val separate = cameraManifest(follow)
             appendLine("A–F · ${separate.optString("state")} · ${separate.optString("coverage","No coverage")} · restored ${separate.optString("restored","unknown")}")
+            separate.optString("stopReason").takeIf { it.isNotBlank() }?.let { appendLine("A–F stop · $it") }
             separate.rows("steps").forEach { appendLine("${it.optString("step")} · ${it.optString("status")}") }
         }
         appendLine("Current checkpoint · part ${run.optInt("part")}")

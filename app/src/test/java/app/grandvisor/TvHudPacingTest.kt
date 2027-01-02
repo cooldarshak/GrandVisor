@@ -58,8 +58,10 @@ class TvHudPacingTest {
         assertTrue(p.canStartCamera(0))
         p.input(1, 0)
         assertFalse(p.canStartCamera(2))
+        assertTrue(p.canStartCamera(2, foregroundMetadata = true))
         p.videoLate(260_000_001)
         assertFalse(p.canStartCamera(1_000_000_000))
+        assertFalse(p.canStartCamera(1_000_000_000, foregroundMetadata = true))
         assertTrue(p.canStartCamera(2_300_000_000))
     }
 

@@ -40,6 +40,18 @@ class ArchiveCameraInitTest {
         assertFalse(room(height=1080))
     }
 
+    @Test fun anIneligibleHeadDoesNotBlockTheFirstCameraThatFitsTheSpareLane() {
+        val waiting = linkedMapOf(2 to 1080, 4 to 540, 6 to 360)
+        fun gate(programmeReads: Int) = ArchiveCameraInit.firstEligible(waiting) { height ->
+            ArchiveCameraInit.extraSelectedRoom(7, 5, 16_748, 3, height, 0, programmeReads, 5, 5)
+        }
+        assertNull(gate(programmeReads = 1))
+        assertEquals(4, gate(programmeReads = 0))
+        waiting.remove(4)
+        assertEquals(6, gate(programmeReads = 0))
+        assertEquals(listOf(2, 6), waiting.keys.toList())
+    }
+
     @Test fun build196ProgrammeParentOnlyOverlapsOnAnExactIdlePair() {
         fun allowed(capacity:Int=5, workers:Int=2, exact:Int?=1080, height:Int?=1080,
                     reserve:Long=50_310L, heat:Int=0, programme:Int=0, preparing:Int=2, owned:Int=2) =

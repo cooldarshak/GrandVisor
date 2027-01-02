@@ -12027,9 +12027,9 @@ class AppState(
                 }!=true) { a12Status="Cannot open local diagnostics. Check storage."; return@launch }
                 if (tiles.singleOrNull()!==main) return@launch
                 val playback=A12Playback(main,drivers,publication)
-                playback.execute(single,qualification,resume,retry,candidate)
-                if (includeCameraSuite && single == null && !qualification && !resume && !retry)
-                    playback.followWithCameraSuite()
+                playback.execute(single,qualification,resume,retry,candidate,
+                    includeCameraSuite=includeCameraSuite && single==null && !qualification)
+                if (!retry) playback.followWithCameraSuite()
                 while (playback.nextRound()) {
                     kotlinx.coroutines.delay(250)
                     playback.continueQualification()
@@ -12322,12 +12322,23 @@ class AppState(
         // Run cold controls before the legacy tests can warm any of their bodies.
         // Preserve the original A12 verdict. A separate section owns the follow-up.
         suspend fun followWithCameraSuite() {
-            if (!::run.isInitialized) return
-            if (run.optString("state")!="FINISHED" || !run.optBoolean("restored") ||
-                !valid() || !settled() || tiles.singleOrNull()!==main) {
-                run.put("a11",JSONObject().put("state","SKIPPED_OWNER_OR_RESTORATION"))
+            if (!::run.isInitialized || !run.optBoolean("includeCameraSuite",run.has("a11")) ||
+                run.optJSONObject("a11")?.optString("state")=="FINISHED") return
+            val handoffFailure = when {
+                run.optString("state")!="FINISHED" -> "A12_INTERRUPTED"
+                !run.optBoolean("restored") -> "A12_NOT_RESTORED"
+                !safe() -> reason
+                tiles.singleOrNull()!==main -> "PROGRAMME_NOT_ALONE"
+                // The restore seek or HUD change can invalidate the previous A12 window.
+                // Prove fresh progress on the same owner before A–F captures its own baseline.
+                !stabilize("CAMERA_SUITE_HANDOFF") -> reason
+                else -> null
+            }
+            if (handoffFailure!=null) {
+                run.put("a11",JSONObject().put("state","SKIPPED_OWNER_OR_RESTORATION")
+                    .put("stopReason",handoffFailure))
                 persist()
-                a12Status+=" · A–F skipped because playback changed"
+                a12Status+=" · A–F skipped ($handoffFailure)"
                 return
             }
             val suite=CameraSuite(output,System.nanoTime(),isTv)
@@ -12338,6 +12349,9 @@ class AppState(
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (!valid() || !settled() || tiles.singleOrNull()!==main) {
                     run.getJSONObject("a11").put("state","SKIPPED_OWNER_OR_RESTORATION")
+                        .put("stopReason",reason.ifEmpty {
+                            if (alarm) "CONTINUITY_BREAK" else "HANDOFF_CHANGED"
+                        })
                     return
                 }
                 runCameraSuite(main,suite) { state,warnings,interruptions ->
@@ -12375,7 +12389,8 @@ class AppState(
                 prior.optString("series"),prior.getLong("seed"))
         }
         suspend fun execute(single: String?, qualification: Boolean, resume: Boolean, retry: Boolean,
-                            candidate:CameraCoordinator.Candidate,round:Int=0,series:String?=null,seriesSeed:Long?=null) {
+                            candidate:CameraCoordinator.Candidate,round:Int=0,series:String?=null,seriesSeed:Long?=null,
+                            includeCameraSuite:Boolean=false) {
             retryOnly=true
             val seed=seriesSeed ?: System.nanoTime()
             val frames=a12IndexedFrames() ?: 0
@@ -12405,7 +12420,8 @@ class AppState(
                     .put("content",content).put("main",original.channelId ?: -1).put("owner",owner)
                     .put("device",android.os.Build.MODEL).put("build",build).put("sourceSha",BuildConfig.SOURCE_SHA)
                     .put("session",a12Session)
-                    .put("qualification",qualification).put("frames",frames).put("attempts",org.json.JSONArray())
+                    .put("qualification",qualification).put("includeCameraSuite",includeCameraSuite)
+                    .put("frames",frames).put("attempts",org.json.JSONArray())
                     .put("plan",org.json.JSONArray(A12Campaign.plan(single,qualification,frames,seed,round,candidate.name).map { it.json() }))
             }
             val variant=CameraCoordinator.Candidate.valueOf(run.getString("candidate"))
@@ -22333,8 +22349,11 @@ class AppState(
         val programme=tiles.singleOrNull { it.audible && it.contentId==content } ?: return emptySet()
         if (isLive || replayManifestOwner()) {
             val draft=picker?.takeIf { it.contentId==content && !director }
-            preparePublishedWindows(programme,draft?.selected?.toList()?.ifEmpty { channels } ?: channels,
-                hudClockEpoch,sheet=draft,urgent=true,eventDemand=director)
+            // A second explicit press can arrive before the picker mutates its
+            // checked list. Start the pressed feed first and retain prior interests.
+            val requested = (channels + draft?.selected.orEmpty()).distinct()
+            preparePublishedWindows(programme, requested, hudClockEpoch,
+                sheet = draft, urgent = true, eventDemand = director)
             return emptySet()
         }
         if (protectedRollingSceneActive || castPlaybackHandedOff) return emptySet()
@@ -26579,9 +26598,14 @@ class AppState(
             candidates.flatMap { it.second }.map { it.first }.filterTo(mutableSetOf()) { liveOfferReady(it,utc) }
         else if (!independentPlayers && !protectedComposed)
             residentDirectorCameras(programme,candidates.flatMap { it.second }) else emptySet()
-        val playable = if (pendingPits.isEmpty()) candidates else candidates.filter { (shot, feeds) ->
-            shot.view == DirectorView.INCIDENT || shot.view == DirectorView.RESTART ||
-                shot.view == DirectorView.PIT_EXIT || shot.drivers.any(pendingPits::contains) || feeds.any(::ready)
+        val playable = if (pendingPits.isEmpty()) candidates else candidates.mapNotNull { (shot, feeds) ->
+            // Keep the shot intact in coverage, but do not let a cold partner
+            // ride on a resident camera's admission ahead of the pit queue.
+            val admitted = feeds.filter { camera ->
+                directorCandidateWhilePitsPending(shot, pendingPits,
+                    prepared = ready(camera) || camera.first in preparedCameras)
+            }
+            admitted.takeIf { it.isNotEmpty() }?.let { shot to it }
         }
         // Keep the event intact in the ledger but only claim lanes the
         // active editor can publish. Ready survivors lead each subset.
@@ -27536,7 +27560,7 @@ class AppState(
             !settings.nativeRustStitching || controlledPlaybackExperiment || PlanRBenchmarkRequest.running ||
             pickerLowRam || (!limitedHeaders && (constrainedTv || isTclG09())) || isLive || castBusy || castPlaybackHandedOff ||
             benchmarkSeekPending || archiveWorkThermalStatus !in 0..2 || thermal >= 4 || avcRetentionUnderPressure ||
-            isTv && !tvHudPacing.canStartCamera(System.nanoTime())) return false
+            isTv && !tvHudPacing.canStartCamera(System.nanoTime(), foregroundMetadata = urgent && headersOnly)) return false
         val baked = castingActive && canDirectBakedOutput() && confirmedClearCameraOutput(content)
         val allowOutput = director || baked || externalDisplayActive && confirmedClearCameraOutput(content)
         val owner = runningClearProgramme(content, allowDirectorOutput = allowOutput) ?: return false

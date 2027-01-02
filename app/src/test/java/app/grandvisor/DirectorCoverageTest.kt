@@ -653,6 +653,19 @@ class DirectorCoverageTest {
         assertEquals(listOf("7","8"),directorCameraBatch(missing,2,true) { false }.flatMap { it.second })
     }
 
+    @Test fun pendingPitsLetAResidentCameraUseSpareRoomWithoutAdmittingItsColdPartner() {
+        val shot = DirectorShot(DirectorView.OVERTAKES, listOf("7", "8"), 1_002L)
+        val pendingPits = setOf("1", "2")
+        assertEquals(1, directorEventSlots(3, emptySet(), listOf(shot), pendingPits))
+        assertEquals(listOf("7"), shot.drivers.filter { driver ->
+            directorCandidateWhilePitsPending(shot, pendingPits, prepared = driver == "7")
+        })
+        assertTrue(directorCandidateWhilePitsPending(shot, emptySet(), prepared = false))
+        assertTrue(directorCandidateWhilePitsPending(shot, setOf("8"), prepared = false))
+        assertTrue(directorCandidateWhilePitsPending(shot.copy(view = DirectorView.INCIDENT),
+            pendingPits, prepared = false))
+    }
+
     @Test fun incidentCorrelatesLaterYellowAndNamedCarsWithoutTreatingTurnAsOpponent() {
         val director = DirectorCoverage()
         val t = timing(mapOf("14" to laps(1_000L to row(1), 2_000L to row(1,stopped=true,retired=true))),

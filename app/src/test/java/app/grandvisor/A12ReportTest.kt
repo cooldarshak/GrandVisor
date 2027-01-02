@@ -72,6 +72,13 @@ class A12ReportTest {
         assertEquals(exported.toString(),A12Report.cameraManifest(exported).toString())
     }
 
+    @Test fun skippedCombinedHandoffReportsTheExactBoundary() {
+        val handoff = JSONObject().put("state","SKIPPED_OWNER_OR_RESTORATION")
+            .put("stopReason","UNSTABLE_CAMERA_SUITE_HANDOFF")
+        val run = JSONObject().put("a11",handoff)
+        assertTrue(A12Report.summary(run).contains("A–F stop · UNSTABLE_CAMERA_SUITE_HANDOFF"))
+    }
+
     private val start = 9_010_000_000_000_000L
     private fun attempt() = JSONObject().put("intent",1).put("intentNs",start).put("prepNs",0)
         .put("feedCount",1).put("initiated",true).put("experiment","E3").put("index",0)

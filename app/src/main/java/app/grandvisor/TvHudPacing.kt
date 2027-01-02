@@ -25,7 +25,10 @@ internal class TvHudPacing {
 
     fun pressed(now: Long) = lastKey != Long.MIN_VALUE && now - lastKey in 0..250_000_000L
     fun late(now: Long) = lastSlow != Long.MIN_VALUE && now - lastSlow in 0..2_000_000_000L
-    fun canStartCamera(now: Long) = !pressed(now) && !late(now)
+    // A key press is itself the selection signal. Permit only explicit
+    // metadata work through that quiet period; actual frame lag still wins.
+    fun canStartCamera(now: Long, foregroundMetadata: Boolean = false) =
+        !late(now) && (foregroundMetadata || !pressed(now))
 
     fun localMarkerNs(normal: Long, constrained: Boolean, sharing: Boolean): Long =
         if (constrained && sharing) maxOf(normal, 48_000_000L) else normal

@@ -1100,20 +1100,24 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                             app.grandvisor.MediaOriginRecovery.preparationReads.get(),ownedReads.get(),
                             remaining(),initialThermalStatus,incoming.size,lane.offer.format?.height))
                     val ordinary = ordinarySlots(programmeAtAdmission)
-                    val selectedOnly = ordinary==0 && selected(waiting.values.first().first, programmeAtAdmission)
+                    val selectedIndex = if (ordinary == 0) ArchiveCameraInit.firstEligible(waiting) {
+                        selected(it.first, programmeAtAdmission)
+                    } else null
+                    val selectedOnly = selectedIndex != null
                     val slots = if (selectedOnly) 1 else ordinary
                     // A programme refill can be the only blocker for either
                     // admission path. Wait on that release while init proceeds.
                     // Recheck live reserve, workers and owner when it arrives.
                     if (slots == 0 && cameraRefillWait == null && programmeAtAdmission > 0 &&
-                        (ordinarySlots(0) > 0 || selected(waiting.values.first().first, programmeReads = 0))) {
-                        val (index, pending) = waiting.entries.first()
+                        (ordinarySlots(0) > 0 || ArchiveCameraInit.firstEligible(waiting) {
+                            selected(it.first, programmeReads = 0)
+                        } != null)) {
                         val task = overlapOwner.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                             app.grandvisor.MediaOriginRecovery.awaitProgrammeIdle()
                             synchronized(waiting) {
                                 coroutineContext.ensureActive()
                                 cameraRefillWait = null
-                                if (waiting[index] === pending) overlapIncoming(null, active, workers)
+                                if (waiting.isNotEmpty()) overlapIncoming(null, active, workers)
                             }
                         }
                         cameraRefillWait = task
@@ -1122,7 +1126,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     // Completed reads retain their cancellation handles but no
                     // longer consume a lane in a multi-camera edit.
                     while (earlyReads.count { !it.isCompleted } < slots && waiting.isNotEmpty()) {
-                        val index = waiting.keys.first()
+                        val index = selectedIndex ?: waiting.keys.first()
                         val (lane, pending) = waiting.remove(index)!!
                         earlyReads.add(overlapOwner.launch {
                             val target = window() ?: return@launch
@@ -1203,6 +1207,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                         "CAMERA_EARLY_INPUT result=DECLINED reason=${failure.javaClass.simpleName}")
                             }
                         })
+                        if (selectedOnly) break
                     }
                     return registered
                 }
