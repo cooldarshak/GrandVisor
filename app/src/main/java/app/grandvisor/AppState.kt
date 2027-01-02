@@ -2207,6 +2207,10 @@ class AppState(
         if (externalDisplayOutput !== output) {
             externalDisplayGeneration++
             retireCameraInputs()
+            // A local surface replacement can keep the same content,
+            // playback clock and route. Its outstanding edit still belongs
+            // to the departing display, even when programme playback continues.
+            retireDepartingCameraOutput(remote = false)
         }
         externalDisplayOutput = output
         externalDisplayName = name
