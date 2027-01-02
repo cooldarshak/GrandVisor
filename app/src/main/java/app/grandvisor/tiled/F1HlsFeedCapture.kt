@@ -1128,7 +1128,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     while (earlyReads.count { !it.isCompleted } < slots && waiting.isNotEmpty()) {
                         val index = selectedIndex ?: waiting.keys.first()
                         val (lane, pending) = waiting.remove(index)!!
-                        earlyReads.add(overlapOwner.launch {
+                        val body = overlapOwner.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                             val target = window() ?: return@launch
                             // The window callback validates owner, playback, speed
                             // and fresh reserve. Recheck worker availability after
@@ -1206,7 +1206,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                     android.util.Log.i("GrandVisorSingleDecoder",
                                         "CAMERA_EARLY_INPUT result=DECLINED reason=${failure.javaClass.simpleName}")
                             }
-                        })
+                        }
+                        earlyReads.add(body)
+                        if (incoming.size > 1) {
+                            ArchiveCameraInit.onBodySlotReleased(body, active) {
+                                overlapOwner.launch(Dispatchers.IO) {
+                                    synchronized(waiting) {
+                                        coroutineContext.ensureActive()
+                                        if (waiting.isNotEmpty() && active.get() > 0) {
+                                            overlapIncoming(null, active, workers)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        body.start()
                         if (selectedOnly) break
                     }
                     return registered

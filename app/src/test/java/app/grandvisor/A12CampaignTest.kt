@@ -7,6 +7,23 @@ import org.junit.Test
 import java.util.UUID
 
 class A12CampaignTest {
+    @Test fun freshReplayStartsAtMinute29AndResumesKeepTheirClock() {
+        assertEquals(1_740_000L, A12Campaign.replayStartMs(false, false, 7_200_000L))
+        assertEquals(null, A12Campaign.replayStartMs(false, true, 7_200_000L))
+        assertEquals(null, A12Campaign.replayStartMs(true, false, 0L))
+        assertEquals(null, A12Campaign.replayStartMs(false, false, 900_000L))
+    }
+
+    @Test fun resetRemovesAllOwnedCamerasTogetherOrLeavesTheSceneAlone() {
+        val main = Any()
+        val extras = List(9) { Any() }
+        val scene = extras + main
+        assertEquals(extras, A12Campaign.resetTargets(scene,main) { it in extras })
+        assertNull(A12Campaign.resetTargets(scene,main) { it !== extras.last() })
+        assertNull(A12Campaign.resetTargets(extras,main) { true })
+        assertTrue(A12Campaign.resetTargets(listOf(main),main) { false }!!.isEmpty())
+    }
+
     @Test fun indexedReceiverGapsAreExplicitBeforeAnyExperimentPreparation() {
         val phase = A12Case("E6", "PHASE", "ADD", 2)
         val comparison = A12Case("E4", "MATCHED", "ADD", 2)

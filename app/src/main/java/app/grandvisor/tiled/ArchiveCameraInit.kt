@@ -40,6 +40,16 @@ internal class ArchiveCameraInit<T : Any> : AutoCloseable {
             else -> null
         }
 
+        // A completed selected body releases one slot even if no further map
+        // finishes. Never wake another read on cancellation or after this
+        // metadata phase has handed control to the foreground probe.
+        fun onBodySlotReleased(job: kotlinx.coroutines.Job, remainingMaps: java.util.concurrent.atomic.AtomicInteger,
+                               recheck: () -> Unit) {
+            job.invokeOnCompletion { failure ->
+                if (failure == null && remainingMaps.get() > 0) recheck()
+            }
+        }
+
         fun <T> firstEligible(waiting: Map<Int, T>, eligible: (T) -> Boolean): Int? =
             waiting.entries.firstOrNull { eligible(it.value) }?.key
 

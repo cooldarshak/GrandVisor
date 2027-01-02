@@ -10,6 +10,24 @@ class DirectorLaneLedgerTest {
     private val local = CameraOutput(CameraOutput.Route.PHONE,false,false,false)
     private val events = setOf(pit,prediction)
 
+    @Test fun onlyTheFirstFailedCurrentReadCanReopenARequestedLaneEarly() {
+        val ledger = DirectorLaneLedger(1500, { false }) {}
+        val shot = DirectorShot(DirectorView.PREDICTOR, listOf("51"), 1796564143194L)
+        ledger.observe(1, local, 0, events, emptySet())
+        ledger.request(shot, "51", 1)
+        ledger.transfer(1, "51", "active", "WAITING", 2)
+        ledger.transfer(1, "51", "old", "FAILED", 3)
+        assertTrue(ledger.pending(shot, "51"))
+        ledger.transfer(1, "51", "active", "FAILED", 4)
+        assertFalse(ledger.pending(shot, "51"))
+        ledger.request(shot, "51", 5)
+        ledger.transfer(1, "51", "retry", "WAITING", 6)
+        ledger.transfer(1, "51", "retry", "TIMEOUT", 7)
+        assertTrue(ledger.pending(shot, "51"))
+        ledger.observe(1, local, 1505, events, emptySet())
+        assertFalse(ledger.pending(shot, "51"))
+    }
+
     @Test fun draftTileDoesNotDiscardTheExactReadJoinedAtApply() {
         for (logging in listOf(false,true)) {
             val ledger = DirectorLaneLedger(1500,{ logging }) {}

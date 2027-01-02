@@ -12389,19 +12389,38 @@ class AppState(
             resetDirector(settings.directorMode)
         }
         private suspend fun clean(recovering:Boolean=false): Boolean {
-            if (!restoreTemporaryQuality()) return false
-            if (!sameOwner() || picker!=null || reason=="USER_CONTROL") return false
+            fun failed(stage: String): Boolean {
+                logCameraSpan("A12_RESET stage=$stage recovering=$recovering tiles=${tiles.size} " +
+                    "busy=$busy publication=${cameraPublication!=null} starting=$archiveCompositionStarting " +
+                    "quality=$sourceQualityPreparing seek=$benchmarkSeekPending settled=${settled()}")
+                return false
+            }
+            if (!restoreTemporaryQuality()) return failed("QUALITY")
+            fun ownsReset() = sameOwner() && picker==null && reason!="USER_CONTROL" && (!recovering || safe())
+            if (!ownsReset()) return failed("OWNER")
             mode(DirectorMode.OFF)
+            var stage = "SETTLE"
             return kotlinx.coroutines.withTimeoutOrNull(15000L) {
-                while (sameOwner() && (!recovering || safe()) && !settled()) kotlinx.coroutines.delay(50)
-                for (tile in tiles.filter { it!==main }.asReversed()) {
-                    if (!sameOwner() || recovering && !safe() || !settled() || tile.audible || tile.channel !in used ||
-                        tile.id==bigTileId || tile.pinned || tile !in tiles) return@withTimeoutOrNull false
-                    removeTileAction(tile,true)
-                    while (sameOwner() && (!recovering || safe()) && (!settled() || tile in tiles)) kotlinx.coroutines.delay(50)
+                while (ownsReset() && !settled()) kotlinx.coroutines.delay(50)
+                if (!ownsReset()) return@withTimeoutOrNull failed("OWNER")
+                // Restore one scene in a single edit. Serial removals could exhaust the
+                // entire reset deadline on intermediate layouts that no trial uses.
+                val freed = A12Campaign.resetTargets(tiles,main) { tile ->
+                    !tile.audible && tile.channel in used && tile.id!=bigTileId &&
+                        !tile.pinned && tile.contentId==main.contentId
+                } ?: return@withTimeoutOrNull failed("TILE_OWNERSHIP")
+                if (freed.isEmpty()) return@withTimeoutOrNull true
+                stage = "REMOVE"
+                if (freed.size==1) {
+                    removeTileAction(freed.single(),true)
+                } else {
+                    prioritizeCameraEdit(main.contentId)
+                    val trace = traceSelection(main.contentId,listOf(main.channel),"SCRIPTED_SELECTION")
+                    applyPickedFeedBatch(main.contentId,freed,emptyList(),false,trace)
                 }
-                sameOwner() && tiles.size==1
-            }==true
+                while (ownsReset() && (!settled() || tiles.singleOrNull() !== main)) kotlinx.coroutines.delay(50)
+                ownsReset() && settled() && tiles.singleOrNull() === main
+            } ?: failed(stage)
         }
         private suspend fun persist() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             a12Journal.save(run)
@@ -12548,7 +12567,14 @@ class AppState(
             try {
                 a12ColdControl=A12Campaign.isolateCold(A12Case.from(plan.getJSONObject(todo.first())))
                 if (!observingCameraChanges) observeCameraChanges()
-                if (!stabilize("INITIAL")) return
+                val startAt = A12Campaign.replayStartMs(output.live, resume || retry, durationMs)
+                if (startAt != null) {
+                    run.put("initialSeekMs", startAt)
+                    if (!setupSeek(startAt)) {
+                        if (reason.isEmpty()) reason = "INITIAL_SEEK_FAILED"
+                        return
+                    }
+                } else if (!stabilize("INITIAL")) return
                 val retried=mutableSetOf<Int>()
                 while (todo.isNotEmpty()) {
                     if (!safe()) break
@@ -16748,13 +16774,23 @@ class AppState(
                 if (host.archiveVideoGraph !== graph || host.player.playbackParameters.speed != speed)
                     throw kotlinx.coroutines.CancellationException("Camera preparation superseded")
             },
-            load = { spec ->
+            load = handoff@ { spec ->
+                val retry = startedNs != 0L || discardedGroup != null
                 startedNs = System.nanoTime()
                 val exactPosition = (spec.startUs + 999L) / 1_000L
                 try {
                     cached = false
                     cached = candidate.tryRetainCachedHandoffAt(exactPosition)
                     if (!cached) {
+                        // A moved cut can consume a second full parent while the
+                        // incumbent is starving. Let playback refill first.
+                        if (retry && (!host.player.isPlaying || host.recoveringProgramme ||
+                                host.buffering || (host.player.totalBufferedDuration < 1_000L &&
+                                    MediaOriginRecovery.programmeReads.get() > 0))) {
+                            android.util.Log.i("GrandVisorSingleDecoder",
+                                "CAMERA_HANDOFF group=${spec.group} retry=PROGRAMME_REFILL")
+                            return@handoff false
+                        }
                         // Retrying a parent must use the same programme-first
                         // admission as the initial probe. Read Media3 on Main.
                         val clock = app.grandvisor.tiled.ArchiveStartupClock(

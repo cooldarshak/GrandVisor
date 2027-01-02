@@ -5006,7 +5006,8 @@ internal class HevcArchiveVodSession(
             // The picker can arrive while this batch waits on earlier
             // cameras. Do not start another speculative network transfer
             // after a switch pause. Already-open transfers can still finish.
-            if (!reuseOnly && !candidate && hit==null && optionalDeferred() && speculativeOpen() &&
+            if (!reuseOnly && !candidate && hit==null && speculativeOpen() && seek == null &&
+                (optionalDeferred() || activeCandidateReads.get() > 0) &&
                 ArchiveCameraChange.spareLookahead(nativeDemand,android.os.SystemClock.elapsedRealtime()))
                 throw ArchiveWarmupCancelledException()
             // A proof-only subscriber gets a bounded head start. The producer

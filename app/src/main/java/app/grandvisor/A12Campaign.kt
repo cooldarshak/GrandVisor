@@ -19,6 +19,17 @@ internal data class A12Case(val experiment: String, val arm: String, val operati
 }
 
 internal object A12Campaign {
+    fun replayStartMs(live: Boolean, continuing: Boolean, durationMs: Long): Long? {
+        val start = 29 * 60_000L
+        return start.takeIf { !live && !continuing && (durationMs <= 0L || durationMs > start) }
+    }
+
+    internal fun <T : Any> resetTargets(scene: List<T>, programme: T, removable: (T) -> Boolean): List<T>? {
+        if (scene.count { it === programme } != 1) return null
+        return scene.filter { it !== programme }.takeIf { it.all(removable) }
+    }
+
+
     // A scripted drag temporarily changes the live snap flag. A different
     // value during the drag still belongs to the viewer and must win.
     fun expectedSnap(saved:Boolean, operation:String?) = when (operation) {

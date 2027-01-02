@@ -95,7 +95,10 @@ internal class DirectorPitAdmission {
         val abandoned = attempted.values.filterNot(pendingFrames::contains)
         for (visit in abandoned) {
             attempted.remove(visit.driver, visit)
-            retryAfter[visit] = nowMs + retryDelayMs
+            // The abandoned draft already consumed part of a short pit window.
+            // Once idle, give it one immediate retry. Back off repeated failures
+            // until this visit is presented, dismissed or ends.
+            retryAfter[visit] = if (visit in retryAfter) nowMs + retryDelayMs else nowMs
         }
         if (attempted.isEmpty()) lastBatch = emptyList()
         return abandoned

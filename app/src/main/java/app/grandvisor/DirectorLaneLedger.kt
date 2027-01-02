@@ -65,6 +65,12 @@ internal class DirectorLaneLedger(private val retryMs: Long, private val recordi
             if (key != state.transfer) continue
             if (phase == "FAILED" || phase == "CANCELLED" || phase == "TIMEOUT" ||
                 phase == "RETURNED" || phase == "RESIDENT") state.transfer = null
+            // A terminal read failure frees one early retry on this lane.
+            // The programme and publication gates still own actual admission.
+            if (state.attempt == 1 && state.sent != null && (phase == "FAILED" || phase == "TIMEOUT")) {
+                state.sent = null
+                emit(lane, state, now, "RETRY_ELIGIBLE")
+            }
             if (!changed && phase == state.phase) continue
             state.phase = phase
             emit(lane,state,now,phase)

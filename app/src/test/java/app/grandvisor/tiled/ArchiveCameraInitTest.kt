@@ -10,6 +10,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraInitTest {
+    @Test fun selectedBodyCompletionRechecksCapacityDuringSlowMapOnly() {
+        val remaining = java.util.concurrent.atomic.AtomicInteger(1)
+        var wakes = 0
+        fun body() = kotlinx.coroutines.Job().also { job ->
+            ArchiveCameraInit.onBodySlotReleased(job, remaining) { wakes++ }
+        }
+        body().complete()
+        assertEquals(1, wakes)
+        body().cancel()
+        val late = body()
+        remaining.set(0)
+        late.complete()
+        assertEquals(1, wakes)
+    }
+
     @Test fun aSingleSelectedProbeUsesMeasuredCapacityInBothPairAndWideEdits() {
         assertEquals(5, ArchiveCameraInit.selectedProbeDemand(2,1,9_551,1))
         assertEquals(8, ArchiveCameraInit.selectedProbeDemand(9,1,11_203,1))
